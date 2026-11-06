@@ -8,7 +8,7 @@ impl Root {
     /// reader's choices.
     pub(super) fn place_projects(&mut self) {
         // the sidebar may be hidden when the empty pane next needs these facts.
-        self.facts.borrow_mut().take();
+        self.facts = None;
         if let Ok(machines) = &self.machines {
             self.placements = placement::all(machines, &self.prefs.projects);
         }

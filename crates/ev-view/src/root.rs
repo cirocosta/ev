@@ -152,7 +152,7 @@ pub struct Root {
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
     workbench_scroll: ev_gui::ScrollHandle,
-    column_reveal: std::cell::RefCell<Option<workbench::Surface>>,
+    column_reveal: Option<workbench::Surface>,
     persistence: persistence::Persistence,
     fork_recovery: fork_recovery::Recovery,
     exit_prompt: Option<Task<()>>,
@@ -184,7 +184,7 @@ pub struct Root {
     expanded_children: HashSet<Key>,
     /// The sidebar's forests, kept from frame to frame: their trees
     /// while listings keep them.
-    forests: std::cell::RefCell<ancestry::Cache>,
+    forests: ancestry::Cache,
     /// Which change of the listing in place this is, for the sidebar to
     /// tell its rows still apply.
     listing_changes: u64,
@@ -208,7 +208,7 @@ pub struct Root {
     /// The sidebar's rows as last laid out, the list that draws those in
     /// view, and the place a crumb asked it to show.
     side: Vec<sidebar::Side>,
-    activity: std::cell::RefCell<activity::Activity>,
+    activity: activity::Activity,
     session_filters: Entity<session_filters::Controls>,
     sidebar_focus: FocusHandle,
     sidebar_pointer: bool,
@@ -221,7 +221,7 @@ pub struct Root {
     /// What the sidebar found that the empty pane shows, from the last
     /// time it built its rows, with the hash of what it read then: the
     /// pane shows it while that holds, rather than read every session.
-    facts: std::cell::RefCell<Option<(u64, Facts)>>,
+    facts: Option<(u64, Facts)>,
     /// The row under the pointer, and the hover card that shows.
     hover: Option<Key>,
     card: Option<card::Card>,
@@ -477,7 +477,7 @@ impl Root {
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
             workbench_scroll: ev_gui::ScrollHandle::new(),
-            column_reveal: std::cell::RefCell::default(),
+            column_reveal: None,
             persistence: persistence::Persistence::default(),
             fork_recovery: fork_recovery::Recovery::default(),
             exit_prompt: None,
@@ -499,7 +499,7 @@ impl Root {
             connection_selection: None,
             unfolded: HashSet::new(),
             expanded_children: HashSet::new(),
-            forests: std::cell::RefCell::default(),
+            forests: ancestry::Cache::default(),
             listing_changes: 0,
             side_built: None,
             listed_at: std::cell::RefCell::default(),
@@ -507,7 +507,7 @@ impl Root {
             side_anchor: None,
             bound: None,
             side: Vec::new(),
-            activity: std::cell::RefCell::default(),
+            activity: activity::Activity::default(),
             session_filters,
             sidebar_focus: cx.focus_handle().tab_stop(true),
             sidebar_pointer: false,
@@ -517,7 +517,7 @@ impl Root {
             scroll_to: None,
             seen,
             hover: None,
-            facts: std::cell::RefCell::default(),
+            facts: None,
             card: None,
             menu: None,
             menu_mode: card::MenuMode::Session,

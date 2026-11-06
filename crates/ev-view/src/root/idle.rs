@@ -108,7 +108,7 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
     }
     root.read_with(cx, |root, cx| {
         assert_eq!(
-            root.activity.borrow().project.as_deref(),
+            root.activity.project.as_deref(),
             Some("\0project:ffffffffffffffffffffffffffffffff")
         );
         assert!(
@@ -1748,7 +1748,7 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
         root.place_projects();
         root.show_directory(cx);
         root.session_list_rows(None);
-        assert!(root.facts.borrow().as_ref().unwrap().1.start.is_some());
+        assert!(root.facts.as_ref().unwrap().1.start.is_some());
         let mut machines = listing(std::iter::once(session(5)));
         machines[0].stale = Some("offline".into());
         let mut online = machines[0].clone();
@@ -1757,7 +1757,7 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
         machines.push(online);
         root.take_listing(Ok(machines), cx);
         assert!(
-            root.facts.borrow().is_none(),
+            root.facts.is_none(),
             "a hidden sidebar must recompute its creation destination"
         );
     });

@@ -257,10 +257,8 @@ impl Root {
         cx.notify();
     }
 
-    pub(super) fn reveal_focused_column(&self) {
-        self.column_reveal
-            .borrow_mut()
-            .clone_from(&self.workbench.focused);
+    pub(super) fn reveal_focused_column(&mut self) {
+        self.column_reveal.clone_from(&self.workbench.focused);
     }
 
     /// Retains one view and one set of listeners per conversation, even off screen.

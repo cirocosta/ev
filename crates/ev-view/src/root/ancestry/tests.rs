@@ -219,18 +219,18 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
     });
     root.update(cx, |root, _| {
         root.session_list_rows(None);
-        assert_eq!(root.forests.borrow().0.len(), 2);
+        assert_eq!(root.forests.0.len(), 2);
         let mut machines = root.machines.clone().unwrap();
         machines[0].sessions_mut().unwrap().reverse();
         root.replace_listing(Ok(machines));
         assert_eq!(
-            root.forests.borrow().0.len(),
+            root.forests.0.len(),
             2,
             "the filtered scope is global, not a removed machine"
         );
         let (rows, _) = root.session_list_rows(None);
         assert_eq!(rows.len(), 3);
-        assert_eq!(root.forests.borrow().0.len(), 2);
+        assert_eq!(root.forests.0.len(), 2);
     });
 }
 
@@ -260,7 +260,6 @@ fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
         );
         let shape = root
             .forests
-            .borrow()
             .0
             .iter()
             .find(|scope| scope.scope.is_none())
@@ -285,8 +284,8 @@ fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
                 ("refork".into(), 0)
             ]
         );
-        let forests = root.forests.borrow();
-        let current = forests
+        let current = root
+            .forests
             .0
             .iter()
             .find(|scope| scope.scope.is_none())
@@ -441,11 +440,10 @@ fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> ev_gui::Ent
 }
 
 /// The single feed's conversations, with their ancestry depth.
-fn feed_sessions(root: &Root) -> Vec<(String, u8)> {
+fn feed_sessions(root: &mut Root) -> Vec<(String, u8)> {
+    let rows = root.session_list_rows(None).0;
     let machines = root.machines.as_ref().unwrap();
-    root.session_list_rows(None)
-        .0
-        .into_iter()
+    rows.into_iter()
         .filter_map(|row| match row {
             Side::Session {
                 at: (mi, si),
@@ -472,7 +470,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
         for id in ["root", "agent"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
-        assert!(!root.activity.borrow().filtering());
+        assert!(!root.activity.filtering());
         assert_eq!(
             feed_sessions(root),
             [
@@ -509,8 +507,9 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
     let root = root_with(cx, sessions);
     root.update(cx, |root, _| {
         root.reveal("mac", "refork");
-        let ids =
-            |root: &Root| -> Vec<String> { feed_sessions(root).into_iter().map(|r| r.0).collect() };
+        let ids = |root: &mut Root| -> Vec<String> {
+            feed_sessions(root).into_iter().map(|r| r.0).collect()
+        };
         assert_eq!(
             ids(root),
             ["fork", "refork"],
@@ -553,7 +552,7 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
         cx.update(|window, cx| window.draw(cx).clear());
     };
     draw(cx);
-    root.read_with(cx, |root, _| {
+    root.update(cx, |root, _| {
         assert_eq!(feed_sessions(root).len(), 4);
         assert!(matches!(
             root.side[0],
@@ -566,13 +565,13 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
     let more = cx.debug_bounds("children-more/mac/root").unwrap();
     cx.simulate_click(more.center(), Modifiers::default());
     draw(cx);
-    root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
+    root.update(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
     cx.simulate_keystrokes("enter");
     cx.simulate_event(ev_gui::KeyUpEvent {
         keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     draw(cx);
-    root.read_with(cx, |root, _| {
+    root.update(cx, |root, _| {
         assert_eq!(feed_sessions(root).len(), 4);
         assert_eq!(root.selected, Some(("mac".into(), "root".into())));
     });
@@ -581,7 +580,7 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
         keystroke: ev_gui::Keystroke::parse("space").unwrap(),
     });
     draw(cx);
-    root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
+    root.update(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
 }
 
 #[ev_gui::test]
@@ -696,7 +695,7 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
             feed_sessions(root),
             [("origin".into(), 0), ("child".into(), 1)]
         );
-        root.activity.get_mut().machine = Some("xps".into());
+        root.activity.machine = Some("xps".into());
         assert_eq!(
             feed_sessions(root),
             [("child".into(), 0)],
@@ -758,19 +757,19 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         root.reveal("mac", "deep");
         root
     });
-    let rows = |root: &Root| root.session_list_rows(None).0;
+    let rows = |root: &mut Root| root.session_list_rows(None).0;
     // a change shows at once, as rows built without a kept forest show it.
     let changes = |root: &mut Root, change: &dyn Fn(&mut Root)| {
         let before = rows(root);
         change(root);
         let kept = rows(root);
-        root.forests.get_mut().clear();
+        root.forests.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
     };
     root.update(cx, |root, _| {
         rows(root);
-        let shape = |root: &Root| root.forests.borrow().0[0].shape.clone();
+        let shape = |root: &Root| root.forests.0[0].shape.clone();
         let first = shape(root);
         rows(root);
         assert!(
@@ -785,7 +784,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
         root.seen.mark("mac", &fork);
         let kept = rows(root);
-        root.forests.get_mut().clear();
+        root.forests.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
         let relist = |root: &mut Root, change: &dyn Fn(&mut [SessionInfo])| {
@@ -802,13 +801,13 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         }
         assert_eq!(before, rows(root));
         assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
-        root.forests.get_mut().clear();
+        root.forests.clear();
         assert_eq!(before, rows(root));
         // a listing that keeps every origin keeps the trees.
         let before = rows(root);
         relist(root, &|sessions| sessions[2].status = "approval".into());
         let kept = rows(root);
-        root.forests.get_mut().clear();
+        root.forests.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
         changes(root, &|root| {
@@ -837,7 +836,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
                 .status = "idle".into();
         });
         changes(root, &|root| {
-            root.activity.get_mut().machine = Some("elsewhere".into());
+            root.activity.machine = Some("elsewhere".into());
         });
     });
 }

@@ -33,13 +33,12 @@ impl Root {
 
     pub(super) fn session_filter_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
-            Event::Query(query) => self.activity.get_mut().query.clone_from(query),
-            Event::Machine(machine) => self.activity.get_mut().machine.clone_from(machine),
-            Event::Project(project) => self.activity.get_mut().project.clone_from(project),
+            Event::Query(query) => self.activity.query.clone_from(query),
+            Event::Machine(machine) => self.activity.machine.clone_from(machine),
+            Event::Project(project) => self.activity.project.clone_from(project),
             Event::New => {
-                let filters = self.activity.borrow();
+                let filters = &self.activity;
                 let (project, machine) = (filters.project.clone(), filters.machine.clone());
-                drop(filters);
                 self.draft_for_project(
                     project.as_deref().unwrap_or(listing::GENERAL_KEY),
                     machine.as_deref(),
@@ -127,7 +126,7 @@ impl Root {
         machines.sort_by(|a, b| a.0.cmp(&b.0));
         let mut projects: Vec<_> = projects.into_iter().collect();
         projects.sort_by_cached_key(|(key, label)| (label.to_lowercase(), key.clone()));
-        let filters = self.activity.borrow();
+        let filters = &self.activity;
         self.session_filters.update(cx, |controls, cx| {
             controls.set_choices(machines, projects, cx);
             controls.set_filters(
@@ -140,7 +139,10 @@ impl Root {
     }
 
     /// One session feed; provenance shapes branches, not duplicate sections.
-    pub(super) fn session_list_rows(&self, place: Option<&Reveal>) -> (Vec<Side>, Option<usize>) {
+    pub(super) fn session_list_rows(
+        &mut self,
+        place: Option<&Reveal>,
+    ) -> (Vec<Side>, Option<usize>) {
         let mut rows: Vec<_> = self
             .setups
             .iter()
@@ -162,7 +164,7 @@ impl Root {
             .borrow_mut()
             .orders
             .both(self.listing_changes, machines);
-        *self.facts.borrow_mut() = Some((
+        self.facts = Some((
             self.side_inputs(),
             Facts {
                 waiting: self.needing(&recent),
@@ -170,7 +172,7 @@ impl Root {
             },
         ));
         let mut labels = BTreeMap::new();
-        if !self.activity.borrow().query.trim().is_empty() {
+        if !self.activity.query.trim().is_empty() {
             for (_, session) in &all {
                 let association = session.project_id.as_deref().filter(|id| !id.is_empty());
                 labels
@@ -178,7 +180,7 @@ impl Root {
                     .or_insert_with(|| self.project_label(&listing::project_key(session)));
             }
         }
-        let mut activity = self.activity.borrow_mut();
+        let activity = &mut self.activity;
         let mut unique = FxHashSet::default();
         let ordered: Vec<Entry> = activity
             .ordered(&all, Some(&self.seen))
@@ -186,10 +188,9 @@ impl Root {
             .filter(|entry| unique.insert((entry.0, entry.1.id.as_str())))
             .collect();
         let ownership = ownership_entries(&all, &ordered);
-        let full =
-            self.forests
-                .borrow_mut()
-                .forest(None, &ownership, &self.seen, self.listing_changes);
+        let full = self
+            .forests
+            .forest(None, &ownership, &self.seen, self.listing_changes);
         let filtering = activity.filtering();
         let filtered: Vec<Entry> = ordered
             .iter()
@@ -204,8 +205,7 @@ impl Root {
                     && activity.matches(entry, labels.get(&association).map_or("", String::as_str))
             })
             .collect();
-        drop(activity);
-        let mut forest = self.forests.borrow_mut().forest(
+        let mut forest = self.forests.forest(
             Some("\0feed-filtered"),
             &filtered,
             &self.seen,
@@ -274,7 +274,6 @@ impl Root {
             if let Err(why) = &machine.sessions
                 && self
                     .activity
-                    .borrow()
                     .machine
                     .as_deref()
                     .is_none_or(|m| m == machine.server.machine)
@@ -286,7 +285,7 @@ impl Root {
             }
         }
         if rows.is_empty() {
-            let filters = self.activity.borrow();
+            let filters = &self.activity;
             let message = if machines.is_empty() {
                 "Looking for ev servers"
             } else if filters.query.is_empty()
@@ -308,13 +307,13 @@ impl Root {
 
     fn update_session_hold(&mut self, cx: &mut Context<Self>) {
         let held = self.sidebar_pointer || self.sidebar_keyboard;
-        if self.activity.borrow().held == held {
+        if self.activity.held == held {
             return;
         }
         if self.side_anchor.is_none() {
             self.side_anchor = self.top_conversation();
         }
-        self.activity.get_mut().held = held;
+        self.activity.held = held;
         self.side_built = None;
         cx.notify();
     }

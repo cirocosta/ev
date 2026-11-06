@@ -17,11 +17,10 @@ fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> ev_gu
         root
     })
 }
-fn keys(root: &Root) -> Vec<super::super::Key> {
+fn keys(root: &mut Root) -> Vec<super::super::Key> {
+    let rows = root.session_list_rows(None).0;
     let machines = root.machines.as_ref().unwrap();
-    root.session_list_rows(None)
-        .0
-        .into_iter()
+    rows.into_iter()
         .filter_map(|row| {
             let Side::Session { at: (mi, si), .. } = row else {
                 return None;
@@ -33,7 +32,7 @@ fn keys(root: &Root) -> Vec<super::super::Key> {
         })
         .collect()
 }
-fn ids(root: &Root) -> Vec<String> {
+fn ids(root: &mut Root) -> Vec<String> {
     keys(root).into_iter().map(|(_, id)| id).collect()
 }
 
@@ -73,7 +72,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
             Side::ChildrenMore { expanded: true, .. }
         ));
         root.expanded_children.remove(&key);
-        root.activity.get_mut().query = "child".into();
+        root.activity.query = "child".into();
         assert_eq!(ids(root).len(), 6);
         assert!(
             !root
@@ -82,7 +81,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
                 .iter()
                 .any(|row| matches!(row, Side::ChildrenMore { .. }))
         );
-        root.activity.get_mut().query.clear();
+        root.activity.query.clear();
         assert_eq!(ids(root).len(), 4);
         root.reveal("mac", "child-5");
         assert!(ids(root).contains(&"child-5".into()));
@@ -322,7 +321,7 @@ fn list_keyboard_focus_holds_order_then_releases_it(cx: &mut TestAppContext) {
         root.replace_listing(listing);
         cx.notify();
     });
-    root.read_with(cx, |root, _| assert_eq!(ids(root), ["first", "second"]));
+    root.update(cx, |root, _| assert_eq!(ids(root), ["first", "second"]));
     cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("enter");
     root.read_with(cx, |root, _| {
@@ -334,8 +333,8 @@ fn list_keyboard_focus_holds_order_then_releases_it(cx: &mut TestAppContext) {
             cx.notify();
         });
     });
-    root.read_with(cx, |root, _| {
-        assert!(!root.activity.borrow().held);
+    root.update(cx, |root, _| {
+        assert!(!root.activity.held);
         assert_eq!(ids(root), ["second", "first"]);
     });
 }
@@ -385,12 +384,12 @@ fn reveal_keeps_each_compatible_filter() {
     let mut cx = TestAppContext::single();
     let root = root(&mut cx, vec![session("wanted", "alpha", 1)]);
     root.update(&mut cx, |root, _| {
-        let filters = root.activity.get_mut();
+        let filters = &mut root.activity;
         filters.machine = Some("mac".into());
         filters.project = Some("\0project:alpha".into());
         filters.query = "missing".into();
         root.reveal("mac", "wanted");
-        let filters = root.activity.borrow();
+        let filters = &root.activity;
         assert_eq!(filters.query, "");
         assert_eq!(filters.machine.as_deref(), Some("mac"));
         assert_eq!(filters.project.as_deref(), Some("\0project:alpha"));
@@ -408,10 +407,10 @@ fn matching_child_is_reachable_when_its_parent_does_not_match() {
     });
     let root = root(&mut cx, vec![session("parent", "alpha", 90), child]);
     root.update(&mut cx, |root, _| {
-        root.activity.get_mut().project = Some("\0project:beta".into());
+        root.activity.project = Some("\0project:beta".into());
         assert_eq!(ids(root), ["child"]);
         root.reveal("mac", "parent");
-        assert!(root.activity.borrow().project.is_none());
+        assert!(root.activity.project.is_none());
         assert_eq!(ids(root), ["parent"]);
     });
 }
@@ -443,7 +442,7 @@ fn filtered_feed_preserves_archive_ownership_and_reveals_matching_children() {
         vec![archived, agent, fork, session("parent", "beta", 40), child],
     );
     root.update(&mut cx, |root, _| {
-        root.activity.get_mut().project = Some("\0project:beta".into());
+        root.activity.project = Some("\0project:beta".into());
         let found = ids(root);
         assert!(
             !found.contains(&"agent".into()),
@@ -515,15 +514,15 @@ fn filtered_new_refuses_incompatible_or_offline_scope_without_creating_draft() {
         root.archive_review = Some(cx.new(|cx| {
             crate::archive_review::Review::new("Retain pending review", "", None, 0, cx)
         }));
-        root.activity.get_mut().project = Some("\0project:alpha".into());
-        root.activity.get_mut().machine = Some("missing".into());
+        root.activity.project = Some("\0project:alpha".into());
+        root.activity.machine = Some("missing".into());
         root.session_filter_event(&Event::New, cx);
         assert!(root.new_session.is_none());
         assert!(
             root.archive_review.is_some(),
             "failed navigation must retain the pending archive review"
         );
-        root.activity.get_mut().machine = Some("mac".into());
+        root.activity.machine = Some("mac".into());
         root.session_filter_event(&Event::New, cx);
         assert!(
             root.new_session.is_none(),
@@ -540,10 +539,10 @@ fn keyboard_and_pointer_holds_are_independent() {
         root.sidebar_keyboard = true;
         root.hold_session_order(true, cx);
         root.hold_session_order(false, cx);
-        assert!(root.activity.borrow().held);
+        assert!(root.activity.held);
         root.sidebar_keyboard = false;
         root.update_session_hold(cx);
-        assert!(!root.activity.borrow().held);
+        assert!(!root.activity.held);
     });
 }
 

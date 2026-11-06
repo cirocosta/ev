@@ -17,7 +17,7 @@ use crate::theme;
 impl Root {
     /// A provenance crumb selects the corresponding feed scope.
     pub(super) fn reveal_place(&mut self, place: Reveal, cx: &mut Context<Self>) {
-        let filters = self.activity.get_mut();
+        let filters = &mut self.activity;
         filters.query.clear();
         filters.machine = None;
         filters.project = match &place {
@@ -43,7 +43,7 @@ impl Root {
             return;
         };
         let label = self.project_label(&project_key(entry.1));
-        let filters = self.activity.get_mut();
+        let filters = &mut self.activity;
         if filters
             .machine
             .as_deref()
@@ -61,10 +61,9 @@ impl Root {
         if !filters.matches(entry, &label) {
             filters.query.clear();
         }
-        if let Some(forest) =
-            self.forests
-                .borrow_mut()
-                .forest(None, &all, &self.seen, self.listing_changes)
+        if let Some(forest) = self
+            .forests
+            .forest(None, &all, &self.seen, self.listing_changes)
             && let Some(i) = forest.find(entry)
         {
             if let Some(top) = forest.ancestors(i).last() {
@@ -180,7 +179,7 @@ impl Root {
         let mut h = rustc_hash::FxHasher::default();
         self.listing_changes.hash(&mut h);
         self.seen.generation().hash(&mut h);
-        let activity = self.activity.borrow();
+        let activity = &self.activity;
         (
             &activity.query,
             &activity.machine,

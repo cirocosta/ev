@@ -47,7 +47,6 @@ impl Root {
     pub(super) fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let facts = self
             .facts
-            .borrow()
             .as_ref()
             .filter(|(inputs, _)| *inputs == self.side_inputs())
             .map(|(_, facts)| facts.clone());

@@ -16,7 +16,7 @@ impl Root {
             if let Some(Surface::Session(key)) = column.active.as_ref()
                 && let Some(view) = self.retained.get(key).cloned()
             {
-                self.column_reveal.borrow_mut().take();
+                self.column_reveal = None;
                 let strip = tabbed.then(|| self.tab_strip_view(window, cx));
                 view.update(cx, |view, cx| {
                     view.surface_mode(false, focused, cx);
@@ -37,7 +37,7 @@ impl Root {
                 *measured_widths.borrow_mut() =
                     bounds.iter().map(|b| f32::from(b.size.width)).collect();
                 let _ = root.update(cx, |root, cx| {
-                    let Some(key) = root.column_reveal.borrow_mut().take() else {
+                    let Some(key) = root.column_reveal.take() else {
                         return;
                     };
                     if let Some(index) = root
