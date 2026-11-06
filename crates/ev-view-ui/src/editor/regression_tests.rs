@@ -170,7 +170,10 @@ fn painting_skips_only_lines_far_outside_the_mask(cx: &mut ev_gui::TestAppContex
         let mask = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(40.)));
         let tops: Vec<_> = shaped.showing(mask).map(|(at, _)| at.y).collect();
         // two rows are in the mask, and the two either side can hang into it.
-        assert_eq!(tops, [px(-40.), px(-20.), px(0.), px(20.), px(40.), px(60.)]);
+        assert_eq!(
+            tops,
+            [px(-40.), px(-20.), px(0.), px(20.), px(40.), px(60.)]
+        );
     });
 }
 
