@@ -1,6 +1,6 @@
 //! An explicit executing machine and directory, without project provisioning.
 use crate::{
-    cards::button,
+    cards::{button, clickable},
     editor::{Editor, EditorEvent},
     forms,
     page::{Place, faint, page},
@@ -326,11 +326,30 @@ impl DirectorySession {
                 } else {
                     place.machine.clone()
                 };
-                forms::chip(
-                    format!("directory-machine/{index}"),
-                    &label,
-                    self.selected == Some(index),
-                )
+                let on = self.selected == Some(index);
+                clickable(ev_gui::ElementId::Name(
+                    format!("directory-machine/{index}").into(),
+                ))
+                .tab_index(0)
+                .h(px(26.))
+                .px_2p5()
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .text_size(px(12.5))
+                .when(on, |c| {
+                    c.bg(theme::selected())
+                        .border_color(theme::selected())
+                        .text_color(theme::text())
+                        .font_weight(ev_gui::FontWeight::MEDIUM)
+                })
+                .when(!on, |c| {
+                    c.border_color(theme::border())
+                        .text_color(theme::muted())
+                        .hover(|c| c.bg(theme::hover()))
+                })
+                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = Some(index);
                     this.error = None;
