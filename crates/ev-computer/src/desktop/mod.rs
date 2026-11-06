@@ -29,6 +29,8 @@ pub struct Failure {
     pub delivery: &'static str,
     pub reset: bool,
     pub details: Option<SearchDetails>,
+    /// confirmed posts before the failure, when partial input already landed.
+    pub posts: Option<usize>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchDetails {
@@ -46,6 +48,7 @@ impl Failure {
             delivery: "not_delivered",
             reset: false,
             details: None,
+            posts: None,
         }
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -600,8 +603,10 @@ impl Computer {
                 } else {
                     None
                 };
-                if matches!(action, "physical_click" | "physical_scroll")
-                    && request.string("space") == "window"
+                if matches!(
+                    action,
+                    "physical_click" | "physical_drag" | "physical_scroll"
+                ) && request.string("space") == "window"
                 {
                     let observed = self
                         .windows
@@ -642,6 +647,9 @@ pub fn failure(action: Option<&str>, error: &Failure) -> crate::Observation {
     let mut body = json!({"code":error.code,"message":error.message,"delivery":error.delivery,"retry_safe":error.delivery == "not_delivered"});
     if let Some(details) = &error.details {
         body["details"] = json!(details);
+    }
+    if let Some(posts) = error.posts {
+        body["posts_delivered"] = json!(posts);
     }
     crate::Observation {
         text: json!({"ok":false,"action":action,"error":body}).to_string(),

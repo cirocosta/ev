@@ -6,30 +6,91 @@ use std::{
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
+
+/// one held input and where its cleanup release goes. the anchor is the down
+/// point; the cleanup point advances as later pointer positions land so a
+/// cancelled gesture releases the button where the gesture actually is.
+struct Held {
+    event: Input,
+    anchor: crate::Point,
+    cleanup_point: crate::Point,
+}
+
+/// pointer-position events move the release point while a button is held.
+fn advances(input: &Input) -> bool {
+    matches!(input.kind.as_str(), "move" | "drag")
+}
+
 pub(super) fn deliver(
     events: Vec<Input>,
     cx: &Context<'_>,
     mut post: impl FnMut(&Input, bool, &Context<'_>) -> Result<()>,
 ) -> Result<Value> {
-    let mut held = Vec::<Input>::new();
+    let mut held = Vec::<Held>::new();
     let mut delivered = 0;
+    let mut rejected_drop = false;
     let result = (|| {
         for input in events {
+            // deadline/cancellation between events says nothing about any event;
+            // keep the last confirmed release point.
             cx.check()?;
             let down = input.release().is_some();
             if down {
-                held.push(input.clone());
+                held.push(Held {
+                    event: input.clone(),
+                    anchor: input.point,
+                    cleanup_point: input.point,
+                });
             }
             if let Err(error) = post(&input, false, cx) {
-                if down && error.delivery == "not_delivered" {
-                    held.pop();
+                // a timeout or cancellation before a send proves nothing about the event.
+                let interrupted = matches!(error.code, "TIMEOUT" | "CANCELLED");
+                let in_stream = held
+                    .last()
+                    .and_then(|h| h.event.release())
+                    .is_some_and(|r| {
+                        r.kind == input.kind && r.key == input.key && r.button == input.button
+                    });
+                if error.delivery == "not_delivered" && !interrupted && in_stream {
+                    // the guarded drop was rejected: the button is still down, so
+                    // cancel the drag at the anchor instead of the last waypoint.
+                    rejected_drop = true;
+                    if let Some(entry) = held.last_mut() {
+                        entry.cleanup_point = entry.anchor;
+                    }
+                    return Err(error);
+                }
+                if error.delivery == "not_delivered" {
+                    if down {
+                        held.pop();
+                    } else if !interrupted && !held.is_empty() && advances(&input) {
+                        // a waypoint that never landed: keep dispatching the gesture
+                        // and leave the release point at the last confirmed position.
+                        continue;
+                    }
+                    return Err(error);
+                }
+                // possibly landed: the release point follows the furthest known position.
+                if !held.is_empty() && advances(&input) {
+                    if let Some(entry) = held.last_mut() {
+                        entry.cleanup_point = input.point;
+                    }
                 }
                 return Err(error);
             }
             delivered += 1;
-            if held.last().and_then(Input::release).is_some_and(|r| {
-                r.kind == input.kind && r.key == input.key && r.button == input.button
-            }) {
+            if !held.is_empty() && advances(&input) {
+                if let Some(entry) = held.last_mut() {
+                    entry.cleanup_point = input.point;
+                }
+            }
+            if held
+                .last()
+                .and_then(|h| h.event.release())
+                .is_some_and(|r| {
+                    r.kind == input.kind && r.key == input.key && r.button == input.button
+                })
+            {
                 held.pop();
             }
         }
@@ -42,9 +103,14 @@ pub(super) fn deliver(
     let release_budget =
         (Duration::from_secs(2) / slots).saturating_sub(Duration::from_millis(250));
     let mut cleanup_failures = 0;
-    for (index, input) in held.iter().enumerate().rev() {
-        if let Some(mut release) = input.release() {
-            release.flags = if index > 0 { held[index - 1].flags } else { 0 };
+    for (index, entry) in held.iter().enumerate().rev() {
+        if let Some(mut release) = entry.event.release() {
+            release.flags = if index > 0 {
+                held[index - 1].event.flags
+            } else {
+                0
+            };
+            release.point = entry.cleanup_point;
             let cleanup = Context {
                 cancelled: &cancel,
                 deadline: (Instant::now() + release_budget).min(cleanup_end),
@@ -64,11 +130,19 @@ pub(super) fn deliver(
             delivery: "uncertain",
             reset: true,
             details: None,
+            posts: Some(delivered),
         });
     }
     result.map_err(|mut e| {
+        if rejected_drop {
+            e.message = format!(
+                "{}; guarded drop rejected after {delivered} confirmed posts; button released at the drag anchor",
+                e.message
+            );
+        }
         if delivered > 0 {
             e.delivery = "uncertain";
+            e.posts = Some(delivered);
         }
         e
     })?;

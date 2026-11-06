@@ -135,6 +135,7 @@ impl ToolExtension for ComputerTools {
                                 delivery: "not_delivered",
                                 reset: false,
                                 details: None,
+                                posts: None,
                             },
                         );
                     }
@@ -152,6 +153,7 @@ impl ToolExtension for ComputerTools {
                                     delivery: "not_delivered",
                                     reset: false,
                                     details: None,
+                                    posts: None,
                                 },
                             );
                         }
