@@ -1,5 +1,5 @@
 //! Fence aliases use the editor's bounded worker engine; colors stay theme-relative.
-use crate::file_editor::syntax::{Engine, Language, Outcome, Span};
+use crate::file_editor::syntax::{Engine, Language, Span};
 use std::{
     collections::HashMap,
     sync::{Arc, atomic::AtomicBool},
@@ -19,10 +19,7 @@ pub(super) fn highlight(fence: &str, text: &str) -> Vec<Span> {
     else {
         return Vec::new();
     };
-    match engine.highlight_outcome(0..text.len()) {
-        Outcome::Ready(spans) => spans,
-        Outcome::BudgetFallback => Vec::new(),
-    }
+    engine.highlight_outcome(0..text.len()).unwrap_or_default()
 }
 
 fn fence_path(fence: &str) -> Option<&'static str> {

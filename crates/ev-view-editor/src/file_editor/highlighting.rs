@@ -13,7 +13,7 @@ use ev_gui::Context;
 
 use super::{
     FileEditor,
-    syntax::{Edit, Engine, Language, Outcome, Span},
+    syntax::{Edit, Engine, Language, Span},
 };
 
 const MAX_FILE: usize = 2 * 1024 * 1024;
@@ -167,10 +167,9 @@ fn process(
             &change.inserted,
         ));
     }
-    match engine.highlight_outcome(pending.range.clone()) {
-        Outcome::Ready(spans) => spans,
-        Outcome::BudgetFallback => Vec::new(),
-    }
+    engine
+        .highlight_outcome(pending.range.clone())
+        .unwrap_or_default()
 }
 
 fn merge(mut previous: Work, mut next: Work, text: &str) -> Work {

@@ -252,12 +252,6 @@ fn point(text: &str) -> Point {
     Point::new(row, column)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Ready(Vec<Span>),
-    BudgetFallback,
-}
-
 /// Own on a worker, never on the UI thread. No document revision is stored here.
 pub struct Engine {
     text: String,
@@ -420,26 +414,24 @@ impl Engine {
     }
 
     /// Returns sorted, nonoverlapping source spans clipped to valid UTF-8 viewport boundaries.
-    /// Budget exhaustion returns plain text. Use `highlight_outcome` to avoid automatic retries.
+    /// Budget exhaustion returns plain text, without saying so as `highlight_outcome` does.
     #[cfg(test)]
     pub fn highlight(&mut self, range: Range<usize>) -> Vec<Span> {
-        match self.highlight_outcome(range) {
-            Outcome::Ready(spans) => spans,
-            Outcome::BudgetFallback => Vec::new(),
-        }
+        self.highlight_outcome(range).unwrap_or_default()
     }
 
-    /// A fallback completes this request; callers should not immediately retry it.
-    pub fn highlight_outcome(&mut self, range: Range<usize>) -> Outcome {
+    /// `None` when cancelled or out of budget. That completes this request;
+    /// callers should not immediately retry it.
+    pub fn highlight_outcome(&mut self, range: Range<usize>) -> Option<Vec<Span>> {
         let range = viewport(&self.text, range);
         if self.cancel.load(Ordering::Relaxed) {
-            return Outcome::BudgetFallback;
+            return None;
         }
         if range.is_empty() {
-            return Outcome::Ready(Vec::new());
+            return Some(Vec::new());
         }
         if self.dirty && !self.parse(Instant::now() + PARSE_BUDGET) {
-            return Outcome::BudgetFallback;
+            return None;
         }
         let deadline = Instant::now() + BUDGET;
         let mut captures = Vec::new();
@@ -450,15 +442,12 @@ impl Engine {
             &mut captures,
             &self.cancel,
         ) {
-            return Outcome::BudgetFallback;
+            return None;
         }
         if !self.capture_inline(range, deadline, &mut captures) {
-            return Outcome::BudgetFallback;
+            return None;
         }
-        match normalize(&captures, deadline, &self.cancel) {
-            Some(spans) => Outcome::Ready(spans),
-            None => Outcome::BudgetFallback,
-        }
+        normalize(&captures, deadline, &self.cancel)
     }
     fn parse(&mut self, deadline: Instant) -> bool {
         if !self.syntax.parse(&self.text, deadline, &self.cancel) {
@@ -851,9 +840,9 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(true));
         let mut engine =
             Engine::new_with_cancel("fn main() {}".into(), Language::Rust, cancel.clone()).unwrap();
-        assert_eq!(engine.highlight_outcome(0..12), Outcome::BudgetFallback);
+        assert_eq!(engine.highlight_outcome(0..12), None);
         cancel.store(false, Ordering::Relaxed);
-        assert!(matches!(engine.highlight_outcome(0..12), Outcome::Ready(_)));
+        assert!(engine.highlight_outcome(0..12).is_some());
         assert!(normalize(&[], Instant::now().checked_sub(BUDGET).unwrap(), &cancel).is_none());
     }
 
@@ -916,7 +905,7 @@ mod tests {
     /// which falls back for that request, so ask again.
     fn ready(engine: &mut Engine, len: usize) -> Vec<Span> {
         for _ in 0..50 {
-            if let Outcome::Ready(spans) = engine.highlight_outcome(0..len) {
+            if let Some(spans) = engine.highlight_outcome(0..len) {
                 return spans;
             }
         }
@@ -973,7 +962,9 @@ mod tests {
         }
         let mut engine = Engine::new(text, Language::Rust).unwrap();
         assert!(
-            matches!(engine.highlight_outcome(0..4096), Outcome::Ready(spans) if !spans.is_empty()),
+            engine
+                .highlight_outcome(0..4096)
+                .is_some_and(|spans| !spans.is_empty()),
             "a slow first parse must not leave the file plain"
         );
     }
