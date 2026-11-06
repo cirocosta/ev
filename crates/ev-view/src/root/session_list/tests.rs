@@ -23,7 +23,7 @@ fn keys(root: &Root) -> Vec<super::super::Key> {
         .0
         .into_iter()
         .filter_map(|row| {
-            let Side::Session { at: (mi, si), .. } = row.side else {
+            let Side::Session { at: (mi, si), .. } = row else {
                 return None;
             };
             Some((
@@ -57,7 +57,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
         let rows = root.session_list_rows(None).0;
         assert_eq!(ids(root).len(), 4);
         assert!(matches!(
-            rows.last().unwrap().side,
+            rows.last().unwrap(),
             Side::ChildrenMore {
                 remaining: 3,
                 expanded: false,
@@ -69,7 +69,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
         assert_ne!(root.side_inputs(), before);
         assert_eq!(ids(root).len(), 7);
         assert!(matches!(
-            root.session_list_rows(None).0.last().unwrap().side,
+            root.session_list_rows(None).0.last().unwrap(),
             Side::ChildrenMore { expanded: true, .. }
         ));
         root.expanded_children.remove(&key);
@@ -80,7 +80,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
                 .session_list_rows(None)
                 .0
                 .iter()
-                .any(|row| matches!(row.side, Side::ChildrenMore { .. }))
+                .any(|row| matches!(row, Side::ChildrenMore { .. }))
         );
         root.activity.get_mut().query.clear();
         assert_eq!(ids(root).len(), 4);
@@ -141,7 +141,7 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
             [] as [(std::string::String, std::string::String); 0]
         );
         assert!(root.session_list_rows(None).0.iter().any(
-            |row| matches!(&row.side, Side::Message(text, false) if text == "No matching sessions")
+            |row| matches!(row, Side::Message(text, false) if text == "No matching sessions")
         ));
         root.session_filter_event(&Event::Query(String::new()), cx);
         root.session_filter_event(&Event::Machine(None), cx);

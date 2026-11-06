@@ -73,7 +73,6 @@ pub(crate) use listing::{
 use listing_cache::{ListedAt, Titles, relisted};
 pub use open::OpenTarget;
 use open::{Page, Wanted};
-use sidebar::SideRow;
 
 use crate::SessionKey as Key;
 
@@ -209,7 +208,7 @@ pub struct Root {
     titles: Titles,
     /// The sidebar's rows as last laid out, the list that draws those in
     /// view, and the place a crumb asked it to show.
-    side: Vec<SideRow>,
+    side: Vec<sidebar::Side>,
     activity: std::cell::RefCell<activity::Activity>,
     session_filters: Entity<session_filters::Controls>,
     sidebar_focus: FocusHandle,
@@ -1098,7 +1097,7 @@ mod attention_tests {
             let (rows, _) = root.session_list_rows(None);
             assert_eq!(rows.len(), 1, "the reviewed branch is listed once");
             assert!(matches!(
-                rows[0].side,
+                rows[0],
                 sidebar::Side::Session {
                     hidden: attention::Mark::Quiet,
                     descendants: 1,

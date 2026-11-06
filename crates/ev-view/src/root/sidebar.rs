@@ -263,42 +263,39 @@ impl Root {
         let row = self
             .side
             .get(self.sidebar_list.logical_scroll_top().item_ix)?;
-        let Side::Session { at: (mi, si), .. } = row.side else {
+        let Side::Session { at: (mi, si), .. } = *row else {
             return None;
         };
         let m = self.machines.as_ref().ok()?.get(mi)?;
         let s = m.sessions.as_deref().ok()?.get(si)?;
         Some(SideAnchor {
-            indent: row.indent.to_bits(),
             machine: m.server.machine.clone(),
             id: s.id.clone(),
         })
     }
 
-    /// Whether `row` shows the noted conversation, at the same depth.
-    fn shows(&self, row: &SideRow, anchor: &SideAnchor) -> bool {
-        let Side::Session { at: (mi, si), .. } = row.side else {
+    /// Whether `row` shows the noted conversation.
+    fn shows(&self, row: &Side, anchor: &SideAnchor) -> bool {
+        let Side::Session { at: (mi, si), .. } = *row else {
             return false;
         };
-        row.indent.to_bits() == anchor.indent
-            && self
-                .machines
-                .as_ref()
-                .ok()
-                .and_then(|ms| ms.get(mi))
-                .is_some_and(|m| {
-                    m.server.machine == anchor.machine
-                        && m.sessions
-                            .as_ref()
-                            .ok()
-                            .and_then(|ss| ss.get(si))
-                            .is_some_and(|s| s.id == anchor.id)
-                })
+        self.machines
+            .as_ref()
+            .ok()
+            .and_then(|ms| ms.get(mi))
+            .is_some_and(|m| {
+                m.server.machine == anchor.machine
+                    && m.sessions
+                        .as_ref()
+                        .ok()
+                        .and_then(|ss| ss.get(si))
+                        .is_some_and(|s| s.id == anchor.id)
+            })
     }
 
     /// Has the list measure only the rows that changed. A reader whose
     /// top row stays keeps it in place, wherever it moved.
-    pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
+    pub(super) fn splice_side(&mut self, rows: Vec<Side>) {
         let anchor = self.side_anchor.take();
         let old = &self.side;
         let (prefix, suffix) = crate::collections::common_ends(old, &rows);
@@ -331,36 +328,29 @@ impl Root {
     pub(super) fn session_tree(
         entry: Entry,
         forest: Option<&Forest>,
-        indent: f32,
         at: &Located,
-        out: &mut Vec<SideRow>,
+        out: &mut Vec<Side>,
     ) {
         let Some((forest, root)) = forest.and_then(|f| Some((f, f.find(entry)?))) else {
-            out.push(SideRow::new(
-                indent,
-                Side::Session {
-                    at: at.of(entry),
-                    depth: 0,
-                    descendants: 0,
-                    unfolded: false,
-                    hidden: Mark::Quiet,
-                    parent_gone: false,
-                },
-            ));
+            out.push(Side::Session {
+                at: at.of(entry),
+                depth: 0,
+                descendants: 0,
+                unfolded: false,
+                hidden: Mark::Quiet,
+                parent_gone: false,
+            });
             return;
         };
         forest.walk(root, |node| {
-            out.push(SideRow::new(
-                indent,
-                Side::Session {
-                    at: at.of(node.entry),
-                    depth: node.depth,
-                    descendants: node.descendants,
-                    unfolded: node.open,
-                    hidden: node.hidden,
-                    parent_gone: node.origin_gone,
-                },
-            ));
+            out.push(Side::Session {
+                at: at.of(node.entry),
+                depth: node.depth,
+                descendants: node.descendants,
+                unfolded: node.open,
+                hidden: node.hidden,
+                parent_gone: node.origin_gone,
+            });
         });
     }
 
@@ -370,7 +360,7 @@ impl Root {
         root: Entry,
         machines: &[MachineSessions],
         start: usize,
-        rows: &mut Vec<SideRow>,
+        rows: &mut Vec<Side>,
     ) {
         const PREVIEW: usize = 3;
         let count = rows.len() - start - 1;
@@ -386,7 +376,7 @@ impl Root {
                     at: (mi, si),
                     hidden: folded,
                     ..
-                } = row.side
+                } = *row
                 {
                     let session = &machines[mi].sessions.as_ref().expect("listed session")[si];
                     hidden = hidden.min(folded).min(crate::attention::mark(
@@ -396,22 +386,19 @@ impl Root {
                     ));
                 }
             }
-            if let Side::Session { hidden: mark, .. } = &mut rows[start].side {
+            if let Side::Session { hidden: mark, .. } = &mut rows[start] {
                 *mark = (*mark).min(hidden);
             }
             rows.truncate(start + 1 + PREVIEW);
         }
-        let Side::Session { at, .. } = rows[start].side else {
+        let Side::Session { at, .. } = rows[start] else {
             return;
         };
-        rows.push(SideRow::new(
-            0.,
-            Side::ChildrenMore {
-                at,
-                remaining: count - PREVIEW,
-                expanded,
-            },
-        ));
+        rows.push(Side::ChildrenMore {
+            at,
+            remaining: count - PREVIEW,
+            expanded,
+        });
     }
 
     /// Draws the sidebar for its own cached view.
@@ -429,41 +416,14 @@ pub(super) const SIDE_PAD: f32 = 12.;
 pub(super) const ROW_HEIGHT: f32 = 32.;
 
 /// The conversation a reader had at the top of the sidebar, by machine and
-/// id, and the depth of its row.
+/// id.
 pub(super) struct SideAnchor {
-    indent: u32,
     machine: String,
     id: String,
 }
 
 /// A row of the sidebar's list. The list draws only the rows in view, so
 /// a row holds what draws it, not elements.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct SideRow {
-    pub(super) indent: f32,
-    pub(super) side: Side,
-}
-
-impl SideRow {
-    pub(super) fn new(indent: f32, side: Side) -> Self {
-        Self { indent, side }
-    }
-
-    /// Matches a reader's place, not mutable counts or lookup indices.
-    fn same_place(&self, other: &Self) -> bool {
-        // ancestry depth and identity define the reader's place.
-        if self.indent.to_bits() != other.indent.to_bits() {
-            return false;
-        }
-        match (&self.side, &other.side) {
-            // within one feed, an address names one conversation.
-            (Side::Session { at: a, .. }, Side::Session { at: b, .. })
-            | (Side::ChildrenMore { at: a, .. }, Side::ChildrenMore { at: b, .. }) => a == b,
-            _ => self.side == other.side,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
     /// A new session the server still prepares.
@@ -490,6 +450,18 @@ pub(super) enum Side {
         hidden: Mark,
         parent_gone: bool,
     },
+}
+
+impl Side {
+    /// Matches a reader's place, not mutable counts or lookup indices.
+    fn same_place(&self, other: &Self) -> bool {
+        match (self, other) {
+            // within one feed, an address names one conversation.
+            (Side::Session { at: a, .. }, Side::Session { at: b, .. })
+            | (Side::ChildrenMore { at: a, .. }, Side::ChildrenMore { at: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
 }
 
 /// A listed session by the index of its machine and its index there.

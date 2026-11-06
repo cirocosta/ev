@@ -446,7 +446,7 @@ fn feed_sessions(root: &Root) -> Vec<(String, u8)> {
     root.session_list_rows(None)
         .0
         .into_iter()
-        .filter_map(|row| match row.side {
+        .filter_map(|row| match row {
             Side::Session {
                 at: (mi, si),
                 depth,
@@ -556,7 +556,7 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
     root.read_with(cx, |root, _| {
         assert_eq!(feed_sessions(root).len(), 4);
         assert!(matches!(
-            root.side[0].side,
+            root.side[0],
             Side::Session {
                 hidden: Mark::Question,
                 ..
@@ -605,7 +605,7 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
             let machines = root.machines.as_ref().unwrap();
             root.side
                 .iter()
-                .filter_map(|row| match row.side {
+                .filter_map(|row| match *row {
                     Side::Session {
                         at: (mi, si),
                         hidden,
@@ -665,7 +665,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
         let rows = root.session_list_rows(None).0;
         let counts: Vec<_> = rows
             .iter()
-            .filter_map(|row| match &row.side {
+            .filter_map(|row| match row {
                 Side::Session { descendants, .. } if *descendants > 0 => Some(*descendants),
                 _ => None,
             })

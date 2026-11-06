@@ -10,7 +10,7 @@ use super::Root;
 use super::empty::Facts;
 use super::listing::{self, Entry, archived};
 use super::session_filters::Event;
-use super::sidebar::{Side, SideRow, locate};
+use super::sidebar::{Side, locate};
 use crate::crumbs::Reveal;
 
 impl Root {
@@ -146,28 +146,20 @@ impl Root {
     }
 
     /// One session feed; provenance shapes branches, not duplicate sections.
-    pub(super) fn session_list_rows(
-        &self,
-        place: Option<&Reveal>,
-    ) -> (Vec<SideRow>, Option<usize>) {
+    pub(super) fn session_list_rows(&self, place: Option<&Reveal>) -> (Vec<Side>, Option<usize>) {
         let mut rows: Vec<_> = self
             .setups
             .iter()
-            .map(|s| {
-                SideRow::new(
-                    0.,
-                    Side::Setup {
-                        id: s.id.clone(),
-                        title: s.title.clone(),
-                        state: s.state,
-                    },
-                )
+            .map(|s| Side::Setup {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                state: s.state,
             })
             .collect();
         let machines = match &self.machines {
             Ok(machines) => machines,
             Err(why) => {
-                rows.push(SideRow::new(0., Side::Message(why.clone(), true)));
+                rows.push(Side::Message(why.clone(), true));
                 return (rows, None);
             }
         };
@@ -239,7 +231,7 @@ impl Root {
         self.append_session_roots(&filtered, forest.as_ref(), machines, filtering, &mut rows);
         self.session_list_messages(machines, &mut rows);
         let found = match place {
-            Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
+            Some(Reveal::Project(key)) => rows.iter().position(|row| match *row {
                 Side::Session { at: (mi, si), .. } => machines[mi]
                     .sessions
                     .as_ref()
@@ -258,7 +250,7 @@ impl Root {
         forest: Option<&super::ancestry::Forest<'a>>,
         machines: &[crate::feed::MachineSessions],
         filtering: bool,
-        rows: &mut Vec<SideRow>,
+        rows: &mut Vec<Side>,
     ) {
         // The earliest member promotes its whole branch, including active children.
         let mut roots = Vec::new();
@@ -274,7 +266,7 @@ impl Root {
         let at = locate(machines);
         for root in roots {
             let start = rows.len();
-            Self::session_tree(root, forest, 0., &at, rows);
+            Self::session_tree(root, forest, &at, rows);
             if !filtering {
                 self.limit_children(root, machines, start, rows);
             }
@@ -284,7 +276,7 @@ impl Root {
     fn session_list_messages(
         &self,
         machines: &[crate::feed::MachineSessions],
-        rows: &mut Vec<SideRow>,
+        rows: &mut Vec<Side>,
     ) {
         for machine in machines {
             if let Err(why) = &machine.sessions
@@ -295,9 +287,9 @@ impl Root {
                     .as_deref()
                     .is_none_or(|m| m == machine.server.machine)
             {
-                rows.push(SideRow::new(
-                    0.,
-                    Side::Message(format!("{}: {why}", machine.server.machine), true),
+                rows.push(Side::Message(
+                    format!("{}: {why}", machine.server.machine),
+                    true,
                 ));
             }
         }
@@ -313,7 +305,7 @@ impl Root {
             } else {
                 "No matching sessions"
             };
-            rows.push(SideRow::new(0., Side::Message(message.into(), false)));
+            rows.push(Side::Message(message.into(), false));
         }
     }
 
@@ -366,7 +358,7 @@ impl Root {
             .iter()
             .enumerate()
             .filter_map(|(ix, row)| {
-                let Side::Session { at: (mi, si), .. } = row.side else {
+                let Side::Session { at: (mi, si), .. } = *row else {
                     return None;
                 };
                 let machine = self.machines.as_ref().ok()?.get(mi)?;

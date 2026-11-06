@@ -8,7 +8,7 @@ use ev_gui::{
 use super::ancestry::STEP;
 use super::card::{self, Hover};
 use super::listing::{Entry, archived};
-use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side, SideRow};
+use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
@@ -111,7 +111,7 @@ impl Root {
                 m.sessions.as_deref().ok()?.get(si)?,
             ))
         };
-        let body = match &row.side {
+        let body = match row {
             Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
             Side::ChildrenMore {
@@ -429,27 +429,25 @@ impl Root {
     }
 }
 
-/// A row of the list around its `body`: in from the edge by its indent,
-/// and a conversation further by its depth, beside one faint guide per
-/// level of its branch.
-fn frame(row: &SideRow, body: AnyElement) -> AnyElement {
-    let depth = match row.side {
+/// A row of the list around its `body`: a conversation in from the edge
+/// by its depth, beside one faint guide per level of its branch.
+fn frame(row: &Side, body: AnyElement) -> AnyElement {
+    let depth = match *row {
         Side::Session { depth, .. } => depth,
         Side::ChildrenMore { .. } => 1,
         _ => 0,
     };
-    let inset = SIDE_PAD + row.indent;
     // the list lays rows out apart from the tree: they inherit no
     // text style.
     div()
         .w_full()
         .relative()
-        .pl(px(inset + f32::from(depth) * STEP))
+        .pl(px(SIDE_PAD + f32::from(depth) * STEP))
         .pr(px(SIDE_PAD))
         .font_family(theme::SANS)
         .text_color(theme::text())
         .text_base()
-        .children((0..depth).map(|level| guide(inset + (f32::from(level) + 0.5) * STEP)))
+        .children((0..depth).map(|level| guide(SIDE_PAD + (f32::from(level) + 0.5) * STEP)))
         .child(body)
         .into_any_element()
 }
