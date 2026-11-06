@@ -189,10 +189,6 @@ let _ = this.update(cx, |root, cx| {
 });
 ```
 
-ev-gui also re-exports `smol::Timer` as `ev_gui::Timer`. That timer runs on
-smol's own clock, not on the dispatcher, so test clock controls such as
-`advance_clock` do not move it.
-
 ## Priorities
 
 There are none beyond one fixed choice. The macOS dispatcher sends all

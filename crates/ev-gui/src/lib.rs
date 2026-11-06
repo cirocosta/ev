@@ -77,7 +77,6 @@ pub use presented::{
 pub use reveal::{FADE_MS, Reveal, animation_clock};
 pub use scene::*;
 pub use shared_string::*;
-pub use smol::Timer;
 pub use style::*;
 pub use styled::*;
 pub use subscription::*;
