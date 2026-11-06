@@ -4,6 +4,74 @@
 use super::*;
 use crate::delegation::faults;
 
+/// What the fake computer tool observed: the posts it landed, whether the
+/// interrupt reached it mid-flight, and the cleanup releases it ran. the
+/// counters pin the cleanup itself, not merely that the turn ended.
+#[derive(Default)]
+struct ChordRecorder {
+    posts: std::sync::atomic::AtomicUsize,
+    blocked: std::sync::atomic::AtomicBool,
+    saw_cancel: std::sync::atomic::AtomicBool,
+    releases: std::sync::atomic::AtomicUsize,
+    /// release kinds in the order the cleanup ran them.
+    release_log: Mutex<Vec<&'static str>>,
+}
+
+/// The child's computer tool: it posts a chord's held keys, parks mid-flight
+/// until the turn's cancel lands, then runs the cleanup releases. the ledger
+/// semantics the real `sequence.rs` guarantees are mirrored here so the
+/// parent-stop path is observed end to end.
+struct ChordTool(Arc<ChordRecorder>);
+impl ev_tools::ToolExtension for ChordTool {
+    fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+        vec![ev_protocol::model::ToolSpec {
+            // a distinct name: the runtime registers the real computer tool
+            // before config factories, and find_map dispatch would never
+            // reach this fake if it shared the name.
+            name: "held-input".into(),
+            description: "fake held-input tool that mirrors the ledger".into(),
+            parameters: json!({"type":"object"}),
+        }]
+    }
+    fn effect(
+        &self,
+        _call: &ev_protocol::model::ToolCall,
+    ) -> Option<ev_tools::Result<Option<String>>> {
+        Some(Ok(None))
+    }
+    fn execute(
+        &self,
+        call: &ev_protocol::model::ToolCall,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Option<ev_tools::ToolResult> {
+        if call.name != "held-input" {
+            return None;
+        }
+        // the fake mirrors the ledger's held-input semantics for both kinds
+        // of held state: a two-key chord and a pointer button pressed without
+        // its up. three posts land, the call parks mid-flight until the
+        // interrupt arrives, and the cleanup releases everything in reverse
+        // order: the button first, then the chord's keys.
+        self.0.posts.fetch_add(3, Ordering::AcqRel);
+        self.0.blocked.store(true, Ordering::Release);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !cancelled.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < limit,
+                "the held input was never interrupted; the parent's stop did not reach the child"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        self.0.saw_cancel.store(true, Ordering::Release);
+        for release in ["button_up", "key_up:shift", "key_up:cmd"] {
+            lock(&self.0.release_log).push(release);
+            self.0.releases.fetch_add(1, Ordering::AcqRel);
+        }
+        Some(ev_tools::ToolResult::text("held state uncertain"))
+    }
+    fn close(&self) {}
+}
+
 /// Parents named `parent:MODEL:N` ask for N subagents of MODEL, then
 /// answer; a child of model `gate:NAME` answers once that gate opens, any
 /// other child at once.
@@ -11,6 +79,8 @@ use crate::delegation::faults;
 struct Fanout {
     gates: Arc<Mutex<HashMap<String, bool>>>,
     started: Arc<std::sync::atomic::AtomicUsize>,
+    /// present only for the stop test: the recorder the fake chord tool uses.
+    chord: Option<Arc<ChordRecorder>>,
 }
 impl Fanout {
     fn open(&self, gate: &str) {
@@ -33,6 +103,10 @@ impl Provider for FanoutTurn {
     fn model(&self) -> &'static str {
         "fanout"
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fanout and stopper scenarios share one provider"
+    )]
     fn complete(
         &self,
         request: &Request,
@@ -61,6 +135,82 @@ impl Provider for FanoutTurn {
                 })
                 .collect();
             return Ok(reply("", calls));
+        }
+        if let Some(rest) = self.model.strip_prefix("stopper:") {
+            // the parent launches one child that holds a chord and a pointer
+            // button, then stops it once the child's call parks mid-flight.
+            let child = request
+                .messages
+                .iter()
+                .rev()
+                .find_map(|m| {
+                    m.text
+                        .strip_prefix("subagent ")
+                        .and_then(|rest| rest.split_once(':'))
+                        .map(|(child, _)| child.to_string())
+                        .or_else(|| {
+                            m.text
+                                .strip_prefix("Subagent ")
+                                .and_then(|rest| rest.split_once(' '))
+                                .map(|(child, _)| child.to_string())
+                        })
+                })
+                .unwrap_or_default();
+            if !child.is_empty() {
+                // the stop already ran once the delegation result reports
+                // interrupted; otherwise wait for the child's call to park,
+                // then stop it.
+                let interrupted = request
+                    .messages
+                    .iter()
+                    .any(|m| m.text.contains("status interrupted"));
+                if interrupted {
+                    return Ok(reply("parent done", Vec::new()));
+                }
+                let recorder = self
+                    .fanout
+                    .chord
+                    .as_ref()
+                    .expect("stopper parent needs a chord recorder")
+                    .clone();
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !recorder.blocked.load(Ordering::Acquire) {
+                    assert!(
+                        Instant::now() < limit,
+                        "the child's held input never parked mid-flight"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                return Ok(reply(
+                    "",
+                    vec![ToolCall {
+                        id: "stop".into(),
+                        name: "subagent".into(),
+                        arguments: json!({"action": "stop", "session": child}),
+                    }],
+                ));
+            }
+            return Ok(reply(
+                "",
+                vec![ToolCall {
+                    id: "call_0".into(),
+                    name: "subagent".into(),
+                    arguments: json!({"task": "chord", "provider": "test", "model": rest}),
+                }],
+            ));
+        }
+        if self.model == "chord" {
+            if request.messages.iter().any(|m| m.role == "tool") {
+                return Ok(reply("child done", Vec::new()));
+            }
+            return Ok(reply(
+                "",
+                vec![ToolCall {
+                    id: "chord".into(),
+                    name: "held-input".into(),
+                    arguments: json!({"action": "press", "key": "cmd+shift", "hold_button": true}),
+                }],
+            ));
         }
         self.fanout.started.fetch_add(1, Ordering::AcqRel);
         if let Some(gate) = self.model.strip_prefix("gate:") {
@@ -91,9 +241,35 @@ impl Fixture {
             fanout,
         }
     }
+    /// A fixture whose manager wires the fake chord tool into its sessions;
+    /// returns the recorder the parent and the test share.
+    fn new_with_chord() -> (Self, Arc<ChordRecorder>) {
+        let root = std::env::temp_dir().join(format!("ev-followers-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let recorder = Arc::new(ChordRecorder::default());
+        let fanout = Fanout {
+            chord: Some(recorder.clone()),
+            ..Fanout::default()
+        };
+        (
+            Self {
+                manager: Self::open(&root, &fanout),
+                root,
+                fanout,
+            },
+            recorder,
+        )
+    }
     fn open(root: &Path, fanout: &Fanout) -> Manager {
         let mut config = private_config(root.join("sessions"));
         config.runtime = Some(Arc::new(fanout.clone()));
+        let chord = fanout.chord.clone();
+        config.tool_extensions = Some(Arc::new(move |_| match &chord {
+            Some(recorder) => {
+                vec![Arc::new(ChordTool(recorder.clone())) as Arc<dyn ev_tools::ToolExtension>]
+            }
+            None => Vec::new(),
+        }));
         Manager::open(config).unwrap()
     }
     /// A parent that delegates `count` children of `model`.
@@ -101,6 +277,24 @@ impl Fixture {
         let session = self.idle_parent(model, count);
         session.submit("client", input("fan out")).unwrap();
         session
+    }
+    /// A parent that launches one `model` child, then stops it once the
+    /// child's call parks mid-flight.
+    fn stopper_parent(&self, model: &str) -> Arc<Session> {
+        self.manager
+            .create(
+                &new_id(),
+                self.root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    model: format!("stopper:{model}"),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap()
     }
     /// A parent that delegates once it gets its input.
     fn idle_parent(&self, model: &str, count: usize) -> Arc<Session> {
@@ -688,5 +882,52 @@ fn results_whose_write_failed_stay_followed_until_they_are_delivered() {
         .filter(|e| text(e, "type") == "delegation" && text(&e["delegation"], "status") == "done")
         .count();
     assert_eq!(done, 3);
+    f.close();
+}
+
+/// A parent's stop of a child parked mid-call must set the child's turn
+/// cancel and drive the cleanup releases, not merely end the turn: the
+/// child holds a two-key chord and a pointer button (down without its up),
+/// and the fake tool counts the releases the cleanup ran.
+#[test]
+fn parent_stop_releases_a_childs_held_input_mid_flight() {
+    let (f, recorder) = Fixture::new_with_chord();
+    let parent = f.stopper_parent("chord");
+    parent
+        .submit("client", input("stop the chord child"))
+        .unwrap();
+
+    until(Duration::from_secs(30), "the child's cleanup ran", || {
+        recorder.releases.load(Ordering::Acquire) == 3
+    });
+    assert_eq!(recorder.posts.load(Ordering::Acquire), 3);
+    assert!(recorder.saw_cancel.load(Ordering::Acquire));
+    assert_eq!(
+        *lock(&recorder.release_log),
+        vec!["button_up", "key_up:shift", "key_up:cmd"]
+    );
+
+    // the child's turn ended and the parent settled; the recorder's
+    // counters, not the turn end, are the evidence the contract asks for.
+    let child = parent
+        .events()
+        .iter()
+        .filter(|e| text(e, "type") == "delegation")
+        .map(|e| text(&e["delegation"], "child").to_string())
+        .next()
+        .unwrap();
+    let child_session = f.manager.get(&child).unwrap();
+    until(Duration::from_secs(30), "the child's turn ended", || {
+        child_session
+            .events()
+            .iter()
+            .any(|e| text(e, "type") == "turn.end")
+    });
+    until(Duration::from_secs(10), "the parent settled", || {
+        parent
+            .events()
+            .iter()
+            .any(|e| text(e, "type") == "turn.end")
+    });
     f.close();
 }
