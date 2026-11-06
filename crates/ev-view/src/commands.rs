@@ -109,6 +109,17 @@ pub struct Suggestion {
     pub current: bool,
 }
 
+impl Suggestion {
+    fn new(label: impl Into<String>, detail: impl Into<String>, pick: Pick) -> Self {
+        Self {
+            label: label.into(),
+            detail: detail.into(),
+            pick,
+            current: false,
+        }
+    }
+}
+
 /// Whether this server can start goals; discovery never blocks the UI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GoalSupport {
@@ -150,21 +161,11 @@ pub struct Choices<'a> {
 pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     let rest = text.strip_prefix('/')?;
     // fork prompts may span lines and must never fall through as source input.
-    if let Some(arg) = rest.strip_prefix("fork").and_then(|arg| {
-        arg.chars()
-            .next()
-            .filter(|c| c.is_whitespace())
-            .map(|_| arg.trim())
-    }) {
+    if let Some(arg) = after(rest, "fork") {
         return Some(vec![fork_suggestion(arg)]);
     }
     // goal objectives may span lines; they must never fall through as chat.
-    if let Some(arg) = rest.strip_prefix("goal").and_then(|arg| {
-        arg.chars()
-            .next()
-            .filter(|c| c.is_whitespace())
-            .map(|_| arg.trim())
-    }) {
+    if let Some(arg) = after(rest, "goal") {
         return Some(goal_choices(arg, choices));
     }
     if rest.contains('\n') {
@@ -204,6 +205,12 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     Some(suggestions)
 }
 
+/// The trimmed text after `word`, when whitespace separates the two.
+fn after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
+    let arg = rest.strip_prefix(word)?;
+    arg.starts_with(char::is_whitespace).then(|| arg.trim())
+}
+
 fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
     // recognize the old spelling without advertising a second implementation choice.
     let arg = if arg == "implement goal" {
@@ -221,11 +228,12 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
     ]
     .into_iter()
     .filter(|(name, _)| name.starts_with(arg))
-    .map(|(name, detail)| Suggestion {
-        label: format!("/plan {name}"),
-        detail: detail.into(),
-        pick: Pick::With(Command::Plan, name.into()),
-        current: false,
+    .map(|(name, detail)| {
+        Suggestion::new(
+            format!("/plan {name}"),
+            detail,
+            Pick::With(Command::Plan, name.into()),
+        )
     })
     .collect()
 }
@@ -249,12 +257,7 @@ fn goal_choices(arg: &str, choices: &Choices) -> Vec<Suggestion> {
             if action.starts_with(arg) {
                 items.insert(
                     0,
-                    Suggestion {
-                        label: action.into(),
-                        detail: detail.into(),
-                        pick: Pick::With(Command::Goal, action.into()),
-                        current: false,
-                    },
+                    Suggestion::new(action, detail, Pick::With(Command::Goal, action.into())),
                 );
             }
         }
@@ -277,11 +280,8 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
         ],
         _ => &[],
     };
-    let suggestion = |label: &str, detail: &str, value: String| Suggestion {
-        label: label.to_string(),
-        detail: detail.to_string(),
-        pick: Pick::With(Command::Goal, value),
-        current: false,
+    let suggestion = |label: &str, detail: &str, value: String| {
+        Suggestion::new(label, detail, Pick::With(Command::Goal, value))
     };
     let mut out: Vec<Suggestion> = ranked(actions.iter(), arg, |(name, _)| name)
         .into_iter()
@@ -305,28 +305,26 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
         out.push(suggestion(label, arg, arg.to_string()));
     }
     if out.is_empty() {
-        out.push(Suggestion {
-            label: "Write the objective".into(),
-            detail: "The session works toward it, turn after turn, until Jev verifies it".into(),
-            pick: Pick::Choose(Command::Goal),
-            current: false,
-        });
+        out.push(Suggestion::new(
+            "Write the objective",
+            "The session works toward it, turn after turn, until Jev verifies it",
+            Pick::Choose(Command::Goal),
+        ));
     }
     out
 }
 
 /// Opens the custom composer; an initial prompt is optional and remains editable.
 fn fork_suggestion(arg: &str) -> Suggestion {
-    Suggestion {
-        label: "Compose fork".into(),
-        detail: "Open the fork composer; conversation and files stay available".into(),
-        pick: if arg.is_empty() {
+    Suggestion::new(
+        "Compose fork",
+        "Open the fork composer; conversation and files stay available",
+        if arg.is_empty() {
             Pick::Run(Command::Fork)
         } else {
             Pick::With(Command::Fork, arg.to_string())
         },
-        current: false,
-    }
+    )
 }
 
 /// What `/voice` offers: starting it here, or muting and ending it.
@@ -341,22 +339,18 @@ fn voice_suggestions(arg: &str, here: Here) -> Vec<Suggestion> {
     };
     ranked(actions.iter(), arg, |(name, _)| name)
         .into_iter()
-        .map(|(name, detail)| Suggestion {
-            label: format!("/voice {name}"),
-            detail: (*detail).to_string(),
-            pick: Pick::With(Command::Voice, (*name).to_string()),
-            current: false,
+        .map(|(name, detail)| {
+            Suggestion::new(
+                format!("/voice {name}"),
+                *detail,
+                Pick::With(Command::Voice, (*name).to_string()),
+            )
         })
         .collect()
 }
 
 fn unavailable_goal(reason: &str) -> Suggestion {
-    Suggestion {
-        label: "/goal · unavailable".into(),
-        detail: reason.into(),
-        pick: Pick::Unavailable,
-        current: false,
-    }
+    Suggestion::new("/goal · unavailable", reason, Pick::Unavailable)
 }
 
 fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
@@ -370,24 +364,21 @@ fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
                 if choices.goal.is_none() {
                     return unavailable_goal(reason);
                 }
-                return Suggestion {
-                    label: name.into(),
-                    detail: "Pause or clear the existing goal; enable Jev to start or resume goals"
-                        .into(),
-                    pick: Pick::Choose(Command::Goal),
-                    current: false,
-                };
+                return Suggestion::new(
+                    name,
+                    "Pause or clear the existing goal; enable Jev to start or resume goals",
+                    Pick::Choose(Command::Goal),
+                );
             }
-            Suggestion {
-                label: name.to_string(),
-                detail: with_values(command, detail, choices),
-                pick: if command.takes_choice() {
+            Suggestion::new(
+                name,
+                with_values(command, detail, choices),
+                if command.takes_choice() {
                     Pick::Choose(command)
                 } else {
                     Pick::Run(command)
                 },
-                current: false,
-            }
+            )
         })
         .collect();
     // while the voice is on here, its chip offers what can be done to it.
