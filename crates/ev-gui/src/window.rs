@@ -3483,13 +3483,6 @@ slotmap::new_key_type! {
     pub struct WindowId;
 }
 
-impl WindowId {
-    /// Converts this window ID to a `u64`.
-    pub fn as_u64(&self) -> u64 {
-        self.0.as_ffi()
-    }
-}
-
 /// A handle to a window with a specific root view type.
 /// Note that this does not keep the window alive on its own.
 #[derive(Deref, DerefMut)]
@@ -3583,12 +3576,6 @@ impl<V> Copy for WindowHandle<V> {}
 impl<V> Clone for WindowHandle<V> {
     fn clone(&self) -> Self {
         *self
-    }
-}
-
-impl<V> PartialEq for WindowHandle<V> {
-    fn eq(&self, other: &Self) -> bool {
-        self.any_handle == other.any_handle
     }
 }
 

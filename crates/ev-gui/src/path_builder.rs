@@ -3,8 +3,8 @@ use lyon::tessellation::{
     BuffersBuilder, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 
-pub use lyon::math::Transform;
-pub use lyon::tessellation::{FillOptions, FillRule, LineCap, LineJoin, StrokeOptions};
+use lyon::tessellation::FillOptions;
+pub use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 
 use crate::{Path, Pixels, Point, point, px};
 

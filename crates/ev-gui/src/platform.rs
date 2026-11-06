@@ -991,26 +991,6 @@ impl From<ClipboardString> for ClipboardEntry {
     }
 }
 
-impl From<String> for ClipboardEntry {
-    fn from(value: String) -> Self {
-        Self::from(ClipboardString::from(value))
-    }
-}
-
-impl From<Image> for ClipboardEntry {
-    fn from(value: Image) -> Self {
-        Self::Image(value)
-    }
-}
-
-impl From<ClipboardEntry> for ClipboardItem {
-    fn from(value: ClipboardEntry) -> Self {
-        Self {
-            entries: vec![value],
-        }
-    }
-}
-
 /// One of the editor's supported image formats (e.g. PNG, JPEG) - used when dealing with images in the clipboard
 #[derive(Clone, Copy, Debug, Eq, PartialEq, EnumIter, Hash)]
 pub enum ImageFormat {

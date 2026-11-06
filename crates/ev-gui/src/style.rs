@@ -786,20 +786,6 @@ impl From<Background> for Fill {
     }
 }
 
-impl From<&TextStyle> for HighlightStyle {
-    fn from(other: &TextStyle) -> Self {
-        Self {
-            color: Some(other.color),
-            font_weight: Some(other.font_weight),
-            font_style: Some(other.font_style),
-            background_color: other.background_color,
-            underline: other.underline,
-            strikethrough: other.strikethrough,
-            fade_out: None,
-        }
-    }
-}
-
 impl HighlightStyle {
     /// Blend this highlight style with another.
     /// Non-continuous properties, like font_weight and font_style, are overwritten.

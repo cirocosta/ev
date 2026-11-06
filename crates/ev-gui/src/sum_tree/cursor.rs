@@ -16,15 +16,6 @@ impl<'a, T: Item, D> StackEntry<'a, T, D> {
     }
 }
 
-impl<T: Item + fmt::Debug, D: fmt::Debug> fmt::Debug for StackEntry<'_, T, D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StackEntry")
-            .field("index", &self.index)
-            .field("position", &self.position)
-            .finish()
-    }
-}
-
 #[derive(Clone)]
 pub struct Cursor<'a, 'b, T: Item, D> {
     tree: &'a SumTree<T>,

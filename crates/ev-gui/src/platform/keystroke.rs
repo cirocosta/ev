@@ -365,36 +365,6 @@ impl Modifiers {
     }
 }
 
-impl std::ops::BitOrAssign for Modifiers {
-    fn bitor_assign(&mut self, other: Self) {
-        self.control |= other.control;
-        self.alt |= other.alt;
-        self.shift |= other.shift;
-        self.platform |= other.platform;
-        self.function |= other.function;
-    }
-}
-
-impl std::ops::BitXorAssign for Modifiers {
-    fn bitxor_assign(&mut self, other: Self) {
-        self.control ^= other.control;
-        self.alt ^= other.alt;
-        self.shift ^= other.shift;
-        self.platform ^= other.platform;
-        self.function ^= other.function;
-    }
-}
-
-impl std::ops::BitAndAssign for Modifiers {
-    fn bitand_assign(&mut self, other: Self) {
-        self.control &= other.control;
-        self.alt &= other.alt;
-        self.shift &= other.shift;
-        self.platform &= other.platform;
-        self.function &= other.function;
-    }
-}
-
 /// The state of the capslock key at some point in time
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default, Hash)]
 pub struct Capslock {

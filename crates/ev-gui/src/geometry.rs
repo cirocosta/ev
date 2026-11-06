@@ -9,7 +9,7 @@ use std::{
     cmp::{self, PartialOrd},
     fmt::{self, Display},
     hash::Hash,
-    ops::{Add, Div, Mul, MulAssign, Neg, Sub},
+    ops::{Add, Div, Mul, Neg, Sub},
 };
 
 use crate::{App, DisplayId};
@@ -115,17 +115,6 @@ where
     }
 }
 
-impl<T, S> MulAssign<S> for Point<T>
-where
-    T: Mul<S, Output = T> + Clone + Debug + Default + PartialEq,
-    S: Clone,
-{
-    fn mul_assign(&mut self, rhs: S) {
-        self.x = self.x.clone() * rhs.clone();
-        self.y = self.y.clone() * rhs;
-    }
-}
-
 impl<T, S> Div<S> for Point<T>
 where
     T: Div<S, Output = T> + Clone + Debug + Default + PartialEq,
@@ -192,12 +181,6 @@ impl<T: Clone + Debug + Default + PartialEq> Clone for Point<T> {
             x: self.x.clone(),
             y: self.y.clone(),
         }
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq + Display> Display for Point<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({}, {})", self.x, self.y)
     }
 }
 
@@ -365,17 +348,6 @@ where
     }
 }
 
-impl<T, S> MulAssign<S> for Size<T>
-where
-    T: Mul<S, Output = T> + Clone + Debug + Default + PartialEq,
-    S: Clone,
-{
-    fn mul_assign(&mut self, rhs: S) {
-        self.width = self.width.clone() * rhs.clone();
-        self.height = self.height.clone() * rhs;
-    }
-}
-
 impl<T> Eq for Size<T> where T: Eq + Clone + Debug + Default + PartialEq {}
 
 impl<T> Debug for Size<T>
@@ -384,12 +356,6 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "Size {{ {:?} × {:?} }}", self.width, self.height)
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq + Display> Display for Size<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} × {}", self.width, self.height)
     }
 }
 
@@ -1740,14 +1706,6 @@ impl Mul<ScaledPixels> for f32 {
     }
 }
 
-impl Mul<usize> for ScaledPixels {
-    type Output = Self;
-
-    fn mul(self, rhs: usize) -> Self {
-        self * (rhs as f32)
-    }
-}
-
 /// A length in rems, multiples of [`Window::rem_size`](crate::Window::rem_size), which is fixed
 /// at 16px: a length of `2rems` is `32px`.
 #[derive(Clone, Copy, Default, Add, Sub, Mul, Div, Neg, PartialEq)]
@@ -1911,12 +1869,6 @@ impl From<Pixels> for DefiniteLength {
 impl From<Rems> for DefiniteLength {
     fn from(rems: Rems) -> Self {
         Self::Absolute(rems.into())
-    }
-}
-
-impl From<AbsoluteLength> for DefiniteLength {
-    fn from(length: AbsoluteLength) -> Self {
-        Self::Absolute(length)
     }
 }
 
@@ -2086,21 +2038,6 @@ impl IsZero for DevicePixels {
 impl IsZero for Pixels {
     fn is_zero(&self) -> bool {
         self.0 == 0.
-    }
-}
-
-impl IsZero for Rems {
-    fn is_zero(&self) -> bool {
-        self.0 == 0.
-    }
-}
-
-impl IsZero for DefiniteLength {
-    fn is_zero(&self) -> bool {
-        match self {
-            DefiniteLength::Absolute(length) => length.is_zero(),
-            DefiniteLength::Fraction(fraction) => *fraction == 0.,
-        }
     }
 }
 

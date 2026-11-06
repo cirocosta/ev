@@ -42,12 +42,6 @@ pub struct RenderImage {
     data: RgbaImage,
 }
 
-impl PartialEq for RenderImage {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
 impl RenderImage {
     /// Create a new image from BGRA pixels.
     pub fn new(data: RgbaImage) -> Self {

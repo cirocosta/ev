@@ -529,12 +529,6 @@ impl<T: Item> SumTree<T> {
     }
 }
 
-impl<T: Item + PartialEq> PartialEq for SumTree<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.iter().eq(other.iter())
-    }
-}
-
 impl<T, S> Default for SumTree<T>
 where
     T: Item<Summary = S>,

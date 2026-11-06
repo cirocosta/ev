@@ -1,4 +1,4 @@
-#![allow(unused, non_upper_case_globals)]
+#![allow(non_upper_case_globals)]
 
 use crate::FontFeatures;
 use cocoa::appkit::CGFloat;
@@ -11,7 +11,7 @@ use core_foundation::{
     number::CFNumber,
     string::{CFString, CFStringRef},
 };
-use core_graphics::{display::CFDictionary, geometry::CGAffineTransform};
+use core_graphics::geometry::CGAffineTransform;
 use core_text::{
     font::{CTFont, CTFontRef},
     font_descriptor::{
@@ -20,7 +20,6 @@ use core_text::{
     },
 };
 use font_kit::font::Font as FontKitFont;
-use std::ptr;
 
 pub fn apply_features(font: &mut FontKitFont, features: &FontFeatures) -> anyhow::Result<()> {
     unsafe {

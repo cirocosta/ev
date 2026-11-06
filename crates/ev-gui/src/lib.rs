@@ -56,7 +56,6 @@ pub use app::*;
 pub(crate) use arena::*;
 pub use assets::*;
 pub use color::*;
-pub use ctor::ctor;
 pub use element::*;
 pub use elements::*;
 pub use ev_gui_macros::{IntoElement, Refineable, test};

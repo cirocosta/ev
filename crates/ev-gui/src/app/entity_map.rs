@@ -9,7 +9,7 @@ use std::{
     cell::RefCell,
     cmp::Ordering,
     fmt::{self, Display},
-    hash::{Hash, Hasher},
+    hash::Hash,
     marker::PhantomData,
     mem,
     sync::{
@@ -285,12 +285,6 @@ impl Drop for AnyEntity {
     }
 }
 
-impl Hash for AnyEntity {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.entity_id.hash(state);
-    }
-}
-
 impl PartialEq for AnyEntity {
     fn eq(&self, other: &Self) -> bool {
         self.entity_id == other.entity_id
@@ -432,14 +426,6 @@ impl<T> PartialEq for Entity<T> {
     }
 }
 
-impl<T> Eq for Entity<T> {}
-
-impl<T: 'static> PartialOrd for Entity<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// A type erased, weak reference to a entity.
 #[derive(Clone)]
 pub struct AnyWeakEntity {
@@ -471,12 +457,6 @@ impl AnyWeakEntity {
             entity_type: self.entity_type,
             entity_map: self.entity_ref_counts.clone(),
         })
-    }
-}
-
-impl Hash for AnyWeakEntity {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.entity_id.hash(state);
     }
 }
 
@@ -565,14 +545,6 @@ impl<T: 'static> WeakEntity<T> {
 impl<T> PartialEq for WeakEntity<T> {
     fn eq(&self, other: &Self) -> bool {
         self.any_entity == other.any_entity
-    }
-}
-
-impl<T> Eq for WeakEntity<T> {}
-
-impl<T: 'static> PartialOrd for WeakEntity<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
