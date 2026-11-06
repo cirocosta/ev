@@ -198,6 +198,30 @@ fn data_builtins() {
 }
 
 #[test]
+fn contains_preserves_scalar_comparison_failures_and_short_circuits() {
+    for source in [
+        "(contains [{} 1] 1)",
+        "(contains [1] {})",
+        "(contains [[1]] [1])",
+        "(contains [{}] {})",
+    ] {
+        assert!(err(source).contains("not comparable"), "{source}");
+    }
+    assert_eq!(ok("(contains [1 {}] 1)"), "true");
+    assert_eq!(ok("(contains [] {})"), "false");
+    assert_eq!(ok(r#"(contains [null false "1" 1] 1)"#), "true");
+    assert_eq!(ok(r#"(contains [null false "1"] 1)"#), "false");
+    assert_eq!(ok("(contains [9007199254740993] 9007199254740993)"), "true");
+    assert_eq!(
+        ok("(contains [9007199254740993] 9007199254740992)"),
+        "false"
+    );
+    assert!(
+        err(r#"(contains [1 (defer "read_file" {"path":"x"})] 1)"#).contains("unresolved recipe")
+    );
+}
+
+#[test]
 fn arithmetic_is_finite_float() {
     assert_eq!(ok("(+ 1 2 3)"), "6");
     assert_eq!(ok("(* 2 3 4)"), "24");

@@ -372,10 +372,18 @@ impl Vm<'_> {
                 needle.concrete()?;
                 let found = match (&haystack, &needle) {
                     (Value::Str(h), Value::Str(n)) => h.contains(&**n),
-                    (Value::Arr(a), _) => a
-                        .items
-                        .iter()
-                        .any(|item| value::equal(item, &needle) == Some(true)),
+                    (Value::Arr(a), _) => {
+                        let mut found = false;
+                        for item in &a.items {
+                            if value::equal(item, &needle)
+                                .ok_or("contains: values are not comparable; compare scalar fields instead")?
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                        found
+                    }
                     _ => {
                         return Err(
                             "contains needs a string and string, or an array and value".into()
