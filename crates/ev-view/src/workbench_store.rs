@@ -46,6 +46,7 @@ struct Pending<T> {
     latest: Option<Snapshot<T>>,
     claims: BTreeMap<String, OwnedRecovery>,
     barriers: Vec<mpsc::Sender<Result<(), String>>>,
+    result: Option<Result<(), String>>,
     closed: bool,
 }
 type Queue<T> = Arc<(Mutex<Pending<T>>, Condvar)>;
@@ -55,7 +56,6 @@ pub struct Store<T> {
     #[cfg(test)]
     primary: bool,
     queue: Queue<T>,
-    results: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
@@ -77,12 +77,11 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
                 latest: None,
                 claims: BTreeMap::new(),
                 barriers: Vec::new(),
+                result: None,
                 closed: false,
             }),
             Condvar::new(),
         ));
-        let results = Arc::new(Mutex::new(None));
-        let send = Arc::clone(&results);
         let worker_queue = Arc::clone(&queue);
         let worker_dir = directory.clone();
         std::thread::Builder::new()
@@ -90,14 +89,13 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
             .spawn(move || {
                 // the descriptor, not a PID file, owns the lease through the last write.
                 let _lease = lease;
-                worker(&worker_dir, primary, &worker_queue, &send);
+                worker(&worker_dir, primary, &worker_queue);
             })?;
         Ok(Self {
             directory,
             #[cfg(test)]
             primary,
             queue,
-            results,
         })
     }
 
@@ -144,7 +142,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
     }
 
     pub fn poll(&self) -> Option<Result<(), String>> {
-        self.results.lock().ok()?.take()
+        self.queue.0.lock().ok()?.result.take()
     }
 
     /// Blocking barrier for orderly quit, not a UI-thread operation.
@@ -220,12 +218,7 @@ impl<T> Drop for Store<T> {
     }
 }
 
-fn worker<T: Serialize>(
-    directory: &Path,
-    primary: bool,
-    queue: &Queue<T>,
-    results: &Mutex<Option<Result<(), String>>>,
-) {
+fn worker<T: Serialize>(directory: &Path, primary: bool, queue: &Queue<T>) {
     let mut last = Ok(());
     let mut owned = BTreeMap::new();
     loop {
@@ -249,7 +242,7 @@ fn worker<T: Serialize>(
         if let Some((state, drafts)) = snapshot {
             last = persist(directory, primary, state, &drafts, &mut owned)
                 .map_err(|error| error.to_string());
-            *results.lock().expect("workbench result poisoned") = Some(last.clone());
+            queue.0.lock().expect("workbench queue poisoned").result = Some(last.clone());
         }
         for barrier in barriers {
             let _ = barrier.send(last.clone());
