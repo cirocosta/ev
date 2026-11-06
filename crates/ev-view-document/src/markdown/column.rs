@@ -130,7 +130,7 @@ impl Column {
             id,
             blocks: Blocks {
                 built: Vec::new(),
-                later: Vec::new(),
+                build: None,
                 slots: Vec::new(),
                 selection,
             },
@@ -167,17 +167,16 @@ impl Column {
     /// Adds a block whose texts took the selection's `slots`.
     pub fn block(&mut self, child: AnyElement, slots: Range<usize>) {
         self.blocks.built.push(Some(child));
-        self.blocks.later.push(None);
         self.blocks.slots.push(slots);
     }
 
     /// Adds a block that `build` makes from its index only if a frame
     /// lays it out; its texts hold the selection's `slots` already, and
-    /// take them then. Blocks share one `build`, so that leaving a block
-    /// for later allocates nothing.
+    /// take them then. The first `build` serves every block left for
+    /// later, so that leaving one allocates nothing.
     pub fn later(&mut self, build: &Build, slots: Range<usize>) {
         self.blocks.built.push(None);
-        self.blocks.later.push(Some(Rc::clone(build)));
+        self.blocks.build.get_or_insert_with(|| Rc::clone(build));
         self.blocks.slots.push(slots);
     }
 }
@@ -188,7 +187,7 @@ pub type Build = Rc<dyn Fn(usize) -> AnyElement>;
 /// The blocks' elements, each built when a frame first needs it.
 struct Blocks {
     built: Vec<Option<AnyElement>>,
-    later: Vec<Option<Build>>,
+    build: Option<Build>,
     /// The selection texts each block holds, so that blocks out of view
     /// take no part in hit tests.
     slots: Vec<Range<usize>>,
@@ -202,16 +201,13 @@ impl Blocks {
 
     /// Block `ix`, built now if it was left for later.
     fn get(&mut self, ix: usize) -> &mut AnyElement {
-        if self.built[ix].is_none()
-            && let Some(build) = self.later[ix].take()
-        {
-            let child = match &self.selection {
+        self.built[ix].get_or_insert_with(|| {
+            let build = self.build.as_ref().expect("a block");
+            match &self.selection {
                 Some(selection) => selection.refill(self.slots[ix].clone(), || build(ix)),
                 None => build(ix),
-            };
-            self.built[ix] = Some(child);
-        }
-        self.built[ix].as_mut().expect("a block")
+            }
+        })
     }
 
     fn take(&mut self, ix: usize) -> AnyElement {
@@ -435,7 +431,8 @@ pub struct Layout {
     /// Laid out whole, with no heights known before.
     whole: bool,
     /// Whether this frame may measure blocks out of view: not while the
-    /// width moves, as when the reader drags a window's edge.
+    /// width moves, as when the reader drags a window's edge, nor once
+    /// every height is exact.
     measure: bool,
 }
 
@@ -592,7 +589,7 @@ impl Element for Column {
                 (true, _, _) => Some((
                     placed.near(keep, lean, view),
                     placed.heights.clone(),
-                    !moving,
+                    !moving && placed.exact.contains(&false),
                 )),
                 (false, Some(key), Some(estimate)) => {
                     placed.guess(key, estimate, count);
@@ -680,7 +677,13 @@ impl Element for Column {
                             let child = self.blocks.take(ix);
                             alone.push(lay_alone(child, b, window, cx));
                         } else {
-                            self.blocks.unplace(ix);
+                            // a block not built placed no texts.
+                            if self.blocks.built[ix].is_some() {
+                                self.blocks.unplace(ix);
+                            }
+                            if !layout.measure {
+                                continue;
+                            }
                             let distance = (mask.top() - b.bottom()).max(b.top() - mask.bottom());
                             far.push((
                                 distance,
