@@ -268,7 +268,8 @@ func axPrepareInput(_ data: [String: Any]) throws -> [String: Any] {
     if action == "physical_drag" {
         // drag requests carry no x/y; the down anchor is the first waypoint.
         guard let points = data["points"] as? [[String: Any]], let anchor = points.first,
-              let x = anchor["x"] as? Double, let y = anchor["y"] as? Double else {
+              let x = anchor["x"] as? Double, let y = anchor["y"] as? Double
+        else {
             throw AXFailure("INVALID_ARGS", "physical_drag requires points")
         }
         point = Point(x: x, y: y)
