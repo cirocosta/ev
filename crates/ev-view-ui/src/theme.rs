@@ -261,7 +261,7 @@ pub fn diagram(role: ev_mermaid::Role) -> Rgba {
         Role::Command | Role::Critical => danger(),
         Role::Event => accent(),
         Role::ReadModel => added(),
-        Role::Processor => rgb(if is_dark() { 0x00b3_9ddb } else { 0x0070_50a0 }),
+        Role::Processor => planning(),
         Role::Task => link(),
         Role::TaskActive => attention(),
     }
