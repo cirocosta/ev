@@ -152,16 +152,7 @@ impl SessionView {
         if let Some(input) = self.transcript.state.queue().last() {
             preview.question = &input.text;
             preview.status = "Question queued";
-        } else if let Some(turn) =
-            self.transcript
-                .entries
-                .iter()
-                .rev()
-                .find_map(|entry| match entry {
-                    Entry::Turn(turn) => Some(turn),
-                    _ => None,
-                })
-        {
+        } else if let Some(turn) = self.transcript.turns().next_back() {
             preview.read_turn(turn);
             if self.transcript.state.turn.as_deref() == Some(&turn.id) {
                 preview.append(&self.streamed.text);

@@ -785,11 +785,26 @@ impl Transcript {
         }
     }
 
-    pub fn turns(&self) -> impl Iterator<Item = &Turn> {
-        self.entries.iter().filter_map(|entry| match entry {
-            Entry::Turn(turn) => Some(turn),
-            Entry::Setup(_) | Entry::Note(_) => None,
-        })
+    pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {
+        self.entries.iter().filter_map(turn_of)
+    }
+
+    /// The turns after the first `skip`, without walking the entries before them.
+    pub fn turns_from(&self, skip: usize) -> impl Iterator<Item = &Turn> {
+        let start = self
+            .turn_models
+            .get(skip)
+            .map_or(self.entries.len(), |(entry, _)| *entry);
+        self.entries[start..].iter().filter_map(turn_of)
+    }
+
+    pub fn turn_count(&self) -> usize {
+        self.turn_models.len()
+    }
+
+    /// How many turns started at or before `entry`, which numbers a turn from one.
+    pub fn turn_number(&self, entry: usize) -> usize {
+        self.turn_models.partition_point(|(at, _)| *at <= entry)
     }
 
     fn open_turn(&mut self) -> Option<&mut Turn> {
@@ -1414,6 +1429,13 @@ fn shows(result: &ToolResult, d: &crate::DelegationState) -> bool {
         && result.interrupted == (d.status == crate::TURN_INTERRUPTED)
         && result.facts.is_none()
         && result.run.is_none()
+}
+
+fn turn_of(entry: &Entry) -> Option<&Turn> {
+    match entry {
+        Entry::Turn(turn) => Some(turn),
+        Entry::Setup(_) | Entry::Note(_) => None,
+    }
 }
 
 fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {

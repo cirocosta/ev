@@ -371,7 +371,7 @@ impl SessionView {
     /// The session state once the stream is live.
     fn live_state_line(&self) -> Status {
         let state = &self.transcript.state;
-        let last = self.transcript.turns().last();
+        let last = self.transcript.turns().next_back();
         let status = if state.closed {
             "closed"
         } else if state.approval.is_some() {

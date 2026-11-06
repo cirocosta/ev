@@ -84,10 +84,10 @@ impl Memo {
 /// Summarizes `t`, adding to `memo` the turns that finished since, so
 /// that an event costs the turns that run, not the whole session.
 pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
-    if t.turns().count() < memo.turns {
+    if t.turn_count() < memo.turns {
         *memo = Memo::default();
     }
-    let mut turns = t.turns().skip(memo.turns).peekable();
+    let mut turns = t.turns_from(memo.turns).peekable();
     // the busy stretches of one turn at a time.
     let mut busy = Vec::new();
     while let Some(turn) = turns.next_if(|turn| turn.end.is_some()) {

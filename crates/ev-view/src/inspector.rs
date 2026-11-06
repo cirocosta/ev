@@ -587,7 +587,7 @@ fn session_details(d: &Details) -> Vec<AnyElement> {
     let s = &d.transcript.state;
     let mut rows = vec![session_identity(&s.session)];
     // usage stays secondary to the session's live context.
-    let turns = d.transcript.turns().count();
+    let turns = d.transcript.turn_count();
     if turns > 0 {
         let mut line = format!(
             "{turns} {} · {} in · {} out",

@@ -983,10 +983,7 @@ impl SessionView {
     }
 
     pub(super) fn turn_number(&self, entry: usize) -> usize {
-        self.transcript.entries[..=entry]
-            .iter()
-            .filter(|e| matches!(e, Entry::Turn(_)))
-            .count()
+        self.transcript.turn_number(entry)
     }
 }
 
