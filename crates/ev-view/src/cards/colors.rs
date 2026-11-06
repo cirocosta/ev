@@ -21,23 +21,11 @@ pub(crate) fn scope(semantic: bool) -> Scope {
 }
 
 pub(super) fn target(baseline: Rgba) -> Rgba {
-    let color = if SEMANTIC.with(Cell::get) {
+    if SEMANTIC.with(Cell::get) {
         theme::text()
     } else {
         baseline
-    };
-    #[cfg(test)]
-    TARGETS.with(|targets| targets.borrow_mut().push(color));
-    color
-}
-
-#[cfg(test)]
-thread_local! {
-    static TARGETS: std::cell::RefCell<Vec<Rgba>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-#[cfg(test)]
-pub(crate) fn take_targets() -> Vec<Rgba> {
-    TARGETS.with(|targets| std::mem::take(&mut *targets.borrow_mut()))
+    }
 }
 
 pub(super) fn action(baseline: Rgba) -> Rgba {

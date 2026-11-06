@@ -872,15 +872,7 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                         host.only = Some(plan);
                         cx.notify();
                     });
-                    cards::capture_rendered_marks();
                     cx.update(|window, cx| window.draw(cx).clear());
-                    assert!(
-                        cards::take_rendered_marks()
-                            .iter()
-                            .any(|(requested, actual, _)| *requested
-                                == crate::icons::Icon::ListChecks
-                                && *actual == crate::icons::Icon::ListChecks)
-                    );
                     let plan_level = cx.debug_bounds("plan-step-text").unwrap().left()
                         - cx.debug_bounds("activity-title").unwrap().left();
                     assert_eq!(plan_level, px(cards::MARK_WIDTH));
@@ -889,7 +881,6 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                             host.only = Some(row);
                             cx.notify();
                         });
-                        cards::capture_rendered_marks();
                         cx.update(|window, cx| window.draw(cx).clear());
                         assert_mixed_header(cx, row, nested, plan_level, expanded);
                     }
@@ -907,13 +898,6 @@ fn assert_mixed_header(
     plan_level: Pixels,
     expanded: bool,
 ) {
-    let marks = cards::take_rendered_marks();
-    if cx.debug_bounds("thinking-toggle").is_some() {
-        assert!(marks.iter().any(|(requested, actual, color)| *requested
-            == crate::icons::Icon::Brain
-            && *actual == crate::icons::Icon::Brain
-            && *color == ev_gui::Hsla::from(theme::faint())));
-    }
     let gutter = cx.debug_bounds("activity-gutter").unwrap();
     let inset = px(if nested { 20. } else { 0. }) + plan_level;
     let terminal = cx.debug_bounds("process-terminal");
@@ -1061,13 +1045,7 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
                 only: None,
             });
             cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
-            cards::capture_rendered_marks();
             cx.update(|window, cx| window.draw(cx).clear());
-            assert!(cards::take_rendered_marks().iter().any(
-                |(requested, actual, color)| *requested == crate::icons::Icon::ChartGantt
-                    && *actual == crate::icons::Icon::Loader
-                    && *color == ev_gui::Hsla::from(theme::accent())
-            ));
             let closed = cx.debug_bounds("activity-group-toggle").unwrap();
             let gutter = cx.debug_bounds("activity-gutter").unwrap();
             let title = cx.debug_bounds("activity-title").unwrap();

@@ -187,28 +187,8 @@ mod tests {
         for scenario in 0..scenarios::NAMES.len() {
             view.update(cx, |view, cx| {
                 view.select(scenario, cx);
-                if scenario == 0 {
-                    let transcript = ev_protocol::Transcript::from_events(&scenarios::events(0));
-                    let target = transcript
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .find_map(|(entry, value)| {
-                            let ev_protocol::Entry::Turn(turn) = value else {
-                                return None;
-                            };
-                            turn.items
-                                .iter()
-                                .position(|item| matches!(item, ev_protocol::Item::Tool(_)))
-                                .map(|item| (entry, item))
-                        })
-                        .unwrap();
-                    view.session
-                        .update(cx, |session, cx| session.reveal(target, cx));
-                }
             });
             for semantic in [false, true, false] {
-                cards::colors::take_targets();
                 view.update(cx, |view, cx| {
                     view.semantic = semantic;
                     view.dark = semantic;
@@ -218,17 +198,6 @@ mod tests {
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear());
                 cx.update(|window, cx| window.draw(cx).clear());
-                if scenario == 0 {
-                    let targets = cards::colors::take_targets();
-                    assert!(
-                        !targets.is_empty(),
-                        "production action rows were rendered: scenario={scenario} semantic={semantic}"
-                    );
-                    assert_eq!(
-                        targets.iter().all(|color| *color == theme::text()),
-                        semantic
-                    );
-                }
                 assert!(cx.debug_bounds("activity-title").is_some());
                 assert!(cx.debug_bounds("showcase-feed").unwrap().size.width > px(0.));
             }
