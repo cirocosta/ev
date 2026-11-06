@@ -41,7 +41,7 @@ mod visual_tests;
 #[path = "file_editor/search.rs"]
 mod search;
 
-use buffer::{Buffer, Command, VisualMode};
+use buffer::{Buffer, VisualMode};
 use std::{cell::Cell, ops::Range};
 
 use ev_gui::{
@@ -392,12 +392,7 @@ impl FileEditor {
         self.reversed = false;
         self.marked = None;
         if let Some(command) = command {
-            cx.emit(match command {
-                Command::Save => FileEditorEvent::Save,
-                Command::Quit => FileEditorEvent::Quit,
-                Command::SaveAndQuit => FileEditorEvent::SaveAndQuit,
-                Command::ForceQuit => FileEditorEvent::ForceQuit,
-            });
+            cx.emit(command);
         }
         if self.buffer.revision() != revision {
             cx.emit(FileEditorEvent::Changed);

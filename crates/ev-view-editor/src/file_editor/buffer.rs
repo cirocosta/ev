@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::graphemes::graphemes;
+use super::{FileEditorEvent, graphemes::graphemes};
 
 #[path = "buffer/commands.rs"]
 mod commands;
@@ -126,14 +126,6 @@ struct BlockInsert {
     at: usize,
     end: usize,
     targets: Vec<(usize, usize)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    Save,
-    Quit,
-    SaveAndQuit,
-    ForceQuit,
 }
 
 pub struct Buffer {
@@ -927,14 +919,14 @@ impl Buffer {
                 .map_or(self.text.len(), |(i, _)| start + i)
         };
     }
-    fn ex(&mut self, key: &str) -> Option<Command> {
+    fn ex(&mut self, key: &str) -> Option<FileEditorEvent> {
         match key {
             "enter" => {
                 let command = match self.pending.as_str() {
-                    ":w" => Some(Command::Save),
-                    ":q" | ":quit" => Some(Command::Quit),
-                    ":wq" | ":wq!" | ":x" | ":exit" => Some(Command::SaveAndQuit),
-                    ":q!" | ":quit!" => Some(Command::ForceQuit),
+                    ":w" => Some(FileEditorEvent::Save),
+                    ":q" | ":quit" => Some(FileEditorEvent::Quit),
+                    ":wq" | ":wq!" | ":x" | ":exit" => Some(FileEditorEvent::SaveAndQuit),
+                    ":q!" | ":quit!" => Some(FileEditorEvent::ForceQuit),
                     _ => None,
                 };
                 self.pending.clear();
@@ -953,7 +945,7 @@ impl Buffer {
         }
     }
     /// returns an intent for normal Enter or a supported ex command.
-    pub fn command(&mut self, key: &str) -> Option<Command> {
+    pub fn command(&mut self, key: &str) -> Option<FileEditorEvent> {
         self.clamp();
         if key == "escape" {
             self.escape();
@@ -963,7 +955,7 @@ impl Buffer {
             return self.ex(key);
         }
         if key == "enter" && !self.insert && self.visual.is_none() && self.pending.is_empty() {
-            return Some(Command::Save);
+            return Some(FileEditorEvent::Save);
         }
         self.dispatch(key);
         self.clamp_normal();
@@ -1067,7 +1059,7 @@ mod tests {
         let mut b = Buffer::default();
         assert_eq!(b.command(":"), None);
         b.command("w");
-        assert_eq!(b.command("enter"), Some(Command::Save));
+        assert_eq!(b.command("enter"), Some(FileEditorEvent::Save));
     }
 }
 

@@ -280,15 +280,15 @@ fn empty_operator_ranges_do_not_yank() {
 #[test]
 fn ex_quit_aliases_emit_existing_intents_without_editing() {
     for (input, expected) in [
-        (":x", Command::SaveAndQuit),
-        (":exit", Command::SaveAndQuit),
-        (":quit", Command::Quit),
-        (":quit!", Command::ForceQuit),
-        (":wq!", Command::SaveAndQuit),
-        (":w", Command::Save),
-        (":q", Command::Quit),
-        (":q!", Command::ForceQuit),
-        (":wq", Command::SaveAndQuit),
+        (":x", FileEditorEvent::SaveAndQuit),
+        (":exit", FileEditorEvent::SaveAndQuit),
+        (":quit", FileEditorEvent::Quit),
+        (":quit!", FileEditorEvent::ForceQuit),
+        (":wq!", FileEditorEvent::SaveAndQuit),
+        (":w", FileEditorEvent::Save),
+        (":q", FileEditorEvent::Quit),
+        (":q!", FileEditorEvent::ForceQuit),
+        (":wq", FileEditorEvent::SaveAndQuit),
     ] {
         for dirty in [false, true] {
             let mut b = Buffer::new("abc".into());
@@ -305,7 +305,7 @@ fn ex_quit_aliases_emit_existing_intents_without_editing() {
             assert_eq!(b.text(), text);
             assert_eq!(b.revision(), revision);
             // the ex command is gone; a fresh normal Enter is the save mapping.
-            assert_eq!(b.command("enter"), Some(Command::Save));
+            assert_eq!(b.command("enter"), Some(FileEditorEvent::Save));
         }
     }
 }
@@ -315,10 +315,10 @@ fn ex_quit_aliases_can_be_cancelled_corrected_and_reject_suffixes() {
     let mut b = Buffer::new("abc".into());
     keys(&mut b, ":exit");
     b.command("escape");
-    assert_eq!(b.command("enter"), Some(Command::Save));
+    assert_eq!(b.command("enter"), Some(FileEditorEvent::Save));
     keys(&mut b, ":quit!");
     b.command("backspace");
-    assert_eq!(b.command("enter"), Some(Command::Quit));
+    assert_eq!(b.command("enter"), Some(FileEditorEvent::Quit));
     for input in [":exit!", ":xx", ":quitnow", ":wq!!"] {
         keys(&mut b, input);
         assert_eq!(b.command("enter"), None, "{input}");
