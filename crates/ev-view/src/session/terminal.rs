@@ -100,13 +100,7 @@ impl SessionView {
         if self.feed_search.is_some() {
             return;
         }
-        let start = self
-            .rows
-            .partition_point(|(row, _)| super::rows::row_entry(*row) < entry);
-        let end = self
-            .rows
-            .partition_point(|(row, _)| super::rows::row_entry(*row) <= entry);
-        for ix in start..end {
+        for ix in self.rows_of_entry(entry) {
             let (row, shape) = self.rows[ix];
             let key = match row {
                 Row::Item(e, i) | Row::Nested(e, i) => Key::top(e, i),
@@ -161,10 +155,9 @@ impl SessionView {
                             originals.update(cx, |view, cx| view.show_shell_observations(key, cx));
                     }),
                 );
-                if let Some(Entry::Turn(turn)) = self
+                if let Some(tool) = self
                     .transcript_of(key)
-                    .and_then(|t| t.entries.get(key.entry))
-                    && let Some(Item::Tool(tool)) = turn.items.get(key.item)
+                    .and_then(|t| t.tool(key.entry, key.item))
                 {
                     if self.showcase.offline() {
                         let failed_tests = tool
@@ -197,15 +190,8 @@ impl SessionView {
         });
         let timing = self
             .transcript_of(key)
-            .and_then(|t| t.entries.get(key.entry))
-            .and_then(|entry| match entry {
-                Entry::Turn(turn) => turn.items.get(key.item),
-                _ => None,
-            })
-            .and_then(|item| match item {
-                Item::Tool(tool) => process_timing(process, tool.result.as_ref()),
-                _ => None,
-            });
+            .and_then(|t| t.tool(key.entry, key.item))
+            .and_then(|tool| process_timing(process, tool.result.as_ref()));
         terminal.update(cx, |terminal, cx| {
             terminal.set_semantic_colors(self.showcase.semantic(), cx);
             terminal.sync(process, cx);
@@ -301,10 +287,9 @@ impl SessionView {
                             .text_size(ev_gui::px(12.))
                             .on_click(move |_, _, cx| {
                                 let session = copy.read(cx);
-                                if let Some(Entry::Turn(turn)) = session
+                                if let Some(tool) = session
                                     .transcript_of(key)
-                                    .and_then(|t| t.entries.get(key.entry))
-                                    && let Some(Item::Tool(tool)) = turn.items.get(key.item)
+                                    .and_then(|t| t.tool(key.entry, key.item))
                                     && let Some(result) = &tool.result
                                 {
                                     let text = result.text.clone();
@@ -320,10 +305,7 @@ impl SessionView {
 }
 
 fn command(transcript: &Transcript, at: (usize, usize)) -> &str {
-    let Some(Entry::Turn(turn)) = transcript.entries.get(at.0) else {
-        return "";
-    };
-    let Some(Item::Tool(tool)) = turn.items.get(at.1) else {
+    let Some(tool) = transcript.tool(at.0, at.1) else {
         return "";
     };
     tool.call

@@ -11,7 +11,7 @@ use ev_gui::{
     ScrollStrategy, Styled, UniformListScrollHandle, Window, div, list, prelude::*, px,
     uniform_list,
 };
-use ev_protocol::{Entry, Item, Transcript};
+use ev_protocol::{Item, Transcript};
 
 use super::{Key, SessionView};
 use crate::cards;
@@ -228,16 +228,9 @@ impl SessionView {
         if !t.state.title.is_empty() {
             return review::short(&t.state.title, 40);
         }
-        match self.item(call.0, call.1) {
+        match self.transcript.item(call.0, call.1) {
             Some(Item::Tool(tool)) => review::short(&tools::hint(&tool.call), 40),
             _ => "a subagent".into(),
-        }
-    }
-
-    fn item(&self, entry: usize, item: usize) -> Option<&Item> {
-        match self.transcript.entries.get(entry)? {
-            Entry::Turn(turn) => turn.items.get(item),
-            Entry::Note(_) | Entry::Setup(_) => None,
         }
     }
 
@@ -387,13 +380,7 @@ impl SessionView {
                 Key::child(call, step.entry, step.item),
             ),
         };
-        let Some(Entry::Turn(turn)) = t.entries.get(step.entry) else {
-            return None;
-        };
-        let Some(Item::Tool(tool)) = turn.items.get(step.item) else {
-            return None;
-        };
-        match &self.tool_view(key, tool).body {
+        match &self.tool_view(key, t.tool(step.entry, step.item)?).body {
             tools::Body::Diff(diff) => Some(Rc::clone(diff)),
             _ => None,
         }

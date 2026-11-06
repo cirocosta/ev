@@ -110,10 +110,7 @@ impl SessionView {
         if key.call.is_some() {
             return None;
         }
-        let Entry::Turn(turn) = self.transcript.entries.get(key.entry)? else {
-            return None;
-        };
-        match turn.items.get(key.item)? {
+        match self.transcript.item(key.entry, key.item)? {
             Item::User { seq, .. } | Item::Assistant { seq, .. } if *seq != 0 => Some(*seq),
             _ => None,
         }

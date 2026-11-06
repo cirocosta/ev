@@ -31,9 +31,12 @@ impl SessionView {
 
     pub(super) fn reading_after_batch(&self, reading: Option<Anchor>, reset: bool) {
         if let Some(reading) = reading.filter(|reading| {
-            !reset && self.folds.text_full(reading.key)
-                && matches!(self.transcript.entries.get(reading.key.entry), Some(ev_protocol::Entry::Turn(turn))
-                    if matches!(turn.items.get(reading.key.item), Some(ev_protocol::Item::Assistant { .. })))
+            !reset
+                && self.folds.text_full(reading.key)
+                && matches!(
+                    self.transcript.item(reading.key.entry, reading.key.item),
+                    Some(ev_protocol::Item::Assistant { .. })
+                )
         }) {
             self.stream_anchor.set(Some(reading));
         }

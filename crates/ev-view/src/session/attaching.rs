@@ -657,10 +657,7 @@ impl SessionView {
                 }
                 None => &self.transcript,
             };
-            let Some(ev_protocol::Entry::Turn(turn)) = transcript.entries.get(key.entry) else {
-                continue;
-            };
-            let Some(ev_protocol::Item::Tool(tool)) = turn.items.get(key.item) else {
+            let Some(tool) = transcript.tool(key.entry, key.item) else {
                 continue;
             };
             if let Some(attachments) = tool.result.as_ref().and_then(|r| r.attachments.as_deref()) {

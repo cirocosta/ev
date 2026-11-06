@@ -74,23 +74,12 @@ impl SessionView {
             Some(call) => &self.children.get(&call)?.transcript,
             None => &self.transcript,
         };
-        let Entry::Turn(turn) = transcript.entries.get(key.entry)? else {
-            return None;
-        };
-        match turn.items.get(key.item)? {
-            Item::Tool(tool) => Some(tool),
-            _ => None,
-        }
+        transcript.tool(key.entry, key.item)
     }
 
     /// The diff a call shows, if it shows one.
     pub(super) fn diff_at(&self, entry: usize, item: usize) -> Option<Rc<diff::Diff>> {
-        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
-            return None;
-        };
-        let Some(Item::Tool(tool)) = turn.items.get(item) else {
-            return None;
-        };
+        let tool = self.transcript.tool(entry, item)?;
         match &self.tool_view(Key::top(entry, item), tool).body {
             tools::Body::Diff(diff) => Some(Rc::clone(diff)),
             _ => None,

@@ -325,10 +325,7 @@ impl SessionView {
         let super::Row::Item(entry, item) = row else {
             return 0;
         };
-        let Some(ev_protocol::Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
-            return 0;
-        };
-        match turn.items.get(item) {
+        match self.transcript.item(entry, item) {
             Some(ev_protocol::Item::User { input, .. }) if !input.is_empty() => {
                 let voiced = self.voice_requests.contains_key(input)
                     || self.transcript.voice.contains_key(input);

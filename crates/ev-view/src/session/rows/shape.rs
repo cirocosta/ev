@@ -21,37 +21,28 @@ pub(in crate::session) fn row_shape(
     views: &ToolCache,
     originals: bool,
 ) -> u64 {
-    if let Some(Entry::Setup(setup)) = t.entries.get(row_entry(row)) {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::hash::DefaultHasher::new();
-        (
-            setup.start,
-            setup.end,
-            setup.failed,
-            &setup.commit,
-            &setup.path,
-            &setup.branch,
-            &setup.repository,
-            &setup.base_ref,
-            setup.error.as_ref().map(|e| (&e.phase, &e.message)),
-        )
-            .hash(&mut hash);
-        folds.setup.contains(&row_entry(row)).hash(&mut hash);
-        return hash.finish();
-    }
-    if let Some(Entry::Note(ev_protocol::Note::PeerMail { delivered, .. })) =
-        t.entries.get(row_entry(row))
-    {
-        return u64::from(*delivered)
-            | (u64::from(folds.full.contains(&Key::top(row_entry(row), 0))) << 1);
-    }
-    if let Some(Entry::Note(ev_protocol::Note::PeerMailHistory { .. })) =
-        t.entries.get(row_entry(row))
-    {
-        return u64::from(folds.full.contains(&Key::top(row_entry(row), 0)));
-    }
-    let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
-        return 0;
+    let turn = match t.entries.get(row_entry(row)) {
+        Some(Entry::Setup(setup)) => {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::hash::DefaultHasher::new();
+            (
+                setup.start,
+                setup.end,
+                setup.failed,
+                &setup.commit,
+                &setup.path,
+                &setup.branch,
+                &setup.repository,
+                &setup.base_ref,
+                setup.error.as_ref().map(|e| (&e.phase, &e.message)),
+            )
+                .hash(&mut hash);
+            folds.setup.contains(&row_entry(row)).hash(&mut hash);
+            return hash.finish();
+        }
+        Some(Entry::Note(note)) => return note_shape(note, folds, Key::top(row_entry(row), 0)),
+        Some(Entry::Turn(turn)) => turn,
+        None => return 0,
     };
     match row {
         Row::Turn(entry) => {
@@ -99,6 +90,16 @@ pub(in crate::session) fn row_shape(
     }
 }
 
+/// Peer mail changes height as it delivers and as its disclosure opens.
+fn note_shape(note: &ev_protocol::Note, folds: &Folds, key: Key) -> u64 {
+    let full = u64::from(folds.full.contains(&key));
+    match note {
+        ev_protocol::Note::PeerMail { delivered, .. } => u64::from(*delivered) | (full << 1),
+        ev_protocol::Note::PeerMailHistory { .. } => full,
+        _ => 0,
+    }
+}
+
 fn step_shape(
     t: &Transcript,
     folds: &Folds,
@@ -108,14 +109,8 @@ fn step_shape(
     originals: bool,
 ) -> u64 {
     if let Step::Note(entry) = step {
-        let key = Key::child(call, entry, 0);
         return match t.entries.get(entry) {
-            Some(Entry::Note(ev_protocol::Note::PeerMail { delivered, .. })) => {
-                u64::from(*delivered) | (u64::from(folds.full.contains(&key)) << 1)
-            }
-            Some(Entry::Note(ev_protocol::Note::PeerMailHistory { .. })) => {
-                u64::from(folds.full.contains(&key))
-            }
+            Some(Entry::Note(note)) => note_shape(note, folds, Key::child(call, entry, 0)),
             _ => 0,
         };
     }
@@ -180,12 +175,7 @@ pub(super) fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
         Some(Item::Question { answer, .. }) => {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
         }
-        Some(Item::Note(ev_protocol::Note::PeerMail { delivered, .. })) => {
-            u64::from(*delivered) | (u64::from(folds.full.contains(&key)) << 1)
-        }
-        Some(Item::Note(ev_protocol::Note::PeerMailHistory { .. })) => {
-            u64::from(folds.full.contains(&key))
-        }
+        Some(Item::Note(note)) => note_shape(note, folds, key),
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
         Some(Item::Thinking {
             text,

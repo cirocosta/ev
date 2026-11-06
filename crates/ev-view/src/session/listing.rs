@@ -56,10 +56,13 @@ impl SessionView {
             return;
         }
         let Some(ix) = self.rows.iter().rposition(|(row, _)| match row {
-            Row::Item(entry, item) => matches!(self.transcript.entries.get(*entry),
-                Some(Entry::Turn(turn)) if matches!(turn.items.get(*item), Some(Item::User { .. }))),
+            Row::Item(entry, item) => {
+                matches!(self.transcript.item(*entry, *item), Some(Item::User { .. }))
+            }
             _ => false,
-        }) else { return; };
+        }) else {
+            return;
+        };
         self.at_tail.set(false);
         self.list.scroll_to(ListOffset {
             item_ix: ix,
@@ -365,15 +368,20 @@ impl SessionView {
         at(top) - start
     }
 
-    /// a later turn's poll can change an earlier section's live/failure summary.
-    pub(super) fn refresh_activity_headers(&mut self, entry: usize) {
+    /// The rows of `entry`, which sit together in entry order.
+    pub(super) fn rows_of_entry(&self, entry: usize) -> std::ops::Range<usize> {
         let start = self
             .rows
             .partition_point(|(row, _)| row_entry(*row) < entry);
         let end = self
             .rows
             .partition_point(|(row, _)| row_entry(*row) <= entry);
-        for ix in start..end {
+        start..end
+    }
+
+    /// a later turn's poll can change an earlier section's live/failure summary.
+    pub(super) fn refresh_activity_headers(&mut self, entry: usize) {
+        for ix in self.rows_of_entry(entry) {
             let (row, old) = self.rows[ix];
             if !matches!(row, Row::Activity(..)) {
                 continue;
@@ -471,8 +479,10 @@ impl SessionView {
         if let Some(activity) = self.containing_activity(Key::top(key.0, key.1)) {
             self.folds.activities.remove(&activity);
         }
-        if matches!(self.transcript.entries.get(key.0), Some(Entry::Turn(turn)) if matches!(turn.items.get(key.1), Some(Item::Assistant { .. })))
-        {
+        if matches!(
+            self.transcript.item(key.0, key.1),
+            Some(Item::Assistant { .. })
+        ) {
             self.folds.full.insert(Key::top(key.0, key.1));
         }
         self.relayout(false);
@@ -493,12 +503,10 @@ impl SessionView {
     pub fn jump(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
         let call = Key::top(key.0, key.1);
         // the fold key reverses the path-based default for diffs.
-        let default_open = match self.transcript.entries.get(key.0) {
-            Some(Entry::Turn(turn)) => matches!(turn.items.get(key.1),
-                Some(Item::Tool(t)) if tools::has_diff(&t.call, t.result.as_ref())
-                    && Folds::diff_default(&self.transcript.state.session.cwd, t)),
-            _ => false,
-        };
+        let default_open = self.transcript.tool(key.0, key.1).is_some_and(|t| {
+            tools::has_diff(&t.call, t.result.as_ref())
+                && Folds::diff_default(&self.transcript.state.session.cwd, t)
+        });
         if default_open {
             self.folds.calls.remove(&call);
         } else {

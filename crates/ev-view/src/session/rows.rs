@@ -450,10 +450,7 @@ pub(super) fn wanted_children(
 /// Whether a step of a child sits tight against the step before it.
 pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
     match step {
-        Step::Item(e, i) => matches!(
-            t.entries.get(e),
-            Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
-        ),
+        Step::Item(e, i) => matches!(t.item(e, i), Some(Item::Tool(_) | Item::Approval { .. })),
         Step::Activity(..) | Step::Nested(..) | Step::Empty => true,
         Step::Plan(..) | Step::Note(..) => false,
     }

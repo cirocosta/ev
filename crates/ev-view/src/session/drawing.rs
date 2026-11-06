@@ -323,10 +323,7 @@ impl SessionView {
             }
             Some(Item::Tool(tool)) if tool.call.name == "session_send" => {
                 let details = self.folds.full.contains(&key);
-                let machine = key
-                    .call
-                    .and_then(|call| self.children.get(&call))
-                    .map_or(&self.machine, |child| &child.machine);
+                let machine = self.machine_for(key);
                 let shown = self.tool_view(key, tool);
                 let summary = shown.coordination.as_deref().unwrap_or_default();
                 let card = cards::peer_sent(key, tool, summary, machine, details, view);
@@ -425,10 +422,7 @@ impl SessionView {
                 mail, delivered, ..
             } => {
                 let machine = if mail.from.machine.is_empty() {
-                    key.call
-                        .and_then(|call| self.children.get(&call))
-                        .map_or(&self.machine, |child| &child.machine)
-                        .clone()
+                    self.machine_for(key).to_owned()
                 } else {
                     mail.from.machine.clone()
                 };
@@ -459,11 +453,7 @@ impl SessionView {
             let text = format!("{prefix}{title}");
             let tip = text.clone();
             let request = super::OpenSession {
-                machine: key
-                    .call
-                    .and_then(|call| self.children.get(&call))
-                    .map_or(&self.machine, |child| &child.machine)
-                    .clone(),
+                machine: self.machine_for(key).to_owned(),
                 session: session.clone(),
             };
             let view = view.clone();
@@ -497,6 +487,12 @@ impl SessionView {
             Some(Entry::Turn(turn)) => cards::turn_note(note, self.cwd_for(key), turn),
             _ => cards::note(note, self.cwd_for(key)),
         }
+    }
+
+    fn machine_for(&self, key: Key) -> &str {
+        key.call
+            .and_then(|call| self.children.get(&call))
+            .map_or(&self.machine, |child| &child.machine)
     }
 
     fn cwd_for(&self, key: Key) -> &str {
@@ -723,10 +719,7 @@ impl SessionView {
                 .filter(|_| !expanded && !durable)
                 .and_then(Child::live),
         };
-        let machine = key
-            .call
-            .and_then(|call| self.children.get(&call))
-            .map_or(self.machine.as_str(), |c| c.machine.as_str());
+        let machine = self.machine_for(key);
         let card = cards::tool(
             ix,
             key,
@@ -855,25 +848,22 @@ impl SessionView {
             | Row::Test(_)
             | Row::Diff(_)
             | Row::Plan(..) => true,
-            Row::Item(e, i) => match self.transcript.entries.get(e) {
-                Some(Entry::Turn(turn)) => matches!(
-                    turn.items.get(i),
-                    Some(
-                        Item::Tool(_)
-                            | Item::Thinking { .. }
-                            | Item::Memory { .. }
-                            | Item::Approval {
-                                decision: Some(_),
-                                ..
-                            }
-                            | Item::Question {
-                                answer: Some(_),
-                                ..
-                            }
-                    )
-                ),
-                _ => false,
-            },
+            Row::Item(e, i) => matches!(
+                self.transcript.item(e, i),
+                Some(
+                    Item::Tool(_)
+                        | Item::Thinking { .. }
+                        | Item::Memory { .. }
+                        | Item::Approval {
+                            decision: Some(_),
+                            ..
+                        }
+                        | Item::Question {
+                            answer: Some(_),
+                            ..
+                        }
+                )
+            ),
             _ => false,
         }
     }

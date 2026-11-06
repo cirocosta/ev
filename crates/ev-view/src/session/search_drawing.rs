@@ -12,7 +12,6 @@ use ev_gui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ListOffset, ParentElement,
     Styled, StyledText, Window, div, px,
 };
-use ev_protocol::{Entry, Item};
 
 use super::{
     Key, Row, SessionView,
@@ -159,9 +158,7 @@ impl SessionView {
         self.shift.borrow_mut().take();
         self.folds.open.insert(hit.document.entry);
         let key = Key::top(hit.document.entry, hit.document.item);
-        if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry)
-            && let Some(Item::Tool(tool)) = turn.items.get(key.item)
-        {
+        if let Some(tool) = self.transcript.tool(key.entry, key.item) {
             // structured defaults can add diff/test rows; search reveals raw text instead.
             let shown = self.tool_view(key, tool);
             let close_default =

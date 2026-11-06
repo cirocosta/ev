@@ -5,7 +5,7 @@
 use ev_client::Signal;
 use ev_gui::{AppContext as _, Context, Task};
 use ev_protocol::{
-    ACTIVITY_COMPACTING, Entry, Item, SUBAGENT_TOOL, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION,
+    ACTIVITY_COMPACTING, Item, SUBAGENT_TOOL, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION,
     TYPE_DELEGATION, TYPE_INPUT, TYPE_LIVE, TYPE_META, TYPE_PLANNING, TYPE_STATUS, TYPE_TEXT,
     TYPE_TURN_END, TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR,
     TYPE_WORKSPACE_READY, Transcript,
@@ -496,14 +496,10 @@ impl SessionView {
     /// Drops the cards of this session's subagent calls, which show their
     /// delegation's latest state; the other cards stay as they were.
     fn forget_spawn_views(&mut self) {
-        let entries = &self.transcript.entries;
         let spawn = |key: &Key| {
-            let Some(Entry::Turn(turn)) = entries.get(key.entry) else {
-                return false;
-            };
-            let item = turn.items.get(key.item);
             key.call.is_none()
-                && matches!(item, Some(Item::Tool(tool)) if tool.call.name == SUBAGENT_TOOL)
+                && (self.transcript.tool(key.entry, key.item))
+                    .is_some_and(|tool| tool.call.name == SUBAGENT_TOOL)
         };
         self.tool_views.retain(|key| !spawn(key));
     }
@@ -632,8 +628,10 @@ impl SessionView {
                     self.label = Some(label);
                 }
                 if let Some(key) = answer
-                    && matches!(self.transcript.entries.get(key.entry), Some(Entry::Turn(turn))
-                        if matches!(turn.items.get(key.item), Some(Item::Assistant { .. })))
+                    && matches!(
+                        self.transcript.item(key.entry, key.item),
+                        Some(Item::Assistant { .. })
+                    )
                 {
                     self.auto_expand_answer(key);
                 }

@@ -384,6 +384,22 @@ impl Transcript {
         (!model.is_empty()).then_some(model)
     }
 
+    /// The item at `item` of the turn at `entry`.
+    pub fn item(&self, entry: usize, item: usize) -> Option<&Item> {
+        match self.entries.get(entry)? {
+            Entry::Turn(turn) => turn.items.get(item),
+            Entry::Note(_) | Entry::Setup(_) => None,
+        }
+    }
+
+    /// The call at `item` of the turn at `entry`, if a call is there.
+    pub fn tool(&self, entry: usize, item: usize) -> Option<&ToolCallItem> {
+        match self.item(entry, item)? {
+            Item::Tool(tool) => Some(tool),
+            _ => None,
+        }
+    }
+
     /// A recorded source's visible item, including an input's delivered message
     /// and a tool result's original call. Missing evidence is not guessed by time.
     pub fn source(&self, seq: u64) -> Option<(usize, usize)> {
