@@ -752,6 +752,9 @@ fn request_shape_rejects_irrelevant_fields_before_effects() {
         json!({"action":"physical_click","space":"window","x":0,"y":0}),
         json!({"action":"wait","window":"w"}),
         json!({"action":"press","key":"Ctrl+Unknown"}),
+        // the optional keyboard focus guard target must keep the window type.
+        json!({"action":"press","key":"Ctrl+A","window":123}),
+        json!({"action":"physical_type","text":"hi","window":true}),
         json!({"action":"snapshot","window":"w","child_offset":0}),
         json!({"action":"snapshot","window":"w","mode":"subtree","root":"r","child_offset":-1}),
         json!({"action":"snapshot","window":"w","mode":"subtree","root":"r","child_offset":2_147_483_648_u64}),
@@ -760,6 +763,11 @@ fn request_shape_rejects_irrelevant_fields_before_effects() {
         assert!(Request::parse(&value).is_err(), "{value}");
     }
     assert!(Request::parse(&json!({"action":"set_value","ref":"r","text":""})).is_ok());
+    // the focus guard target is optional on press and physical_type only.
+    assert!(Request::parse(&json!({"action":"press","key":"Ctrl+A"})).is_ok());
+    assert!(Request::parse(&json!({"action":"press","key":"Ctrl+A","window":"w"})).is_ok());
+    assert!(Request::parse(&json!({"action":"physical_type","text":"hi"})).is_ok());
+    assert!(Request::parse(&json!({"action":"physical_type","text":"hi","window":"w"})).is_ok());
 }
 #[test]
 fn flat_subtree_pages_reach_siblings_beyond_the_observation_budget() {
