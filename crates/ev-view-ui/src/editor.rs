@@ -2,7 +2,9 @@
 //! clipboard, and input methods. ev-gui ships no text box; this one follows
 //! its `examples/input.rs`, extended to wrapped lines.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use ev_gui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -360,7 +362,7 @@ impl Editor {
                 shaped
                     .lines
                     .iter()
-                    .map(|(_, _, line)| line.text.as_ref())
+                    .map(|line| line.text.as_ref())
                     .collect::<Vec<_>>()
                     .join("\n"),
             )
@@ -1029,28 +1031,50 @@ fn line_end(text: &str, offset: usize) -> usize {
     text[offset..].find('\n').map_or(text.len(), |i| offset + i)
 }
 
-/// The text as last drawn: each line with its first byte and its top.
+/// The text as last drawn.
 struct Shaped {
     revision: u64,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
-    lines: Vec<(usize, Pixels, WrappedLine)>,
+    lines: Vec<WrappedLine>,
 }
 
 impl Shaped {
+    /// Each line with its first byte and its top.
+    fn placed(&self) -> impl Iterator<Item = (usize, Pixels, &WrappedLine)> {
+        self.lines.iter().scan((0, px(0.)), |(start, top), line| {
+            let placed = (*start, *top, line);
+            *start += line.len() + 1;
+            *top += line.size(self.line_height).height;
+            Some(placed)
+        })
+    }
+
     fn height(&self) -> Pixels {
-        self.lines
+        self.placed()
             .last()
             .map_or(self.line_height, |(_, top, line)| {
-                *top + line.size(self.line_height).height
+                top + line.size(self.line_height).height
             })
     }
 
-    fn line_of(&self, offset: usize) -> Option<&(usize, Pixels, WrappedLine)> {
-        self.lines
-            .iter()
-            .rev()
-            .find(|(start, _, _)| *start <= offset)
+    fn line_of(&self, offset: usize) -> Option<(usize, Pixels, &WrappedLine)> {
+        self.placed()
+            .take_while(|(start, _, _)| *start <= offset)
+            .last()
+    }
+
+    /// The lines `mask` can show, with their origins. Painting tests each
+    /// glyph against the mask, so a long draft scrolled in a capped box
+    /// would walk all its glyphs for the few rows in view.
+    fn showing(&self, mask: Bounds<Pixels>) -> impl Iterator<Item = (Point<Pixels>, &WrappedLine)> {
+        // a glyph's font box can hang past its row.
+        let overhang = self.line_height * 2.;
+        self.placed().filter_map(move |(_, top, line)| {
+            let origin = self.bounds.origin + point(px(0.), top);
+            let bottom = origin.y + line.size(self.line_height).height + overhang;
+            (origin.y < mask.bottom() && bottom > mask.top()).then_some((origin, line))
+        })
     }
 
     /// Where an offset sits, from the top left of the text. An offset at
@@ -1070,25 +1094,24 @@ impl Shaped {
         let layout = &line.unwrapped_layout;
         let x = layout.x_for_index(local) - layout.x_for_index(row_start);
         #[allow(clippy::cast_precision_loss)] // a row count
-        let y = *top + self.line_height * row as f32;
+        let y = top + self.line_height * row as f32;
         point(x, y)
     }
 
     /// The offset nearest a point, from the top left of the text.
     fn index(&self, at: Point<Pixels>) -> usize {
         let Some((start, top, line)) = self
-            .lines
-            .iter()
-            .rev()
-            .find(|(_, top, _)| *top <= at.y)
-            .or(self.lines.first())
+            .placed()
+            .take_while(|(_, top, _)| *top <= at.y)
+            .last()
+            .or_else(|| self.placed().next())
         else {
             return 0;
         };
         let rows = row_starts(line);
         let row_count = rows.clone().count();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a row count
-        let row = (((at.y - *top) / self.line_height).max(0.) as usize).min(row_count);
+        let row = (((at.y - top) / self.line_height).max(0.) as usize).min(row_count);
         let row_start = if row == 0 {
             0
         } else {
@@ -1143,18 +1166,12 @@ fn row_starts(line: &WrappedLine) -> impl Iterator<Item = usize> + Clone + '_ {
         .filter_map(move |b| Some(runs.get(b.run_ix)?.glyphs.get(b.glyph_ix)?.index))
 }
 
-fn shape(
-    window: &mut Window,
-    text: &SharedString,
-    runs: &[TextRun],
-    font_size: Pixels,
-    width: Option<Pixels>,
-) -> Vec<WrappedLine> {
+fn shape(window: &mut Window, text: &Prepared, width: Option<Pixels>) -> Vec<WrappedLine> {
     window
         .text_system()
-        .shape_text(text.clone(), font_size, runs, width, None)
-        .map(|lines| lines.into_iter().collect())
+        .shape_text(text.text.clone(), text.font_size, &text.runs, width, None)
         .unwrap_or_default()
+        .into_vec()
 }
 
 struct EditorElement {
@@ -1162,10 +1179,25 @@ struct EditorElement {
 }
 
 /// What a frame shapes before it paints.
+#[derive(PartialEq)]
 struct Prepared {
     text: SharedString,
     runs: Vec<TextRun>,
     font_size: Pixels,
+}
+
+/// What one frame's layout shaped. It asks for the same few widths over
+/// and over, and each shape looks up and copies every line; prepaint keeps
+/// the lines of its width when its inputs are the same.
+struct Measured {
+    prepared: Prepared,
+    wrapped: Vec<Wrapped>,
+}
+
+struct Wrapped {
+    width: Pixels,
+    height: Pixels,
+    lines: Vec<WrappedLine>,
 }
 
 struct Painted {
@@ -1244,7 +1276,7 @@ impl EditorElement {
 }
 
 impl Element for EditorElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Rc<RefCell<Measured>>;
     type PrepaintState = Painted;
 
     fn id(&self) -> Option<ElementId> {
@@ -1257,54 +1289,71 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let Prepared {
-            text,
-            runs,
-            font_size,
-        } = self.prepare(window, cx);
+        let measured = Rc::new(RefCell::new(Measured {
+            prepared: self.prepare(window, cx),
+            wrapped: Vec::new(),
+        }));
         let line_height = window.line_height();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let single = matches!(self.editor.read(cx).lines, Lines::Single);
+        let state = measured.clone();
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let wrap = if single { None } else { width };
-            let height = shape(window, &text, &runs, font_size, wrap)
-                .iter()
-                .fold(px(0.), |sum, line| sum + line.size(line_height).height)
-                .max(line_height);
-            size(width.unwrap_or_default(), height)
+            let Measured { prepared, wrapped } = &mut *measured.borrow_mut();
+            let height = match if single { None } else { width } {
+                // unwrapped, each line is one row: nothing to look up.
+                None => prepared
+                    .text
+                    .split('\n')
+                    .fold(px(0.), |sum, _| sum + line_height),
+                Some(wrap) => {
+                    if let Some(known) = wrapped.iter().find(|known| known.width == wrap) {
+                        known.height
+                    } else {
+                        let lines = shape(window, prepared, Some(wrap));
+                        let height = lines
+                            .iter()
+                            .fold(px(0.), |sum, line| sum + line.size(line_height).height);
+                        wrapped.push(Wrapped {
+                            width: wrap,
+                            height,
+                            lines,
+                        });
+                        height
+                    }
+                }
+            };
+            size(width.unwrap_or_default(), height.max(line_height))
         });
-        (id, ())
+        (id, state)
     }
 
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
         bounds: Bounds<Pixels>,
-        (): &mut Self::RequestLayoutState,
+        measured: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let Prepared {
-            text,
-            runs,
-            font_size,
-        } = self.prepare(window, cx);
+        let prepared = self.prepare(window, cx);
         let line_height = window.line_height();
-        let mut lines = Vec::new();
-        let (mut start, mut top) = (0, px(0.));
         let single = matches!(self.editor.read(cx).lines, Lines::Single);
         let wrap = (!single).then_some(bounds.size.width);
-        for line in shape(window, &text, &runs, font_size, wrap) {
-            let (len, height) = (line.len(), line.size(line_height).height);
-            lines.push((start, top, line));
-            start += len + 1;
-            top += height;
-        }
+        let mut measured = measured.borrow_mut();
+        let kept = measured
+            .wrapped
+            .iter()
+            .position(|known| Some(known.width) == wrap)
+            .filter(|_| measured.prepared == prepared);
+        let lines = match kept {
+            Some(ix) => measured.wrapped.swap_remove(ix).lines,
+            None => shape(window, &prepared, wrap),
+        };
         let editor = self.editor.read(cx);
         let mut shaped = Shaped {
             revision: editor.revision,
@@ -1318,7 +1367,7 @@ impl Element for EditorElement {
             let width = shaped
                 .lines
                 .first()
-                .map_or(px(0.), |(_, _, line)| line.size(line_height).width);
+                .map_or(px(0.), |line| line.size(line_height).width);
             let scroll = editor.horizontal_scroll.min((width - visible).max(px(0.)));
             let scroll = scroll.min(caret).max(caret - visible).max(px(0.));
             shaped.bounds.origin.x -= scroll;
@@ -1392,7 +1441,7 @@ impl Element for EditorElement {
         &mut self,
         _: Option<&GlobalElementId>,
         bounds: Bounds<Pixels>,
-        (): &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         painted: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -1406,8 +1455,8 @@ impl Element for EditorElement {
         let Some(shaped) = painted.shaped.take() else {
             return;
         };
-        for (_, top, line) in &shaped.lines {
-            let origin = shaped.bounds.origin + point(px(0.), *top);
+        let mask = window.content_mask().bounds;
+        for (origin, line) in shaped.showing(mask) {
             let _ = line.paint_background(
                 origin,
                 shaped.line_height,
@@ -1420,8 +1469,7 @@ impl Element for EditorElement {
         for quad in painted.selection.drain(..) {
             window.paint_quad(quad);
         }
-        for (_, top, line) in &shaped.lines {
-            let origin = shaped.bounds.origin + point(px(0.), *top);
+        for (origin, line) in shaped.showing(mask) {
             let _ = line.paint(
                 origin,
                 shaped.line_height,

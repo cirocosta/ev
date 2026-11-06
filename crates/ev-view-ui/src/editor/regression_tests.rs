@@ -102,6 +102,78 @@ fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
     }
 }
 
+struct NestedComposer(Entity<Editor>);
+
+impl ev_gui::Render for NestedComposer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().justify_center().child(
+            div().w_full().child(
+                div().flex().items_start().child(
+                    div()
+                        .id("nested-composer")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(self.0.clone()),
+                ),
+            ),
+        )
+    }
+}
+
+// flex layout asks for each width many times; each shape looks up and copies
+// every line, so a long draft's frames would grow with those asks.
+#[ev_gui::test]
+fn a_frame_shapes_each_width_once_and_a_key_only_the_changed_line(cx: &mut ev_gui::TestAppContext) {
+    let (fixture, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| Editor::new("Message", cx).composer());
+        window.focus(&editor.read(cx).focus);
+        NestedComposer(editor)
+    });
+    cx.simulate_resize(size(px(400.), px(300.)));
+    let editor = fixture.read_with(cx, |fixture, _| fixture.0.clone());
+    let lines = 30;
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.set_text(&"row\n".repeat(lines - 1), cx)));
+    cx.run_until_parked();
+    let stats = |cx: &mut ev_gui::VisualTestContext| {
+        cx.update(|_, cx| cx.text_system().line_layout_cache_stats())
+    };
+    let before = stats(cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| e.replace_text_in_range(None, "a", window, cx));
+    });
+    let after = stats(cx);
+    assert_eq!(after.shaped - before.shaped, 1);
+    let lookups = usize::try_from(after.hits - before.hits).unwrap();
+    assert!(lookups <= 2 * lines, "{lookups} lookups of {lines} lines");
+}
+
+#[ev_gui::test]
+fn painting_skips_only_lines_far_outside_the_mask(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut editor = Editor::new("", cx);
+        editor.text = "row\n".repeat(19) + "row";
+        editor
+    });
+    cx.update(|window, cx| {
+        let prepared = EditorElement {
+            editor: editor.clone(),
+        }
+        .prepare(window, cx);
+        let shaped = Shaped {
+            revision: 0,
+            bounds: Bounds::new(point(px(0.), px(-100.)), size(px(200.), px(400.))),
+            line_height: px(20.),
+            lines: shape(window, &prepared, None),
+        };
+        let mask = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(40.)));
+        let tops: Vec<_> = shaped.showing(mask).map(|(at, _)| at.y).collect();
+        // two rows are in the mask, and the two before them can hang into it.
+        assert_eq!(tops, [px(-40.), px(-20.), px(0.), px(20.)]);
+    });
+}
+
 #[ev_gui::test]
 fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|window, cx| {
@@ -116,7 +188,7 @@ fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut ev_gui::Te
         editor.read_with(cx, |editor, _| {
             let shaped = editor.shaped().unwrap();
             assert_eq!(shaped.lines.len(), 1);
-            assert_eq!(shaped.lines[0].2.wrap_boundaries(), []);
+            assert_eq!(shaped.lines[0].wrap_boundaries(), []);
             assert_eq!(shaped.bounds.size.height, shaped.line_height);
             let caret = shaped.bounds.origin + shaped.position(editor.cursor());
             assert!(caret.x >= px(0.) && caret.x < px(140.), "caret: {caret:?}");
@@ -209,14 +281,7 @@ fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut ev_gui::Te
             editor: editor.clone(),
         }
         .prepare(window, cx);
-        let original = shape(
-            window,
-            &prepared.text,
-            &prepared.runs,
-            prepared.font_size,
-            None,
-        )
-        .remove(0);
+        let original = shape(window, &prepared, None).remove(0);
         let run = &original.unwrapped_layout.runs[0];
         let glyphs = [0, 8, 4]
             .into_iter()
@@ -258,7 +323,7 @@ fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut ev_gui::Te
             revision: 0,
             bounds: Bounds::new(point(px(0.), px(0.)), size(px(20.), px(60.))),
             line_height: px(20.),
-            lines: vec![(0, px(0.), line)],
+            lines: vec![line],
         };
         assert_eq!(shaped.position(6), point(px(0.), px(20.)));
     });
