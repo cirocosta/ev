@@ -25,7 +25,6 @@ pub(crate) struct Primitives {
     underlines: Vec<Underline>,
     monochrome_sprites: Vec<MonochromeSprite>,
     polychrome_sprites: Vec<PolychromeSprite>,
-    surfaces: Vec<PaintSurface>,
 }
 
 impl Primitives {
@@ -36,7 +35,6 @@ impl Primitives {
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.polychrome_sprites.clear();
-        self.surfaces.clear();
     }
 
     fn push(&mut self, primitive: &Primitive, order: DrawOrder) {
@@ -65,10 +63,6 @@ impl Primitives {
                 order,
                 ..sprite.clone()
             }),
-            Primitive::Surface(surface) => self.surfaces.push(PaintSurface {
-                order,
-                ..surface.clone()
-            }),
         }
     }
 
@@ -93,7 +87,6 @@ impl Primitives {
             &mut scratch.keys,
             |sprite| (sprite.order, sprite.tile.texture_id.index),
         );
-        self.surfaces.sort_by_key(|surface| surface.order);
     }
 
     /// Appends `other`'s primitives with their orders raised by `base`.
@@ -120,7 +113,6 @@ impl Primitives {
             &other.polychrome_sprites,
             |p| p.order += base,
         );
-        raised(&mut self.surfaces, &other.surfaces, |p| p.order += base);
     }
 }
 
@@ -231,7 +223,6 @@ pub(crate) struct Scene {
     pub(crate) underlines: Vec<Underline>,
     pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
     pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
-    pub(crate) surfaces: Vec<PaintSurface>,
 }
 
 impl Scene {
@@ -256,7 +247,6 @@ impl Scene {
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.polychrome_sprites.clear();
-        self.surfaces.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -417,7 +407,6 @@ impl Scene {
             underlines: std::mem::take(&mut self.underlines),
             monochrome_sprites: std::mem::take(&mut self.monochrome_sprites),
             polychrome_sprites: std::mem::take(&mut self.polychrome_sprites),
-            surfaces: std::mem::take(&mut self.surfaces),
         };
         all.clear();
         all.extend_from(&self.root.primitives, 0);
@@ -435,7 +424,6 @@ impl Scene {
         self.underlines = all.underlines;
         self.monochrome_sprites = all.monochrome_sprites;
         self.polychrome_sprites = all.polychrome_sprites;
-        self.surfaces = all.surfaces;
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -459,9 +447,6 @@ impl Scene {
             polychrome_sprites: &self.polychrome_sprites,
             polychrome_sprites_start: 0,
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
-            surfaces: &self.surfaces,
-            surfaces_start: 0,
-            surfaces_iter: self.surfaces.iter().peekable(),
         }
     }
 }
@@ -609,7 +594,7 @@ fn flatten_into(
     }
 }
 
-fn into_lengths(p: &Primitives) -> [usize; 7] {
+fn into_lengths(p: &Primitives) -> [usize; 6] {
     [
         p.shadows.len(),
         p.quads.len(),
@@ -617,11 +602,10 @@ fn into_lengths(p: &Primitives) -> [usize; 7] {
         p.underlines.len(),
         p.monochrome_sprites.len(),
         p.polychrome_sprites.len(),
-        p.surfaces.len(),
     ]
 }
 
-fn set_orders_from(p: &mut Primitives, start: [usize; 7], order: DrawOrder) {
+fn set_orders_from(p: &mut Primitives, start: [usize; 6], order: DrawOrder) {
     p.shadows[start[0]..]
         .iter_mut()
         .for_each(|x| x.order = order);
@@ -636,9 +620,6 @@ fn set_orders_from(p: &mut Primitives, start: [usize; 7], order: DrawOrder) {
     p.polychrome_sprites[start[5]..]
         .iter_mut()
         .for_each(|x| x.order = order);
-    p.surfaces[start[6]..]
-        .iter_mut()
-        .for_each(|x| x.order = order);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Default)]
@@ -651,7 +632,6 @@ pub(crate) enum PrimitiveKind {
     Underline,
     MonochromeSprite,
     PolychromeSprite,
-    Surface,
 }
 
 pub(crate) enum PaintOperation {
@@ -670,7 +650,6 @@ pub(crate) enum Primitive {
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
     PolychromeSprite(PolychromeSprite),
-    Surface(PaintSurface),
 }
 
 impl Primitive {
@@ -682,7 +661,6 @@ impl Primitive {
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
-            Primitive::Surface(surface) => &surface.bounds,
         }
     }
 
@@ -694,7 +672,6 @@ impl Primitive {
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
-            Primitive::Surface(surface) => &surface.content_mask,
         }
     }
 }
@@ -719,9 +696,6 @@ struct BatchIterator<'a> {
     polychrome_sprites: &'a [PolychromeSprite],
     polychrome_sprites_start: usize,
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
-    surfaces: &'a [PaintSurface],
-    surfaces_start: usize,
-    surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
@@ -746,10 +720,6 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.polychrome_sprites_iter.peek().map(|s| s.order),
                 PrimitiveKind::PolychromeSprite,
-            ),
-            (
-                self.surfaces_iter.peek().map(|s| s.order),
-                PrimitiveKind::Surface,
             ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
@@ -865,22 +835,6 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites: &self.polychrome_sprites[sprites_start..sprites_end],
                 })
             }
-            PrimitiveKind::Surface => {
-                let surfaces_start = self.surfaces_start;
-                let mut surfaces_end = surfaces_start + 1;
-                self.surfaces_iter.next();
-                while self
-                    .surfaces_iter
-                    .next_if(|surface| (surface.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    surfaces_end += 1;
-                }
-                self.surfaces_start = surfaces_end;
-                Some(PrimitiveBatch::Surfaces(
-                    &self.surfaces[surfaces_start..surfaces_end],
-                ))
-            }
         }
     }
 }
@@ -900,7 +854,6 @@ pub(crate) enum PrimitiveBatch<'a> {
         texture_id: AtlasTextureId,
         sprites: &'a [PolychromeSprite],
     },
-    Surfaces(&'a [PaintSurface]),
 }
 
 #[derive(Default, Debug, Clone)]
@@ -1048,21 +1001,6 @@ pub(crate) struct PolychromeSprite {
 impl From<PolychromeSprite> for Primitive {
     fn from(sprite: PolychromeSprite) -> Self {
         Primitive::PolychromeSprite(sprite)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct PaintSurface {
-    pub order: DrawOrder,
-    pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
-    #[cfg(target_os = "macos")]
-    pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
-}
-
-impl From<PaintSurface> for Primitive {
-    fn from(surface: PaintSurface) -> Self {
-        Primitive::Surface(surface)
     }
 }
 

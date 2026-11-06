@@ -116,7 +116,7 @@ the values the viewer uses, so a new value such as `gap_7` needs a new entry
 first. Methods that do more than set a field, such as `flex_1`, `truncate`,
 `text_color` and `shadow_md`, are written out in the trait.
 
-`Div`, `Stateful<Div>`, `Img`, `Svg`, `Canvas` and `Surface` all implement
+`Div`, `Stateful<Div>`, `Img`, `Svg` and `Canvas` all implement
 `Styled` by returning their stored refinement.
 
 ## From Style to layout

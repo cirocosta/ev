@@ -195,7 +195,6 @@ most elements register none and every builder call moves the element.
 | `Svg` | `svg().path(..)` | Paints an SVG asset as a mask in its own `text_color` (none set, nothing paints) |
 | text | `"str"`, `StyledText::new` | Shaped, wrapped text; `StyledText` adds runs and highlights |
 | `InteractiveText` | `InteractiveText::new(id, styled)` | Text with per-range `on_click`, plus `tooltip` by index |
-| `Surface` | `surface(source)` | Paints a macOS `CVPixelBuffer`, with `object_fit` |
 | `Anchored` | `anchored()` | Positions children absolutely and flips or snaps them inside the window |
 | `Deferred` | `deferred(child)` | Lays out in place but paints after the main tree, by `priority` |
 

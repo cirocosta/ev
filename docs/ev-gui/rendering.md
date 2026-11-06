@@ -37,8 +37,8 @@ When and how often a frame is drawn is covered in [frames.md](frames.md).
 
 Every primitive carries a draw `order`, `bounds` and a `content_mask`
 (the clip rectangle) in `ScaledPixels`, that is device pixels. The
-`Window` method scales from logical pixels and, for all kinds but
-surfaces, applies the current element opacity before inserting.
+`Window` method scales from logical pixels and applies the current
+element opacity before inserting.
 
 | Kind | Painted by | What it is |
 | --- | --- | --- |
@@ -48,7 +48,6 @@ surfaces, applies the current element opacity before inserting.
 | `Underline` | `paint_underline`, `paint_strikethrough` | a straight or wavy line |
 | `MonochromeSprite` | `paint_glyph_born`, `paint_svg` | an alpha-only atlas tile tinted with a color, with a `TransformationMatrix`, always the unit |
 | `PolychromeSprite` | `paint_emoji`, `paint_image` | a BGRA atlas tile with opacity and corner radii |
-| `PaintSurface` | `paint_surface` | a CoreVideo `CVPixelBuffer` (YCbCr) |
 
 The Rust structs and the shader structs must agree byte for byte.
 [build.rs](../../crates/ev-gui/build.rs) runs cbindgen over
@@ -86,7 +85,7 @@ such as a line of text: `paint_line` in
 in a layer, so all its glyphs form one batch.
 
 Inside one order, kinds draw in `PrimitiveKind` order: shadows, quads,
-paths, underlines, monochrome sprites, polychrome sprites, surfaces.
+paths, underlines, monochrome sprites, polychrome sprites.
 That is why a text underline sits under its glyphs. It is also the
 pitfall of layers: a quad painted after a glyph in the same layer still
 draws below it. The test
