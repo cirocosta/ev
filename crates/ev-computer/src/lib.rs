@@ -4,6 +4,8 @@ pub mod desktop;
 mod input;
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "macos")]
+pub mod record;
 use input::Input;
 use serde::{Deserialize, Serialize};
 use std::{io::Cursor, sync::Mutex};
