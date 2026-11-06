@@ -105,6 +105,7 @@ fn probe(
 /// macos virtual keycodes for the modifiers the helper reports by name;
 /// `input::modifier` owns the same press-chord codes. fn is release-only:
 /// no press chord maps it, but a stuck fn key is reportable and clearable.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the macos backend's parse
 fn macos_modifier_code(name: &str) -> Option<u16> {
     match crate::input::modifier(name) {
         Some((code, _)) => Some(code),
@@ -116,6 +117,7 @@ fn macos_modifier_code(name: &str) -> Option<u16> {
 /// buttons:[indices], keys:[codes], pointer:{x,y}}`. Reported keys are
 /// released; reported buttons beyond left/right are not (ev cannot strand
 /// them), so they come back as `reported`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the macos backend's parse
 pub(super) fn macos_probe(reply: &Value) -> Result<HeldProbe> {
     let pointer = probe_point(reply)?;
     let mut controls = Vec::new();

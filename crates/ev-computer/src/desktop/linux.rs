@@ -200,6 +200,9 @@ pub fn worker() -> std::io::Result<()> {
             if op == "launch_info" {
                 return atspi::launch_info(data["app"].as_str().unwrap_or(""));
             }
+            if op == "held" {
+                return x11::held();
+            }
             if op == "input_event" && data["id"].is_string() {
                 if adapter.is_none() {
                     return Err(Failure::new("STALE_REF", "input worker restarted"));
