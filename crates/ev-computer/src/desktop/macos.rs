@@ -227,6 +227,13 @@ impl Backend for Mac {
         self.call("retain", json!({"ids":ids}), cx, false)?;
         Ok(())
     }
+    fn release_input(&mut self, cx: &Context<'_>) -> Result<Value> {
+        super::recovery::recover(
+            cx,
+            |op, data, mutation| self.call(op, data, cx, mutation),
+            super::recovery::macos_probe,
+        )
+    }
     fn screenshot(&mut self, window: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
         let metadata = self.call(
             "capture_info",

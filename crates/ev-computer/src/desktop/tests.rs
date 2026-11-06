@@ -23,6 +23,15 @@ struct World {
     blocked: bool,
     released: Vec<u16>,
     dropped: usize,
+    // release_input knobs: the entry probe reports held_controls keys; the
+    // re-probe reports them again only when held_still is set. An unreachable
+    // helper fails before any dispatch; a failed release keeps the pass honest.
+    probes: usize,
+    held_controls: usize,
+    held_still: bool,
+    release_unreachable: bool,
+    release_fails: bool,
+    release_posts: Vec<crate::Input>,
 }
 enum CaptureStop {
     Cancel,
@@ -130,6 +139,38 @@ impl Backend for Fake {
         } else {
             Ok(json!({"delivery":"delivered_unverified","retry_safe":false}))
         }
+    }
+    fn release_input(&mut self, cx: &Context<'_>) -> Result<Value> {
+        let world = self.0.clone();
+        super::recovery::recover(
+            cx,
+            |op, data, _mutation| {
+                let mut world = world.lock().unwrap();
+                if world.release_unreachable {
+                    return Err(Failure::new("TIMEOUT", "helper died").uncertain().reset());
+                }
+                if op == "held" {
+                    world.probes += 1;
+                    let held = world.probes == 1 || world.held_still;
+                    let keys: Vec<u64> = if held {
+                        (0..u64::try_from(world.held_controls).unwrap_or(0)).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    return Ok(
+                        json!({"modifiers":[],"buttons":[],"keys":keys,"pointer":{"x":0.0,"y":0.0}}),
+                    );
+                }
+                if world.release_fails {
+                    return Err(Failure::new("TIMEOUT", "release lost").uncertain());
+                }
+                world
+                    .release_posts
+                    .push(serde_json::from_value(data["input"].clone()).unwrap());
+                Ok(json!({"delivery":"delivered_unverified","retry_safe":false}))
+            },
+            super::recovery::macos_probe,
+        )
     }
     fn screenshot(&mut self, _: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
         let mut world = self.0.lock().unwrap();
@@ -1719,6 +1760,261 @@ fn a_rejected_click_up_is_not_a_guarded_drop() {
     // a click has no waypoints: the rejected up is the plain rejection, not a
     // drag cancel, so the anchor-snap message must not claim one.
     assert!(!error.message.contains("guarded drop rejected"), "{error}");
+}
+
+/// drives the recovery composer with canned pipe replies and records the
+/// posted releases, mirroring how the ledger tests drive `deliver()`.
+fn recovery(
+    cx: &Context<'_>,
+    replies: &[Value],
+    parse: impl Fn(&Value) -> Result<super::recovery::HeldProbe>,
+    posts: &mut Vec<crate::Input>,
+) -> Result<serde_json::Value> {
+    let mut sent = 0usize;
+    super::recovery::recover(
+        cx,
+        |op, data, mutation| {
+            assert_eq!(mutation, op == "release_event");
+            if op == "held" {
+                let reply = replies.get(sent).ok_or_else(|| {
+                    Failure::new("INTERNAL", "test ran out of canned probe replies")
+                })?;
+                sent += 1;
+                return Ok(reply.clone());
+            }
+            posts.push(serde_json::from_value(data["input"].clone()).unwrap());
+            Ok(json!({"delivery":"delivered_unverified","retry_safe":false}))
+        },
+        parse,
+    )
+}
+
+#[test]
+fn release_input_posts_one_cleanup_pass_for_the_reported_controls() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let envelope = recovery(
+        &cx,
+        &[
+            json!({"modifiers":["cmd"],"buttons":[1],"keys":[],"pointer":{"x":5.0,"y":6.0}}),
+            json!({"modifiers":[],"buttons":[],"keys":[],"pointer":{"x":5.0,"y":6.0}}),
+        ],
+        super::recovery::macos_probe,
+        &mut posts,
+    )
+    .unwrap();
+    assert_eq!(posts.len(), 2);
+    // one cleanup pass: the reported modifier first, then the reported button.
+    assert_eq!(posts[0].kind, "key_up");
+    assert_eq!(posts[0].key, 55);
+    assert_eq!(posts[0].flags, 0);
+    assert_eq!(posts[1].kind, "up");
+    assert_eq!(posts[1].button, 1);
+    // releases land at the probe's pointer position, not at a fabricated point.
+    assert_eq!(posts[1].point, crate::Point { x: 5.0, y: 6.0 });
+    assert_eq!(envelope["delivery"], "delivered_unverified");
+    assert_eq!(envelope["retry_safe"], false);
+    assert_eq!(envelope["released"], json!(["cmd", "button 1"]));
+    assert_eq!(envelope["posts_delivered"], 2);
+    assert_eq!(envelope["cleanup"], "complete");
+}
+
+#[test]
+fn release_input_reports_uncertain_when_input_stays_held_after_the_re_probe() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let held = json!({"modifiers":["cmd"],"buttons":[1],"keys":[],"pointer":{"x":0.0,"y":0.0}});
+    let error = recovery(
+        &cx,
+        &[held.clone(), held],
+        super::recovery::macos_probe,
+        &mut posts,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, Some(2));
+    assert!(
+        error.message.contains("input still held after 2 releases")
+            && error.message.contains("cmd")
+            && error.message.contains("button 1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn release_input_on_a_clean_probe_reports_already_released_without_posts() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let clean = json!({"modifiers":[],"buttons":[],"keys":[],"pointer":{"x":0.0,"y":0.0}});
+    let envelope = recovery(&cx, &[clean], super::recovery::macos_probe, &mut posts).unwrap();
+    assert_eq!(posts.len(), 0);
+    assert_eq!(envelope["delivery"], "not_delivered");
+    assert_eq!(envelope["retry_safe"], true);
+    assert_eq!(envelope["already_released"], true);
+}
+
+#[test]
+fn release_input_caps_releases_at_forty_and_re_probes_once() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let held = json!({"modifiers":[],"buttons":[],"keys":(0..41).collect::<Vec<_>>(),"pointer":{"x":0.0,"y":0.0}});
+    let remaining = json!({"modifiers":[],"buttons":[],"keys":[40],"pointer":{"x":0.0,"y":0.0}});
+    let error = recovery(
+        &cx,
+        &[held, remaining],
+        super::recovery::macos_probe,
+        &mut posts,
+    )
+    .unwrap_err();
+    // the bound stops the pass; the single re-probe reports the residue.
+    assert_eq!(posts.len(), 40);
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, Some(40));
+    assert!(error.message.contains("key 40"), "{error}");
+}
+
+#[test]
+fn release_input_reports_unreleasable_keys_without_failing_the_pass() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let envelope = recovery(
+        &cx,
+        &[
+            json!({"modifiers":["shift"],"modifier_keys":[50],"buttons":[1],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
+        ],
+        super::recovery::linux_probe,
+        &mut posts,
+    )
+    .unwrap();
+    // linux releases the modifier and the button; the held key is conservative
+    // v1: reported, never released, and the re-probe does not count it as a
+    // failure.
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].kind, "key_up");
+    assert_eq!(posts[0].key, 50);
+    assert_eq!(posts[1].kind, "up");
+    assert_eq!(posts[1].button, 1);
+    assert_eq!(envelope["released"], json!(["shift", "button 1"]));
+    assert_eq!(envelope["posts_delivered"], 2);
+    assert_eq!(envelope["unreleased"], json!(["key 38"]));
+    assert_eq!(envelope["cleanup"], "complete");
+}
+
+#[test]
+fn release_input_with_nothing_releasable_posts_nothing() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let envelope = recovery(
+        &cx,
+        &[json!({"modifiers":[],"modifier_keys":[],"buttons":[],"keys":[38],"pointer":{"x":0.0,"y":0.0}})],
+        super::recovery::linux_probe,
+        &mut posts,
+    )
+    .unwrap();
+    assert_eq!(posts.len(), 0);
+    assert_eq!(envelope["delivery"], "not_delivered");
+    assert_eq!(envelope["retry_safe"], true);
+    assert_eq!(envelope["unreleased"], json!(["key 38"]));
+    assert!(envelope.get("already_released").is_none());
+}
+
+#[test]
+fn a_malformed_probe_reply_fails_instead_of_reporting_a_clean_desktop() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let error = recovery(&cx, &[json!({})], super::recovery::macos_probe, &mut posts).unwrap_err();
+    // a reply missing its lists must never read as an already-clean desktop.
+    assert_eq!(error.code, "INTERNAL");
+    assert_eq!(error.delivery, "not_delivered");
+    assert_eq!(posts.len(), 0);
+}
+
+#[test]
+fn release_input_dispatches_without_a_target_and_reports_the_envelope() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().held_controls = 2;
+    let result = run(&mut computer, json!({"action":"release_input"}));
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["delivery"], "delivered_unverified");
+    assert_eq!(result["data"]["retry_safe"], false);
+    assert_eq!(result["data"]["posts_delivered"], 2);
+    assert_eq!(result["data"]["released"], json!(["key 0", "key 1"]));
+    assert_eq!(result["data"]["cleanup"], "complete");
+    // the pass released exactly what the probe reported, in one pass.
+    assert_eq!(world.lock().unwrap().release_posts.len(), 2);
+}
+
+#[test]
+fn a_still_held_re_probe_resets_the_computer() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        world.held_controls = 1;
+        world.held_still = true;
+    }
+    let result = run(&mut computer, json!({"action":"release_input"}));
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "ACTION_FAILED");
+    assert_eq!(result["error"]["delivery"], "uncertain");
+    assert_eq!(result["error"]["retry_safe"], false);
+    assert_eq!(result["error"]["posts_delivered"], 1);
+    assert!(!computer.is_open());
+}
+
+#[test]
+fn an_unreachable_helper_leaves_release_input_uncertain_and_reset() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().release_unreachable = true;
+    let result = run(&mut computer, json!({"action":"release_input"}));
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["delivery"], "uncertain");
+    assert_eq!(result["error"]["retry_safe"], false);
+    assert!(!computer.is_open());
+}
+
+#[test]
+fn release_input_takes_no_fields_and_is_an_approving_mutation() {
+    assert!(Request::parse(&json!({"action":"release_input"})).is_ok());
+    let error = Request::parse(&json!({"action":"release_input","x":1})).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGS");
+    let request = Request::parse(&json!({"action":"release_input"})).unwrap();
+    assert_eq!(
+        request.effect().as_deref(),
+        Some("computer release_input on the shared desktop")
+    );
 }
 
 #[test]

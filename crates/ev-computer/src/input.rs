@@ -113,7 +113,9 @@ fn key_code(key: &str) -> Option<u16> {
         _ => return None,
     })
 }
-fn modifier(name: &str) -> Option<(u16, u64)> {
+/// the macOS virtual keycode and `CGEventFlags` bit for a chord modifier;
+/// recovery's synthesized releases reuse the codes (flags stay 0 there).
+pub(crate) fn modifier(name: &str) -> Option<(u16, u64)> {
     match name {
         "cmd" => Some((55, 1 << 20)),
         "shift" => Some((56, 1 << 17)),
