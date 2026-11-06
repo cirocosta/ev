@@ -651,6 +651,8 @@ mod tests {
         view.update(&mut cx, |v, cx| {
             v.refresh_plan(cx);
             v.refresh_client(&crate::bench_client(), cx);
+            // this test brings the events; the real follow would race them.
+            v.follow_task = ev_gui::Task::ready(());
             assert_eq!(v.plan_draft.state, Availability::Unchecked);
         });
         cx.run_until_parked();
