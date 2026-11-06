@@ -414,7 +414,11 @@ impl SessionView {
             self.panes.redraw_chrome(cx);
             return;
         }
-        if self.feed_search.is_some() && (!only_activity || reset) {
+        if only_activity {
+            self.refresh_after_status(last, cx);
+            return;
+        }
+        if self.feed_search.is_some() {
             self.sync_search_sources(if reset { 0 } else { from }, reset, cx);
         }
         if only_text {
@@ -427,7 +431,7 @@ impl SessionView {
             return;
         }
         self.reading_after_batch(reading, reset);
-        self.refresh_after_events(reset, from, only_activity, &terminal_entries, cx);
+        self.refresh_after_events(reset, from, &terminal_entries, cx);
         self.apply_restored_anchor(cx);
         self.apply_message_reveal(cx);
     }
@@ -450,7 +454,6 @@ impl SessionView {
         &mut self,
         reset: bool,
         from: usize,
-        mut only_activity: bool,
         terminal_entries: &rustc_hash::FxHashSet<usize>,
         cx: &mut Context<Self>,
     ) {
@@ -459,12 +462,7 @@ impl SessionView {
         self.sync_question(cx);
         self.sync_goal_verdicts();
         // a child followed or dropped changes the rows of its call.
-        let from = if self.sync_children(cx) {
-            only_activity = false;
-            0
-        } else {
-            from
-        };
+        let from = if self.sync_children(cx) { 0 } else { from };
         self.relayout_after_events(reset, from);
         for &entry in terminal_entries {
             if entry < from && !reset {
@@ -472,21 +470,38 @@ impl SessionView {
             }
         }
         self.strip.drop_model();
-        self.summary = {
-            let _trace = crate::perf::span(c"summarize");
-            let now = chrono::Utc::now().fixed_offset();
-            summary::summarize_with(&self.transcript, now, &mut self.summary_memo)
-        };
+        self.summarize();
         self.sync_placeholder(cx);
         self.tell_named(cx);
         self.load_thumbs(cx);
         self.sync_memory(cx);
-        if only_activity {
-            self.panes.redraw_chrome(cx);
-        } else {
+        self.mark_latest_unseen();
+        cx.notify();
+    }
+
+    /// Refreshes what an ordinary status frame changes: the chrome's status
+    /// and elapsed summary. A verdict from a listing yields to the goal's
+    /// here, and a child the reader's last action left can still go.
+    fn refresh_after_status(&mut self, last: usize, cx: &mut Context<Self>) {
+        let verdict = self.verdict_shape(Row::TurnEnd(last));
+        self.sync_goal_verdicts();
+        self.summarize();
+        if self.sync_children(cx) {
+            self.relayout_after_events(false, 0);
             self.mark_latest_unseen();
             cx.notify();
+            return;
         }
+        if verdict != self.verdict_shape(Row::TurnEnd(last)) {
+            self.relayout_after_events(false, last);
+        }
+        self.panes.redraw_chrome(cx);
+    }
+
+    fn summarize(&mut self) {
+        let _trace = crate::perf::span(c"summarize");
+        let now = chrono::Utc::now().fixed_offset();
+        self.summary = summary::summarize_with(&self.transcript, now, &mut self.summary_memo);
     }
 
     /// Drops the cards of this session's subagent calls, which show their
