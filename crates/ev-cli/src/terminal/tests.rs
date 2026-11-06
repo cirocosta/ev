@@ -1008,80 +1008,94 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
 
 #[test]
 fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
-    let (client, worker) = planning_client();
-    let app = test_app();
-    let (sender, updates) = mpsc::sync_channel(64);
-    let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
-    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
-    ui.state.planning = Some(ev_protocol::PlanningState {
-        enabled: true,
-        path: ".ev.local/plans/abc.md".into(),
-        proposal: Some(ev_protocol::PlanProposal {
-            version: "v1".into(),
-        }),
-    });
-    ui.live = true;
-    ui.controller = "test-client".into();
-    ui.send_line("/plan implement goal".into(), "steer")
-        .unwrap();
-    ui.draft.set("revise this instead");
-    ui.send_line("revise this instead".into(), "steer").unwrap();
-    assert_eq!(
-        &*ui.draft, "revise this instead",
-        "pending handoff must block ordinary input"
-    );
-    while ui.implementation_pending {
-        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
-            .unwrap();
-    }
-    assert_eq!(
-        ui.retry_input
-            .as_ref()
+    for legacy in [false, true] {
+        let (client, worker) = planning_client();
+        let app = test_app();
+        let (sender, updates) = mpsc::sync_channel(64);
+        let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
+        let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+        ui.state.planning = Some(ev_protocol::PlanningState {
+            enabled: true,
+            path: ".ev.local/plans/abc.md".into(),
+            proposal: Some(ev_protocol::PlanProposal {
+                version: "v1".into(),
+            }),
+        });
+        ui.live = true;
+        ui.controller = "test-client".into();
+        if legacy {
+            ui.retry_input = Some(Input {
+                id: ev_client::new_input_id(),
+                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                mode: "steer".into(),
+                implementation: Some(ev_protocol::PlanImplementation {
+                    goal: false,
+                    version: "v1".into(),
+                    content: "# Accepted".into(),
+                }),
+                ..Default::default()
+            });
+        }
+        ui.send_line("/plan implement".into(), "steer").unwrap();
+        ui.draft.set("revise this instead");
+        ui.send_line("revise this instead".into(), "steer").unwrap();
+        assert_eq!(
+            &*ui.draft, "revise this instead",
+            "pending handoff must block ordinary input"
+        );
+        while ui.implementation_pending {
+            ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+                .unwrap();
+        }
+        assert_eq!(
+            ui.retry_input
+                .as_ref()
+                .unwrap()
+                .implementation
+                .as_ref()
+                .unwrap()
+                .version,
+            "v1"
+        );
+        let attempted = ui.retry_input.clone().unwrap();
+        assert_eq!(attempted.implementation.as_ref().unwrap().goal, !legacy);
+        ui.send_line("revise this instead".into(), "steer").unwrap();
+        assert_eq!(
+            &*ui.draft, "revise this instead",
+            "uncertain handoff must block ordinary input"
+        );
+        assert_eq!(ui.retry_input.as_ref(), Some(&attempted));
+        ui.draft.clear();
+        ui.state
+            .planning
+            .as_mut()
             .unwrap()
-            .implementation
-            .as_ref()
+            .proposal
+            .as_mut()
             .unwrap()
-            .version,
-        "v1"
-    );
-    let attempted = ui.retry_input.clone().unwrap();
-    assert!(attempted.implementation.as_ref().unwrap().goal);
-    ui.send_line("revise this instead".into(), "steer").unwrap();
-    assert_eq!(
-        &*ui.draft, "revise this instead",
-        "uncertain handoff must block ordinary input"
-    );
-    assert_eq!(ui.retry_input.as_ref(), Some(&attempted));
-    ui.draft.clear();
-    ui.state
-        .planning
-        .as_mut()
-        .unwrap()
-        .proposal
-        .as_mut()
-        .unwrap()
-        .version = "v2".into();
-    ui.send_line("/plan implement".into(), "steer").unwrap();
-    while ui.implementation_pending {
-        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
-            .unwrap();
+            .version = "v2".into();
+        ui.send_line("/plan implement".into(), "steer").unwrap();
+        while ui.implementation_pending {
+            ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+                .unwrap();
+        }
+        assert_eq!(
+            ui.retry_input.as_ref(),
+            Some(&attempted),
+            "unavailable is not a definitive refusal"
+        );
+        ui.send_line("/plan implement".into(), "steer").unwrap();
+        while ui.implementation_pending {
+            ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+                .unwrap();
+        }
+        assert!(
+            ui.retry_input.is_none(),
+            "a definitive refusal must permit a newly presented revision"
+        );
+        assert_eq!(
+            worker.join().unwrap().implementation.unwrap().content,
+            "# Accepted"
+        );
     }
-    assert_eq!(
-        ui.retry_input.as_ref(),
-        Some(&attempted),
-        "unavailable is not a definitive refusal"
-    );
-    ui.send_line("/plan implement".into(), "steer").unwrap();
-    while ui.implementation_pending {
-        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
-            .unwrap();
-    }
-    assert!(
-        ui.retry_input.is_none(),
-        "a definitive refusal must permit a newly presented revision"
-    );
-    assert_eq!(
-        worker.join().unwrap().implementation.unwrap().content,
-        "# Accepted"
-    );
 }

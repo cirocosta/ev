@@ -970,7 +970,7 @@ mod tests {
             cx.redraw();
             view.read_with(cx, |view, cx| {
                 assert_eq!(
-                    crate::composer::Mode::of(view.editor.read(cx).text(), false, false),
+                    crate::composer::Mode::of(view.editor.read(cx).text(), false, None),
                     crate::composer::Mode::Compose
                 );
             });

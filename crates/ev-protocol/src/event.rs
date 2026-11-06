@@ -2204,7 +2204,7 @@ pub struct PlanProposal {
 pub struct PlanImplementation {
     pub version: String,
     pub content: String,
-    /// opt into the audited goal loop for this accepted snapshot.
+    /// audited execution intent; false or omitted only for historical handoffs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub goal: bool,
 }
@@ -2267,7 +2267,7 @@ impl Input {
             return Ok(());
         };
         if plan.goal && plan.content.len() > 16 * 1024 {
-            return Err("goal-backed implementation requires a plan of at most 16 KiB; shorten and present it again, or use ordinary /plan implement".into());
+            return Err("plan implementation requires a plan of at most 16 KiB; shorten and present it again".into());
         }
         if self.mode != STEER
             || self.text != IMPLEMENT_PLAN_TEXT

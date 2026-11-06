@@ -205,15 +205,17 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
 }
 
 fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
+    // recognize the old spelling without advertising a second implementation choice.
+    let arg = if arg == "implement goal" {
+        "implement"
+    } else {
+        arg
+    };
     [
         ("on", "Enter Plan mode; send a prompt to create a draft"),
         ("off", "Leave Plan mode; keep the plan document available"),
         (
             "implement",
-            "Implement the exact saved proposal in this session",
-        ),
-        (
-            "implement goal",
             "Implement the saved proposal until independently verified",
         ),
     ]
@@ -467,12 +469,15 @@ mod tests {
                 Pick::With(Command::Plan, "on".into()),
                 Pick::With(Command::Plan, "off".into()),
                 Pick::With(Command::Plan, "implement".into()),
-                Pick::With(Command::Plan, "implement goal".into()),
             ]
         );
         assert_eq!(
             suggest("/plan off", &choices).unwrap()[0].pick,
             Pick::With(Command::Plan, "off".into())
+        );
+        assert_eq!(
+            suggest("/plan implement goal", &choices),
+            suggest("/plan implement", &choices)
         );
         assert_eq!(suggest("/plan invalid", &choices).unwrap(), []);
     }
