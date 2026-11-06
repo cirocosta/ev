@@ -1,8 +1,7 @@
 use crate::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DispatchEventResult, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, RequestFrameOptions, Size, TestPlatform, TileId, WindowAppearance, WindowBounds,
-    WindowParams,
+    PromptButton, RequestFrameOptions, Size, TestPlatform, TileId, WindowAppearance, WindowParams,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -181,17 +180,8 @@ impl PlatformWindow for TestWindow {
         self.0.lock().bounds
     }
 
-    fn window_bounds(&self) -> WindowBounds {
-        WindowBounds::Windowed(self.bounds())
-    }
-
     fn content_size(&self) -> Size<Pixels> {
         self.bounds().size
-    }
-
-    fn resize(&mut self, size: Size<Pixels>) {
-        let mut lock = self.0.lock();
-        lock.bounds.size = size;
     }
 
     fn scale_factor(&self) -> f32 {
@@ -268,10 +258,6 @@ impl PlatformWindow for TestWindow {
     fn toggle_fullscreen(&self) {
         let mut lock = self.0.lock();
         lock.is_fullscreen = !lock.is_fullscreen;
-    }
-
-    fn is_fullscreen(&self) -> bool {
-        self.0.lock().is_fullscreen
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions) -> bool>) {

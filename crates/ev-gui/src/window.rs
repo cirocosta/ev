@@ -5,17 +5,17 @@ use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, AppContext, Arena, AsyncWindowContext,
     AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners,
     CursorStyle, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, Hsla, InputHandler, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke,
-    KeystrokeEvent, LayoutEngine, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
-    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PolychromeSprite, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS, ScaledPixels,
-    Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet, Subscription,
-    TabStopMap, Task, TextAlign, TextStyle, TextStyleRefinement, TransformationMatrix, Underline,
-    UnderlineStyle, WindowAppearance, WindowBounds, WindowOptions, WindowParams, WindowTextSystem,
-    point, prelude::*, px, size, transparent_black,
+    Edges, Effect, Entity, EntityId, FileDropEvent, FontId, GlobalElementId, GlyphId, Hsla,
+    InputHandler, IsZero, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent,
+    LayoutEngine, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite,
+    MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, PromptButton,
+    PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
+    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS, ScaledPixels, Scene, Shadow, SharedString, Size,
+    StrikethroughStyle, Style, SubscriberSet, Subscription, TabStopMap, Task, TextAlign, TextStyle,
+    TextStyleRefinement, TransformationMatrix, Underline, UnderlineStyle, WindowAppearance,
+    WindowBounds, WindowOptions, WindowParams, WindowTextSystem, point, prelude::*, px, size,
+    transparent_black,
 };
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(target_os = "macos")]
@@ -41,7 +41,7 @@ use std::{
     ops::{DerefMut, Range},
     rc::Rc,
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
     time::Instant,
@@ -224,11 +224,8 @@ impl WindowFocusEvent {
     }
 }
 
-/// This is provided when subscribing for `Context::on_focus_out` events.
-pub struct FocusOutEvent {
-    /// A weak focus handle representing what was blurred.
-    pub blurred: WeakFocusHandle,
-}
+/// This is provided when subscribing for `Window::on_focus_out` events.
+pub struct FocusOutEvent {}
 
 slotmap::new_key_type! {
     /// A globally unique identifier for a focusable element.
@@ -348,14 +345,6 @@ impl FocusHandle {
         self
     }
 
-    /// Converts this focus handle into a weak variant, which does not prevent it from being released.
-    pub fn downgrade(&self) -> WeakFocusHandle {
-        WeakFocusHandle {
-            id: self.id,
-            handles: Arc::downgrade(&self.handles),
-        }
-    }
-
     /// Moves the focus to the element associated with this handle.
     pub fn focus(&self, window: &mut Window) {
         window.focus(self)
@@ -375,17 +364,6 @@ impl FocusHandle {
     /// Obtains whether this handle contains the given handle in the most recently rendered frame.
     pub fn contains(&self, other: &Self, window: &Window) -> bool {
         self.id.contains(other.id, window)
-    }
-
-    /// Dispatch an action on the element that rendered this focus handle
-    pub fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut App) {
-        if let Some(node_id) = window
-            .rendered_frame
-            .dispatch_tree
-            .focusable_node_id(self.id)
-        {
-            window.dispatch_action_on_node(node_id, action, cx)
-        }
     }
 }
 
@@ -411,41 +389,6 @@ impl Drop for FocusHandle {
             .unwrap()
             .ref_count
             .fetch_sub(1, SeqCst);
-    }
-}
-
-/// A weak reference to a focus handle.
-#[derive(Clone, Debug)]
-pub struct WeakFocusHandle {
-    pub(crate) id: FocusId,
-    pub(crate) handles: Weak<FocusMap>,
-}
-
-impl WeakFocusHandle {
-    /// Attempts to upgrade the [WeakFocusHandle] to a [FocusHandle].
-    pub fn upgrade(&self) -> Option<FocusHandle> {
-        let handles = self.handles.upgrade()?;
-        FocusHandle::for_id(self.id, &handles)
-    }
-}
-
-impl PartialEq for WeakFocusHandle {
-    fn eq(&self, other: &WeakFocusHandle) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for WeakFocusHandle {}
-
-impl PartialEq<FocusHandle> for WeakFocusHandle {
-    fn eq(&self, other: &FocusHandle) -> bool {
-        self.id == other.id
-    }
-}
-
-impl PartialEq<WeakFocusHandle> for FocusHandle {
-    fn eq(&self, other: &WeakFocusHandle) -> bool {
-        self.id == other.id
     }
 }
 
@@ -1227,16 +1170,6 @@ impl Window {
         view
     }
 
-    /// Returns the root entity of the window, if it has one.
-    pub fn root<E>(&self) -> Option<Option<Entity<E>>>
-    where
-        E: 'static + Render,
-    {
-        self.root
-            .as_ref()
-            .map(|view| view.clone().downcast::<E>().ok())
-    }
-
     /// Obtain a handle to the window that belongs to this context.
     pub fn window_handle(&self) -> AnyWindowHandle {
         self.handle
@@ -1360,12 +1293,6 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// Return the `WindowBounds` to indicate that how a window should be opened
-    /// after it has been closed
-    pub fn window_bounds(&self) -> WindowBounds {
-        self.platform_window.window_bounds()
-    }
-
     /// Dispatch the given action on the currently focused element.
     pub fn dispatch_action(&mut self, action: Box<dyn Action>, cx: &mut App) {
         let focus_id = self.focused(cx).map(|handle| handle.id);
@@ -1406,72 +1333,6 @@ impl Window {
         cx.defer(move |cx| {
             handle.update(cx, |_, window, cx| f(window, cx)).ok();
         });
-    }
-
-    /// Subscribe to events emitted by a entity.
-    /// The entity to which you're subscribing must implement the [`EventEmitter`] trait.
-    /// The callback will be invoked a handle to the emitting entity, the event, and a window context for the current window.
-    pub fn observe<T: 'static>(
-        &mut self,
-        observed: &Entity<T>,
-        cx: &mut App,
-        mut on_notify: impl FnMut(Entity<T>, &mut Window, &mut App) + 'static,
-    ) -> Subscription {
-        let entity_id = observed.entity_id();
-        let observed = observed.downgrade();
-        let window_handle = self.handle;
-        cx.new_observer(
-            entity_id,
-            Box::new(move |cx| {
-                window_handle
-                    .update(cx, |_, window, cx| {
-                        if let Some(handle) = observed.upgrade() {
-                            on_notify(handle, window, cx);
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false)
-            }),
-        )
-    }
-
-    /// Subscribe to events emitted by a entity.
-    /// The entity to which you're subscribing must implement the [`EventEmitter`] trait.
-    /// The callback will be invoked a handle to the emitting entity, the event, and a window context for the current window.
-    pub fn subscribe<Emitter, Evt>(
-        &mut self,
-        entity: &Entity<Emitter>,
-        cx: &mut App,
-        mut on_event: impl FnMut(Entity<Emitter>, &Evt, &mut Window, &mut App) + 'static,
-    ) -> Subscription
-    where
-        Emitter: EventEmitter<Evt>,
-        Evt: 'static,
-    {
-        let entity_id = entity.entity_id();
-        let handle = entity.downgrade();
-        let window_handle = self.handle;
-        cx.new_subscription(
-            entity_id,
-            (
-                TypeId::of::<Evt>(),
-                Box::new(move |event, cx| {
-                    window_handle
-                        .update(cx, |_, window, cx| {
-                            if let Some(entity) = handle.upgrade() {
-                                let event = event.downcast_ref().expect("invalid event type");
-                                on_event(entity, event, window, cx);
-                                true
-                            } else {
-                                false
-                            }
-                        })
-                        .unwrap_or(false)
-                }),
-            ),
-        )
     }
 
     /// Creates an [`AsyncWindowContext`], which has a static lifetime and can be held across
@@ -1554,16 +1415,6 @@ impl Window {
         self.platform_window.bounds()
     }
 
-    /// Set the content size of the window.
-    pub fn resize(&mut self, size: Size<Pixels>) {
-        self.platform_window.resize(size);
-    }
-
-    /// Returns whether or not the window is currently fullscreen
-    pub fn is_fullscreen(&self) -> bool {
-        self.platform_window.is_fullscreen()
-    }
-
     pub(crate) fn appearance_changed(&mut self, cx: &mut App) {
         self.appearance = self.platform_window.appearance();
 
@@ -1592,14 +1443,6 @@ impl Window {
     /// Asks the platform to move the window with the mouse. macOS does nothing here.
     pub fn start_window_move(&self) {
         self.platform_window.start_window_move()
-    }
-
-    /// Determine the display on which the window is visible.
-    pub fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-        cx.platform
-            .displays()
-            .into_iter()
-            .find(|display| Some(display.id()) == self.display_id)
     }
 
     /// The scale factor of the display associated with the window. For example, it could
@@ -1661,11 +1504,6 @@ impl Window {
     /// The current state of the keyboard's modifiers
     pub fn modifiers(&self) -> Modifiers {
         self.modifiers
-    }
-
-    /// The current state of the keyboard's capslock
-    pub fn capslock(&self) -> Capslock {
-        self.capslock
     }
 
     fn complete_frame(&self) {
@@ -3188,16 +3026,8 @@ impl Window {
         let focus_id = handle.id;
         let (subscription, activate) =
             self.new_focus_listener(Box::new(move |event, window, cx| {
-                if let Some(blurred_id) = event.previous_focus_path.last().copied()
-                    && event.is_focus_out(focus_id)
-                {
-                    let event = FocusOutEvent {
-                        blurred: WeakFocusHandle {
-                            id: blurred_id,
-                            handles: Arc::downgrade(&cx.focus_handles),
-                        },
-                    };
-                    listener(event, window, cx)
+                if !event.previous_focus_path.is_empty() && event.is_focus_out(focus_id) {
+                    listener(FocusOutEvent {}, window, cx)
                 }
                 true
             }));
@@ -3594,26 +3424,6 @@ impl Window {
         }
     }
 
-    /// Register the given handler to be invoked whenever the global of the given type
-    /// is updated.
-    pub fn observe_global<G: Global>(
-        &mut self,
-        cx: &mut App,
-        f: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Subscription {
-        let window_handle = self.handle;
-        let (subscription, activate) = cx.global_observers.insert(
-            TypeId::of::<G>(),
-            Box::new(move |cx| {
-                window_handle
-                    .update(cx, |_, window, cx| f(window, cx))
-                    .is_ok()
-            }),
-        );
-        cx.defer(move |_| activate());
-        subscription
-    }
-
     /// Focus the current window and bring it to the foreground at the platform level.
     pub fn activate_window(&self) {
         self.platform_window.activate();
@@ -3622,11 +3432,6 @@ impl Window {
     /// Minimize the current window at the platform level.
     pub fn minimize_window(&self) {
         self.platform_window.minimize();
-    }
-
-    /// Toggle full screen status on the current window at the platform level.
-    pub fn toggle_fullscreen(&self) {
-        self.platform_window.toggle_fullscreen();
     }
 
     /// Present a platform dialog.
@@ -3649,16 +3454,6 @@ impl Window {
 
         self.platform_window
             .prompt(level, message, detail, &answers)
-    }
-
-    /// Returns key bindings that invoke an action on the currently focused element. Bindings are
-    /// returned in the order they were added. For display, the last binding should take precedence.
-    pub fn bindings_for_action(&self, action: &dyn Action) -> Vec<KeyBinding> {
-        // the context stack is the focused element's.
-        self.read_focus();
-        self.rendered_frame
-            .dispatch_tree
-            .bindings_for_action(action, &self.rendered_frame.dispatch_tree.context_stack)
     }
 
     /// Register a callback that can interrupt the closing of the current window based the returned boolean.
@@ -3821,25 +3616,6 @@ impl<V: 'static + Render> WindowHandle<V> {
     {
         cx.read_window(self, |root_view, cx| read_with(root_view.read(cx), cx))
     }
-
-    /// Read the root view pointer off of this window.
-    ///
-    /// This will fail if the window is closed or if the root view's type does not match `V`.
-    pub fn entity<C>(&self, cx: &C) -> Result<Entity<V>>
-    where
-        C: AppContext,
-    {
-        cx.read_window(self, |root_view, _cx| root_view)
-    }
-
-    /// Check if this window is 'active'.
-    ///
-    /// Will return `None` if the window is closed or currently
-    /// borrowed.
-    pub fn is_active(&self, cx: &mut App) -> Option<bool> {
-        cx.update_window(self.any_handle, |_, window, _| window.is_window_active())
-            .ok()
-    }
 }
 
 impl<V> Copy for WindowHandle<V> {}
@@ -3878,11 +3654,6 @@ pub struct AnyWindowHandle {
 }
 
 impl AnyWindowHandle {
-    /// Get the ID of this window.
-    pub fn window_id(&self) -> WindowId {
-        self.id
-    }
-
     /// Attempt to convert this handle to a window handle with a specific root view type.
     /// If the types do not match, this will return `None`.
     pub fn downcast<T: 'static>(&self) -> Option<WindowHandle<T>> {
@@ -3908,21 +3679,6 @@ impl AnyWindowHandle {
         C: AppContext,
     {
         cx.update_window(self, update)
-    }
-
-    /// Read the state of the root view of this window.
-    ///
-    /// This will fail if the window has been closed.
-    pub fn read<T, C, R>(self, cx: &C, read: impl FnOnce(Entity<T>, &App) -> R) -> Result<R>
-    where
-        C: AppContext,
-        T: 'static,
-    {
-        let view = self
-            .downcast::<T>()
-            .context("the type of the window's root view has changed")?;
-
-        cx.read_window(&view, read)
     }
 }
 
@@ -4103,30 +3859,6 @@ impl PaintQuad {
     pub fn corner_radii(self, corner_radii: impl Into<Corners<Pixels>>) -> Self {
         PaintQuad {
             corner_radii: corner_radii.into(),
-            ..self
-        }
-    }
-
-    /// Sets the border widths of the quad.
-    pub fn border_widths(self, border_widths: impl Into<Edges<Pixels>>) -> Self {
-        PaintQuad {
-            border_widths: border_widths.into(),
-            ..self
-        }
-    }
-
-    /// Sets the border color of the quad.
-    pub fn border_color(self, border_color: impl Into<Hsla>) -> Self {
-        PaintQuad {
-            border_color: border_color.into(),
-            ..self
-        }
-    }
-
-    /// Sets the background color of the quad.
-    pub fn background(self, background: impl Into<Background>) -> Self {
-        PaintQuad {
-            background: background.into(),
             ..self
         }
     }

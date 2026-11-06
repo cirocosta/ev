@@ -9,32 +9,14 @@ use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use std::any::TypeId;
 
-/// An opaque identifier of which version of the keymap is currently active.
-/// The keymap's version is changed whenever bindings are added or removed.
-#[derive(Copy, Clone, Eq, PartialEq, Default)]
-pub struct KeymapVersion(usize);
-
 /// A collection of key bindings for the user's application.
 #[derive(Default)]
 pub struct Keymap {
     bindings: Vec<KeyBinding>,
     binding_indices_by_action_id: HashMap<TypeId, SmallVec<[usize; 3]>>,
-    version: KeymapVersion,
 }
 
 impl Keymap {
-    /// Create a new keymap with the given bindings.
-    pub fn new(bindings: Vec<KeyBinding>) -> Self {
-        let mut this = Self::default();
-        this.add_bindings(bindings);
-        this
-    }
-
-    /// Get the current version of the keymap.
-    pub fn version(&self) -> KeymapVersion {
-        self.version
-    }
-
     /// Add more bindings to the keymap.
     pub fn add_bindings<T: IntoIterator<Item = KeyBinding>>(&mut self, bindings: T) {
         for binding in bindings {
@@ -45,15 +27,12 @@ impl Keymap {
                 .push(self.bindings.len());
             self.bindings.push(binding);
         }
-
-        self.version.0 += 1;
     }
 
     /// Reset this keymap to its initial state.
     pub fn clear(&mut self) {
         self.bindings.clear();
         self.binding_indices_by_action_id.clear();
-        self.version.0 += 1;
     }
 
     /// Iterate over all bindings, in the order they were added.

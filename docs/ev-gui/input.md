@@ -81,7 +81,7 @@ bubble handler runs first and can `prevent_default` to keep focus put.
 ## Focus
 
 A `FocusHandle` comes from `cx.focus_handle()`. It is a reference-counted
-`FocusId` in the app's `FocusMap`; `WeakFocusHandle` does not keep it alive.
+`FocusId` in the app's `FocusMap`.
 Elements opt in with `.track_focus(&handle)`, which during prepaint calls
 `Window::set_focus_handle` to attach the id to the element's dispatch node.
 
@@ -172,7 +172,7 @@ call `cx.propagate()` to let ancestors see it too. On a `div`,
 `on_action::<A>` registers a bubble handler and `capture_action::<A>` a
 capture one. `App::on_action` adds a global bubble handler.
 `Window::dispatch_action` dispatches on the focused node after the current
-update; `FocusHandle::dispatch_action` targets that handle's node.
+update.
 
 ## Keymaps and key contexts
 
@@ -196,9 +196,6 @@ Precedence comes from `bindings_for_input` in
 1. Deeper matching contexts win, so an editor binding beats a pane binding.
 2. A binding without a context counts as matching at the deepest level.
 3. At equal depth, later-added bindings win.
-
-For hints and menus, `Window::bindings_for_action` answers
-"which keys run this here".
 
 ## Text input and IME
 

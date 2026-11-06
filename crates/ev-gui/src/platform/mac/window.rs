@@ -4,7 +4,7 @@ use crate::{
     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Size,
-    WindowAppearance, WindowBounds, WindowParams, platform::PlatformInputHandler, point, px, size,
+    WindowAppearance, WindowParams, platform::PlatformInputHandler, point, px, size,
 };
 use block::ConcreteBlock;
 use cocoa::{
@@ -475,14 +475,6 @@ impl MacWindowState {
             px((frame.size.height - content_layout_rect.size.height) as f32)
         }
     }
-
-    fn window_bounds(&self) -> WindowBounds {
-        if self.is_fullscreen() {
-            WindowBounds::Fullscreen(self.fullscreen_restore_bounds)
-        } else {
-            WindowBounds::Windowed(self.bounds())
-        }
-    }
 }
 
 unsafe impl Send for MacWindowState {}
@@ -744,27 +736,8 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().bounds()
     }
 
-    fn window_bounds(&self) -> WindowBounds {
-        self.0.as_ref().lock().window_bounds()
-    }
-
     fn content_size(&self) -> Size<Pixels> {
         self.0.as_ref().lock().content_size()
-    }
-
-    fn resize(&mut self, size: Size<Pixels>) {
-        let this = self.0.lock();
-        let window = this.native_window;
-        this.executor
-            .spawn(async move {
-                unsafe {
-                    window.setContentSize_(NSSize {
-                        width: size.width.0 as f64,
-                        height: size.height.0 as f64,
-                    });
-                }
-            })
-            .detach();
     }
 
     fn scale_factor(&self) -> f32 {
@@ -993,17 +966,6 @@ impl PlatformWindow for MacWindow {
                 }
             })
             .detach();
-    }
-
-    fn is_fullscreen(&self) -> bool {
-        let this = self.0.lock();
-        let window = this.native_window;
-
-        unsafe {
-            window
-                .styleMask()
-                .contains(NSWindowStyleMask::NSFullScreenWindowMask)
-        }
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions) -> bool>) {

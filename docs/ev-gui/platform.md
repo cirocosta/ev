@@ -80,10 +80,10 @@ the platform calls them later from the main thread.
 the platform for a `Box<dyn PlatformWindow>` with `open_window`, then
 registers its callbacks on it. A backend window provides:
 
-- **State queries:** `bounds`, `window_bounds`, `content_size`,
+- **State queries:** `bounds`, `content_size`,
   `scale_factor`, `appearance`, `display`, `mouse_position`,
-  `modifiers`, `capslock`, `is_active`, `is_fullscreen`.
-- **Commands:** `resize`, `activate`, `minimize`, `zoom`,
+  `modifiers`, `capslock`, `is_active`.
+- **Commands:** `activate`, `minimize`, `zoom`,
   `toggle_fullscreen`, `set_opaque_background`, `prompt`.
 - **Text input:** `set_input_handler` / `take_input_handler` (the IME
   bridge, see [input.md](input.md)).

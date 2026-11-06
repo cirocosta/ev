@@ -323,41 +323,6 @@ impl DispatchTree {
         false
     }
 
-    /// Returns key bindings that invoke an action on the currently focused element. Bindings are
-    /// returned in the order they were added. For display, the last binding should take precedence.
-    ///
-    /// Bindings are only included if they are the highest precedence match for their keystrokes, so
-    /// shadowed bindings are not included.
-    pub fn bindings_for_action(
-        &self,
-        action: &dyn Action,
-        context_stack: &[KeyContext],
-    ) -> Vec<KeyBinding> {
-        // Ideally this would return a `DoubleEndedIterator` to avoid `highest_precedence_*`
-        // methods, but this can't be done very cleanly since keymap must be borrowed.
-        let keymap = self.keymap.borrow();
-        keymap
-            .bindings_for_action(action)
-            .filter(|binding| {
-                Self::binding_matches_predicate_and_not_shadowed(&keymap, binding, context_stack)
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn binding_matches_predicate_and_not_shadowed(
-        keymap: &Keymap,
-        binding: &KeyBinding,
-        context_stack: &[KeyContext],
-    ) -> bool {
-        let bindings = keymap.bindings_for_input(&binding.keystroke, context_stack);
-        if let Some(found) = bindings.iter().next() {
-            found.action.partial_eq(binding.action.as_ref())
-        } else {
-            false
-        }
-    }
-
     /// The bindings of `keystroke` on `dispatch_path`, highest precedence first.
     pub fn bindings_for_keystroke(
         &self,
@@ -448,50 +413,11 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use crate::{
-        Action, AnyView, AppContext as _, Context, DispatchTree, FocusHandle,
-        InteractiveElement as _, IntoElement, KeyBinding, KeyContext, Keymap, Keystroke,
-        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-        StyledText, TestAppContext, Window, deferred, div, svg,
+        AnyView, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
+        KeyBinding, Keystroke, ParentElement as _, Render, SharedString,
+        StatefulInteractiveElement as _, StyleRefinement, StyledText, TestAppContext, Window,
+        deferred, div, svg,
     };
-
-    #[derive(PartialEq, Eq)]
-    struct TestAction;
-
-    impl Action for TestAction {
-        fn name(&self) -> &'static str {
-            "test::TestAction"
-        }
-
-        fn partial_eq(&self, action: &dyn Action) -> bool {
-            action.as_any().downcast_ref::<Self>() == Some(self)
-        }
-
-        fn boxed_clone(&self) -> std::boxed::Box<dyn Action> {
-            Box::new(TestAction)
-        }
-    }
-
-    #[test]
-    fn test_keybinding_for_action_bounds() {
-        let keymap = Keymap::new(vec![KeyBinding::new(
-            "cmd-n",
-            TestAction,
-            Some("ProjectPanel"),
-        )]);
-
-        let keymap = Rc::new(RefCell::new(keymap));
-
-        let tree = DispatchTree::new(keymap);
-
-        let contexts = vec![
-            KeyContext::from("Workspace"),
-            KeyContext::from("ProjectPanel"),
-        ];
-
-        let keybinding = tree.bindings_for_action(&TestAction, &contexts);
-
-        assert!(keybinding[0].action.partial_eq(&TestAction))
-    }
 
     actions!(node_sharing, [Routed]);
 
