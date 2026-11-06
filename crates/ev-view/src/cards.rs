@@ -2415,55 +2415,11 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
-        Note::PeerMail {
-            mail, delivered, ..
-        } => {
-            return div()
-                .w_full()
-                .p_4()
-                .bg(theme::raised())
-                .border_l_2()
-                .border_color(theme::muted())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(theme::muted())
-                        .child("Received a note from another session (unverified)"),
-                )
-                .child(format!(
-                    "Session {}",
-                    crate::session::short(&mail.from.session)
-                ))
-                .child(mail.text.clone())
-                .child(div().text_color(theme::muted()).child(if *delivered {
-                    "Delivered to turn"
-                } else {
-                    "Waiting for delivery"
-                }))
-                .into_any_element();
-        }
-        Note::PeerMailHistory { text, .. } => {
-            return div()
-                .w_full()
-                .p_4()
-                .bg(theme::raised())
-                .border_l_2()
-                .border_color(theme::muted())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(theme::muted())
-                        .child("Historical peer note · sender not verified"),
-                )
-                .child(text.clone())
-                .into_any_element();
-        }
-        Note::ForkCreated { fork, .. } => format!("Created fork: {}", fork.title),
-        Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
+        // `note_card` draws these itself and never gets here.
+        Note::PeerMail { .. }
+        | Note::PeerMailHistory { .. }
+        | Note::ForkCreated { .. }
+        | Note::ForkOrigin { .. } => return div().into_any_element(),
         Note::DiagramRepair(repair) => {
             let status = if repair.status == "requested" {
                 "interrupted"
