@@ -216,6 +216,10 @@ After partial delivery, cancellation, or a lost native reply, an action can be `
 input or switches delivery mechanisms. A lost tool response provides no trustworthy envelope.
 Infrastructure rejection before tool execution remains infrastructure-owned.
 
+Turn-end cleanup runs in-process before the tool result returns: held input is released inside
+the executing request, and no turn-end hook surface is added. Only whole-process death leaves
+held input stuck; `reset` and `held-state-uncertain` documentation is the boundary.
+
 Refs are session-local and transient. Up to eight snapshot generations and 4000 entries are
 retained, oldest first. New observations report evictions; `get`, actions and window discovery
 do not themselves create generations. Windows use a separate 256-handle map. Backend/helper
