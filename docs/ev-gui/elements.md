@@ -177,8 +177,8 @@ test. What `Div` does per phase:
    it, and requests layout for itself over its children's `LayoutId`s.
 2. **prepaint** unions child bounds into a content size, clamps the scroll
    offset, inserts a hitbox when `should_insert_hitbox` needs one (listener,
-   hover style, cursor, group, scroll or focus), and prepaints the children
-   under the scroll offset and overflow mask.
+   hover or drag-over style, cursor, group, scroll or focus), and prepaints the
+   children under the scroll offset and overflow mask.
 3. **paint** recomputes the style with the hitbox, so `hover`, `active` and
    `focus` refinements apply; registers listeners; sets the cursor; and
    paints shadows and background, then the children, then the border.

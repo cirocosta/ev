@@ -544,3 +544,81 @@ fn a_file_drag_leaving_clears_the_highlight(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(quads(cx), 0);
 }
+
+/// A drag-over style needs no listener of its own: the drop can be a parent's.
+#[ev_gui::test]
+fn drag_over_alone_highlights_and_follows_the_pointer(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let pane = body(
+            |_| {
+                div()
+                    .size_full()
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xff0000)))
+            },
+            cx,
+        );
+        Root(vec![pane])
+    });
+    cx.simulate_event(FileDropEvent::Entered {
+        position: point(px(50.), px(25.)),
+        paths: ExternalPaths::default(),
+    });
+    assert_eq!(quads(cx), 1, "over the pane");
+    cx.simulate_event(FileDropEvent::Pending {
+        position: point(px(300.), px(25.)),
+    });
+    assert_eq!(quads(cx), 0, "past the pane");
+}
+
+/// The hitbox a drag-over style brings blocks nothing: clicks, cursors and
+/// drops still reach what lies beneath it.
+#[ev_gui::test]
+fn drag_over_blocks_nothing_beneath(cx: &mut TestAppContext) {
+    let clicks = Rc::new(Cell::new(0));
+    let drops = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let (clicks, drops) = (clicks.clone(), drops.clone());
+        let view = body(
+            move |_| {
+                let (clicks, drops) = (clicks.clone(), drops.clone());
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("beneath")
+                            .size_full()
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                            .on_drop(move |_: &ExternalPaths, _, _| drops.set(drops.get() + 1)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xff0000))),
+                    )
+            },
+            cx,
+        );
+        Root(vec![view])
+    });
+    let at = point(px(50.), px(25.));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_mouse_move(at, None, Default::default());
+    assert_eq!(
+        *cx.test_platform.active_cursor.lock(),
+        CursorStyle::PointingHand
+    );
+    cx.simulate_click(at, Default::default());
+    assert_eq!(clicks.get(), 1);
+    cx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths: ExternalPaths::default(),
+    });
+    assert_eq!(quads(cx), 1, "the drag-over style shows");
+    cx.simulate_event(FileDropEvent::Submit { position: at });
+    assert_eq!(drops.get(), 1);
+}

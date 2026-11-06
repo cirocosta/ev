@@ -1288,6 +1288,7 @@ impl Handlers {
     /// Whether these handlers need the element's hitbox.
     fn want_hitbox(&self) -> bool {
         self.hover_listener.is_some()
+            || !self.drag_over_styles.is_empty()
             || !self.mouse_up_listeners.is_empty()
             || !self.mouse_down_listeners.is_empty()
             || !self.mouse_move_listeners.is_empty()
