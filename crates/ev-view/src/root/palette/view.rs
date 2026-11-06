@@ -1,6 +1,6 @@
 use super::*;
 
-impl Identity {
+impl Target {
     fn element_id(&self) -> ev_gui::ElementId {
         let name = match self {
             Self::Session((machine, id)) => {
@@ -8,7 +8,7 @@ impl Identity {
             }
             Self::Command(name) => format!("palette-command:{name}"),
             Self::File(path) => format!("palette-file:{path}"),
-            Self::Action(name) => format!("palette-action:{name}"),
+            Self::Action(action) => format!("palette-action:{}", action.name()),
             Self::Machine(name) => format!("palette-machine:{name}"),
         };
         ev_gui::ElementId::Name(name.into())
@@ -30,10 +30,10 @@ impl Palette {
 
     fn row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
         let item = &self.items[self.shown[row]];
-        let identity = item.identity();
+        let target = item.target.clone();
         div()
             // pointer press state must follow the target, not its changing rank.
-            .id(identity.element_id())
+            .id(target.element_id())
             .debug_selector(move || format!("palette-row-{row}"))
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -45,7 +45,7 @@ impl Palette {
             .when(self.selected == Some(row), |r| r.bg(theme::selected()))
             .hover(|r| r.bg(theme::hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.pick(&identity, cx);
+                this.pick(&target, cx);
             }))
             .child(
                 div()
@@ -270,12 +270,12 @@ mod tests {
     #[test]
     fn row_ids_include_target_kind_and_unambiguous_session_keys() {
         assert_ne!(
-            Identity::Session(("a".into(), "bc".into())).element_id(),
-            Identity::Session(("ab".into(), "c".into())).element_id()
+            Target::Session(("a".into(), "bc".into())).element_id(),
+            Target::Session(("ab".into(), "c".into())).element_id()
         );
         assert_ne!(
-            Identity::File("same".into()).element_id(),
-            Identity::Machine("same".into()).element_id()
+            Target::File("same".into()).element_id(),
+            Target::Machine("same".into()).element_id()
         );
     }
 }

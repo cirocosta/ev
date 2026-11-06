@@ -19,7 +19,7 @@ use search::{Query, Rank};
 const SHOWN: usize = 10;
 const ROW_HEIGHT: f32 = 36.;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) enum Target {
     Session(Key),
     /// Slash commands only prefill the composer; they never run on selection.
@@ -29,13 +29,17 @@ pub(super) enum Target {
     Machine(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Identity {
-    Session(Key),
-    Command(&'static str),
-    File(String),
-    Action(&'static str),
-    Machine(String),
+/// Actions compare by name: a listing refresh builds new instances of them.
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Session(a), Self::Session(b)) => a == b,
+            (Self::Command(a), Self::Command(b)) => a == b,
+            (Self::File(a), Self::File(b)) | (Self::Machine(a), Self::Machine(b)) => a == b,
+            (Self::Action(a), Self::Action(b)) => a.name() == b.name(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -63,28 +67,6 @@ impl Item {
             detail,
             target,
             hide_default: false,
-        }
-    }
-
-    fn identity(&self) -> Identity {
-        match &self.target {
-            Target::Session(key) => Identity::Session(key.clone()),
-            Target::Command(name) => Identity::Command(name),
-            Target::File(path) => Identity::File(path.clone()),
-            Target::Action(action) => Identity::Action(action.name()),
-            Target::Machine(name) => Identity::Machine(name.clone()),
-        }
-    }
-
-    fn matches_identity(&self, identity: &Identity) -> bool {
-        match (&self.target, identity) {
-            (Target::Session(a), Identity::Session(b)) => a == b,
-            (Target::Command(a), Identity::Command(b)) => a == b,
-            (Target::File(a), Identity::File(b)) | (Target::Machine(a), Identity::Machine(b)) => {
-                a == b
-            }
-            (Target::Action(a), Identity::Action(b)) => a.name() == *b,
-            _ => false,
         }
     }
 
@@ -297,10 +279,10 @@ impl Palette {
         }
     }
 
-    fn selected_identity(&self) -> Option<Identity> {
+    fn selected_identity(&self) -> Option<Target> {
         self.selected
             .and_then(|at| self.shown.get(at))
-            .map(|&i| self.items[i].identity())
+            .map(|&i| self.items[i].target.clone())
     }
 
     /// Candidate updates never silently substitute another Enter target.
@@ -328,11 +310,11 @@ impl Palette {
         }
         let text = self.text.clone();
         self.rank(&text, false);
-        self.selected = if let Some(identity) = selected {
+        self.selected = if let Some(target) = selected {
             let found = self
                 .shown
                 .iter()
-                .position(|&i| self.items[i].matches_identity(&identity));
+                .position(|&i| self.items[i].target == target);
             self.disarmed |= found.is_none();
             found
         } else if self.disarmed {
@@ -473,11 +455,11 @@ impl Palette {
         }
     }
 
-    fn pick(&mut self, identity: &Identity, cx: &mut Context<Self>) {
+    fn pick(&mut self, target: &Target, cx: &mut Context<Self>) {
         if let Some(row) = self
             .shown
             .iter()
-            .position(|&i| self.items[i].matches_identity(identity))
+            .position(|&i| self.items[i].target == *target)
         {
             self.selected = Some(row);
             self.disarmed = false;

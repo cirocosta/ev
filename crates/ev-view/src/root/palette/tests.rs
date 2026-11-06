@@ -394,7 +394,7 @@ fn every_ranked_result_is_reachable_and_query_edits_reset_selection(
         assert_eq!(palette.selected, Some(12));
         assert_eq!(
             palette.selected_identity(),
-            Some(Identity::Session(("mac".into(), format!("{:032x}", 12))))
+            Some(Target::Session(("mac".into(), format!("{:032x}", 12))))
         );
         palette.move_by(64, cx);
         assert_eq!(palette.selected, Some(12));
@@ -645,12 +645,12 @@ fn listing_candidates_use_navigation_recency_and_human_project_context(
             .filter(|item| item.scope() == Scope::Sessions)
             .collect();
         assert_eq!(
-            sessions[0].identity(),
-            Identity::Session(("mac".into(), format!("{:032x}", 8)))
+            sessions[0].target,
+            Target::Session(("mac".into(), format!("{:032x}", 8)))
         );
         assert_eq!(
-            sessions[1].identity(),
-            Identity::Session(("mac".into(), format!("{:032x}", 6)))
+            sessions[1].target,
+            Target::Session(("mac".into(), format!("{:032x}", 6)))
         );
         assert!(sessions[0].hide_default);
         let item = sessions
