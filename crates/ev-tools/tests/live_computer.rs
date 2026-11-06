@@ -669,6 +669,10 @@ fn physical_workflow(
     )
     .unwrap();
     // same-window guarded drag: down at the button, drop on the label surface.
+    same_window_drag(driver, window, &win, button);
+}
+
+fn same_window_drag(driver: &mut Driver, window: &Value, win: &Value, button: &Value) {
     let label = driver.find(window, "Ready", None);
     let button_bounds = driver.call(json!({"action":"get","ref":button}))["bounds"].clone();
     let label_bounds = driver.call(json!({"action":"get","ref":label}))["bounds"].clone();
@@ -683,14 +687,13 @@ fn physical_workflow(
     let anchor = center(&button_bounds);
     let drop = center(&label_bounds);
     let mid = json!({
-        "x": (anchor["x"].as_f64().unwrap() + drop["x"].as_f64().unwrap()) / 2.0,
-        "y": (anchor["y"].as_f64().unwrap() + drop["y"].as_f64().unwrap()) / 2.0,
+        "x": anchor["x"].as_f64().unwrap().midpoint(drop["x"].as_f64().unwrap()),
+        "y": anchor["y"].as_f64().unwrap().midpoint(drop["y"].as_f64().unwrap()),
     });
     let points = vec![anchor, mid, drop];
     let before = state(&driver.root, |_| true);
-    let drag = driver.call(
-        json!({"action":"physical_drag","window":window,"space":"window","points":points}),
-    );
+    let drag = driver
+        .call(json!({"action":"physical_drag","window":window,"space":"window","points":points}));
     assert_eq!(drag["delivery"], "delivered_unverified");
     assert_eq!(drag["posts_delivered"], 5);
     assert_eq!(drag["pointer_moved"], true);
@@ -718,9 +721,8 @@ fn physical_workflow(
     let base_downs = before["downs"].as_u64().unwrap();
     let base_drags = before["drags"].as_u64().unwrap();
     let base_ups = before["ups"].as_u64().unwrap();
-    let cancelled = driver.call(
-        json!({"action":"physical_drag","window":window,"space":"window","points":points}),
-    );
+    let cancelled = driver
+        .call(json!({"action":"physical_drag","window":window,"space":"window","points":points}));
     assert_eq!(cancelled["delivery"], "delivered_unverified");
     let refused = state(&driver.root, |v| {
         v["ups"].as_u64().is_some_and(|n| n == base_ups + 1)

@@ -1338,13 +1338,20 @@ fn drag_keeps_dispatching_after_a_waypoint_that_never_landed() {
         deadline: Instant::now() + Duration::from_secs(1),
     };
     let mut rejected = 0;
+    let mut drags = 0;
     let result = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
         if cleanup {
             return Ok(());
         }
-        if input.kind == "drag" && input.point.y == 20.0 {
-            rejected += 1;
-            return Err(Failure::new("STALE_REF", "waypoint rejected before dispatch"));
+        if input.kind == "drag" {
+            drags += 1;
+            if drags == 1 {
+                rejected += 1;
+                return Err(Failure::new(
+                    "STALE_REF",
+                    "waypoint rejected before dispatch",
+                ));
+            }
         }
         Ok(())
     });
@@ -1365,17 +1372,25 @@ fn drag_waypoints_do_not_advance_the_cleanup_point_when_rejected() {
         deadline: Instant::now() + Duration::from_secs(1),
     };
     let mut releases = Vec::new();
+    let mut drags = 0;
     let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
         if cleanup {
             releases.push(input.clone());
-            Ok(())
-        } else if input.kind == "drag" && input.point.y == 50.0 {
-            Err(Failure::new("STALE_REF", "waypoint rejected before dispatch"))
-        } else if input.kind == "up" {
-            Err(Failure::new("TIMEOUT", "drop reply lost").uncertain())
-        } else {
-            Ok(())
+            return Ok(());
         }
+        if input.kind == "drag" {
+            drags += 1;
+            if drags == 2 {
+                return Err(Failure::new(
+                    "STALE_REF",
+                    "waypoint rejected before dispatch",
+                ));
+            }
+        }
+        if input.kind == "up" {
+            return Err(Failure::new("TIMEOUT", "drop reply lost").uncertain());
+        }
+        Ok(())
     })
     .unwrap_err();
     assert_eq!(error.delivery, "uncertain");
@@ -1441,8 +1456,7 @@ fn rejected_drop_cleanup_failure_stays_uncertain_and_resets() {
     assert!(error.reset);
     assert_eq!(error.posts, Some(4));
     assert!(
-        error.message.contains("held state uncertain")
-            && error.message.contains("STALE_REF"),
+        error.message.contains("held state uncertain") && error.message.contains("STALE_REF"),
         "{error}"
     );
 }
@@ -1450,11 +1464,31 @@ fn rejected_drop_cleanup_failure_stays_uncertain_and_resets() {
 #[test]
 fn drag_rejects_changed_window_geometry_before_input() {
     let (mut computer, world) = setup();
-    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
-        crate::Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+    world
+        .lock()
+        .unwrap()
+        .nodes
+        .get_mut("window")
+        .unwrap()
+        .bounds = crate::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
     let w = handle(&mut computer);
-    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
-        crate::Rect { x: 5.0, y: 5.0, width: 100.0, height: 100.0 };
+    world
+        .lock()
+        .unwrap()
+        .nodes
+        .get_mut("window")
+        .unwrap()
+        .bounds = crate::Rect {
+        x: 5.0,
+        y: 5.0,
+        width: 100.0,
+        height: 100.0,
+    };
     let result = run(
         &mut computer,
         json!({"action":"physical_drag","window":w,"space":"window","points":[{"x":10,"y":10},{"x":40,"y":40}]}),
@@ -1469,8 +1503,18 @@ fn drag_rejects_changed_window_geometry_before_input() {
 #[test]
 fn physical_drag_reaches_the_backend_when_geometry_matches() {
     let (mut computer, world) = setup();
-    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
-        crate::Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+    world
+        .lock()
+        .unwrap()
+        .nodes
+        .get_mut("window")
+        .unwrap()
+        .bounds = crate::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
     let w = handle(&mut computer);
     let result = run(
         &mut computer,
@@ -1484,19 +1528,19 @@ fn physical_drag_reaches_the_backend_when_geometry_matches() {
 fn drag_request_validation_rejects_points_outside_the_contract() {
     let valid = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":10,"y":10}]});
     assert!(Request::parse(&valid).is_ok());
-    let edge = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100000,"y":-100000},{"x":0,"y":0}]});
+    let edge = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100_000,"y":-100_000},{"x":0,"y":0}]});
     assert!(Request::parse(&edge).is_ok());
     let too_many: Vec<_> = (0..17).map(|i| json!({"x":i,"y":i})).collect();
     let mut exactly_sixteen: Vec<_> = (0..16).map(|i| json!({"x":i,"y":i})).collect();
-    exactly_sixteen[0] = json!({"x":-100000,"y":100000});
+    exactly_sixteen[0] = json!({"x":-100_000,"y":100_000});
     for invalid in [
         json!({"action":"physical_drag","space":"window","window":"w","points":[]}),
         json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0}]}),
         json!({"action":"physical_drag","space":"window","window":"w","points":too_many}),
         json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":0}]}),
         json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":0,"y":0,"z":1}]}),
-        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100000.5,"y":0},{"x":0,"y":0}]}),
-        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":-100000.5,"y":0},{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100_000.5,"y":0},{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":-100_000.5,"y":0},{"x":0,"y":0}]}),
         json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":"1","y":0},{"x":0,"y":0}]}),
         json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},[0,1]]}),
         json!({"action":"physical_drag","space":"window","window":"w"}),
@@ -1520,11 +1564,10 @@ fn drag_request_validation_rejects_points_outside_the_contract() {
     }
     // JSON cannot carry non-finite coordinates; an overflowing literal is rejected
     // by serde or by the +/-100000 rule.
-    match serde_json::from_str::<Value>(
+    if let Ok(value) = serde_json::from_str::<Value>(
         r#"{"action":"physical_drag","space":"window","window":"w","points":[{"x":1e400,"y":0},{"x":0,"y":0}]}"#,
     ) {
-        Ok(value) => assert!(Request::parse(&value).is_err()),
-        Err(_) => {}
+        assert!(Request::parse(&value).is_err());
     }
 }
 #[test]

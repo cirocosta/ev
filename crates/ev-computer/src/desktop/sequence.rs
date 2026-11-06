@@ -21,6 +21,7 @@ fn advances(input: &Input) -> bool {
     matches!(input.kind.as_str(), "move" | "drag")
 }
 
+#[allow(clippy::too_many_lines)] // keep the complete advance/reject classification together.
 pub(super) fn deliver(
     events: Vec<Input>,
     cx: &Context<'_>,
@@ -71,18 +72,20 @@ pub(super) fn deliver(
                     return Err(error);
                 }
                 // possibly landed: the release point follows the furthest known position.
-                if !held.is_empty() && advances(&input) {
-                    if let Some(entry) = held.last_mut() {
-                        entry.cleanup_point = input.point;
-                    }
+                if !held.is_empty()
+                    && advances(&input)
+                    && let Some(entry) = held.last_mut()
+                {
+                    entry.cleanup_point = input.point;
                 }
                 return Err(error);
             }
             delivered += 1;
-            if !held.is_empty() && advances(&input) {
-                if let Some(entry) = held.last_mut() {
-                    entry.cleanup_point = input.point;
-                }
+            if !held.is_empty()
+                && advances(&input)
+                && let Some(entry) = held.last_mut()
+            {
+                entry.cleanup_point = input.point;
             }
             if held
                 .last()

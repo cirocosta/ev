@@ -68,6 +68,7 @@ impl Mac {
             .path;
         self.pipe.call(path, &[], op, &data, cx, mutation)
     }
+    #[allow(clippy::too_many_lines)] // keep the complete physical event plan together.
     fn physical(
         &mut self,
         request: &Request,
