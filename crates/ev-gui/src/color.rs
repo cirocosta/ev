@@ -386,12 +386,17 @@ pub enum ColorSpace {
     #[default]
     /// The sRGB color space.
     Srgb = 0,
+    // no rust path builds this; scene.h keeps the shaders' value named.
+    #[allow(dead_code)]
+    /// The Oklab color space.
+    Oklab = 1,
 }
 
 impl Display for ColorSpace {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             ColorSpace::Srgb => write!(f, "sRGB"),
+            ColorSpace::Oklab => write!(f, "Oklab"),
         }
     }
 }
