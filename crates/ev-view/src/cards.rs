@@ -2537,8 +2537,6 @@ fn thinking_duration(ms: u64) -> String {
     }
 }
 
-/// What ev showed the model of its memory, as a quiet line like a call's:
-/// how many facts and of which levels; open, each fact with its level.
 #[expect(
     clippy::too_many_arguments,
     clippy::fn_params_excessive_bools,
@@ -2598,6 +2596,8 @@ pub fn thinking(
     body.into_any_element()
 }
 
+/// What ev showed the model of its memory, as a quiet line like a call's:
+/// how many facts and of which levels; open, each fact with its level.
 pub fn recalled(
     row: usize,
     recall: &ev_protocol::Recall,
