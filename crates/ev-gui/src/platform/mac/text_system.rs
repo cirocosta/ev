@@ -148,12 +148,6 @@ impl PlatformTextSystem for MacTextSystem {
         self.0.read().fonts[font_id.0].metrics().into()
     }
 
-    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
-        Ok(self.0.read().fonts[font_id.0]
-            .typographic_bounds(glyph_id.0)?
-            .into())
-    }
-
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
         self.0.read().advance(font_id, glyph_id)
     }
@@ -598,11 +592,6 @@ impl From<Metrics> for FontMetrics {
             units_per_em: metrics.units_per_em,
             ascent: metrics.ascent,
             descent: metrics.descent,
-            line_gap: metrics.line_gap,
-            underline_position: metrics.underline_position,
-            underline_thickness: metrics.underline_thickness,
-            cap_height: metrics.cap_height,
-            x_height: metrics.x_height,
             bounding_box: metrics.bounding_box.into(),
         }
     }

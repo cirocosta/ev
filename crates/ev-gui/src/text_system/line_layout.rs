@@ -243,24 +243,9 @@ impl WrappedLineLayout {
         }
     }
 
-    /// The ascent of a line in this layout
-    pub fn ascent(&self) -> Pixels {
-        self.unwrapped_layout.ascent
-    }
-
-    /// The descent of a line in this layout
-    pub fn descent(&self) -> Pixels {
-        self.unwrapped_layout.descent
-    }
-
     /// The wrap boundaries in this layout
     pub fn wrap_boundaries(&self) -> &[WrapBoundary] {
         &self.wrap_boundaries
-    }
-
-    /// The font size of this layout
-    pub fn font_size(&self) -> Pixels {
-        self.unwrapped_layout.font_size
     }
 
     /// The runs in this layout, sans wrapping

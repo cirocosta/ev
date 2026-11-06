@@ -144,25 +144,6 @@ impl TextSystem {
         self.read_metrics(font_id, |metrics| metrics.bounding_box(font_size))
     }
 
-    /// Get the typographic bounds for the given character, in the given font and size.
-    pub fn typographic_bounds(
-        &self,
-        font_id: FontId,
-        font_size: Pixels,
-        character: char,
-    ) -> Result<Bounds<Pixels>> {
-        let glyph_id = self
-            .platform_text_system
-            .glyph_for_char(font_id, character)
-            .with_context(|| format!("glyph not found for character '{character}'"))?;
-        let bounds = self
-            .platform_text_system
-            .typographic_bounds(font_id, glyph_id)?;
-        Ok(self.read_metrics(font_id, |metrics| {
-            (bounds / metrics.units_per_em as f32 * font_size.0).map(px)
-        }))
-    }
-
     /// Get the advance width for the given character, in the given font and size.
     pub fn advance(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>> {
         let glyph_id = self
@@ -173,13 +154,6 @@ impl TextSystem {
             / self.units_per_em(font_id) as f32;
 
         Ok(result * font_size)
-    }
-
-    /// Returns the width of an `em`.
-    ///
-    /// Uses the width of the `m` character in the given font and size.
-    pub fn em_width(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels> {
-        Ok(self.typographic_bounds(font_id, font_size, 'm')?.size.width)
     }
 
     /// Returns the advance width of an `em`.
@@ -194,40 +168,6 @@ impl TextSystem {
     /// lines of type in the same type size"
     pub fn units_per_em(&self, font_id: FontId) -> u32 {
         self.read_metrics(font_id, |metrics| metrics.units_per_em)
-    }
-
-    /// Get the height of a capital letter in the given font and size.
-    pub fn cap_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.cap_height(font_size))
-    }
-
-    /// Get the height of the x character in the given font and size.
-    pub fn x_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.x_height(font_size))
-    }
-
-    /// Get the recommended distance from the baseline for the given font
-    pub fn ascent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.ascent(font_size))
-    }
-
-    /// Get the recommended distance below the baseline for the given font,
-    /// in single spaced text.
-    pub fn descent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.descent(font_size))
-    }
-
-    /// Get the recommended baseline offset for the given font and line height.
-    pub fn baseline_offset(
-        &self,
-        font_id: FontId,
-        font_size: Pixels,
-        line_height: Pixels,
-    ) -> Pixels {
-        let ascent = self.ascent(font_id, font_size);
-        let descent = self.descent(font_id, font_size);
-        let padding_top = (line_height - ascent - descent) / 2.;
-        padding_top + ascent
     }
 
     fn read_metrics<T>(&self, font_id: FontId, read: impl FnOnce(&FontMetrics) -> T) -> T {
@@ -758,12 +698,6 @@ impl Hash for FontWeight {
 impl Eq for FontWeight {}
 
 impl FontWeight {
-    /// Thin weight (100), the thinnest value.
-    pub const THIN: FontWeight = FontWeight(100.0);
-    /// Extra light weight (200).
-    pub const EXTRA_LIGHT: FontWeight = FontWeight(200.0);
-    /// Light weight (300).
-    pub const LIGHT: FontWeight = FontWeight(300.0);
     /// Normal (400).
     pub const NORMAL: FontWeight = FontWeight(400.0);
     /// Medium weight (500, higher than normal).
@@ -772,23 +706,6 @@ impl FontWeight {
     pub const SEMIBOLD: FontWeight = FontWeight(600.0);
     /// Bold weight (700).
     pub const BOLD: FontWeight = FontWeight(700.0);
-    /// Extra-bold weight (800).
-    pub const EXTRA_BOLD: FontWeight = FontWeight(800.0);
-    /// Black weight (900), the thickest value.
-    pub const BLACK: FontWeight = FontWeight(900.0);
-
-    /// All of the font weights, in order from thinnest to thickest.
-    pub const ALL: [FontWeight; 9] = [
-        Self::THIN,
-        Self::EXTRA_LIGHT,
-        Self::LIGHT,
-        Self::NORMAL,
-        Self::MEDIUM,
-        Self::SEMIBOLD,
-        Self::BOLD,
-        Self::EXTRA_BOLD,
-        Self::BLACK,
-    ];
 }
 
 /// Allows italic or oblique faces to be selected.
@@ -897,12 +814,6 @@ impl Font {
         self.weight = FontWeight::BOLD;
         self
     }
-
-    /// Set this Font to be italic
-    pub fn italic(mut self) -> Self {
-        self.style = FontStyle::Italic;
-        self
-    }
 }
 
 /// A struct for storing font metrics.
@@ -919,62 +830,12 @@ pub struct FontMetrics {
     /// The vertical distance from the baseline of the font to the bottom of the glyph covers.
     pub(crate) descent: f32,
 
-    /// The recommended additional space to add between lines of type.
-    pub(crate) line_gap: f32,
-
-    /// The suggested position of the underline.
-    pub(crate) underline_position: f32,
-
-    /// The suggested thickness of the underline.
-    pub(crate) underline_thickness: f32,
-
-    /// The height of a capital letter measured from the baseline of the font.
-    pub(crate) cap_height: f32,
-
-    /// The height of a lowercase x.
-    pub(crate) x_height: f32,
-
     /// The outer limits of the area that the font covers.
     /// Corresponds to the xMin / xMax / yMin / yMax values in the OpenType `head` table
     pub(crate) bounding_box: Bounds<f32>,
 }
 
 impl FontMetrics {
-    /// Returns the vertical distance from the baseline of the font to the top of the glyph covers in pixels.
-    pub fn ascent(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.ascent / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the vertical distance from the baseline of the font to the bottom of the glyph covers in pixels.
-    pub fn descent(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.descent / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the recommended additional space to add between lines of type in pixels.
-    pub fn line_gap(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.line_gap / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the suggested position of the underline in pixels.
-    pub fn underline_position(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.underline_position / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the suggested thickness of the underline in pixels.
-    pub fn underline_thickness(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.underline_thickness / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the height of a capital letter measured from the baseline of the font in pixels.
-    pub fn cap_height(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.cap_height / self.units_per_em as f32) * font_size.0)
-    }
-
-    /// Returns the height of a lowercase x in pixels.
-    pub fn x_height(&self, font_size: Pixels) -> Pixels {
-        Pixels((self.x_height / self.units_per_em as f32) * font_size.0)
-    }
-
     /// Returns the outer limits of the area that the font covers in pixels.
     pub fn bounding_box(&self, font_size: Pixels) -> Bounds<Pixels> {
         (self.bounding_box / self.units_per_em as f32 * font_size.0).map(px)
