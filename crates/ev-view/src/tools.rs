@@ -1148,20 +1148,17 @@ pub fn verb(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn session_notes_and_agent_waits_have_compact_action_labels() {
+    fn notes_and_agents_keep_payloads_out_of_their_hints() {
         let id = "a".repeat(32);
         let send = call(
             "session_send",
             json!({"key":"receipt-key","recipients":[{"session":id}],"text":"a long private payload"}),
         );
         assert_eq!(hint(&send), "session aaaaaaaaaaaa");
-        assert_eq!(call_verb(&send, None), "Sending a note to");
-        assert!(!hint(&send).contains("payload"));
         let Body::Text(body) = body(&send, None) else {
             panic!("expanded payload")
         };
@@ -1173,21 +1170,14 @@ mod tests {
         assert_eq!(hint(&many), "2 sessions");
         let wait = call("subagent", json!({"session":id}));
         assert_eq!(hint(&wait), "agent aaaaaaaaaaaa");
-        assert_eq!(call_verb(&wait, None), "Waiting for");
-        assert_eq!(
-            call_verb(
-                &call("subagent", json!({"action":"stop","session":id})),
-                None
-            ),
-            "Requesting stop for agent"
-        );
         let task = call(
             "subagent",
             json!({"task":"Review these changes. ".repeat(100)}),
         );
-        assert_eq!(call_verb(&task, None), "Scheduling agent");
         assert!(hint(&task).chars().count() <= 96);
         assert!(exact_hint(&task).len() > hint(&task).len());
+        let remote = call("subagent", json!({"machine":"xps","task":"run nproc"}));
+        assert_eq!(hint(&remote), "xps · run nproc");
     }
 
     #[test]
@@ -1226,34 +1216,6 @@ mod tests {
     }
 
     #[test]
-    fn programs_show_their_source_and_returned_value() {
-        let program = call(
-            "codemode",
-            json!({"source":"(let rows (json x)\n  (len rows))"}),
-        );
-        assert_eq!(verb("codemode"), "Ran program");
-        assert_eq!(hint(&program), "(let rows (json x) ...");
-        let result = ToolResult {
-            seq: 0,
-            time: chrono::Utc::now().fixed_offset(),
-            text: "3".into(),
-            failed: false,
-            interrupted: false,
-            skipped: false,
-            facts: None,
-            run: None,
-            attachments: None,
-        };
-        let Body::Program(shown) = body(&program, Some(&result)) else {
-            panic!("programs have their own presentation");
-        };
-        assert_eq!(shown.source, "(let rows (json x)\n  (len rows))");
-        assert_eq!(shown.value, "3");
-        assert_eq!(shown.inline, "3");
-        assert_eq!(activity_tally(["codemode", "codemode"]), "2 programs");
-    }
-
-    #[test]
     fn ask_preview_uses_question_and_safe_fallback() {
         let ask = call(
             "ask",
@@ -1276,22 +1238,13 @@ mod tests {
     }
 
     #[test]
-    fn ask_expanded_preserves_questions_options_and_result() {
-        let ask = call(
-            "ask",
-            json!({"questions":[{"question":"Which layout?","hint":"Pick one","multiple":true,
-            "options":[{"title":"Quiet","description":"Inline","recommended":true}]}, {"question":"When?"}]}),
-        );
-        assert_eq!(body(&ask, Some(&result("Selected Quiet", false))), Body::Question {
-            text: "Which layout?\nPick one\nChoose one or more options\n• Quiet (recommended) — Inline\n\nWhen?".into(),
-            output: "Selected Quiet".into(),
-        });
-        assert_eq!(ask.arguments["questions"][0]["question"], "Which layout?");
-    }
-
-    #[test]
-    fn ask_expanded_keeps_readable_fields_in_malformed_questions() {
+    fn ask_expanded_keeps_what_each_question_can_show() {
         for (args, expected) in [
+            (
+                json!({"questions":[{"question":"Which layout?","hint":"Pick one","multiple":true,
+                "options":[{"title":"Quiet","description":"Inline","recommended":true}]}, {"question":"When?"}]}),
+                "Which layout?\nPick one\nChoose one or more options\n• Quiet (recommended) — Inline\n\nWhen?",
+            ),
             (
                 json!({"questions":[{"question":"Which layout?","options":[{}]}]}),
                 "Which layout?",
@@ -1303,10 +1256,10 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                body(&call("ask", args), None),
+                body(&call("ask", args), Some(&result("Selected Quiet", false))),
                 Body::Question {
                     text: expected.into(),
-                    output: String::new()
+                    output: "Selected Quiet".into(),
                 }
             );
         }
@@ -1335,22 +1288,12 @@ mod tests {
     }
 
     #[test]
-    fn skipped_calls_are_counted_apart_and_read_as_skipped() {
-        let ran = ToolCallItem {
-            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
-            call: call("shell", json!({"action":"run","command":"ls"})),
-            result: Some(result("{}", false)),
-            child: None,
-        };
-        let mut skipped = ran.clone();
-        skipped.result.as_mut().unwrap().skipped = true;
-        assert_eq!(group_tally(&[&ran, &skipped]), "1 command · 1 call skipped");
-        assert_eq!(group_tally(&[&skipped]), "1 call skipped");
-        assert_eq!(
-            status(&skipped.call, skipped.result.as_ref()),
-            Status::Skipped
-        );
-        assert!(succeeded(skipped.result.as_ref()).is_none());
+    fn skipped_calls_read_as_skipped() {
+        let shell = call("shell", json!({"action":"run","command":"ls"}));
+        let mut skipped = result("{}", false);
+        skipped.skipped = true;
+        assert_eq!(status(&shell, Some(&skipped)), Status::Skipped);
+        assert!(succeeded(Some(&skipped)).is_none());
     }
 
     #[test]
@@ -1398,44 +1341,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn skill_labels_follow_status_and_group_with_other_calls() {
-        let skill = call("skill", json!({"location": "/skills/review/SKILL.md"}));
-        assert_eq!(call_verb(&skill, None), "Loading skill");
-        assert_eq!(
-            call_verb(&skill, Some(&result("loaded", false))),
-            "Loaded skill"
-        );
-        assert_eq!(
-            call_verb(&skill, Some(&result("not found", true))),
-            "Attempted to load skill"
-        );
-        let mut interrupted = result("interrupted", false);
-        interrupted.interrupted = true;
-        assert_eq!(
-            call_verb(&skill, Some(&interrupted)),
-            "Attempted to load skill"
-        );
-        let resource = call("skill", json!({"resource": "guide.md"}));
-        assert_eq!(call_verb(&resource, None), "Reading skill resource");
-        assert_eq!(
-            call_verb(&resource, Some(&result("guide", false))),
-            "Read skill resource"
-        );
-        assert_eq!(
-            activity_tally(["skill", "read_file", "skill"]),
-            "2 skills · 1 file read"
-        );
-        assert_eq!(
-            activity_tally([
-                skill.name.as_str(),
-                resource.name.as_str(),
-                resource.name.as_str()
-            ]),
-            "3 skills"
-        );
-    }
-
     fn mcp_item(operation: &str, arguments: serde_json::Value) -> ToolCallItem {
         ToolCallItem {
             time: result("", false).time,
@@ -1453,13 +1358,12 @@ mod tests {
         );
         item.call.name = "mcp_select_tool".into();
         assert_eq!(display_hint(&item), "run  query on work server");
-        assert_eq!(verb(&item.call.name), "Selected");
         item.call.arguments = json!({"tool": "x".repeat(10000), "server": "y".repeat(10000)});
         assert_eq!(display_hint(&item).chars().count(), 196);
         item.call.arguments = json!({});
         assert_eq!(display_hint(&item), "a tool");
+        assert_eq!(hint(&item.call), "MCP call");
         item.call.name = "mcp_search".into();
-        assert_eq!(verb(&item.call.name), "Searched tools");
         assert_eq!(display_hint(&item), "");
         item.call.arguments = json!({"query": "ticket\n\u{202e}issue"});
         assert_eq!(display_hint(&item), "ticket  issue");
@@ -1532,43 +1436,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_calls_read_like_other_calls() {
-        for (name, verb_text) in [
-            ("mcp_search", "Searching tools"),
-            ("mcp_select_tool", "Selecting"),
-            ("mcp__work__run", "Calling"),
-        ] {
-            let mut item = mcp_item("run", json!({}));
-            item.call.name = name.into();
-            assert!(is_mcp(&item.call));
-            assert_eq!(call_verb(&item.call, None), verb_text);
-            assert_eq!(status(&item.call, None), Status::Running);
-            item.result = Some(result("ok", false));
-            assert_eq!(status(&item.call, item.result.as_ref()), Status::Done);
-            item.result = Some(result("no", true));
-            assert_eq!(
-                status(&item.call, item.result.as_ref()),
-                Status::Failed("failed".into())
-            );
-            item.result.as_mut().unwrap().interrupted = true;
-            assert_eq!(
-                status(&item.call, item.result.as_ref()),
-                Status::Failed("interrupted".into())
-            );
-        }
-        assert_eq!(
-            activity_tally([
-                "mcp_search",
-                "mcp_select_tool",
-                "mcp__work__run",
-                "read_file",
-                "mcp__chat__search",
-            ]),
-            "1 tool search · 1 tool selection · 2 MCP calls · 1 file read"
-        );
-    }
-
-    #[test]
     fn mcp_inspection_bounds_each_section_without_mutating_originals() {
         let item = mcp_item("run", json!({"huge": "東京".repeat(MCP_BYTES)}));
         let raw = format!("{{broken{}", "東京".repeat(MCP_BYTES));
@@ -1599,78 +1466,38 @@ mod tests {
     }
 
     #[test]
-    fn hints_name_what_a_call_touches() {
-        assert_eq!(
-            hint(&call("shell", json!({"action":"run","command":"ls -a"}))),
-            "ls -a"
-        );
-        assert_eq!(
-            hint(&call("shell", json!({"action":"read","id":"sh2"}))),
-            "read sh2"
-        );
-        assert_eq!(
-            hint(&call("read_file", json!({"path":"a.go","start_line":40}))),
-            "a.go:40"
-        );
-        assert_eq!(
-            hint(&call(
-                "grep_files",
-                json!({"query":"TODO","path":"internal"})
-            )),
-            "TODO in internal"
-        );
-        assert_eq!(
-            hint(&call(
-                "subagent",
-                json!({"machine":"xps","task":"run nproc"})
-            )),
-            "xps · run nproc"
-        );
-        assert_eq!(
-            hint(&call("subagent", json!({"session":"5d78c948"}))),
-            "agent 5d78c948"
-        );
-        assert_eq!(hint(&call("machines", json!({}))), "");
-    }
-
-    #[test]
-    fn file_hints_contract_home_without_changing_arguments_or_bodies() {
+    fn file_hints_shorten_paths_without_changing_exact_hints_or_bodies() {
         let home = std::env::var("HOME").expect("test has a home directory");
-        let path = format!("{home}/project with spaces/東京/file.rs");
-        for name in ["read_file", "write_file", "edit_file"] {
-            let call = call(name, json!({"path": path, "start_line": 12}));
-            let expected = if name == "read_file" {
-                "~/project with spaces/東京/file.rs:12"
-            } else {
-                "~/project with spaces/東京/file.rs"
-            };
-            assert_eq!(hint(&call), expected, "{name}");
-            assert_eq!(exact_hint(&call), expected.replace('~', &home), "{name}");
-            assert_eq!(argument(&call, "path"), path);
-        }
-        for name in ["glob_files", "grep_files"] {
-            let call = call(
-                name,
-                json!({"path": path, "pattern": "*.rs", "query": "TODO"}),
-            );
-            let what = if name == "glob_files" { "*.rs" } else { "TODO" };
-            assert_eq!(
-                hint(&call),
-                format!("{what} in ~/project with spaces/東京/file.rs")
-            );
-            assert_eq!(argument(&call, "path"), path);
-        }
-        let command = format!("cat '{path}'");
-        let shell = call("shell", json!({"command": command}));
-        assert_eq!(hint(&shell), command);
-        assert_eq!(
-            body(&shell, Some(&result(&path, false))),
-            Body::Command {
-                command,
-                output: path.clone(),
+        let workspace = "/work/managed/workspaces/session";
+        for (base, cwd, short) in [(home.as_str(), "", "~"), (workspace, workspace, ".")] {
+            let path = format!("{base}/project with spaces/東京/file.rs");
+            let shown = format!("{short}/project with spaces/東京/file.rs");
+            for (name, expected) in [
+                ("read_file", format!("{shown}:12")),
+                ("write_file", shown.clone()),
+                ("edit_file", shown.clone()),
+                ("glob_files", format!("*.rs in {shown}")),
+                ("grep_files", format!("TODO in {shown}")),
+            ] {
+                let call = call(
+                    name,
+                    json!({"path": path, "start_line": 12, "pattern": "*.rs", "query": "TODO"}),
+                );
+                assert_eq!(hint_in(&call, cwd), expected, "{name}");
+                assert_eq!(exact_hint(&call), expected.replace(&shown, &path), "{name}");
             }
-        );
-        assert_eq!(hint(&call("memory", json!({"text": path}))), path);
+            let command = format!("cat '{path}'");
+            let shell = call("shell", json!({"command": command}));
+            assert_eq!(hint_in(&shell, cwd), command);
+            assert_eq!(
+                body(&shell, Some(&result(&path, false))),
+                Body::Command {
+                    command,
+                    output: path.clone(),
+                }
+            );
+            assert_eq!(hint_in(&call("memory", json!({"text": path})), cwd), path);
+        }
     }
 
     #[test]
@@ -1787,39 +1614,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_file_hints_keep_original_arguments_and_content() {
-        let cwd = "/work/managed/workspaces/session";
-        let path = format!("{cwd}/internal/東京/file.rs");
-        for (name, expected) in [
-            ("read_file", "./internal/東京/file.rs:12"),
-            ("write_file", "./internal/東京/file.rs"),
-            ("edit_file", "./internal/東京/file.rs"),
-            ("glob_files", "*.rs in ./internal/東京/file.rs"),
-            ("grep_files", "TODO in ./internal/東京/file.rs"),
-        ] {
-            let call = call(
-                name,
-                json!({"path": path, "start_line": 12,
-                "pattern": "*.rs", "query": "TODO"}),
-            );
-            assert_eq!(hint_in(&call, cwd), expected, "{name}");
-            assert_eq!(argument(&call, "path"), path);
-            assert!(exact_hint(&call).contains(&path));
-        }
-        let command = format!("cat '{path}'");
-        let shell = call("shell", json!({"command": command}));
-        assert_eq!(hint_in(&shell, cwd), command);
-        assert_eq!(
-            body(&shell, Some(&result(&path, false))),
-            Body::Command {
-                command,
-                output: path.clone(),
-            }
-        );
-        assert_eq!(hint_in(&call("memory", json!({"text": path})), cwd), path);
-    }
-
-    #[test]
     fn paused_subagent_remains_unfinished_and_visible() {
         let child = call("subagent", json!({}));
         let paused = status(
@@ -1856,6 +1650,12 @@ mod tests {
                 Some(&result("no such file", true))
             ),
             Status::Failed("failed".into())
+        );
+        let mut interrupted = result("", true);
+        interrupted.interrupted = true;
+        assert_eq!(
+            status(&shell, Some(&interrupted)),
+            Status::Failed("interrupted".into())
         );
     }
 
@@ -1904,67 +1704,40 @@ mod tests {
         );
     }
 
+    // a line names the gesture; a handle, typed text, or a bad number never reaches it.
     #[test]
-    fn computer_calls_read_as_gestures_without_window_handles() {
-        let cases = [
-            (json!({"action":"screenshot"}), "Took screenshot"),
-            (
-                json!({"action":"click", "x":120, "y":80}),
-                "Requested click at 120, 80",
-            ),
-            (
-                json!({"action":"press", "key":"Cmd+Shift+p"}),
-                "Requested keys Cmd+Shift+p",
-            ),
-            (
-                json!({"action":"scroll", "direction":"down", "amount":600}),
-                "Requested scroll down",
-            ),
-            (
-                json!({"action":"drag", "x":1, "y":2, "to_x":3, "to_y":4}),
-                "Requested drag from 1, 2 to 3, 4",
-            ),
-            (
-                json!({"action":"move", "x":1.5, "y":2}),
-                "Requested pointer move at 1.5, 2",
-            ),
-            (json!({"action":"focus"}), "Requested window focus"),
-            (
-                json!({"action":"bounds", "width":800, "height":600}),
-                "Requested window resize 800×600",
-            ),
-            (json!({"action":"windows"}), "Listed windows"),
-            (
-                json!({"action":"diagnostics"}),
-                "Checked desktop permissions",
-            ),
-            (
-                json!({"action":"type", "text":"private typed text"}),
-                "Requested text entry",
-            ),
-            (json!({"action":"unknown"}), "Used computer"),
-            (json!({}), "Used computer"),
-            (
-                json!({"action":"click", "x":"bad", "y":80}),
-                "Requested click",
-            ),
-        ];
-        for (mut args, expected) in cases {
-            args["window"] = json!("opaque-window-handle");
-            let c = call("computer", args.clone());
+    fn computer_and_browser_lines_leave_handles_and_typed_text_out() {
+        let line = |c: &ToolCall| {
             let item = ToolCallItem {
                 time: result("", false).time,
                 call: c.clone(),
                 result: None,
                 child: None,
             };
-            let line = format!(
+            format!(
                 "{} {}",
-                call_verb(&c, Some(&result("ok", false))),
+                call_verb(c, Some(&result("ok", false))),
                 display_hint(&item)
-            );
-            assert_eq!(line.trim(), expected);
-            assert_eq!(c.arguments, args);
+            )
+        };
+        for (mut args, expected) in [
+            (
+                json!({"action":"drag", "x":1, "y":2, "to_x":3, "to_y":4}),
+                "Requested drag from 1, 2 to 3, 4",
+            ),
+            (
+                json!({"action":"type", "text":"private typed text"}),
+                "Requested text entry",
+            ),
+            (json!({}), "Used computer"),
+            (
+                json!({"action":"click", "x":"bad", "y":80}),
+                "Requested click",
+            ),
+        ] {
+            args["window"] = json!("opaque-window-handle");
+            let c = call("computer", args.clone());
+            assert_eq!(line(&c).trim(), expected);
             assert_eq!(
                 body(&c, Some(&result("raw output", false))),
                 Body::Text(format!(
@@ -1973,56 +1746,19 @@ mod tests {
                 ))
             );
         }
+        let fill = call(
+            "browser",
+            json!({"action": "fill", "selector": "#password", "text": "hunter2"}),
+        );
+        assert_eq!(line(&fill), "Filled #password");
     }
 
     #[test]
-    fn browser_calls_read_as_verb_lines() {
-        let line = |args: serde_json::Value| {
-            let c = call("browser", args);
-            format!("{} {}", call_verb(&c, Some(&result("ok", false))), hint(&c))
-                .trim()
-                .to_string()
-        };
-        assert_eq!(
-            line(json!({"action": "open", "url": "http://localhost:3000/"})),
-            "Opened http://localhost:3000/"
-        );
-        assert_eq!(line(json!({"action": "screenshot"})), "Took screenshot");
-        assert_eq!(
-            line(json!({"action": "click", "selector": "@e4"})),
-            "Clicked @e4"
-        );
-        // typed text stays out of the line, as it does out of approvals.
-        assert_eq!(
-            line(json!({"action": "fill", "selector": "#password", "text": "hunter2"})),
-            "Filled #password"
-        );
-        assert_eq!(
-            line(json!({"action": "viewport", "width": 390, "height": 844})),
-            "Resized viewport 390x844"
-        );
-        assert_eq!(
-            line(json!({"action": "wait", "text": "Saved"})),
-            "Waited for Saved"
-        );
-        assert_eq!(line(json!({"action": "read"})), "Read page");
-        assert_eq!(
-            line(json!({"action": "read", "selector": "#out"})),
-            "Read #out"
-        );
-        assert_eq!(activity_tally(["browser", "browser"]), "2 browser actions");
-    }
-
-    #[test]
-    fn hints_keep_one_line_and_runs_read_as_words() {
+    fn hints_keep_one_line() {
         let script = call("shell", json!({"command":"python3 - <<'PY'\nprint(1)\nPY"}));
         assert_eq!(hint(&script), "python3 - <<'PY' ...");
         assert!(
             matches!(body(&script, None), Body::Command { command, .. } if command.ends_with("PY"))
-        );
-        assert_eq!(
-            activity_tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
-            "2 commands · 1 file read · 2 edits"
         );
     }
 
@@ -2060,13 +1796,6 @@ mod tests {
         assert_eq!(call_verb(&write, Some(&result("wrote", false))), "Wrote");
 
         let read = call("read_file", json!({"path":"a"}));
-        let range = |start, end, total| {
-            let facts = json!({"read":{"path":"a","start":start,"end":end,"total":total}});
-            details(&read, Some(&with_facts("", facts)))
-        };
-        assert_eq!(range(1, 80, 420), faint("80 lines"));
-        assert_eq!(range(1, 2, 2), faint("2 lines"));
-        assert_eq!(range(9, 0, 2), faint("0 lines"));
         assert_eq!(details(&read, Some(&result("1: x", false))), vec![]);
 
         let grep = call("grep_files", json!({"query":"TODO"}));

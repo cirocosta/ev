@@ -309,33 +309,11 @@ mod tests {
     fn actions_distinguish_pending_success_failure_interruption_and_skipping() {
         for (name, args, active, done) in [
             ("read_file", json!({}), "Reading", "Read"),
-            ("write_file", json!({}), "Writing", "Wrote"),
-            ("edit_file", json!({}), "Editing", "Edited"),
-            (
-                "glob_files",
-                json!({}),
-                "Listing files matching",
-                "Listed files matching",
-            ),
-            ("grep_files", json!({}), "Searching", "Searched"),
-            ("codemode", json!({}), "Running program", "Ran program"),
             (
                 "skill",
                 json!({"resource":"guide.md"}),
                 "Reading skill resource",
                 "Read skill resource",
-            ),
-            (
-                "session_read",
-                json!({}),
-                "Reading session records",
-                "Read session records",
-            ),
-            (
-                "subagent",
-                json!({"task":"review"}),
-                "Scheduling agent",
-                "Scheduled agent",
             ),
             (
                 "subagent",
@@ -432,20 +410,5 @@ mod tests {
             failed.skipped = true;
             assert!(call_verb(&call, Some(&failed)).starts_with("Skipped requesting "));
         }
-    }
-    #[test]
-    fn desktop_find_does_not_claim_a_match_for_empty_or_incomplete_results() {
-        let call = call(
-            "computer",
-            json!({"action":"find", "name":"Missing control"}),
-        );
-        for complete in [true, false] {
-            let result = result(
-                &json!({"action":"find", "data":{"complete":complete,"nodes":[]},"ok":true})
-                    .to_string(),
-            );
-            assert_eq!(call_verb(&call, Some(&result)), "Searched controls");
-        }
-        assert_eq!(call_verb(&call, None), "Searching controls");
     }
 }

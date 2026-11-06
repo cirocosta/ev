@@ -374,44 +374,44 @@ mod tests {
 
     #[test]
     fn machine_blocks_separate_platform_from_compact_summary() {
-        let text =
-            "linux/amd64, 16 CPUs, load 2.1, 12.3 GiB free, 2 running sessions, dir /work/a, b";
-        assert_eq!(
-            machine_summary(text).unwrap(),
+        for (text, platform, summary) in [
             (
-                "Linux/amd64".into(),
-                "16 CPUs · 12.3 GiB free · 2 running sessions".into()
-            )
-        );
-        assert_eq!(
-            machine_summary(
-                "darwin/arm64, 1 CPU, load 0.0, 8.0 GiB memory, 1 running session, dir /tmp"
-            )
-            .unwrap(),
+                "linux/amd64, 16 CPUs, load 2.1, 12.3 GiB free, 2 running sessions, dir /work/a, b",
+                "Linux/amd64",
+                "16 CPUs · 12.3 GiB free · 2 running sessions",
+            ),
             (
-                "macOS/arm64".into(),
-                "1 CPU · 8.0 GiB memory · 1 running session".into()
-            )
-        );
-        for text in [
-            "offline",
-            "no host facts",
-            "no ev server of this version",
-            "linux, no ev server of this version",
+                "darwin/arm64, 1 CPU, load 0.0, 8.0 GiB memory, 1 running session, dir /tmp",
+                "macOS/arm64",
+                "1 CPU · 8.0 GiB memory · 1 running session",
+            ),
+            (
+                "windows/amd64, 1 CPU, load 0.0, 1.0 GiB free, 0 running sessions, dir /tmp",
+                "Windows/amd64",
+                "1 CPU · 1.0 GiB free · 0 running sessions",
+            ),
+            (
+                "Plan9/arm64, 1 CPU, load 0.0, 1.0 GiB free, 0 running sessions, dir /tmp",
+                "Plan9/arm64",
+                "1 CPU · 1.0 GiB free · 0 running sessions",
+            ),
+            ("offline", "", "offline"),
+            ("no host facts", "", "no host facts"),
+            (
+                "no ev server of this version",
+                "",
+                "no ev server of this version",
+            ),
+            (
+                "linux, no ev server of this version",
+                "",
+                "linux, no ev server of this version",
+            ),
         ] {
-            assert_eq!(machine_summary(text), Some((String::new(), text.into())));
-        }
-    }
-
-    #[test]
-    fn machine_platform_labels_preserve_architectures_and_unknown_os() {
-        for (platform, expected) in [
-            ("windows/amd64", "Windows/amd64"),
-            ("Plan9/arm64", "Plan9/arm64"),
-        ] {
-            let facts =
-                format!("{platform}, 1 CPU, load 0.0, 1.0 GiB free, 0 running sessions, dir /tmp");
-            assert_eq!(machine_summary(&facts).unwrap().0, expected);
+            assert_eq!(
+                machine_summary(text),
+                Some((platform.to_string(), summary.to_string()))
+            );
         }
     }
 
@@ -530,31 +530,46 @@ mod tests {
     }
 
     #[test]
-    fn repeated_file_changes_count_edits_not_distinct_files() {
-        assert_eq!(
-            activity_tally(["shell", "edit_file", "read_file", "edit_file", "write_file"]),
-            "1 command · 3 edits · 1 file read"
-        );
-        assert_eq!(activity_tally(["edit_file"]), "1 edit");
-    }
-
-    #[test]
     fn activity_counts_use_nouns_in_first_appearance_order() {
-        let names = ["shell", "read_file", "read_file", "machines"];
-        assert_eq!(
-            activity_tally(names),
-            "1 command · 2 files read · 1 machine lookup"
-        );
-        assert_eq!(activity_tally([]), "");
-        assert_eq!(
-            activity_tally([
-                "write_file",
-                "edit_file",
-                "machines",
-                "machines",
-                "custom\u{202e}"
-            ]),
-            "2 edits · 2 machine lookups · 1 tool call"
-        );
+        let cases: [(&[&str], &str); 8] = [
+            (&[], ""),
+            (&["edit_file"], "1 edit"),
+            (
+                &["shell", "edit_file", "read_file", "edit_file", "write_file"],
+                "1 command · 3 edits · 1 file read",
+            ),
+            (
+                &["shell", "read_file", "read_file", "machines"],
+                "1 command · 2 files read · 1 machine lookup",
+            ),
+            (
+                &[
+                    "write_file",
+                    "edit_file",
+                    "machines",
+                    "machines",
+                    "custom\u{202e}",
+                ],
+                "2 edits · 2 machine lookups · 1 tool call",
+            ),
+            (&["skill", "read_file", "skill"], "2 skills · 1 file read"),
+            (
+                &["codemode", "codemode", "browser"],
+                "2 programs · 1 browser action",
+            ),
+            (
+                &[
+                    "mcp_search",
+                    "mcp_select_tool",
+                    "mcp__work__run",
+                    "read_file",
+                    "mcp__chat__search",
+                ],
+                "1 tool search · 1 tool selection · 2 MCP calls · 1 file read",
+            ),
+        ];
+        for (names, expected) in cases {
+            assert_eq!(activity_tally(names.iter().copied()), expected);
+        }
     }
 }
