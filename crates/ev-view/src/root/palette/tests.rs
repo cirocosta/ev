@@ -9,7 +9,7 @@ fn held_click_refresh(cx: &mut ev_gui::TestAppContext, items: Vec<Item>, expecte
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two"), session(3, "three")],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -198,7 +198,7 @@ fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut ev_gui::Tes
     let (root, cx) = palette_root(cx);
     let old = cx.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.palette = State::Wanted(Mode::Everything);
+            root.palette = State::Wanted(Scope::All);
             root.open_wanted_palette(window, cx);
             let State::Open(palette, _) = &root.palette else {
                 panic!("palette did not open")
@@ -216,7 +216,7 @@ fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut ev_gui::Tes
                 cx,
             );
             assert!(root.page.is_none());
-            root.palette = State::Wanted(Mode::Everything);
+            root.palette = State::Wanted(Scope::All);
             root.open_wanted_palette(window, cx);
             root.palette_event(&old, &PaletteEvent::Close, window, cx);
             assert!(
@@ -256,7 +256,7 @@ fn listing_refresh_changes_candidates_without_changing_enter_target(
             root.machines = Ok(super::super::fixture::listing(
                 (5..8).map(super::super::fixture::session),
             ));
-            root.palette = State::Wanted(Mode::Everything);
+            root.palette = State::Wanted(Scope::All);
             root.open_wanted_palette(window, cx);
             let State::Open(palette, _) = &root.palette else {
                 unreachable!()
@@ -292,7 +292,7 @@ fn scope_keyboard_shortcut_and_short_window_layout(cx: &mut ev_gui::TestAppConte
         .map(|i| session(i, &format!("Session {i}")))
         .collect();
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(items, Scope::All, window, cx));
     cx.update(|window, cx| {
         cx.bind_keys(crate::editor::bindings());
         window.draw(cx).clear();
@@ -387,7 +387,7 @@ fn every_ranked_result_is_reachable_and_query_edits_reset_selection(
         .map(|i| session(i, &format!("Session {i}")))
         .collect();
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(items, Scope::All, window, cx));
     palette.update(cx, |palette, cx| {
         assert_eq!(palette.shown.len(), 64);
         palette.move_by(12, cx);
@@ -435,7 +435,7 @@ fn empty_defaults_mix_categories_but_explicit_search_finds_hidden_sessions(
         Target::Machine("mac".into()),
     ));
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(items, Scope::All, window, cx));
     palette.update(cx, |palette, _| {
         assert_eq!(
             &labels(palette)[..4],
@@ -455,7 +455,7 @@ fn caret_notifications_do_not_rearm_a_removed_target(cx: &mut ev_gui::TestAppCon
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "Session one"), session(2, "Session two")],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -491,7 +491,7 @@ fn refresh_preserves_identity_and_removal_disarms_enter(cx: &mut ev_gui::TestApp
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -518,7 +518,7 @@ fn files_arriving_after_a_scope_change_preserve_selection(cx: &mut ev_gui::TestA
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -540,7 +540,7 @@ fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target(
     cx: &mut ev_gui::TestAppContext,
 ) {
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(Vec::new(), Mode::Files, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(Vec::new(), Scope::Files, window, cx));
     palette.update(cx, |palette, cx| {
         palette
             .query
@@ -561,7 +561,7 @@ fn files_request_is_lazy_once_per_palette_and_unavailable_without_session(
     cx: &mut ev_gui::TestAppContext,
 ) {
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(Vec::new(), Mode::Everything, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(Vec::new(), Scope::All, window, cx));
     palette.update(cx, |palette, cx| {
         palette.request_files(cx);
         assert_eq!(palette.files, Files::NotRequested);
@@ -585,7 +585,7 @@ fn files_request_is_lazy_once_per_palette_and_unavailable_without_session(
 #[ev_gui::test]
 fn scope_controls_remove_prefix_and_keep_query_focus(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
-        Palette::new(vec![session(1, "one")], Mode::Everything, window, cx)
+        Palette::new(vec![session(1, "one")], Scope::All, window, cx)
     });
     palette.update(cx, |palette, cx| {
         palette
@@ -669,7 +669,7 @@ fn listing_refresh_does_not_reveal_the_selection(cx: &mut ev_gui::TestAppContext
             (0..64)
                 .map(|i| session(i, &format!("Session {i}")))
                 .collect(),
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -703,7 +703,7 @@ fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut ev_gui::TestA
     items.extend((0..50_000).map(|i| file_item(format!("src/needle_{i:05}.rs"))));
     items.push(session(2, "two"));
     let (palette, cx) =
-        cx.add_window_view(|window, cx| Palette::new(items, Mode::Files, window, cx));
+        cx.add_window_view(|window, cx| Palette::new(items, Scope::Files, window, cx));
     palette.update(cx, |palette, cx| {
         palette.filter("needle");
         palette.move_by(123, cx);
@@ -738,7 +738,7 @@ fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut ev_gui:
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )
@@ -796,7 +796,7 @@ fn restrictive_query_extensions_agree_with_full_scans(cx: &mut ev_gui::TestAppCo
                 session(4, "İtem État"),
                 file_item("foo/bar.rs".into()),
             ],
-            Mode::Everything,
+            Scope::All,
             window,
             cx,
         )

@@ -134,7 +134,7 @@ impl Item {
 
 pub(super) enum State {
     Closed,
-    Wanted(Mode),
+    Wanted(Scope),
     Open(Entity<Palette>, #[allow(dead_code)] ev_gui::Subscription),
 }
 
@@ -144,14 +144,8 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    Everything,
-    Files,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
+pub(super) enum Scope {
     All,
     Sessions,
     Commands,
@@ -242,15 +236,10 @@ impl EventEmitter<PaletteEvent> for Palette {}
 impl Palette {
     pub(super) fn new(
         mut items: Vec<Item>,
-        mode: Mode,
+        scope: Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let scope = if mode == Mode::Files {
-            Scope::Files
-        } else {
-            Scope::All
-        };
         let query = cx.new(|cx| {
             let mut editor =
                 Editor::new("Search names and context; action: or file: to narrow", cx)
@@ -630,39 +619,34 @@ impl Root {
     }
 
     pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
-        self.toggle_mode(Mode::Everything, cx);
+        self.toggle_mode(Scope::All, cx);
     }
 
     pub(super) fn toggle_file_picker(&mut self, cx: &mut Context<Self>) {
         if self.session.is_some() || self.palette.is_open() {
-            self.toggle_mode(Mode::Files, cx);
+            self.toggle_mode(Scope::Files, cx);
         }
     }
 
-    fn toggle_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if let State::Open(palette, _) = &self.palette {
-            let wanted = if mode == Mode::Files {
-                Scope::Files
-            } else {
-                Scope::All
-            };
-            if palette.read(cx).effective_scope != wanted {
-                let palette = palette.clone();
-                palette.update(cx, |palette, cx| {
-                    palette.scope = wanted;
-                    palette.query.update(cx, |query, cx| query.set_text("", cx));
-                    palette.filter("");
-                    palette.request_files(cx);
-                    cx.notify();
-                });
-                return;
-            }
+    fn toggle_mode(&mut self, wanted: Scope, cx: &mut Context<Self>) {
+        if let State::Open(palette, _) = &self.palette
+            && palette.read(cx).effective_scope != wanted
+        {
+            let palette = palette.clone();
+            palette.update(cx, |palette, cx| {
+                palette.scope = wanted;
+                palette.query.update(cx, |query, cx| query.set_text("", cx));
+                palette.filter("");
+                palette.request_files(cx);
+                cx.notify();
+            });
+            return;
         }
         if self.palette.is_open() {
             self.palette = State::Closed;
             self.focus_composer(cx);
         } else {
-            self.palette = State::Wanted(mode);
+            self.palette = State::Wanted(wanted);
             cx.notify();
         }
     }
@@ -717,13 +701,13 @@ impl Root {
             self.palette = State::Closed;
             self.focus_composer(cx);
         }
-        let State::Wanted(mode) = self.palette else {
+        let State::Wanted(scope) = self.palette else {
             return;
         };
         let items = self.palette_items(cx);
         let context = self.palette_context();
         let palette = cx.new(|cx| {
-            let mut palette = Palette::new(items, mode, window, cx);
+            let mut palette = Palette::new(items, scope, window, cx);
             palette.context = context;
             palette
         });
