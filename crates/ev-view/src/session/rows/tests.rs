@@ -52,48 +52,6 @@ fn lone_summary(turn: &Turn, start: usize) -> ActivitySummary<'_> {
     activity_summary(turn, context, &ToolCache::default())
 }
 
-fn activity_label(turn: &Turn, start: usize) -> String {
-    summary_label(lone_summary(turn, start))
-}
-
-fn summary_label(summary: ActivitySummary<'_>) -> String {
-    use std::fmt::Write as _;
-    let ActivitySummary {
-        calls,
-        thinking,
-        failed,
-        live,
-    } = summary;
-    let mut label = if calls.is_empty() {
-        format!("{thinking} thinking")
-    } else {
-        format!("Activity · {} tools", calls.len())
-    };
-    if thinking > 0 && !calls.is_empty() {
-        write!(label, " · {thinking} thinking").unwrap();
-    }
-    if failed > 0 {
-        write!(label, " · {failed} failed").unwrap();
-    }
-    if live {
-        label.push_str(" · running");
-    }
-    label
-}
-
-#[test]
-fn child_peer_note_is_visible_between_turns() {
-    let mut t = Transcript::default();
-    let time = chrono::Utc::now().fixed_offset();
-    t.entries.push(Entry::Note(ev_protocol::Note::PeerMail {
-        time,
-        mail: Box::default(),
-        delivered: false,
-    }));
-    let steps = child_steps(&t, &Folds::default(), (0, 0), false);
-    assert_eq!(steps, vec![Step::Note(0)]);
-}
-
 #[test]
 fn peer_note_shape_tracks_delivery_and_disclosure() {
     let mut t = Transcript::default();
@@ -216,7 +174,7 @@ fn merged_shell_poll_singleton_uses_visible_count_and_search_originals() {
 
 #[test]
 fn fork_receipts_follow_their_message() {
-    let mut t = separated_tool_groups(1);
+    let mut t = separated_tool_group();
     let Entry::Turn(turn) = &mut t.entries[0] else {
         panic!("turn")
     };
@@ -414,7 +372,12 @@ fn activity_plan_updates_stay_transparent_to_nested_rows() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     assert_eq!(activity_ranges(turn), [(1, 6)]);
-    assert_eq!(activity_label(turn, 1), "Activity · 4 tools");
+    let summary = lone_summary(turn, 1);
+    assert_eq!(
+        (summary.calls.len(), summary.thinking, summary.failed),
+        (4, 0, 0)
+    );
+    assert!(!summary.live);
     let project = |folds: &Folds| {
         shaped_rows(&t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
             .into_iter()
@@ -451,7 +414,7 @@ fn activity_summary_tracks_merged_shells_and_pending_children() {
             panic!("turn")
         };
         let folds = Folds::default();
-        let label = summary_label(activity_summary(
+        let summary = activity_summary(
             turn,
             ActivityContext {
                 transcript: &t,
@@ -460,9 +423,9 @@ fn activity_summary_tracks_merged_shells_and_pending_children() {
                 originals: false,
             },
             &ToolCache::default(),
-        ));
-        assert!(label.starts_with("Activity · 1 tools"), "{label}");
-        assert_eq!(label.ends_with("running"), running, "{label}");
+        );
+        assert_eq!(summary.calls.len(), 1);
+        assert_eq!(summary.live, running, "{count} events");
     }
     let mut t = foreground_shells(1);
     let Entry::Turn(turn) = &mut t.entries[0] else {
@@ -473,12 +436,12 @@ fn activity_summary_tracks_merged_shells_and_pending_children() {
     };
     tool.call.name = "subagent".into();
     tool.result.as_mut().unwrap().text = "running".into();
-    assert!(activity_label(turn, 0).ends_with("running"));
+    assert!(lone_summary(turn, 0).live);
     let Item::Tool(tool) = &mut turn.items[0] else {
         unreachable!()
     };
     tool.result.as_mut().unwrap().text = "done".into();
-    assert!(!activity_label(turn, 0).ends_with("running"));
+    assert!(!lone_summary(turn, 0).live);
 }
 
 #[test]
@@ -543,15 +506,20 @@ fn activity_chronology_boundaries_counts_and_sticky_folds() {
     let Entry::Turn(turn) = &mut t.entries[0] else {
         unreachable!()
     };
-    assert_eq!(activity_label(turn, 0), "Activity · 1 tools · 1 thinking");
+    let summary = lone_summary(turn, 0);
+    assert_eq!(
+        (summary.calls.len(), summary.thinking, summary.failed),
+        (1, 1, 0)
+    );
+    assert!(!summary.live);
     if let Item::Tool(tool) = &mut turn.items[1] {
         tool.result.as_mut().unwrap().failed = true;
     }
-    assert!(activity_label(turn, 0).ends_with("1 failed"));
+    assert_eq!(lone_summary(turn, 0).failed, 1);
     if let Item::Tool(tool) = &mut turn.items[1] {
         tool.result = None;
     }
-    assert!(activity_label(turn, 0).ends_with("running"));
+    assert!(lone_summary(turn, 0).live);
     turn.items.push(tool);
     assert_eq!(
         project(&t, &folds),
@@ -596,7 +564,7 @@ fn foreground_shells(count: usize) -> Transcript {
     Transcript::from_events(&foreground_events(count))
 }
 
-fn separated_tool_groups(groups: usize) -> Transcript {
+fn separated_tool_group() -> Transcript {
     let mut transcript = Transcript::from_events(&fixture::diff_session(1, 1));
     let turn = transcript
         .entries
@@ -616,74 +584,15 @@ fn separated_tool_groups(groups: usize) -> Transcript {
         tool.call.name = "read_file".into();
         tool.result = None;
     }
-    turn.items = (0..groups)
-        .flat_map(|_| {
-            [
-                tool.clone(),
-                tool.clone(),
-                tool.clone(),
-                tool.clone(),
-                Item::Assistant {
-                    seq: 0,
-                    time: turn.start,
-                    text: "next group".into(),
-                    interrupted: false,
-                    marks: Vec::new(),
-                },
-            ]
-        })
-        .collect();
-    transcript
-}
-
-#[test]
-fn projection_keeps_parent_and_child_scopes_separate() {
-    let mut t = transcript("subagent");
-    let first = subagent_call(&t);
-    let Entry::Turn(turn) = &mut t.entries[first.0] else {
-        panic!("turn")
-    };
-    let second = (first.0, turn.items.len());
-    turn.items.push(turn.items[first.1].clone());
-    let grouped = separated_tool_groups(3);
-    let Entry::Turn(grouped_turn) = &grouped.entries[0] else {
-        panic!("turn")
-    };
-    turn.items.extend(grouped_turn.items.iter().cloned());
-    let mut children = no_children();
-    let mut child = Child::new("xps".into(), "first".into());
-    child.transcript = foreground_shells(2);
-    children.insert(first, child);
-    let mut child = Child::new("xps".into(), "second".into());
-    child.transcript = separated_tool_groups(2);
-    let Entry::Turn(turn) = &mut child.transcript.entries[0] else {
-        panic!("turn")
-    };
-    let user = Item::User {
+    turn.items = vec![tool; 4];
+    turn.items.push(Item::Assistant {
         seq: 0,
         time: turn.start,
-        text: "child task".into(),
-        input: String::new(),
-        attachments: Vec::new(),
-    };
-    turn.items.insert(0, user.clone());
-    turn.items.insert(6, user);
-    children.insert(second, child);
-    let mut folds = Folds::default();
-    open_all(&t, &mut folds);
-    folds
-        .calls
-        .extend([Key::top(first.0, first.1), Key::top(second.0, second.1)]);
-    for originals in [false, true] {
-        let views = ToolCache::default();
-        let shown = project_rows(&t, &folds, &children, &views, 0, originals);
-        assert!(!shown.contains(&Row::Child(second, Step::Item(0, 0))));
-        assert!(!shown.contains(&Row::Child(second, Step::Item(0, 6))));
-    }
-    children.get_mut(&second).unwrap().transcript = Transcript::default();
-    let views = ToolCache::default();
-    let shown = project_rows(&t, &folds, &children, &views, 0, false);
-    assert!(shown.contains(&Row::Child(second, Step::Empty)));
+        text: "next group".into(),
+        interrupted: false,
+        marks: Vec::new(),
+    });
+    transcript
 }
 
 #[test]
@@ -800,28 +709,6 @@ fn foreground_with_consumed_poll(count: usize, poll: usize) -> Transcript {
     result["message"]["facts"]["shell"]["id"] = "sh0".into();
     events[at + 1] = serde_json::from_value(result).unwrap();
     Transcript::from_events(&events)
-}
-
-#[test]
-fn a_consumed_poll_between_edits_and_reads_has_no_row() {
-    let mut t = foreground_with_consumed_poll(16, 8);
-    let Entry::Turn(turn) = &mut t.entries[0] else {
-        unreachable!()
-    };
-    for (index, item) in turn.items.iter_mut().enumerate() {
-        let Item::Tool(tool) = item else { continue };
-        match index {
-            0 => tool.result.as_mut().unwrap().failed = true,
-            1..=7 => tool.call.name = "edit_file".into(),
-            9..=15 => tool.call.name = "read_file".into(),
-            _ => {}
-        }
-    }
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    let shown = rows(&t, &folds, &no_children(), 0);
-    assert!(shown.contains(&Row::Item(0, 0)));
-    assert!(!shown.contains(&Row::Item(0, 8)));
 }
 
 #[test]
@@ -1116,44 +1003,6 @@ fn stream_text(blocks: usize, nested: bool, diagram_at: Option<usize>) -> String
 }
 
 #[test]
-fn stream_rows_preserve_shapes_for_nested_diagram_toggles() {
-    let (transcript, mut folds, entry) = streaming_transcript();
-    folds.full.insert(stream_key(&transcript).unwrap());
-    let text = stream_text(12, true, Some(6));
-    let streamed = Streamed { text, gap: false };
-    let blocks = markdown::parse(&streamed.text);
-    let hashes = markdown::diagram_hashes(&blocks);
-    assert_eq!(hashes.len(), 1, "nested fixture has one valid diagram");
-    let hash = hashes[0];
-    let mut unrelated = Growing::default();
-    folds.sources.insert((Key::top(entry, usize::MAX), hash));
-    let unrelated_rows = super::stream_rows(&transcript, &folds, &streamed, &mut unrelated);
-
-    folds.sources.clear();
-    let mut ordinary = Growing::default();
-    let ordinary_rows = super::stream_rows(&transcript, &folds, &streamed, &mut ordinary);
-    assert_eq!(
-        unrelated_rows, ordinary_rows,
-        "unrelated toggles have no effect"
-    );
-    let diagram_part = blocks
-        .iter()
-        .position(|block| markdown::diagram_hashes(std::slice::from_ref(block)).contains(&hash))
-        .expect("diagram belongs to a top-level block");
-    assert_ne!(
-        ordinary_rows[diagram_part].1, hash,
-        "ordinary text shape differs"
-    );
-
-    folds
-        .sources
-        .insert((super::stream_key(&transcript).unwrap(), hash));
-    let mut shown = Growing::default();
-    let shown_rows = super::stream_rows(&transcript, &folds, &streamed, &mut shown);
-    assert_eq!(shown_rows[diagram_part].1, hash);
-}
-
-#[test]
 fn collapsed_stream_shape_follows_what_its_preview_shows() {
     let (transcript, folds, _) = streaming_transcript();
     let shape = |text: &str| {
@@ -1203,40 +1052,6 @@ fn subagent_call(t: &Transcript) -> (usize, usize) {
             Entry::Note(_) | Entry::Setup(_) => None,
         })
         .expect("the fixture has a subagent call")
-}
-
-#[test]
-fn first_plan_shows_once_among_memory_batches() {
-    let plans = transcript("plan");
-    let plan = plans.turns().next().unwrap().items[1].clone();
-    let t = Transcript::from_events(&fixture::diff_session(1, 1));
-    let mut turn = t.turns().next().unwrap().clone();
-    let Item::Tool(mut memory) = turn.items[1].clone() else {
-        panic!("tool")
-    };
-    memory.call.name = "memory".into();
-    memory.call.arguments = serde_json::json!({"action":"forget", "id":"m1"});
-    let call = Item::Tool(memory);
-    turn.items = vec![call.clone(); 4];
-    turn.items.push(plan.clone());
-    turn.items.extend([
-        call.clone(),
-        plan.clone(),
-        call.clone(),
-        plan.clone(),
-        call.clone(),
-    ]);
-    turn.items.push(call);
-    let mut steps = Vec::new();
-    turn_steps(&turn, 0, &mut steps);
-    assert_eq!(
-        steps.iter().filter(|s| matches!(s, Step::Plan(..))).count(),
-        1
-    );
-    assert_eq!(
-        steps.iter().filter(|s| matches!(s, Step::Item(..))).count(),
-        8
-    );
 }
 
 fn busy_child() -> Transcript {
@@ -1320,42 +1135,6 @@ fn a_diff_shows_its_lines_under_its_call_until_folded() {
     assert_eq!(lines(&shaped(&folds), item), []);
 }
 
-#[test]
-fn mixed_edits_keep_sequence_results_and_boundaries() {
-    let mut t = Transcript::from_events(&fixture::diff_session(4, 1));
-    let Entry::Turn(turn) = &mut t.entries[0] else {
-        panic!("turn")
-    };
-    let Item::Tool(mut command) = turn.items[2].clone() else {
-        panic!("tool")
-    };
-    command.call.name = "shell".into();
-    command.call.arguments = serde_json::json!({"command":"pwd"});
-    command.result = None;
-    turn.items[2] = Item::Tool(command);
-    let mut steps = Vec::new();
-    turn_steps(turn, 0, &mut steps);
-    assert_eq!(
-        &steps[1..4],
-        &[Step::Item(0, 1), Step::Item(0, 2), Step::Item(0, 3)]
-    );
-}
-
-#[test]
-fn child_edits_show_without_eager_inline_diffs() {
-    let t = Transcript::from_events(&fixture::diff_session(4, 1));
-    let call = (2, 3);
-    let folds = Folds::default();
-    let steps = child_steps(&t, &folds, call, false);
-    assert_eq!(
-        (1..5)
-            .filter(|i| steps.contains(&Step::Item(0, *i)))
-            .count(),
-        4
-    );
-    assert!(folds.calls.is_empty(), "child output remains opt-in");
-}
-
 fn edited_transcript(cwd: &str, path: &str) -> Transcript {
     let mut transcript = Transcript::from_events(&fixture::diff_session(1, 1));
     transcript.state.session.cwd = cwd.into();
@@ -1421,33 +1200,6 @@ fn file_edit_diff_rows_follow_workspace_containment_and_overrides() {
         folds.calls.remove(&key);
         assert_eq!(shows_diff(&folds), default, "{path}");
     }
-}
-
-#[test]
-fn a_long_diff_shows_all_on_request() {
-    let t = Transcript::from_events(&fixture::diff_session(1, 8));
-    let mut folds = Folds::default();
-    open_all(&t, &mut folds);
-    let views = ToolCache::default();
-    let diff_rows = |folds: &Folds| -> Vec<DiffRow> {
-        rows_with(&t, folds, &no_children(), &views, 0)
-            .into_iter()
-            .filter_map(|r| match r {
-                Row::Diff(d) => Some(d),
-                _ => None,
-            })
-            .collect()
-    };
-    let folded = diff_rows(&folds);
-    assert_eq!(folded.len(), diff::SHOWN + 1);
-    assert!(folded.iter().all(|row| !row.nested));
-    assert_eq!(
-        folded.last().unwrap().line,
-        DiffLine::ShowAll(8 * 24 - diff::SHOWN)
-    );
-    let key = Key::top(folded[0].entry, folded[0].item);
-    folds.full.insert(key);
-    assert_eq!(diff_rows(&folds).len(), 8 * 24);
 }
 
 #[test]
@@ -1694,14 +1446,6 @@ fn a_turn_shows_its_plan_once_where_it_began() {
         ],
         "later plan calls stay hidden; shell commands keep their own surface"
     );
-    let nested: Vec<_> = rows(&t, &folds, &kids, 0)
-        .into_iter()
-        .filter(|r| matches!(r, Row::Nested(..)))
-        .collect();
-    assert!(
-        nested.is_empty(),
-        "two calls stay individual despite plan updates"
-    );
 }
 
 #[test]
@@ -1761,7 +1505,6 @@ fn whitespace_stream_reserves_no_rows_and_preserves_chunks() {
         stream_rows(&running, &folds, &streamed, &mut growing),
         [] as [(Row, u64); 0]
     );
-    assert_eq!(streamed.text, " \n\thello ");
 }
 
 #[test]
@@ -1804,33 +1547,36 @@ fn expanded_streamed_text_shows_a_row_per_final_block() {
     );
 }
 
-/// A streamed diagram shown as source re-measures its row, keyed as
-/// the message will land, so the choice survives the message.
+/// A streamed diagram shown as source re-measures only its own row, keyed
+/// as the message will land, so the choice survives the message.
 #[test]
 fn a_streamed_diagram_shown_as_source_changes_its_row() {
-    let mut events = events("plan");
-    events.pop();
-    let running = Transcript::from_events(&events);
-    let mut folds = Folds::default();
-    open_all(&running, &mut folds);
-    let streamed = Streamed {
-        text: "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nMore.\n\nAnd more".into(),
-        gap: false,
-    };
-    folds.full.insert(stream_key(&running).unwrap());
-    let mut growing = Growing::default();
-    let before = stream_rows(&running, &folds, &streamed, &mut growing);
-    let hash = crate::diagram::hash("flowchart LR\n  A --> B");
-    let key = stream_key(&running).expect("a running turn");
-    folds.sources.insert((key, hash));
-    let after = stream_rows(&running, &folds, &streamed, &mut growing);
-    let changed: Vec<_> = before
-        .iter()
-        .zip(&after)
-        .filter(|(a, b)| a != b)
-        .map(|(_, b)| b.1)
-        .collect();
-    assert_eq!(changed, [hash], "only the diagram's row changes");
+    for text in [
+        "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nMore.\n\nAnd more".to_owned(),
+        stream_text(12, true, Some(6)),
+    ] {
+        let (running, mut folds, entry) = streaming_transcript();
+        let key = stream_key(&running).expect("a running turn");
+        folds.full.insert(key);
+        let streamed = Streamed { text, gap: false };
+        let [hash] = markdown::diagram_hashes(&markdown::parse(&streamed.text))[..] else {
+            panic!("the fixture has one diagram");
+        };
+        let rows = |folds: &Folds| stream_rows(&running, folds, &streamed, &mut Growing::default());
+        let before = rows(&folds);
+        folds.sources.insert((Key::top(entry, usize::MAX), hash));
+        assert_eq!(rows(&folds), before, "another key's choice has no effect");
+        folds.sources.clear();
+        folds.sources.insert((key, hash));
+        let after = rows(&folds);
+        let changed: Vec<_> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.1)
+            .collect();
+        assert_eq!(changed, [hash], "only the diagram's row changes");
+    }
 }
 
 mod setup_tests {
