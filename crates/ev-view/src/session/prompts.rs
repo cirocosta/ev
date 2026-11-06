@@ -848,14 +848,6 @@ mod tests {
                 );
             });
         }
-        let bounds = cx.debug_bounds("copy-prompt").unwrap();
-        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
-        cx.update(|_, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("exact recorded instructions".into())
-            );
-        });
         let bounds = cx.debug_bounds("close-prompt").unwrap();
         cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_none()));

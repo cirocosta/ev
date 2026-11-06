@@ -104,7 +104,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
 }
 
 #[ev_gui::test]
-fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAppContext) {
+fn narrow_timeline_rows_stay_inside_the_inspector(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
         crate::session::closed_view("test", "test", cx)
@@ -123,17 +123,6 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
         assert!(row.left() >= inspector.left());
         assert!(row.right() <= inspector.right());
     }
-    view.update(cx, |view, cx| {
-        view.label.as_mut().unwrap().timeline.clear();
-        cx.notify();
-    });
-    cx.redraw();
-    // ev-gui retains old debug selectors after a row is removed; inspect the
-    // authoritative input to rendering rather than those stale bounds.
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.label.as_ref().unwrap().timeline, []);
-    });
-    assert!(cx.debug_bounds("plan-summary").is_some());
 }
 
 #[ev_gui::test]

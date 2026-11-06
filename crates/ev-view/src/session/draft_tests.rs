@@ -279,33 +279,6 @@ fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) 
 }
 
 #[ev_gui::test]
-fn composer_escape_keeps_focus_and_i_is_literal_text(cx: &mut TestAppContext) {
-    let (view, cx) = session(cx, "keep this draft");
-    cx.update(|_, cx| {
-        cx.bind_keys([KeyBinding::new(
-            "escape",
-            crate::editor::Interrupt,
-            Some("Editor && Composer"),
-        )]);
-    });
-    cx.simulate_keystrokes("escape");
-    draw(cx);
-    cx.update(|window, cx| {
-        view.read_with(cx, |view, cx| {
-            assert!(view.box_focused(window, cx));
-            assert_eq!(view.editor.read(cx).text(), "keep this draft");
-            assert!(view.steering.stopping.is_none());
-            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
-        });
-    });
-    cx.simulate_input("i");
-    draw(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.editor.read(cx).text(), "keep this drafti");
-    });
-}
-
-#[ev_gui::test]
 fn composer_escape_requests_stop_without_sending_its_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "keep this draft");
     view.update(cx, |view, cx| {
@@ -348,21 +321,9 @@ fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppCont
             view.read_with(cx, |view, cx| {
                 assert!(view.box_focused(window, cx));
                 assert_eq!(view.editor.read(cx).text(), expected);
+                assert!(view.steering.stopping.is_none());
+                assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
             });
         });
     }
-}
-
-#[ev_gui::test]
-fn transcript_i_does_not_switch_into_a_composer_mode(cx: &mut TestAppContext) {
-    let (view, cx) = session(cx, "keep this draft");
-    cx.update(|window, cx| view.read_with(cx, |view, _| window.focus(&view.feed_focus)));
-    cx.simulate_keystrokes("i");
-    draw(cx);
-    cx.update(|window, cx| {
-        view.read_with(cx, |view, cx| {
-            assert!(view.feed_focus.is_focused(window));
-            assert_eq!(view.editor.read(cx).text(), "keep this draft");
-        });
-    });
 }

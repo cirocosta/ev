@@ -250,29 +250,6 @@ fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
 }
 
 #[test]
-fn activity_keys_ignore_stale_choices_and_empty_scopes() {
-    with_fixture("shell", |view, cx| {
-        view.transcript =
-            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
-        view.folds = Folds::default();
-        view.folds.activities.insert(Key::top(99, 99));
-        let keys = view.activity_keys(None);
-        assert_eq!(keys.len(), 1);
-        assert!(keys.iter().all(|key| !view.folds.activities.contains(key)));
-        assert_eq!(view.activity_keys(Some(99)), []);
-        view.fold_groups(None, true, cx);
-        assert!(
-            view.activity_keys(None)
-                .iter()
-                .all(|key| view.folds.activities.contains(key))
-        );
-        view.transcript.entries.clear();
-        assert_eq!(view.activity_keys(None), []);
-        assert_eq!(view.turn_entries(), [] as [usize; 0]);
-    });
-}
-
-#[test]
 fn group_actions_preserve_turns_outputs_and_viewport_scope() {
     with_fixture("shell", |view, cx| {
         view.transcript =

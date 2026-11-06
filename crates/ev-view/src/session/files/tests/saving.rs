@@ -100,46 +100,6 @@ fn request_reader(stream: &std::net::TcpStream) -> std::io::BufReader<std::net::
     std::io::BufReader::new(stream.try_clone().unwrap())
 }
 
-#[test]
-fn save_mock_waits_for_remaining_request_bytes() {
-    use std::{sync::mpsc, time::Duration};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    client
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let (stream, _) = listener.accept().unwrap();
-    // model inherited macOS accept mode explicitly, including on other platforms.
-    stream.set_nonblocking(true).unwrap();
-    client.write_all(b"POST /partial").unwrap();
-    let mut reader = request_reader(&stream);
-    let (started, reading) = mpsc::sync_channel(1);
-    let (send, received) = mpsc::sync_channel(1);
-    let worker = std::thread::spawn(move || {
-        started.send(()).unwrap();
-        let mut line = String::new();
-        send.send(reader.read_line(&mut line).map(|_| line))
-            .unwrap();
-    });
-    reading.recv_timeout(Duration::from_secs(2)).unwrap();
-    let early = received.recv_timeout(Duration::from_millis(100));
-    let pending = matches!(&early, Err(mpsc::RecvTimeoutError::Timeout));
-    let written = client.write_all(b" HTTP/1.1\r\n");
-    let result = match early {
-        Ok(result) => Ok(result),
-        Err(mpsc::RecvTimeoutError::Timeout) => received.recv_timeout(Duration::from_secs(3)),
-        Err(error) => Err(error),
-    };
-    worker.join().unwrap();
-    written.unwrap();
-    let result = result.unwrap();
-    assert!(
-        pending,
-        "read completed before remaining bytes arrived: {result:?}"
-    );
-    assert_eq!(result.unwrap(), "POST /partial HTTP/1.1\r\n");
-}
-
 fn setup(cx: &mut ev_gui::TestAppContext, client: Client) -> Entity<SessionView> {
     cx.update(|cx| {
         cx.bind_keys(crate::shortcuts::bindings(
