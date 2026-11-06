@@ -259,16 +259,23 @@ func axCGWindow(_ entry: AXEntry) throws -> Window {
     return window
 }
 
+/// Keyboard events land on the focused window: a named target must own focus
+/// immediately before dispatch; without one the request stays unguarded.
+/// Injectable resolve/focus seams keep this decision testable without a desktop.
+func axKeyboardGuard(_ data: [String: Any],
+                     resolve: (String) throws -> Window = { try axCGWindow(axResolve($0)) },
+                     focused: (Window) throws -> Void = focused) throws
+{
+    guard let id = data["window"] as? String, !id.isEmpty else { return }
+    try focused(resolve(id))
+}
+
 func axPrepareInput(_ data: [String: Any]) throws -> [String: Any] {
     guard CGPreflightPostEventAccess() else { throw AXFailure("PERMISSION_DENIED", "event posting permission unavailable") }
     guard !held() else { throw AXFailure("ACTION_FAILED", "release held modifiers/buttons before global input") }
     let action = data["action"] as? String ?? ""
-    // Keyboard events land on the focused window: a named target must own focus
-    // immediately before dispatch; without one the request stays unguarded.
     if action == "press" || action == "physical_type" {
-        guard let id = data["window"] as? String, !id.isEmpty else { return [:] }
-        let window = try axCGWindow(axResolve(id))
-        try focused(window)
+        try axKeyboardGuard(data)
         return [:]
     }
     guard action == "physical_click" || action == "physical_scroll" || action == "physical_drag" else { return [:] }

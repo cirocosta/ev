@@ -144,6 +144,52 @@ test("text release event contains no prompt payload") {
     try expect(count == 0, "release event retained Unicode text")
 }
 
+func fixtureWindow(pid: Int32) -> Window {
+    Window(id: 0, pid: pid, app: "fixture", title: "", bounds: Rect(.zero), birth: "fixture", layer: 0, alpha: 1, cursor: false)
+}
+
+test("keyboard guard skips requests without a named window") {
+    var resolved = false; var verified = false
+    try axKeyboardGuard(["action": "press"], resolve: { _ in
+        resolved = true; throw Failure("resolve should not run")
+    }, focused: { _ in verified = true })
+    try expect(!resolved && !verified, "unguarded request reached the focus check")
+}
+
+test("keyboard guard resolves the named window then verifies focus") {
+    var order = [String]()
+    try axKeyboardGuard(["action": "physical_type", "window": "w"], resolve: { id in
+        order.append("resolve:\(id)")
+        return fixtureWindow(pid: 123)
+    }, focused: { window in
+        order.append("verify:\(window.pid)")
+    })
+    try expect(order == ["resolve:w", "verify:123"], "guard ordering was \(order)")
+}
+
+test("keyboard guard refuses focus theft with the verification error") {
+    var resolved = 0
+    let error = try rejects {
+        try axKeyboardGuard(["action": "press", "window": "w"], resolve: { _ in
+            resolved += 1
+            return fixtureWindow(pid: 123)
+        }, focused: { _ in throw Failure("target window is not focused; retry only after re-verifying focus") })
+    }
+    try expect(error == "target window is not focused; retry only after re-verifying focus", "guard diagnostic was lost: \(error)")
+    try expect(resolved == 1, "resolve ran \(resolved) times")
+}
+
+test("keyboard guard refuses a foreground mismatch before AX verification") {
+    var queriedAX = false
+    let error = try rejects {
+        try axKeyboardGuard(["action": "press", "window": "w"], resolve: { _ in fixtureWindow(pid: 123) }, focused: { window in
+            try verifyFocus(window.pid, foreground: { 456 }) { queriedAX = true }
+        })
+    }
+    try expect(error.contains("foreground"), "missing foreground diagnostic: \(error)")
+    try expect(!queriedAX, "AX must not override foreground disagreement")
+}
+
 if failures > 0 {
     exit(1)
 }

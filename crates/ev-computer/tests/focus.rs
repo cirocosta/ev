@@ -166,11 +166,18 @@ fn native_focus_verification() {
     let directory = tempfile::tempdir().unwrap();
     let script = directory.path().join("main.swift");
     let binary = directory.path().join("focus-tests");
+    // the keyboard guard lives in the AX helper, so the fixture compiles the
+    // helper's pre-session section together with computer.swift's primitives.
+    let accessibility = include_str!("../assets/accessibility.swift")
+        .split("// newline-delimited bounded messages;")
+        .next()
+        .unwrap();
     std::fs::write(
         &script,
         format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             include_str!("../assets/computer.swift"),
+            accessibility,
             include_str!("support/focus.swift")
         ),
     )
