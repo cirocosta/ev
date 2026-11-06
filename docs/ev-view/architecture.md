@@ -14,13 +14,10 @@ never decides what happened. It reads the log, folds it into a presentation
 model, and draws that model. When you act, the viewer sends a request and
 then waits for the log to say what the server did.
 
-Two rules follow, both from [CONTRIBUTING.md](../../CONTRIBUTING.md):
-
-- Closing a client does not close its session. A tab or a window going away
-  only stops following; archiving is an explicit `close` request.
-- The viewer projection retains only presentation state. Durable transitions
-  belong to the authoritative fold in `ev-protocol`; the viewer must not add
-  snapshots that compete with the log.
+Two rules follow, both from [CONTRIBUTING.md](../../CONTRIBUTING.md). Closing a
+tab or window only stops following; archiving is an explicit `close` request.
+The viewer projection retains only presentation state: durable transitions
+belong to the authoritative fold in `ev-protocol`.
 
 ```mermaid
 flowchart LR
@@ -37,8 +34,7 @@ flowchart LR
   Session --> Frame
 ```
 
-Every arrow into or out of a server is an `ev-client` call on a thread other
-than the main thread.
+Every arrow touching a server is an `ev-client` call off the main thread.
 
 ## Connecting with ev-client
 
@@ -209,9 +205,8 @@ the signal to stop. Dropping a view therefore stops its follow: the task ends,
 the receiver drops, and the feed thread sees the closed channel.
 
 Session follows, notifications, and voice queue a bounded number of messages.
-Past that, the feed thread waits for the view and stops reading its stream, so
-its server may cut the stream. A follow reconnects from its cursor, and a
-notification or voice follow from the server's current state.
+Past that, the feed thread stops reading, so its server may cut the stream. A
+follow reconnects from its cursor, the others from the server's current state.
 
 ## Submitting requests
 
