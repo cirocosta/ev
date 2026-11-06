@@ -182,7 +182,7 @@ fn a_long_effect_folds_to_its_first_lines() {
         .join("\n");
     assert_eq!(effect_shown(&five, false).1, 0);
 }
-use ev_protocol::{ToolCall, ToolResult};
+use ev_protocol::ToolCall;
 use serde_json::json;
 
 fn remote(id: &str) -> ToolCallItem {
@@ -278,39 +278,6 @@ fn approval_bar_scopes_paths_without_changing_commands_or_identity() {
         approval.call_id = "wrong".into();
         assert_eq!(approval_hint(&turn, &approval, ""), None);
     }
-}
-
-#[test]
-fn a_run_fails_when_its_last_shell_call_fails() {
-    let shell = |code: i32| {
-        let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
-        ToolCallItem {
-            time,
-            call: ToolCall {
-                id: format!("c{code}"),
-                name: "shell".into(),
-                arguments: json!({"command": format!("exit {code}")}),
-            },
-            result: Some(ToolResult {
-                seq: 0,
-                time,
-                text: json!({"id": "sh1", "exit_code": code}).to_string(),
-                failed: false,
-                interrupted: false,
-                skipped: false,
-                facts: None,
-                run: None,
-                attachments: None,
-            }),
-            child: None,
-        }
-    };
-    let (fail, pass) = (shell(1), shell(0));
-    assert!(matches!(group_status(&[&fail]), Status::Failed(_)));
-    assert!(matches!(group_status(&[&pass, &fail]), Status::Failed(_)));
-    // a test run that fails before a fix, or a grep without a match,
-    // does not fail a run that ends well.
-    assert_eq!(group_status(&[&fail, &pass]), Status::Done);
 }
 
 #[test]

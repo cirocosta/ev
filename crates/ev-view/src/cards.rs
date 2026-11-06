@@ -1666,19 +1666,13 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
     )
 }
 
-/// Fails a group when a call errs or stops, or when its last shell call
-/// exits non-zero: earlier exits, such as tests run before a fix, are
-/// part of the work.
+/// `activity` already counts non-zero exits as failures; this covers a call
+/// recorded as both skipped and failed, which that count leaves out.
 fn group_status(calls: &[&ToolCallItem]) -> Status {
     let erred = calls
         .iter()
         .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
-    let ended_failing = calls
-        .iter()
-        .rev()
-        .find(|c| c.call.name == "shell")
-        .is_some_and(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
-    if erred || ended_failing {
+    if erred {
         Status::Failed(String::new())
     } else {
         Status::Done
