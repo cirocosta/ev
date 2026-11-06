@@ -1,8 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    AnyView, Context, CursorStyle, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
-    StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
+    AnyView, Context, CursorStyle, Entity, ExternalPaths, FileDropEvent, FocusHandle, IntoElement,
+    MouseButton, PlatformWindow as _, Render, StyleRefinement, TestAppContext, VisualTestContext,
+    Window, div, point, prelude::*, px, rgb,
 };
 
 /// A view drawn by a closure.
@@ -295,4 +296,78 @@ fn crossing_a_cursor_only_element_draws_nothing(cx: &mut TestAppContext) {
         assert_eq!(*cx.test_platform.active_cursor.lock(), cursor);
         assert_eq!(cx.update(|_, cx| cx.view_renders(view)), renders);
     }
+}
+
+#[derive(Clone)]
+struct Dragged;
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A drag move draws the preview at the pointer and reuses cached views: only
+/// a view whose drag-over style flips draws again.
+#[ev_gui::test]
+fn a_drag_move_reuses_cached_views(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let source = body(
+            |_| {
+                div().size_full().child(
+                    div()
+                        .id("source")
+                        .size_full()
+                        .on_drag(Dragged, |drag, _, _, cx| cx.new(|_| drag.clone())),
+                )
+            },
+            cx,
+        );
+        let target = body(
+            |_| {
+                div()
+                    .size_full()
+                    .drag_over::<Dragged>(|s, _, _, _| s.bg(rgb(0xff0000)))
+                    .on_drop(|_: &Dragged, _, _| {})
+            },
+            cx,
+        );
+        Root(vec![source, target, body(|_| div().size_full(), cx)])
+    });
+    let left = Some(MouseButton::Left);
+    cx.simulate_mouse_down(
+        point(px(50.), px(25.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_move(point(px(60.), px(25.)), left, Default::default());
+    let preview = cx.update(|_, cx| cx.active_drag.as_ref().unwrap().view.entity_id());
+    let drawn = cx.update(|_, cx| cx.view_renders(preview));
+
+    let before = counts(&root, cx);
+    cx.simulate_mouse_move(point(px(70.), px(25.)), left, Default::default());
+    assert_eq!(counts(&root, cx), before, "cached views are reused");
+    assert!(
+        cx.update(|_, cx| cx.view_renders(preview)) > drawn,
+        "the preview follows"
+    );
+
+    cx.simulate_mouse_move(point(px(150.), px(25.)), left, Default::default());
+    let after = counts(&root, cx);
+    assert!(after[1] > before[1], "the drag-over style flips");
+    assert_eq!(after[2], before[2], "the view beside it is reused");
+    cx.simulate_mouse_up(
+        point(px(150.), px(25.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+
+    // files dragged in start a drag no element armed: its listeners need a paint.
+    let before = counts(&root, cx);
+    cx.simulate_event(FileDropEvent::Entered {
+        position: point(px(10.), px(25.)),
+        paths: ExternalPaths::default(),
+    });
+    let after = counts(&root, cx);
+    assert!(after[2] > before[2], "every view paints for the new drag");
 }
