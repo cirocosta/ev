@@ -543,8 +543,8 @@ pub(super) fn prepare(request: &Request, target: Option<(&Node, u32)>) -> Result
     }
     serde_json::to_value(events).map_err(error)
 }
-/// Global held-input probe. Core QueryPointer reports only buttons 1..5;
-/// QueryKeymap reports all keycodes. Other keys remain unreleased on Linux.
+/// Global held-input probe. Core `QueryPointer` reports only buttons 1..5;
+/// `QueryKeymap` reports all keycodes. Other keys remain unreleased on Linux.
 pub(super) fn held() -> Result<Value> {
     let x = X::new()?;
     let pointer = x

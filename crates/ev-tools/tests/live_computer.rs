@@ -865,6 +865,7 @@ fn main_display_capture_reports_origin_and_retina_scale() {
 
 /// latest key-down count the fixture flushed into its state file; each sample
 /// waits for at least one timer tick so a landed key cannot stay invisible.
+#[cfg(target_os = "macos")]
 fn settled_keydowns(root: &Path) -> i64 {
     let end = Instant::now() + Duration::from_millis(800);
     let mut value = 0;

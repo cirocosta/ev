@@ -458,6 +458,8 @@ impl ToolExtension for RecordingTools {
         )]
     }
 
+    // the closure holds work and `?` on macos; elsewhere it is only a constant.
+    #[cfg_attr(not(target_os = "macos"), expect(clippy::unnecessary_lazy_evaluations))]
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
         (call.name == "record").then(|| {
             #[cfg(target_os = "macos")]
