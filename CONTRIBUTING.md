@@ -45,9 +45,9 @@ update each affected surface:
    when expected-focus window guards land; do not leave the old instruction
    beside the new contract.
 
-The computer documentation-contract tests in `ev-tools` enforce operations-table
-coverage and selected current description/schema/guide invariants. They do not
-replace the checklist or establish native behavior.
+The computer documentation check in `ev-tools` enforces operations-table
+coverage. Native behavior tests and schema checks cover implementation contracts;
+neither replaces the manual contradiction sweep above.
 
 ## Ownership and execution
 
