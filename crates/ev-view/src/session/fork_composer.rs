@@ -189,12 +189,12 @@ impl SessionView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let prepared = cx.background_executor().spawn(async move {
-                let directory = directory.ok_or_else(|| CreationFailure::before("Local fork recovery directory is unavailable. Check EV_STATE; your prompt has not been sent"))?;
+                let directory = directory.ok_or_else(|| CreationFailure::Before("Local fork recovery directory is unavailable. Check EV_STATE; your prompt has not been sent".into()))?;
                 if recovery { crate::fork_intents::Attempt::resume(&directory, &intent) } else { crate::fork_intents::Attempt::begin(&directory, &intent) }
                     .map_err(|error| if recovery && error.kind() == std::io::ErrorKind::NotFound {
-                        CreationFailure { missing: true, ..CreationFailure::before("This request is no longer pending. It may have completed in another viewer. Review the prompt before creating a new fork") }
+                        CreationFailure::Missing("This request is no longer pending. It may have completed in another viewer. Review the prompt before creating a new fork".into())
                     } else {
-                        CreationFailure::uncertain(format!("Could not save the fork request under {}: {error}. Check disk space and write permissions. Your prompt has not been sent", directory.display()))
+                        CreationFailure::Uncertain(format!("Could not save the fork request under {}: {error}. Check disk space and write permissions. Your prompt has not been sent", directory.display()))
                     })
             }).await;
             let result = match prepared {
@@ -203,12 +203,12 @@ impl SessionView {
                     cx.background_executor().spawn(async move {
                         match create(&client, &source, &saved, retry) {
                             Ok(session) => {
-                                attempt.finish().map_err(|error| CreationFailure::uncertain(format!("The fork was created, but its recovery record could not be cleared: {error}. Retry opens the same fork")))?;
+                                attempt.finish().map_err(|error| CreationFailure::Uncertain(format!("The fork was created, but its recovery record could not be cleared: {error}. Retry opens the same fork")))?;
                                 Ok(session)
                             }
-                            Err(error) if error.refused && !retry => {
-                                attempt.finish().map_err(|cleanup| CreationFailure::uncertain(format!("{}. Could not clear the refused fork request: {cleanup}", error.message)))?;
-                                Err(error)
+                            Err(CreationFailure::Refused(message)) if !retry => {
+                                attempt.finish().map_err(|cleanup| CreationFailure::Uncertain(format!("{message}. Could not clear the refused fork request: {cleanup}")))?;
+                                Err(CreationFailure::Refused(message))
                             }
                             Err(error) => Err(error),
                         }
@@ -234,17 +234,17 @@ impl SessionView {
                         });
                     }
                     Err(error) => {
-                        if error.missing || (error.refused && !retry) { view.forget_fork_identity(&retry_target); }
+                        if matches!(error, CreationFailure::Missing(_)) || (matches!(error, CreationFailure::Refused(_)) && !retry) { view.forget_fork_identity(&retry_target); }
                         if let Some(composer) = &mut view.fork_composer {
                             composer.pending = false;
                             // a later refusal cannot disprove an earlier lost response.
-                            if (!retry && !error.uncertain) || error.missing {
+                            if (!retry && !matches!(error, CreationFailure::Uncertain(_))) || matches!(error, CreationFailure::Missing(_)) {
                                 composer.saved.identity = None;
-                                composer.error = Some(error.message);
+                                composer.error = Some(error.message());
                             } else {
                                 composer.error = Some(format!(
                                     "{}. Retry sends the original prompt; edits remain unsent.",
-                                    error.message
+                                    error.message()
                                 ));
                             }
                         }
@@ -390,28 +390,20 @@ impl SessionView {
 }
 
 #[derive(Debug)]
-struct CreationFailure {
-    message: String,
-    uncertain: bool,
+enum CreationFailure {
+    Before(String),
+    Uncertain(String),
     /// this request was refused; earlier attempts may still have succeeded.
-    refused: bool,
-    missing: bool,
+    Refused(String),
+    Missing(String),
 }
 impl CreationFailure {
-    fn before(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            uncertain: false,
-            refused: false,
-            missing: false,
-        }
-    }
-    fn uncertain(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            uncertain: true,
-            refused: false,
-            missing: false,
+    fn message(self) -> String {
+        match self {
+            Self::Before(message)
+            | Self::Uncertain(message)
+            | Self::Refused(message)
+            | Self::Missing(message) => message,
         }
     }
 }
@@ -425,21 +417,20 @@ fn create(
     let (target, input) = saved
         .identity
         .as_ref()
-        .ok_or_else(|| CreationFailure::before("Missing fork identity"))?;
+        .ok_or_else(|| CreationFailure::Before("Missing fork identity".into()))?;
     let fork = client.fork(source, target, saved.seq).map_err(|error| {
         match error.code() {
             // a stopping server also says closed, so only these prove that
             // no earlier try made the fork.
-            Some("invalid" | "not_found" | "forbidden") => CreationFailure {
-                refused: true,
-                ..CreationFailure::before(error.to_string())
-            },
-            _ => CreationFailure::uncertain(error.to_string()),
+            Some("invalid" | "not_found" | "forbidden") => {
+                CreationFailure::Refused(error.to_string())
+            }
+            _ => CreationFailure::Uncertain(error.to_string()),
         }
     })?;
     if fork.id != *target {
-        return Err(CreationFailure::uncertain(
-            "Server returned a different session instead of the requested ordinary fork",
+        return Err(CreationFailure::Uncertain(
+            "Server returned a different session instead of the requested ordinary fork".into(),
         ));
     }
     for attachment in &saved.attachments {
@@ -449,10 +440,10 @@ fn create(
         }
         let bytes = client
             .blob(source, &attachment.reference)
-            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+            .map_err(|error| CreationFailure::Uncertain(error.to_string()))?;
         client
             .upload(target, &attachment.mime, &bytes, &mut |_| {})
-            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+            .map_err(|error| CreationFailure::Uncertain(error.to_string()))?;
     }
     if !saved.prompt.is_empty() || !saved.attachments.is_empty() {
         // an unclaimed fork accepts input. a retry already accepted by the
@@ -468,7 +459,7 @@ fn create(
                     ..Default::default()
                 },
             )
-            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+            .map_err(|error| CreationFailure::Uncertain(error.to_string()))?;
     }
     Ok(target.clone())
 }
