@@ -45,6 +45,8 @@ pub struct Observation {
 pub const MAX_IMAGE_BYTES: usize = 16 << 20;
 pub const MAX_IMAGE_DIMENSION: u32 = 8192;
 pub const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+// the error wording counts megapixels; derive it so the bound stays one constant.
+const MAX_IMAGE_MEGAPIXELS: u64 = MAX_IMAGE_PIXELS / 1_000_000;
 const MAX_DECODE_ALLOC: u64 = 128 << 20;
 pub const MAX_ENCODED_BYTES: usize = 16 << 20;
 
@@ -79,10 +81,11 @@ pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
         || height > MAX_IMAGE_DIMENSION
         || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
     {
-        return Err(
-            "window image exceeds 8192 pixels per dimension or 16 megapixels; resize the window"
-                .into(),
-        );
+        return Err(format!(
+            "window image exceeds {MAX_IMAGE_DIMENSION} pixels per dimension \
+             or {MAX_IMAGE_MEGAPIXELS} megapixels; resize the window"
+        )
+        .into());
     }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
@@ -131,7 +134,7 @@ pub fn artifact_png(
     {
         return Err(format!(
             "artifact image exceeds {MAX_IMAGE_DIMENSION} pixels per dimension \
-             or {MAX_IMAGE_PIXELS} pixels"
+             or {MAX_IMAGE_MEGAPIXELS} megapixels"
         )
         .into());
     }
