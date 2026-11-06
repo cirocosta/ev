@@ -82,7 +82,7 @@ impl SessionView {
             id,
             Box::new(move |e, window, cx| {
                 let extend = e.modifiers().shift;
-                view.update(cx, |v, cx| v.compose(spot, extend, window, cx));
+                view.update(cx, |v, cx| v.compose_at(spot, None, extend, window, cx));
             }),
         )
     }

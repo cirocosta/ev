@@ -109,7 +109,13 @@ impl SessionView {
     /// Shows or hides Changes without a window, as a command does; the pane
     /// takes the keys at the next frame.
     pub(super) fn switch_changes(&mut self, cx: &mut Context<Self>) {
-        if self.close_overlay_changes(cx) {
+        if self.changing.open {
+            self.changing.open = false;
+            self.changing.forget();
+            self.sync_children(cx);
+            self.relayout_pane();
+            self.refocus = super::naming::Refocus::Box;
+            cx.notify();
             return;
         }
         if !self.presentation.managed {
@@ -122,19 +128,6 @@ impl SessionView {
         self.changing.focus_pending = true;
         self.relayout_pane();
         cx.notify();
-    }
-
-    fn close_overlay_changes(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.changing.open {
-            return false;
-        }
-        self.changing.open = false;
-        self.changing.forget();
-        self.sync_children(cx);
-        self.relayout_pane();
-        self.refocus = super::naming::Refocus::Box;
-        cx.notify();
-        true
     }
 
     /// Shows or hides the Changes view; showing it asks every session's

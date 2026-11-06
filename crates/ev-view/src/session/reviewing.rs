@@ -145,7 +145,8 @@ impl SessionView {
                     | EditorEvent::EditDraft => {}
                 }
             }),
-            cx.observe(editor, |view, _, cx| view.comment_edited(cx)),
+            // typing changes the box height, not the transcript's source marker.
+            cx.observe(editor, |view, _, _| view.panes.box_changed()),
         ]
     }
 
@@ -190,20 +191,9 @@ impl SessionView {
         }
     }
 
-    /// Opens the composer at `spot`; with `extend` on a line of the diff
-    /// the composer is on, its range grows to that line instead.
-    pub fn compose(
-        &mut self,
-        spot: Spot,
-        extend: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.compose_at(spot, None, extend, window, cx);
-    }
-
     /// Opens the composer at `spot`, which is on the net diff of `path`
-    /// when one is given.
+    /// when one is given; with `extend` on a line of the diff the composer
+    /// is on, its range grows to that line instead.
     pub fn compose_at(
         &mut self,
         spot: Spot,
@@ -387,11 +377,6 @@ impl SessionView {
         focus(&self.reviewing.comment_editor, window, cx);
     }
 
-    /// Typing changes the box height, not the transcript's source marker.
-    pub(super) fn comment_edited(&mut self, _cx: &mut Context<Self>) {
-        self.panes.box_changed();
-    }
-
     /// The review the drafts make, with `summary`, when there are any.
     pub(super) fn review(&self, summary: &str) -> Option<ev_protocol::Review> {
         (!self.reviewing.drafts.comments.is_empty()).then(|| ev_protocol::Review {
@@ -545,12 +530,13 @@ mod tests {
         });
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.compose(
+                view.compose_at(
                     Spot {
                         entry: 0,
                         item: 0,
                         part: Part::Whole,
                     },
+                    None,
                     false,
                     window,
                     cx,
@@ -607,12 +593,13 @@ mod tests {
     fn open_prompt_comment(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.compose(
+                view.compose_at(
                     Spot {
                         entry: 0,
                         item: 0,
                         part: Part::Whole,
                     },
+                    None,
                     false,
                     window,
                     cx,
@@ -860,15 +847,16 @@ mod tests {
         };
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.compose(spot, false, window, cx);
+                view.compose_at(spot, None, false, window, cx);
                 view.reviewing
                     .comment_editor
                     .update(cx, |editor, cx| editor.set_text("Use a guard.", cx));
-                view.compose(
+                view.compose_at(
                     Spot {
                         part: Part::Line(13),
                         ..spot
                     },
+                    None,
                     true,
                     window,
                     cx,
