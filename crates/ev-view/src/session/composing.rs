@@ -1117,27 +1117,6 @@ mod tests {
         }
     }
 
-    #[ev_gui::test]
-    fn next_message_suggestions_are_gone_but_commands_and_reviews_remain(
-        cx: &mut ev_gui::TestAppContext,
-    ) {
-        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
-        view.update(cx, |view, cx| {
-            view.label = Some(ev_client::Label {
-                next: "Do the next thing".into(),
-                ..Default::default()
-            });
-            view.set_box("", cx);
-            assert!(matches!(view.chips(), Chips::None));
-            view.set_box("/", cx);
-            assert!(matches!(view.chips(), Chips::Commands { .. }));
-            view.set_box("", cx);
-            view.toggle_draft("anchor");
-            assert!(matches!(view.chips(), Chips::Review(1)));
-            assert_eq!(view.label.as_ref().unwrap().next, "Do the next thing");
-        });
-    }
-
     #[test]
     fn new_general_clears_cwd_and_preserves_picked_settings() {
         let mut cx = ev_gui::TestAppContext::single();

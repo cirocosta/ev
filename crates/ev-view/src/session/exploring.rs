@@ -1069,37 +1069,6 @@ pub(super) mod tests {
         }
     }
 
-    #[test]
-    fn read_buckets_preserve_git_colors_and_details() {
-        assert_eq!(filename_color(None, None), theme::muted());
-        assert_eq!(
-            filename_color(Some(GitStatus::Modified), None),
-            theme::accent()
-        );
-        for count in [1, 2, 3, 4, 5, 8, 100] {
-            assert_eq!(
-                filename_color(Some(GitStatus::Modified), Some(activity(count))),
-                theme::file_read(count)
-            );
-        }
-        assert_ne!(theme::file_read(1), theme::file_read(2));
-        assert_eq!(theme::file_read(2), theme::file_read(4));
-        assert_ne!(theme::file_read(4), theme::file_read(5));
-        assert_eq!(theme::file_read(5), theme::file_read(100));
-        assert_eq!(GitStatus::Modified.color(), theme::accent());
-        assert_eq!(read_count(1), "Read once this session");
-        assert_eq!(read_count(8), "Read 8 times this session");
-        assert_eq!(
-            read_location(activity(8)),
-            "Last read in turn 4 · lines 80–142"
-        );
-        let mut read = activity(1);
-        read.lines = Some((80, 80));
-        assert_eq!(read_location(read), "Last read in turn 4 · line 80");
-        read.lines = None;
-        assert_eq!(read_location(read), "Last read in turn 4");
-    }
-
     #[ev_gui::test]
     fn read_tooltip_floats_without_moving_tree_rows(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);

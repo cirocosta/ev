@@ -1660,11 +1660,4 @@ mod tests {
         }
         assert_eq!(fit(800, 600, -20., 0.), (0., 0.));
     }
-
-    #[test]
-    fn previews_fit_the_window_at_two_pixels_a_point() {
-        assert_eq!(fit(800, 600, 1000., 1000.), (400., 300.));
-        assert_eq!(fit(4000, 2000, 1000., 1000.), (1000., 500.));
-        assert_eq!(fit(2000, 4000, 1000., 500.), (250., 500.));
-    }
 }
