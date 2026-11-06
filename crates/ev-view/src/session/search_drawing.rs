@@ -366,10 +366,7 @@ impl SessionView {
                     .ml(px(42.))
                     .text_xs()
                     .text_color(theme::muted())
-                    .child(format!(
-                        "{count} {}",
-                        if count == 1 { "match" } else { "matches" }
-                    )),
+                    .child(crate::tools::plural(count, "match", "matches")),
             )
             .into_any_element()
     }

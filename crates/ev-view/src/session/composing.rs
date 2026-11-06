@@ -355,7 +355,9 @@ impl SessionView {
                     .map(|v| v.human.clone())
                     .unwrap_or_default()
             }
-            None if input.text.is_empty() => images(input.attachments.len()),
+            None if input.text.is_empty() => {
+                crate::tools::plural(input.attachments.len(), "image", "images")
+            }
             None => input.text.clone(),
         };
         let mine = self.sending.iter().map(|input| Waiting {
@@ -1052,15 +1054,6 @@ impl SessionView {
 }
 
 pub(super) const PLACEHOLDER: &str = "Send a message";
-
-/// A count of images in words.
-fn images(count: usize) -> String {
-    if count == 1 {
-        "1 image".into()
-    } else {
-        format!("{count} images")
-    }
-}
 
 #[cfg(test)]
 mod tests {
