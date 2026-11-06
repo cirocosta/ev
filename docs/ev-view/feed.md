@@ -57,9 +57,9 @@ In [session/following.rs](../../crates/ev-view/src/session/following.rs),
   replayed event as it reads it, whatever the replay's size. `follow_folded`
   hands that fold to `apply_replay`; the drawing thread only swaps it in.
 - `apply` is the fallback when no fold exists (`with_feed`, or a replay after
-  a reset within a follow): a first replay of `PREFOLD_FROM` (512) messages or more folds on
-  the background executor (`prefold`), later batches waiting in `prefolding`;
-  shorter ones fold in place, cheaper than a hand-off.
+  a reset within a follow): a first replay of `PREFOLD_FROM` (512) messages or
+  more folds on the background executor (`prefold`), later batches waiting in
+  `prefolding`; shorter ones fold in place, cheaper than a hand-off.
 - `apply_with` makes one pass over the batch and notes what kinds of change
   occurred, to pick a cheap path: only `text` frames redraw just the streaming
   rows; only `meta` events redraw the bar and inspector (`redraw_chrome`) and

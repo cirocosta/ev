@@ -136,9 +136,9 @@ the scene's vectors, so batching copies nothing.
 
 The `Gpu` struct holds the device, command queue, the shader library,
 one `RenderPipelineState` per primitive kind (plus one for path
-rasterization), a unit-quad vertex buffer and the sprite atlas. `MacPlatform` owns a renderer `Context`, and the
-first window to open creates the `Gpu` through a `OnceLock`; every
-later window shares it. A new window therefore compiles no shaders,
+rasterization), a unit-quad vertex buffer and the sprite atlas. `MacPlatform`
+owns a renderer `Context`, and the first window to open creates the `Gpu`
+through a `OnceLock`; every later window shares it. A new window therefore compiles no shaders,
 and a glyph rasterized for one window is in the atlas for all.
 
 `Gpu::new` sorts `metal::Device::all()` ascending by `(is_removable,

@@ -3647,7 +3647,6 @@ pub enum ElementId {
     Integer(u64),
     /// A string based ID.
     Name(SharedString),
-    /// A UUID.
     /// An ID that's equated with a focus handle.
     FocusHandle(FocusId),
     /// A combination of a name and an integer.
