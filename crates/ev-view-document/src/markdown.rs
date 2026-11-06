@@ -45,7 +45,8 @@ pub enum Block {
     Heading(u8, Inline),
     Code {
         language: String,
-        text: String,
+        /// Shared, so each frame hands it to its text element without a copy.
+        text: SharedString,
     },
     /// `start` is the first number of an ordered list.
     List {
@@ -635,7 +636,10 @@ impl Builder {
                             hash: hasher.finish(),
                         });
                     } else {
-                        self.push(Block::Code { language, text });
+                        self.push(Block::Code {
+                            language,
+                            text: text.into(),
+                        });
                     }
                 }
             }
@@ -1106,7 +1110,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .flex_col()
             .gap_1()
             .child(div().flex().child(diagram_source(diagrams, |diagrams| {
-                code_block(source, diagrams, None).into_any_element()
+                code_block(&SharedString::new(source.as_str()), diagrams, None).into_any_element()
             })))
             .child(
                 div()
@@ -1314,14 +1318,27 @@ fn diagram_source(diagrams: &Diagrams, build: impl FnOnce(&Diagrams) -> AnyEleme
 
 fn selectable_text(text: &str, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
     selectable_text_exact(
-        text.trim_end(),
+        SharedString::new(text.trim_end()),
         diagrams,
         language.map(|language| (language, text)),
     )
 }
 
+/// A fence's text, the block's own unless trimming changes it.
+fn selectable_code(text: &SharedString, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
+    let shown = match text.trim_end() {
+        shown if shown.len() == text.len() => text.clone(),
+        shown => SharedString::new(shown),
+    };
+    selectable_text_exact(
+        shown,
+        diagrams,
+        language.map(|language| (language, text.as_ref())),
+    )
+}
+
 fn selectable_text_exact(
-    shown: &str,
+    text: SharedString,
     diagrams: &Diagrams,
     source: Option<(&str, &str)>,
 ) -> AnyElement {
@@ -1332,11 +1349,10 @@ fn selectable_text_exact(
             .and_then(|((language, text), highlights)| {
                 highlights.get(&code_hash(Some(language), text))
             });
-    let text = SharedString::from(shown.to_string());
     let mut styled = StyledText::new(text.clone());
     if let Some(spans) = spans {
         styled = styled.with_highlights(spans.iter().filter_map(|span| {
-            let range = span.range.start..span.range.end.min(shown.len());
+            let range = span.range.start..span.range.end.min(text.len());
             let color = crate::file_editor::colors::color(span.kind, theme::code().into());
             (!range.is_empty()).then(|| {
                 (
@@ -1355,7 +1371,7 @@ fn selectable_text_exact(
     }
 }
 
-fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> ev_gui::Div {
+fn code_block(text: &SharedString, diagrams: &Diagrams, language: Option<&str>) -> ev_gui::Div {
     if diagrams.document {
         return div()
             .w_full()
@@ -1383,7 +1399,7 @@ fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> ev_gui
                     .text_size(px(14.))
                     .line_height(ev_gui::relative(1.6))
                     .text_color(theme::code())
-                    .child(selectable_text(text, diagrams, language)),
+                    .child(selectable_code(text, diagrams, language)),
             );
     }
     div()
@@ -1396,7 +1412,7 @@ fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> ev_gui
         .text_xs()
         .line_height(ev_gui::relative(1.5))
         .text_color(theme::code())
-        .child(selectable_text(text, diagrams, language))
+        .child(selectable_code(text, diagrams, language))
 }
 
 fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyElement {

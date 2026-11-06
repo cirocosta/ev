@@ -50,7 +50,7 @@ fn refuses_expensive_rows_but_allows_many_virtualized_blocks() {
 fn complexity_keeps_nested_totals_and_checks_children_before_parent_size() {
     let code = |bytes| Block::Code {
         language: String::new(),
-        text: "x".repeat(bytes),
+        text: "x".repeat(bytes).into(),
     };
     let nested = Block::List {
         start: None,
@@ -1388,7 +1388,8 @@ fn highlight_handoff_keeps_depth_first_overwrites_including_empty_spans() {
         range: 1..2,
         kind: Kind::String,
     }];
-    let code = |text: &str, spans| Prepared::Code("rust".into(), text.into(), spans);
+    let code =
+        |text: &str, spans| Prepared::Code("rust".into(), ev_gui::SharedString::new(text), spans);
     for last in [first.clone(), second.clone(), Vec::new()] {
         let prepared = vec![
             Prepared::Quote(vec![

@@ -24,7 +24,7 @@ fn fences_remove_exactly_one_newline_and_keep_utf8() {
             let source = match &blocks[0] {
                 Block::Svg { source, .. } => source.as_ref(),
                 Block::Diagram { source, .. } => source,
-                Block::Code { text, .. } => text,
+                Block::Code { text, .. } => text.as_ref(),
                 _ => panic!("fenced block"),
             };
             assert_eq!(source, expected, "{language}: {body:?}");

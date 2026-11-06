@@ -13,7 +13,11 @@ pub(super) enum Prepared {
     ),
     Paragraph(Inline),
     Heading(u8, Inline),
-    Code(String, String, Vec<crate::file_editor::syntax::Span>),
+    Code(
+        String,
+        ev_gui::SharedString,
+        Vec<crate::file_editor::syntax::Span>,
+    ),
     List(Option<u64>, Vec<Vec<Self>>),
     Quote(Vec<Self>),
     Rule,

@@ -150,7 +150,7 @@ pub(super) fn render(
             .rounded_md()
             .bg(theme::code_bg())
             .text_color(theme::muted())
-            .child(super::selectable_text_exact(&text, diagrams, None))
+            .child(super::selectable_text_exact(text.into(), diagrams, None))
             .into_any_element()
     }
 }

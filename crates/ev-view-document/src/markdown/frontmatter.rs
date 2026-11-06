@@ -148,7 +148,7 @@ fn text(value: &str, diagrams: &Diagrams, join: Join) -> AnyElement {
     {
         selection.join_next(join);
     }
-    selectable_text_exact(value, diagrams, None)
+    selectable_text_exact(ev_gui::SharedString::new(value), diagrams, None)
 }
 
 fn fields(
