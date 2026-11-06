@@ -399,8 +399,9 @@ impl App {
         self.pending_updates -= 1;
     }
 
-    /// Runs `callback` once, as the next outermost update after the current
-    /// one finishes. Every entity change happens in an update, so this is how
+    /// Runs `callback` once, in the flush of the next outermost update, or in
+    /// the current update's own flush if it queued effects: those may still
+    /// change things. Every entity change happens in an update, so this is how
     /// work can wait for a change without a timer. Call it during an update.
     pub fn on_next_update(&mut self, callback: impl FnOnce(&mut App) + 'static) {
         self.next_update_callbacks

@@ -159,7 +159,10 @@ Entity `new` and `update`, window updates, `open_window`,
 `finish_update` flushes only when the outermost update ends and no
 flush is running. (The `run` callback itself is not an update.)
 `App::on_next_update` runs a callback once in the flush of the next outermost
-update after the current one, which lets work wait for a change without a timer.
+update, which lets work wait for a change without a timer. If the registering
+update queued effects, the callback runs in that update's own flush instead,
+because those effects may still change things. A callback registered during a
+flush always waits for the next update.
 
 ```mermaid
 sequenceDiagram
