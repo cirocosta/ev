@@ -146,6 +146,15 @@ impl Review {
         !self.dirty && self.approved.is_none() && self.pending.is_none()
     }
 
+    fn set_editable(&self, editable: bool, cx: &mut Context<Self>) {
+        for editor in [&self.summary, &self.labels] {
+            editor.update(cx, |e, cx| {
+                e.set_tab_stop(editable);
+                e.set_enabled(editable, cx);
+            });
+        }
+    }
+
     pub fn failed(
         &mut self,
         request: ArchiveReview,
@@ -154,20 +163,8 @@ impl Review {
         cx: &mut Context<Self>,
     ) {
         self.activity = Activity::Idle;
-        if uncertain {
-            self.pending = Some(request);
-        } else {
-            self.pending = None;
-        }
-        let editable = self.editable();
-        self.summary.update(cx, |e, cx| {
-            e.set_tab_stop(editable);
-            e.set_enabled(editable, cx);
-        });
-        self.labels.update(cx, |e, cx| {
-            e.set_tab_stop(editable);
-            e.set_enabled(editable, cx);
-        });
+        self.pending = uncertain.then_some(request);
+        self.set_editable(self.editable(), cx);
         self.error = Some(if self.pending.is_some() {
             format!(
                 "Approval could not be confirmed. Your exact summary and labels are kept for a safe retry. Retry before editing.\n{error}"
@@ -235,14 +232,7 @@ impl Review {
             return;
         }
         self.activity = Activity::Archiving;
-        self.summary.update(cx, |e, cx| {
-            e.set_tab_stop(false);
-            e.set_enabled(false, cx);
-        });
-        self.labels.update(cx, |e, cx| {
-            e.set_tab_stop(false);
-            e.set_enabled(false, cx);
-        });
+        self.set_editable(false, cx);
         self.error = None;
         self.mode = Mode::Review;
         if force {
@@ -324,15 +314,12 @@ impl Review {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // space remains text in either editor, including while a draft refreshes.
-        if event.keystroke.key == "space"
-            && (self.summary.focus_handle(cx).is_focused(window)
-                || self.labels.focus_handle(cx).is_focused(window))
-        {
-            return;
-        }
         let editor_focused = self.summary.focus_handle(cx).is_focused(window)
             || self.labels.focus_handle(cx).is_focused(window);
+        // space remains text in either editor, including while a draft refreshes.
+        if event.keystroke.key == "space" && editor_focused {
+            return;
+        }
         if !event.is_held
             && !self.working()
             && !event.keystroke.modifiers.platform
