@@ -5,16 +5,12 @@ use crate::{
     StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
 };
 
-/// A cached view that counts its renders.
-struct Counted<F: Fn(&mut Window) -> ev_gui::Div + 'static> {
-    renders: Rc<Cell<usize>>,
-    body: F,
-}
+/// A view drawn by a closure.
+struct Body<F: Fn(&mut Window) -> ev_gui::Div + 'static>(F);
 
-impl<F: Fn(&mut Window) -> ev_gui::Div + 'static> Render for Counted<F> {
+impl<F: Fn(&mut Window) -> ev_gui::Div + 'static> Render for Body<F> {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.renders.set(self.renders.get() + 1);
-        (self.body)(window)
+        (self.0)(window)
     }
 }
 
@@ -30,41 +26,34 @@ impl Render for Root {
     }
 }
 
-fn counted<F: Fn(&mut Window) -> ev_gui::Div + 'static>(
-    body: F,
-    cx: &mut Context<Root>,
-) -> (AnyView, Rc<Cell<usize>>) {
-    let renders = Rc::new(Cell::new(0));
-    let view: Entity<Counted<F>> = cx.new(|_| Counted {
-        renders: renders.clone(),
-        body,
-    });
-    (view.into(), renders)
+fn body<F: Fn(&mut Window) -> ev_gui::Div + 'static>(body: F, cx: &mut Context<Root>) -> AnyView {
+    cx.new(|_| Body(body)).into()
 }
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-fn counts(renders: &[Rc<Cell<usize>>]) -> Vec<usize> {
-    renders.iter().map(|count| count.get()).collect()
+fn counts(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<usize> {
+    cx.update(|_, cx| {
+        let views = &root.read(cx).0;
+        views
+            .iter()
+            .map(|view| cx.view_renders(view.entity_id()))
+            .collect()
+    })
 }
 
 /// Moving a window draws again only the views whose hover the move
 /// changed, not every view.
 #[ev_gui::test]
 fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
-    let mut renders = Vec::new();
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let views = (0..2)
-            .map(|_| {
-                let (view, count) =
-                    counted(|_| div().size_full().hover(|s| s.bg(rgb(0xff0000))), cx);
-                renders.push(count);
-                view
-            })
-            .collect();
-        Root(views)
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        Root(
+            (0..2)
+                .map(|_| body(|_| div().size_full().hover(|s| s.bg(rgb(0xff0000))), cx))
+                .collect(),
+        )
     });
     cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
     draw(cx);
@@ -72,12 +61,12 @@ fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
     let platform_window = cx.test_window(handle);
     let origin = platform_window.bounds().origin;
 
-    let before = counts(&renders);
+    let before = counts(&root, cx);
     platform_window.simulate_move(origin + point(px(0.), px(5.)));
     cx.run_until_parked();
     draw(cx);
     assert_eq!(
-        counts(&renders),
+        counts(&root, cx),
         before,
         "the pointer stays over the same view"
     );
@@ -86,7 +75,7 @@ fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
     platform_window.simulate_move(origin - point(px(100.), px(0.)));
     cx.run_until_parked();
     draw(cx);
-    let after = counts(&renders);
+    let after = counts(&root, cx);
     assert!(
         after[0] > before[0] && after[1] > before[1],
         "both hovers changed"
@@ -97,13 +86,12 @@ fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
 /// read focus, and reuses the others.
 #[ev_gui::test]
 fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
-    let mut renders = Vec::new();
     let mut handle = None;
-    let (_, cx) = cx.add_window_view(|_, cx| {
+    let (root, cx) = cx.add_window_view(|_, cx| {
         let focus: FocusHandle = cx.focus_handle();
         handle = Some(focus.clone());
         let track = focus.clone();
-        let (input, a) = counted(
+        let input = body(
             move |_| {
                 div()
                     .size_full()
@@ -113,21 +101,20 @@ fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
             cx,
         );
         let read = focus.clone();
-        let (reader, b) = counted(
+        let reader = body(
             move |window| {
                 let focused = read.is_focused(window);
                 div().size_full().when(focused, |d| d.bg(rgb(0x0000ff)))
             },
             cx,
         );
-        let (other, c) = counted(|_| div().size_full(), cx);
-        renders.extend([a, b, c]);
+        let other = body(|_| div().size_full(), cx);
         Root(vec![input, reader, other])
     });
     let handle = handle.unwrap();
     draw(cx);
     for focus in [true, false] {
-        let before = counts(&renders);
+        let before = counts(&root, cx);
         cx.update(|window, _| {
             if focus {
                 window.focus(&handle);
@@ -136,7 +123,7 @@ fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
             }
         });
         draw(cx);
-        let after = counts(&renders);
+        let after = counts(&root, cx);
         assert!(after[0] > before[0], "the focused element's view draws");
         assert!(after[1] > before[1], "the view that read focus draws");
         assert_eq!(after[2], before[2], "an unrelated view is reused");
@@ -150,7 +137,7 @@ fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
     let seen = Rc::new(Cell::new(None));
     let (_, cx) = cx.add_window_view(|_, cx| {
         let seen = seen.clone();
-        let (view, _) = counted(
+        let view = body(
             move |_| {
                 let seen = seen.clone();
                 div()
@@ -203,13 +190,11 @@ fn focus_moved_while_drawing_redraws_its_readers_next(cx: &mut TestAppContext) {
     let (mover, cx) = cx.add_window_view(|_, cx| {
         let handle = cx.focus_handle();
         let (read, seen) = (handle.clone(), seen.clone());
-        let renders = Rc::new(Cell::new(0));
-        let reader: Entity<Counted<_>> = cx.new(|_| Counted {
-            renders,
-            body: move |window: &mut Window| {
+        let reader = cx.new(|_| {
+            Body(move |window: &mut Window| {
                 seen.set(read.is_focused(window));
                 div().size_full()
-            },
+            })
         });
         Mover {
             handle,

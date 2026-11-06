@@ -246,10 +246,20 @@ pub struct App {
     pub(crate) window_invalidators_by_entity:
         FxHashMap<EntityId, FxHashMap<WindowId, WindowInvalidator>>,
     pub(crate) tracked_entities: FxHashMap<WindowId, FxHashSet<EntityId>>,
+    /// How many times each view rendered.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) view_renders: FxHashMap<EntityId, usize>,
     quitting: bool,
 }
 
 impl App {
+    /// How many times `view` has rendered, for a test to tell what a change
+    /// draws again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn view_renders(&self, view: EntityId) -> usize {
+        self.view_renders.get(&view).copied().unwrap_or(0)
+    }
+
     #[allow(clippy::new_ret_no_self)]
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
@@ -293,6 +303,8 @@ impl App {
                 observers: SubscriberSet::new(),
                 tracked_entities: FxHashMap::default(),
                 window_invalidators_by_entity: FxHashMap::default(),
+                #[cfg(any(test, feature = "test-support"))]
+                view_renders: FxHashMap::default(),
                 event_listeners: SubscriberSet::new(),
                 release_listeners: SubscriberSet::new(),
                 keystroke_interceptors: SubscriberSet::new(),

@@ -11,6 +11,15 @@ use std::mem;
 use std::rc::Rc;
 use std::{fmt, ops::Range};
 
+/// The one way a view renders, so that tests can count it.
+fn render_view<V: Render>(view: &Entity<V>, window: &mut Window, cx: &mut App) -> AnyElement {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        *cx.view_renders.entry(view.entity_id()).or_default() += 1;
+    }
+    view.update(cx, |view, cx| view.render(window, cx).into_any_element())
+}
+
 struct AnyViewState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
@@ -39,7 +48,7 @@ impl<V: Render> Element for Entity<V> {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut element = self.update(cx, |view, cx| view.render(window, cx).into_any_element());
+        let mut element = render_view(self, window, cx);
         let layout_id = window.with_rendered_view(self.entity_id(), |window| {
             element.request_layout(window, cx)
         });
@@ -327,7 +336,7 @@ impl std::fmt::Debug for AnyWeakView {
 }
 
 mod any_view {
-    use crate::{AnyElement, AnyView, App, IntoElement, Render, Window};
+    use crate::{AnyElement, AnyView, App, Render, Window};
 
     pub(crate) fn render<V: 'static + Render>(
         view: &AnyView,
@@ -335,6 +344,6 @@ mod any_view {
         cx: &mut App,
     ) -> AnyElement {
         let view = view.clone().downcast::<V>().unwrap();
-        view.update(cx, |view, cx| view.render(window, cx).into_any_element())
+        super::render_view(&view, window, cx)
     }
 }

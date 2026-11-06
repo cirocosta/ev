@@ -139,6 +139,9 @@ window. `cx.update(|window, cx| ...)` gives you `&mut Window` and
   restarts, each a risk of a missed refresh slot
   ([tooltip_tests.rs](../../crates/ev-gui/src/window/tooltip_tests.rs) uses
   both).
+- Reuse: `cx.view_renders(entity_id)` counts how many times a view rendered,
+  so a test can tell which views a change draws again. It exists only in
+  test builds.
 
 Mouse events need a drawn frame first, because hit testing uses the last
 frame's hitboxes. `simulate_event` and the mouse and modifier helpers enter
