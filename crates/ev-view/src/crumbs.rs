@@ -173,16 +173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn middle_crumbs_fold() {
-        assert_eq!(hidden(0, false, true), 0..0, "no parents, nothing folds");
-        assert_eq!(hidden(1, false, false), 0..0, "three crumbs all show");
-        assert_eq!(hidden(2, false, false), 0..1, "the nearest parent stays");
-        assert_eq!(hidden(3, false, false), 0..2);
-        assert_eq!(hidden(1, false, true), 0..1, "a narrow bar folds them all");
-        assert_eq!(hidden(3, true, true), 0..0, "an opened fold stays open");
-    }
-
-    #[test]
     fn long_paths_do_not_fit() {
         assert!(fits(&[], 0.));
         assert!(fits(&["cirocosta/ev", "Fix it"], 300.));

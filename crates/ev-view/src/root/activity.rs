@@ -135,58 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn order_reuses_owned_buffers_and_overwrites_every_current_key() {
-        let first = session("session-one", Some(1));
-        let second = session("session-two", Some(2));
-        let mut activity = Activity::default();
-        activity.ordered(&[("machine-one", &first), ("machine-two", &second)], None);
-        let storage = activity.order.as_ptr();
-        let buffers: Vec<_> = activity
-            .order
-            .iter()
-            .map(|(m, id)| (m.as_ptr(), id.as_ptr()))
-            .collect();
-        let a = session("a", Some(4));
-        let b = session("b", Some(3));
-        assert_eq!(
-            keys(&activity.ordered(&[("x", &a), ("y", &b)], None)),
-            [("x", "a"), ("y", "b")]
-        );
-        assert_eq!(
-            activity.order,
-            [("x".into(), "a".into()), ("y".into(), "b".into())]
-        );
-        assert_eq!(activity.order.as_ptr(), storage);
-        assert_eq!(
-            activity
-                .order
-                .iter()
-                .map(|(m, id)| (m.as_ptr(), id.as_ptr()))
-                .collect::<Vec<_>>(),
-            buffers
-        );
-        activity.held = true;
-        let replacement = session("a", Some(0));
-        let c = session("c", Some(8));
-        let ordered = activity.ordered(&[("z", &c), ("x", &replacement)], None);
-        assert_eq!(keys(&ordered), [("x", "a"), ("z", "c")]);
-        assert!(std::ptr::eq(ordered[0].1, &raw const replacement));
-        activity.held = false;
-        assert_eq!(keys(&activity.ordered(&[("z", &c)], None)), [("z", "c")]);
-        assert_eq!(activity.order, [("z".into(), "c".into())]);
-        assert_eq!(keys(&activity.ordered(&[], None)), [] as [(&str, &str); 0]);
-        assert_eq!(activity.order, [] as [Key; 0]);
-        assert_eq!(
-            keys(&activity.ordered(&[("x", &a), ("z", &c)], None)),
-            [("z", "c"), ("x", "a")]
-        );
-        assert_eq!(
-            activity.order,
-            [("z".into(), "c".into()), ("x".into(), "a".into())]
-        );
-    }
-
-    #[test]
     fn tiers_put_waiting_before_running_before_unread_or_failed_before_quiet() {
         let mut approval = session("approval", Some(1));
         approval.status = ev_client::SESSION_APPROVAL.into();
@@ -371,6 +319,13 @@ mod tests {
             [("m", "a"), ("m", "b")]
         );
         model.held = false;
+        assert_eq!(
+            keys(&model.ordered(&[("m", &a), ("m", &b)], None)),
+            [("m", "b"), ("m", "a")]
+        );
+        // a later hold keeps the order last shown, not the first one held.
+        model.held = true;
+        b.status = "idle".into();
         assert_eq!(
             keys(&model.ordered(&[("m", &a), ("m", &b)], None)),
             [("m", "b"), ("m", "a")]

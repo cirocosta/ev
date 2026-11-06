@@ -121,17 +121,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repositories_and_directories_never_supply_project_placement() {
-        let mut session = crate::root::fixture::session(1);
-        session.repo = "host/repository".into();
-        session.cwd = "/personal/checkout".into();
-        let machines = crate::root::fixture::listing(std::iter::once(session));
-        let placements = all(&machines, &HashMap::new());
-        assert_eq!(placements.projects.len(), 1);
-        assert!(placements.projects.contains_key(crate::root::GENERAL_KEY));
-    }
-
-    #[test]
     fn only_explicit_active_projects_offer_placement() {
         let mut machines = crate::root::fixture::listing(std::iter::empty());
         let project = ev_client::WorkProject {
@@ -144,6 +133,8 @@ mod tests {
         let placements = all(&machines, &HashMap::new());
         let key = format!("{}{}", crate::root::PROJECT_PREFIX, project.id);
         assert_eq!(placements.projects[&key].as_deref(), Some("mac"));
+        let unassigned = placements.projects[crate::root::GENERAL_KEY].as_deref();
+        assert_eq!(unassigned, Some("mac"));
         machines[0].work_projects.as_mut().unwrap()[0].archived = true;
         assert!(!all(&machines, &HashMap::new()).projects.contains_key(&key));
     }

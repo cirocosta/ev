@@ -355,23 +355,25 @@ mod tests {
     }
 
     #[test]
-    fn unassigned_sessions_ignore_general_repository_and_directory() {
+    fn only_an_explicit_project_id_files_a_session_under_a_project() {
         let mut general = session("g", "/work/General", "host/accidental", None);
         general.general = true;
-        let ordinary = session("p", "/work/General", "", None);
-        let all = [("mac", &general), ("mac", &ordinary)];
-        assert_eq!(project_key(&general).into_owned(), "\0general");
-        assert_eq!(project_key(&ordinary).into_owned(), GENERAL_KEY);
-        assert_eq!(project_name("\0general"), "Unassigned");
-        assert_eq!(by_project(&all).len(), 1);
-    }
-
-    #[test]
-    fn organizational_project_wins_over_general_and_repository() {
-        let mut general = session("g", "/work", "host/repo", None);
-        general.general = true;
-        general.project_id = Some("stable-id".into());
-        assert_eq!(project_key(&general), "\0project:stable-id");
+        let plain = session("p", "/Users/x/w/ev", "github.com/c/ev", None);
+        let mut blank = session("b", "/home/x/w/ev", "", None);
+        blank.project_id = Some(String::new());
+        let mut explicit = session("e", "/work", "host/repo", None);
+        explicit.general = true;
+        explicit.project_id = Some("stable-id".into());
+        let all = [
+            ("mac", &general),
+            ("mac", &explicit),
+            ("xps", &plain),
+            ("xps", &blank),
+        ];
+        let groups = by_project(&all);
+        let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
+        // literal keys: placement preferences persist them.
+        assert_eq!(names, [("\0general", 3), ("\0project:stable-id", 1)]);
     }
 
     #[test]
@@ -441,23 +443,6 @@ mod tests {
         ] {
             assert_eq!(project_name(key), expected, "key {key:?}");
         }
-    }
-
-    #[test]
-    fn repositories_and_directories_do_not_create_projects() {
-        let mac = session("a", "/Users/x/w/ev", "github.com/c/ev", None);
-        let workspace = session("b", "/Users/x/.agi/ws/one", "github.com/c/ev", None);
-        let old = session("c", "/home/x/w/ev", "", None);
-        let other = session("d", "/home/x/w/dev", "", None);
-        let all = [
-            ("mac", &mac),
-            ("mac", &workspace),
-            ("xps", &old),
-            ("xps", &other),
-        ];
-        let groups = by_project(&all);
-        let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
-        assert_eq!(names, [(GENERAL_KEY, 4)]);
     }
 
     #[test]

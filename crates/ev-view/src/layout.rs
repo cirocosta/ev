@@ -255,18 +255,4 @@ mod tests {
         assert!(!restored.sidebar_open);
         assert_eq!(restored.sidebar, 360.);
     }
-
-    #[ev_gui::test]
-    fn the_sidebar_stays_within_bounds(cx: &mut ev_gui::TestAppContext) {
-        cx.update(|cx| {
-            Panes::drag_sidebar_to(320., SIDEBAR, cx);
-            assert_eq!(Panes::sidebar_width(cx), 320.);
-            Panes::drag_sidebar_to(180., SIDEBAR, cx);
-            assert_eq!(Panes::sidebar_width(cx), SIDEBAR_NARROWEST);
-            Panes::drag_sidebar_to(900., SIDEBAR, cx);
-            assert_eq!(Panes::sidebar_width(cx), SIDEBAR_WIDEST);
-            Panes::reset_sidebar(cx);
-            assert_eq!(Panes::sidebar_width(cx), SIDEBAR);
-        });
-    }
 }

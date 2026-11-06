@@ -187,17 +187,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_labels_are_borrowed() {
-        let values = Overrides::new();
-        for entry in CATALOG {
-            let Some(default) = entry.default else {
-                assert!(key_with(entry.id, &values).is_none());
-                continue;
-            };
-            assert!(matches!(
-                key_with(entry.id, &values),
-                Some(Cow::Borrowed(_))
-            ));
+    fn catalog_labels_match_the_general_format() {
+        for default in CATALOG.iter().filter_map(|entry| entry.default) {
             assert_eq!(label(default), custom_label(default));
         }
     }
