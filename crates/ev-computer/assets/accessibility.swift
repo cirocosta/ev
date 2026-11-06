@@ -304,6 +304,39 @@ func axPrepareInput(_ data: [String: Any]) throws -> [String: Any] {
     return ["x": point.x, "y": point.y]
 }
 
+/// the global HID probe behind release_input: held modifiers by name, held
+/// buttons by index, and stuck non-modifier key codes. The probe reads
+/// combined system state, so it sees ev's own synthetic strand and any
+/// human-held input alike; recovery releases what it reports.
+func axHeld() throws -> [String: Any] {
+    guard CGPreflightPostEventAccess() else { throw AXFailure("PERMISSION_DENIED", "event posting permission unavailable") }
+    let flags = CGEventSource.flagsState(.hidSystemState)
+    var modifiers = [String]()
+    // Caps Lock is latched state, not a held modifier (pattern of held()).
+    for (mask, name) in [(CGEventFlags.maskCommand, "cmd"), (.maskShift, "shift"), (.maskAlternate, "option"), (.maskControl, "control"), (.maskSecondaryFn, "fn")] {
+        if flags.contains(mask) {
+            modifiers.append(name)
+        }
+    }
+    var buttons = [Int]()
+    for button: UInt32 in 0 ..< 32 {
+        if let native = CGMouseButton(rawValue: button), CGEventSource.buttonState(.hidSystemState, button: native) {
+            buttons.append(Int(button))
+        }
+    }
+    // a per-key scan catches stuck non-modifier keys held() cannot see.
+    // keycodes 54..63 are the modifier and lock keys themselves: they report
+    // as modifier names above (or are latched, like Caps Lock).
+    var keys = [Int]()
+    for code: UInt16 in 0 ..< 128 where CGEventSource.keyState(.hidSystemState, key: code) {
+        if !(54 ... 63).contains(Int(code)) {
+            keys.append(Int(code))
+        }
+    }
+    let location = CGEvent(source: nil)?.location ?? CGPoint.zero
+    return ["modifiers": modifiers, "buttons": buttons, "keys": keys, "pointer": ["x": location.x, "y": location.y]]
+}
+
 func axAct(_ data: [String: Any]) throws -> [String: Any] {
     let action = data["action"] as? String ?? ""
     let entry = try (data["id"] as? String).map(axResolve)
@@ -367,6 +400,7 @@ func axHandle(_ request: [String: Any]) throws -> Any {
         return try axNode(axRemember(child, window: entry.window, pid: entry.pid))
     case "retain": let ids = Set(data["ids"] as? [String] ?? []); axEntries = axEntries.filter { ids.contains($0.key) }; return true
     case "prepare_input": return try axPrepareInput(data)
+    case "held": return try axHeld()
     case "input_event", "release_event":
         guard let encoded = data["input"] else { throw AXFailure("INVALID_ARGS", "missing input event") }
         let input = try JSONDecoder().decode(Input.self, from: JSONSerialization.data(withJSONObject: encoded))
