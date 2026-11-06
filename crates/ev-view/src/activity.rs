@@ -5,8 +5,8 @@ use ev_client::{
     Activity, SESSION_APPROVAL, SESSION_QUESTION, SESSION_RUNNING, SessionActivity, Span,
 };
 use ev_gui::{
-    AnyElement, Context, Div, ElementId, IntoElement, ParentElement, Rgba, Styled, div, prelude::*,
-    px, relative,
+    AnyElement, Bounds, Context, Corners, Div, ElementId, IntoElement, ParentElement, Rgba, Styled,
+    canvas, div, fill, point, prelude::*, px, relative, rems,
 };
 use ev_protocol::Time;
 
@@ -244,12 +244,22 @@ fn lane_row(
         );
     // spans in order of kind, so tools draw over turns and approvals over
     // both.
-    let mut spans: Vec<&Span> = lane.session.spans.iter().collect();
-    spans.sort_by_key(|s| match s.kind.as_str() {
-        "turn" => 0,
-        "tool" => 1,
-        _ => 2,
-    });
+    let mut bars: Vec<_> = lane
+        .session
+        .spans
+        .iter()
+        .map(|span| {
+            let rank = match span.kind.as_str() {
+                "turn" => 0,
+                "tool" => 1,
+                _ => 2,
+            };
+            let start = at(span.start, a.since, a.now);
+            let end = at(span_end(span, a.now), a.since, a.now);
+            (rank, start, (end - start).max(0.002), color(&span.kind))
+        })
+        .collect();
+    bars.sort_by_key(|bar| bar.0);
     let track = div()
         .relative()
         .flex_1()
@@ -265,18 +275,30 @@ fn lane_row(
                 .left(relative(at(*t, a.since, a.now)))
                 .bg(theme::border())
         }))
-        .children(spans.into_iter().map(|span| {
-            let start = at(span.start, a.since, a.now);
-            let end = at(span_end(span, a.now), a.since, a.now);
-            div()
-                .absolute()
-                .top_0()
-                .h_full()
-                .left(relative(start))
-                .w(relative((end - start).max(0.002)))
-                .rounded_sm()
-                .bg(color(&span.kind))
-        }));
+        // a busy hour holds thousands of spans, and the page renders on
+        // every wheel event: an element for each costs most of its frame.
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, (), window, _| {
+                    let radius = Corners::all(rems(0.25).to_pixels(window.rem_size()));
+                    // on the device pixels that layout would snap a box to.
+                    let scale = window.scale_factor();
+                    let (left, width) = (f32::from(b.origin.x), f32::from(b.size.width));
+                    let snap = |share: f32| px(((left + share * width) * scale).round() / scale);
+                    for &(_, start, share, color) in &bars {
+                        let bar = Bounds::from_corners(
+                            point(snap(start), b.origin.y),
+                            point(snap(start + share), b.bottom()),
+                        );
+                        let mut quad = fill(bar, color);
+                        quad.corner_radii = radius.clamp_radii_for_quad_size(bar.size);
+                        window.paint_quad(quad);
+                    }
+                },
+            )
+            .size_full(),
+        );
     clickable(ElementId::NamedInteger("lane".into(), index as u64))
         .flex()
         .items_center()
