@@ -254,11 +254,8 @@ impl SessionView {
             folded,
             summary_memo,
         } = prefolded;
-        if !self.pristine() {
-            // something reached the transcript meanwhile; fold it here.
-            self.apply_with(batch, Fold::Here, cx);
-            return;
-        }
+        // everything else waits for a fold under way.
+        debug_assert!(self.pristine());
         self.transcript = transcript;
         self.summary_memo = summary_memo;
         self.apply_with(batch, Fold::Done(folded.into_iter()), cx);
@@ -364,9 +361,7 @@ impl SessionView {
                 Followed::Signal(Signal::Event(e)) => {
                     let (left, entry) = self.event(e, &mut fold);
                     spent.0.extend(left);
-                    if entry != usize::MAX {
-                        terminal_entries.insert(entry);
-                    }
+                    terminal_entries.extend(entry);
                 }
                 Followed::Ended(why) => self.ended(why),
                 // `apply` spreads replays out before they get here.
@@ -551,12 +546,12 @@ impl SessionView {
     /// Applies one event or live frame of the stream; returns what the
     /// transcript left of it and the earlier entry whose shell run it
     /// changed, as an observation can invalidate its original command in
-    /// an earlier turn, or `usize::MAX`.
+    /// an earlier turn.
     fn event(
         &mut self,
         e: Box<ev_protocol::Event>,
         fold: &mut Fold,
-    ) -> (Option<Box<ev_protocol::Event>>, usize) {
+    ) -> (Option<Box<ev_protocol::Event>>, Option<usize>) {
         match e.kind.as_str() {
             TYPE_STATUS => {
                 let status = e.status.unwrap_or_default();
@@ -564,7 +559,7 @@ impl SessionView {
                     .then_some(status.compaction)
                     .flatten();
                 self.activity = status.activity;
-                (None, usize::MAX)
+                (None, None)
             }
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
@@ -579,12 +574,12 @@ impl SessionView {
                     self.folds.open.extend(self.turn_entries());
                     self.auto_expand_latest_answer();
                 }
-                (None, usize::MAX)
+                (None, None)
             }
             TYPE_CONTROL => {
                 self.steering
                     .set_controller(e.control.map(|c| c.client).unwrap_or_default());
-                (None, usize::MAX)
+                (None, None)
             }
             _ => {
                 if e.kind == TYPE_INPUT
@@ -1324,8 +1319,8 @@ pub(super) enum Fold {
 /// What folding one event changed that applying it reads back.
 #[derive(Default)]
 pub(super) struct Folded {
-    /// The entry whose shell run the event changed, or `usize::MAX`.
-    entry: usize,
+    /// The entry whose shell run the event changed.
+    entry: Option<usize>,
     /// The session's label after an observation.
     label: Option<ev_protocol::Label>,
 }
@@ -1333,9 +1328,9 @@ pub(super) struct Folded {
 impl Folded {
     fn after(transcript: &Transcript, revision: u64, observation: bool) -> Self {
         let entry = if transcript.shells.revision() == revision {
-            usize::MAX
+            None
         } else {
-            transcript.shells.last_changed_entry().unwrap_or(usize::MAX)
+            transcript.shells.last_changed_entry()
         };
         let label = if observation {
             transcript.state.label.clone()
@@ -1347,7 +1342,7 @@ impl Folded {
 }
 
 /// A first replay folded into a transcript away from the drawing thread,
-/// with its batch intact for what applying it does beyond the transcript.
+/// with what is left of its batch for applying it beyond the transcript.
 pub(super) struct Prefolded {
     pub(super) batch: Vec<Followed>,
     transcript: Transcript,
@@ -1377,11 +1372,12 @@ fn replay_prefix(mut batch: Vec<Followed>) -> (Vec<Followed>, Vec<Followed>) {
 pub(super) fn prefold(batch: Vec<Followed>) -> Prefolded {
     let _trace = crate::perf::span(c"prefold");
     let mut folder = Prefolder::default();
-    for message in &batch {
-        folder.push(message);
-    }
+    let rest = batch
+        .into_iter()
+        .map(|message| folder.push_owned(message))
+        .collect();
     let mut prefolded = folder.finish();
-    prefolded.batch = batch;
+    prefolded.batch = rest;
     prefolded
 }
 
@@ -1394,36 +1390,14 @@ pub(super) struct Prefolder {
 }
 
 impl Prefolder {
-    pub(super) fn push(&mut self, message: &Followed) {
-        match message {
-            Followed::Signal(Signal::Event(e)) => {
-                if matches!(
-                    e.kind.as_str(),
-                    TYPE_TEXT | TYPE_STATUS | TYPE_LIVE | TYPE_CONTROL
-                ) {
-                    return;
-                }
-                let revision = self.transcript.shells.revision();
-                self.transcript.push(e);
-                self.folded.push(Folded::after(
-                    &self.transcript,
-                    revision,
-                    e.kind == ev_protocol::TYPE_OBSERVATION,
-                ));
-            }
-            Followed::Signal(Signal::Unreadable(seq, why)) => {
-                self.transcript.unreadable(*seq, why.clone());
-            }
-            _ => {}
-        }
-    }
-
-    /// As [`Prefolder::push`], but moves what the transcript takes of an
-    /// event into it, rather than copying it; returns the rest, with what
-    /// applying the event on the drawing thread reads.
+    /// Moves what the transcript takes of an event into it, rather than
+    /// copying it; returns the rest, with what applying the event on the
+    /// drawing thread reads.
     pub(super) fn push_owned(&mut self, message: Followed) -> Followed {
         let Followed::Signal(Signal::Event(e)) = message else {
-            self.push(&message);
+            if let Followed::Signal(Signal::Unreadable(seq, why)) = &message {
+                self.transcript.unreadable(*seq, why.clone());
+            }
             return message;
         };
         if matches!(

@@ -295,9 +295,10 @@ fn read_and_fold(overlap: bool) -> Vec<Sample> {
             })
             .unwrap();
             if !overlap {
-                for message in &batch {
-                    folder.push(message);
-                }
+                batch = batch
+                    .into_iter()
+                    .map(|message| folder.push_owned(message))
+                    .collect();
             }
             let done = folder.finish();
             let took = start.stop();
@@ -324,7 +325,7 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
         .map(|_| {
             // the replay folds away from the drawing thread; this times
             // what applying it there costs.
-            let folded = fold_as_read(replay(&events));
+            let folded = super::following::prefold(replay(&events));
             let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
@@ -414,7 +415,7 @@ fn session_replayed(cx: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
-            let folded = fold_as_read(replay_live(&events));
+            let folded = super::following::prefold(replay_live(&events));
             let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
@@ -439,19 +440,6 @@ fn session_first_frame(cx: &mut App) -> Vec<Sample> {
             view
         })
     })
-}
-
-/// A first replay folded as a view's follow folds it while reading it,
-/// with the rest of its events that the view applies.
-fn fold_as_read(batch: Vec<Followed>) -> super::following::Prefolded {
-    let mut folder = super::following::Prefolder::default();
-    let rest = batch
-        .into_iter()
-        .map(|message| folder.push_owned(message))
-        .collect();
-    let mut done = folder.finish();
-    done.batch = rest;
-    done
 }
 
 /// A replay as a follow delivers it on open: the log, then `live`.
