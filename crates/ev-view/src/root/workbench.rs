@@ -273,15 +273,21 @@ impl Workbench {
 
     pub fn remove(&mut self, key: impl Into<Surface>) {
         let key = &key.into();
-        for column in &mut self.columns {
-            column.tabs.retain(|k| k != key);
-            if column.active.as_ref() == Some(key) {
-                column.active = column.tabs.first().cloned();
-            }
-        }
+        self.detach(key, None);
         self.columns.retain(|c| !c.tabs.is_empty());
         if self.focused.as_ref() == Some(key) {
             self.focused = self.columns.first().and_then(|c| c.active.clone());
+        }
+    }
+
+    /// takes a tab out of every column but `except`, activating the first
+    /// tab left wherever it was active. empty columns stay for the caller.
+    fn detach(&mut self, key: &Surface, except: Option<u64>) {
+        for column in self.columns.iter_mut().filter(|c| Some(c.id) != except) {
+            column.tabs.retain(|tab| tab != key);
+            if column.active.as_ref() == Some(key) {
+                column.active = column.tabs.first().cloned();
+            }
         }
     }
 
@@ -292,9 +298,10 @@ impl Workbench {
             .map_or(&[], |c| c.tabs.as_slice())
     }
 
-    pub fn visible(&self, key: impl Into<Surface>) -> bool {
-        let key = &key.into();
-        self.columns.iter().any(|c| c.active.as_ref() == Some(key))
+    pub fn visible(&self, key: &Key) -> bool {
+        self.columns
+            .iter()
+            .any(|c| c.active.as_ref().and_then(Surface::session) == Some(key))
     }
 
     pub fn group(&mut self, owner: &Key) -> &mut Group {
@@ -322,14 +329,7 @@ impl Workbench {
             self.add_column();
         }
         let destination = self.columns[index + 1].id;
-        for column in &mut self.columns {
-            if column.id != destination {
-                column.tabs.retain(|key| key != target);
-                if column.active.as_ref() == Some(target) {
-                    column.active = column.tabs.first().cloned();
-                }
-            }
-        }
+        self.detach(target, Some(destination));
         let column = self
             .columns
             .iter_mut()
@@ -411,12 +411,7 @@ impl Workbench {
         if !self.columns.iter().any(|c| c.id == id) {
             return;
         }
-        for column in &mut self.columns {
-            column.tabs.retain(|tab| tab != key);
-            if column.active.as_ref() == Some(key) {
-                column.active = column.tabs.first().cloned();
-            }
-        }
+        self.detach(key, None);
         let column = self.columns.iter_mut().find(|c| c.id == id).unwrap();
         column.tabs.push(key.clone());
         column.active = Some(key.clone());
@@ -436,10 +431,7 @@ impl Workbench {
             return;
         };
         let target = direction.wrapped(index, self.columns.len());
-        self.columns[index].tabs.retain(|key| key != &owner);
-        if self.columns[index].active.as_ref() == Some(&owner) {
-            self.columns[index].active = self.columns[index].tabs.first().cloned();
-        }
+        self.detach(&owner, None);
         self.columns[target].tabs.push(owner.clone());
         self.columns[target].active = Some(owner);
         self.columns.retain(|column| !column.tabs.is_empty());
@@ -830,7 +822,12 @@ mod file_surface_tests {
         );
         assert_eq!(bench.focused, Some(file("owner")));
         bench.focus(&key("other"));
-        assert!(bench.visible(file("owner")));
+        assert!(
+            bench
+                .columns
+                .iter()
+                .any(|c| c.active == Some(file("owner")))
+        );
         bench.remove(&key("owner"));
         assert!(bench.references().contains(&key("owner")));
         assert!(
