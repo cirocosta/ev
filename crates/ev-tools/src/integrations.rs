@@ -80,6 +80,17 @@ impl ComputerTools {
             blobs,
         }
     }
+    /// Test-only backend injection for ordering tests: wraps a computer
+    /// whose backend the test controls. Gated behind `test-support`, so
+    /// production builds never compile it and no production path calls it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn for_tests(computer: ev_computer::desktop::Computer, blobs: BlobStore) -> Self {
+        Self {
+            computer: Mutex::new(computer),
+            blobs,
+        }
+    }
 }
 impl ToolExtension for ComputerTools {
     fn in_use(&self) -> bool {

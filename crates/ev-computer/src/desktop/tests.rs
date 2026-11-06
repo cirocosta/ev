@@ -1471,7 +1471,14 @@ fn close_waits_for_the_in_flight_chord_and_drops_the_backend() {
                 cancelled: &cancelled,
                 deadline: request.deadline(),
             };
-            let observation = computer.lock().unwrap().execute(&request, &cx);
+            let observation = {
+                let mut computer = computer.lock().unwrap();
+                let observation = computer.execute(&request, &cx);
+                // the chord's CANCELLED failure must not drop the backend:
+                // only the later close() does.
+                assert!(computer.is_open(), "the chord dropped the backend");
+                observation
+            };
             *returned.lock().unwrap() = Some(Instant::now());
             observation
         })
