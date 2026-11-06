@@ -525,9 +525,10 @@ impl StateInner {
         cx: &mut App,
     ) -> LayoutItemsResponse {
         let old_items = self.items.clone();
-        let mut measured_items = VecDeque::new();
+        // room for a window's rows, which would otherwise regrow every frame.
+        let mut measured_items = VecDeque::with_capacity(32);
         let mut measurements_changed = false;
-        let mut item_layouts = VecDeque::new();
+        let mut item_layouts = VecDeque::with_capacity(32);
         let mut rendered_height = padding.top;
         let mut max_item_width = px(0.);
         let mut scroll_top = self.logical_scroll_top();

@@ -13,7 +13,7 @@ use crate::{
     PolychromeSprite, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS, ScaledPixels,
     Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet, Subscription,
-    TabStopMap, Task, TextStyle, TextStyleRefinement, TransformationMatrix, Underline,
+    TabStopMap, Task, TextAlign, TextStyle, TextStyleRefinement, TransformationMatrix, Underline,
     UnderlineStyle, WindowAppearance, WindowBounds, WindowOptions, WindowParams, WindowTextSystem,
     point, prelude::*, px, size, transparent_black,
 };
@@ -1349,6 +1349,15 @@ impl Window {
             style.refine(refinement);
         }
         style
+    }
+
+    /// The text style's alignment, without folding the rest of the style.
+    pub(crate) fn text_align(&self) -> TextAlign {
+        self.text_style_stack
+            .iter()
+            .rev()
+            .find_map(|refinement| refinement.text_align)
+            .unwrap_or_default()
     }
 
     /// Return the `WindowBounds` to indicate that how a window should be opened
