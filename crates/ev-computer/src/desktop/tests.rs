@@ -1904,8 +1904,8 @@ fn release_input_reports_unreleasable_keys_without_failing_the_pass() {
     let envelope = recovery(
         &cx,
         &[
-            json!({"modifiers":["shift"],"modifier_keys":[50],"buttons":[1],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
-            json!({"modifiers":[],"modifier_keys":[],"buttons":[],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
+            json!({"modifiers":["shift"],"modifier_keys":[50],"buttons":[1],"unmatched_bits":[],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[],"unmatched_bits":[],"keys":[38],"pointer":{"x":1.0,"y":2.0}}),
         ],
         super::recovery::linux_probe,
         &mut posts,
@@ -1935,7 +1935,7 @@ fn release_input_with_nothing_releasable_posts_nothing() {
     let mut posts = Vec::new();
     let envelope = recovery(
         &cx,
-        &[json!({"modifiers":[],"modifier_keys":[],"buttons":[],"keys":[38],"pointer":{"x":0.0,"y":0.0}})],
+        &[json!({"modifiers":[],"modifier_keys":[],"buttons":[],"unmatched_bits":[],"keys":[38],"pointer":{"x":0.0,"y":0.0}})],
         super::recovery::linux_probe,
         &mut posts,
     )
@@ -1945,6 +1945,87 @@ fn release_input_with_nothing_releasable_posts_nothing() {
     assert_eq!(envelope["retry_safe"], true);
     assert_eq!(envelope["unreleased"], json!(["key 38"]));
     assert!(envelope.get("already_released").is_none());
+}
+
+#[test]
+fn an_unmatched_probe_bit_fails_instead_of_reading_as_a_clean_desktop() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    // reported keys alone are an accepted residual, but a mask bit no control
+    // accounts for is unmatched state: it must fail with still-held semantics
+    // even though nothing was posted and no release exists for it.
+    let error = recovery(
+        &cx,
+        &[json!({"modifiers":[],"modifier_keys":[],"buttons":[],"unmatched_bits":[0],"keys":[38],"pointer":{"x":0.0,"y":0.0}})],
+        super::recovery::linux_probe,
+        &mut posts,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, None);
+    assert!(error.message.contains("mask bit 0"), "{error}");
+    assert_eq!(posts.len(), 0);
+}
+
+#[test]
+fn a_mask_bit_left_after_the_pass_is_still_held_not_a_complete_cleanup() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    // button 1 is released, but the unmatched mask bit survives the pass: the
+    // re-probe must fail the call instead of reporting cleanup complete.
+    let error = recovery(
+        &cx,
+        &[
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[1],"unmatched_bits":[14],"keys":[],"pointer":{"x":0.0,"y":0.0}}),
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[],"unmatched_bits":[14],"keys":[],"pointer":{"x":0.0,"y":0.0}}),
+        ],
+        super::recovery::linux_probe,
+        &mut posts,
+    )
+    .unwrap_err();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].kind, "up");
+    assert_eq!(posts[0].button, 1);
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, Some(1));
+    assert!(error.message.contains("mask bit 14"), "{error}");
+}
+
+#[test]
+fn an_unmatched_bit_that_clears_does_not_block_a_complete_cleanup() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let envelope = recovery(
+        &cx,
+        &[
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[1],"unmatched_bits":[14],"keys":[],"pointer":{"x":0.0,"y":0.0}}),
+            json!({"modifiers":[],"modifier_keys":[],"buttons":[],"unmatched_bits":[],"keys":[],"pointer":{"x":0.0,"y":0.0}}),
+        ],
+        super::recovery::linux_probe,
+        &mut posts,
+    )
+    .unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(envelope["released"], json!(["button 1"]));
+    assert_eq!(envelope["posts_delivered"], 1);
+    assert_eq!(envelope["cleanup"], "complete");
+    assert!(envelope.get("unreleased").is_none());
 }
 
 #[test]

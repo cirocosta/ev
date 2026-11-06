@@ -1073,7 +1073,7 @@ fn strand_release_input_recovers_a_helper_that_dies_after_the_down() {
     assert!(
         envelope["released"]
             .as_array()
-            .is_some_and(|released| released.iter().any(|control| control == "button 1")),
+            .is_some_and(|released| released.iter().any(|control| control == "button 0")),
         "the probe must observe the synthetic strand: {envelope}"
     );
     assert!(
