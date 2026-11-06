@@ -7,6 +7,34 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn info_resolves_journal_for_regular_file_access() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"general":true}).to_string(),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+    let directory = info["sessions_directory"].as_str().unwrap();
+    assert_eq!(
+        std::path::Path::new(directory),
+        app.config.state_dir.join("sessions")
+    );
+    let path = format!("{directory}/{id}.jsonl");
+    let route = format!("/v1/sessions/{id}/file?path={path}");
+    let response = request(app.clone(), "GET", &route, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = value(response).await;
+    assert_eq!(file["path"], path);
+    assert_eq!(file["content"], std::fs::read_to_string(&path).unwrap());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn session_errors_preserve_http_status_and_wire_body() {
     use ev_session::{ErrorCode, SessionError};
     for (code, wire, status) in [

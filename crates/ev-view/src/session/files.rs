@@ -299,6 +299,45 @@ impl SessionView {
         self.open_file(Key::top(0, 0), path, 1, cx);
     }
 
+    /// Resolve on the owning server, then use the explorer's normal file path.
+    pub(crate) fn open_session_journal(&mut self, cx: &mut Context<Self>) {
+        if self.showcase.offline() {
+            return;
+        }
+        if self.transcript.state.session.pod.is_some() {
+            self.notice =
+                Some("The session journal is on the host, outside this pod's file explorer".into());
+            cx.notify();
+            return;
+        }
+        let client = self.client.clone();
+        let id = self.id.clone();
+        cx.spawn(async move |this, cx| {
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        let info = client.info().map_err(|e| e.to_string())?;
+                        if !info.sessions_directory.starts_with('/') {
+                            return Err("The server did not report its session journal directory"
+                                .to_string());
+                        }
+                        Ok(format!(
+                            "{}/{id}.jsonl",
+                            info.sessions_directory.trim_end_matches('/')
+                        ))
+                    })
+                    .await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(path) => view.open_workspace_file(&path, cx),
+                Err(error) => {
+                    view.notice = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The client of the session's server.
     pub fn client(&self) -> ev_client::Client {
         self.client.clone()
@@ -1661,16 +1700,19 @@ mod tests {
     }
 
     fn server_reads(file: &FileContent, count: usize) -> (Client, std::thread::JoinHandle<String>) {
+        server_responses(vec![serde_json::to_string(file).unwrap(); count])
+    }
+
+    fn server_responses(responses: Vec<String>) -> (Client, std::thread::JoinHandle<String>) {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
             ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
             "test",
         );
-        let response = serde_json::to_string(file).unwrap();
         let worker = std::thread::spawn(move || {
             let mut requests = String::new();
-            for _ in 0..count {
+            for response in responses {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1955,6 +1997,105 @@ mod tests {
             assert!(matches!(v.files.pending_mode, Mode::Edit));
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn session_journal_reports_pod_explorer_boundary() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.transcript.state.session.pod = Some(Default::default());
+            v.open_session_journal(cx);
+            assert!(v.notice.as_deref().unwrap().contains("outside this pod"));
+            assert!(v.files.pending.is_none());
+            assert!(v.dirty_file(cx));
+        });
+    }
+
+    #[test]
+    fn session_journal_resolution_failure_is_visible_without_a_file() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = view(&mut cx);
+        let (client, worker) = server_responses(vec![serde_json::json!({"api":4}).to_string()]);
+        view.update(&mut cx, |v, cx| {
+            v.client = client;
+            v.files.visible = false;
+            v.open_session_journal(cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with("GET /v1/info HTTP/1.1"));
+        view.read_with(&cx, |v, cx| {
+            assert!(v.notice.as_deref().unwrap().contains("did not report"));
+            assert!(v.dirty_file(cx));
+        });
+    }
+
+    #[test]
+    fn session_journal_preserves_dirty_draft() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = view(&mut cx);
+        let (client, worker) = server_responses(vec![
+            serde_json::json!({
+                "api":4,"sessions_directory":"/custom/sessions"
+            })
+            .to_string(),
+        ]);
+        view.update(&mut cx, |v, cx| {
+            v.client = client;
+            v.open_session_journal(cx);
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.read_with(&cx, |v, cx| {
+            assert!(v.dirty_file(cx));
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), "draft");
+            assert!(v.files.pending.is_none());
+            assert!(v.files.notice.contains("Save or explicitly discard"));
+        });
+    }
+
+    #[test]
+    fn session_journal_opens_as_regular_remote_file() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = view(&mut cx);
+        let path = "/custom state/sessions/session.jsonl";
+        let file = FileContent {
+            git_head: None,
+            path: path.into(),
+            content: "{\"type\":\"session\"}\n".into(),
+            version: "journal-version".into(),
+        };
+        let (client, worker) = server_responses(vec![
+            serde_json::json!({"api":4,"sessions_directory":"/custom state/sessions"}).to_string(),
+            serde_json::to_string(&file).unwrap(),
+        ]);
+        view.update(&mut cx, |v, cx| {
+            v.client = client;
+            v.machine = "remote".into();
+            v.transcript.state.session.cwd = "/workspace".into();
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.open_session_journal(cx);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert!(requests.starts_with("GET /v1/info HTTP/1.1"));
+        assert!(requests.contains("GET /v1/sessions/session/file?path=%2Fcustom%20state%2Fsessions%2Fsession.jsonl HTTP/1.1"));
+        view.read_with(&cx, |v, cx| {
+            let target = v.files.target.as_ref().unwrap();
+            assert_eq!(target.machine, "remote");
+            assert_eq!(target.path, path);
+            assert!(v.files.visible);
+            assert!(!v.files.preview);
+            assert_eq!(
+                v.files.editor.as_ref().unwrap().read(cx).text(),
+                file.content
+            );
+            assert!(!v.dirty_file(cx));
+        });
     }
 
     #[test]
