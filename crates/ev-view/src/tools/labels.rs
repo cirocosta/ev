@@ -418,4 +418,23 @@ mod tests {
             assert!(call_verb(&call, Some(&failed)).starts_with("Skipped requesting "));
         }
     }
+    #[test]
+    fn every_computer_action_has_specific_label_wording_or_an_accepted_fallback() {
+        // ev-computer is a dev-dependency so this parity check reads the
+        // shipped action list itself; extend accepted_fallbacks deliberately
+        // when a new action should keep the generic wording instead.
+        let accepted_fallbacks: &[&str] = &[];
+        let fallback = ("use computer", "Using computer", "Used computer");
+        for action in ev_computer::desktop::ACTIONS {
+            let words = computer(action);
+            if accepted_fallbacks.iter().any(|fallback| fallback == action) {
+                assert_eq!(words, fallback, "{action} should use the generic fallback");
+            } else {
+                assert_ne!(
+                    words, fallback,
+                    "{action} silently uses the generic fallback"
+                );
+            }
+        }
+    }
 }

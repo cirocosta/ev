@@ -618,6 +618,72 @@ mod computer_tests {
     }
 
     #[test]
+    fn computer_documentation_contract_rejects_stale_focus_phrases() {
+        // these phrasings shipped after the verification contract existed;
+        // nothing should reintroduce them in the description or the guide.
+        let tools = ComputerTools::new("stale", Arc::new(|_| Err(ToolError("unused".into()))));
+        let description = tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "computer")
+            .unwrap()
+            .description;
+        let guide = include_str!("../../../docs/computer.md").to_lowercase();
+        for stale in ["verify focus yourself", "verify focus first"] {
+            assert!(
+                !description.to_lowercase().contains(stale),
+                "description contains the stale phrase: {stale}"
+            );
+            assert!(
+                !guide.contains(stale),
+                "docs/computer.md contains the stale phrase: {stale}"
+            );
+        }
+    }
+
+    #[test]
+    fn computer_documentation_contract_pins_drag_consent_and_drop_honesty() {
+        let tools = ComputerTools::new("drag", Arc::new(|_| Err(ToolError("unused".into()))));
+        let description = tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "computer")
+            .unwrap()
+            .description;
+        assert!(
+            description.contains(
+                "unverified_drop:true is explicit consent to skip that guard for cross-window gestures; macOS only."
+            ),
+            "description missing the drag consent sentence"
+        );
+        assert!(
+            description.contains(
+                "Dispatch success is not drop acceptance: observe the drop result after the gesture."
+            ),
+            "description missing the dispatch/drop honesty sentence"
+        );
+        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
+        assert!(
+            guide.contains(&collapse_whitespace(
+                "`unverified_drop:true` consents to cross-window drops without that guard; macOS supports it and Linux rejects it."
+            )),
+            "docs missing the drag consent sentence"
+        );
+        assert!(
+            guide.contains(&collapse_whitespace(
+                "Dispatch success is not drop acceptance: a delivered release does not prove the application accepted the drop, so observe the result after the gesture."
+            )),
+            "docs missing the dispatch/drop honesty sentence"
+        );
+        assert!(
+            guide.contains(&collapse_whitespace(
+                "Admission is by content: png, jpeg, and gif are read; recordings are rejected."
+            )),
+            "docs missing the viewer admission sentence"
+        );
+    }
+
+    #[test]
     fn computer_error_envelopes_normalize_invalid_actions() {
         let tools = ComputerTools::new(
             "invalid-action",
