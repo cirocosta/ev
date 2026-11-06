@@ -131,17 +131,16 @@ impl Element for CodeText {
 
 /// The parts of `range` on each line, as left, right and the line's top.
 fn pieces(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<(Pixels, Pixels, Pixels)> {
-    // truncating gives the layout a text of its own, and only then.
-    let truncated;
-    let text = if layout.len() == text.len() {
-        text
-    } else {
-        truncated = layout.text();
-        &truncated
-    };
     let Some(code) = text.get(range.clone()) else {
         return Vec::new();
     };
+    // truncation swaps the tail for an ellipsis, which keeps the length when
+    // it drops just as many bytes, so only a tail span pays to read the text.
+    if (layout.len() != text.len() || range.end + '…'.len_utf8() > text.len())
+        && layout.text().get(range.clone()) != Some(code)
+    {
+        return Vec::new();
+    }
     // a span on one row needs only its ends: ascii glyphs only move right.
     if !code.is_empty()
         && code.is_ascii()
@@ -240,5 +239,26 @@ mod tests {
         assert!(layout.len() < text.len());
         assert_eq!(pieces(&layout, text, 0..text.len()), []);
         assert_eq!(pieces(&layout, text, 0..1).len(), 1);
+    }
+
+    /// Dropping exactly the ellipsis's three bytes keeps the length, so
+    /// only the bytes at the range tell.
+    #[ev_gui::test]
+    fn a_span_cut_by_truncation_that_kept_the_length_has_no_fill(cx: &mut TestAppContext) {
+        for n in 10..60 {
+            let text = "a".repeat(n);
+            let styled = StyledText::new(text.clone());
+            let layout = styled.layout().clone();
+            let (_, cx) = cx.add_window_view(|_, _| Narrow(Some(styled), true));
+            cx.update(|window, cx| window.draw(cx).clear());
+            if layout.len() == text.len() && layout.text() != text {
+                for cut in [n - 2..n - 1, n - 4..n - 2, n - 4..n] {
+                    assert_eq!(pieces(&layout, &text, cut.clone()), [], "{cut:?}");
+                }
+                assert_eq!(pieces(&layout, &text, 0..n - 3).len(), 1);
+                return;
+            }
+        }
+        panic!("no truncation kept the length");
     }
 }
