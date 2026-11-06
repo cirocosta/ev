@@ -525,7 +525,9 @@ impl WindowTextSystem {
         let scratch = &mut *self.scratch.lock();
         let mut font_runs = mem::take(&mut scratch.font_runs);
 
-        let mut lines = SmallVec::new();
+        // each frame shapes again: doubling would copy every line many times.
+        let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
+        let mut lines = SmallVec::with_capacity(newlines + 1);
         let mut line_start = 0;
         let max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
         let mut wrapped_lines = 0;
