@@ -34,10 +34,7 @@ impl Root {
         let Some(session) = self.listed(key) else {
             return Vec::new();
         };
-        self.machines
-            .as_ref()
-            .ok()
-            .and_then(|machines| machines.iter().find(|m| m.server.machine == key.0))
+        self.machine(&key.0)
             .and_then(|m| m.work_projects.as_ref().ok())
             .into_iter()
             .flatten()

@@ -9,11 +9,7 @@ impl Root {
         self.machines.as_ref().is_ok_and(|machines| {
             machines
                 .iter()
-                .filter(|m| {
-                    machine.is_none_or(|name| name == m.server.machine)
-                        && m.stale.is_none()
-                        && m.sessions.is_ok()
-                })
+                .filter(|m| machine.is_none_or(|name| name == m.server.machine) && m.reachable())
                 .any(|m| {
                     m.work_projects
                         .as_ref()
@@ -68,11 +64,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let reachable = machine.is_none_or(|name| {
-            self.machines.as_ref().is_ok_and(|machines| {
-                machines
-                    .iter()
-                    .any(|m| m.server.machine == name && m.stale.is_none() && m.sessions.is_ok())
-            })
+            self.machine(name)
+                .is_some_and(crate::feed::MachineSessions::reachable)
         });
         if !reachable || !self.project_receives(key, machine) {
             self.report(
@@ -110,8 +103,7 @@ impl Root {
                     .iter()
                     .filter(|m| {
                         machine.is_none_or(|name| name.is_empty() || m.server.machine == name)
-                            && m.stale.is_none()
-                            && m.sessions.is_ok()
+                            && m.reachable()
                     })
                     .find_map(|m| {
                         Some((

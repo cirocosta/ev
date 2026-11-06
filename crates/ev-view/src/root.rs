@@ -753,7 +753,7 @@ impl Root {
         };
         let servers: Vec<(String, Client)> = machines
             .iter()
-            .filter(|m| m.stale.is_none() && m.sessions.is_ok())
+            .filter(|m| m.reachable())
             .map(|m| (m.server.machine.clone(), m.server.client.clone()))
             .collect();
         self.inbox
@@ -847,11 +847,7 @@ impl Root {
         use std::hash::{Hash as _, Hasher as _};
         let mut hash = rustc_hash::FxHasher::default();
         if let Ok(machines) = &self.machines {
-            for s in machines
-                .iter()
-                .filter_map(|m| m.sessions.as_deref().ok())
-                .flatten()
-            {
+            for (_, s) in listing::all(machines) {
                 s.id.hash(&mut hash);
                 s.display_title().hash(&mut hash);
             }
@@ -872,19 +868,12 @@ impl Root {
             .titles
             .by_id
             .get_or_insert_with(|| {
-                let titles = machines
-                    .iter()
-                    .filter_map(|m| m.sessions.as_deref().ok())
-                    .flatten()
-                    .map(|s| (s.id.clone(), s.display_title().to_string()));
+                let titles = listing::all(machines)
+                    .map(|(_, s)| (s.id.clone(), s.display_title().to_string()));
                 Rc::new(titles.collect())
             })
             .clone();
-        let all: Vec<Entry> = machines
-            .iter()
-            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
-            .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
-            .collect();
+        let all: Vec<Entry> = listing::all(machines).collect();
         let local = machines
             .iter()
             .find(|m| m.server.local)
@@ -908,11 +897,15 @@ impl Root {
         }
     }
 
+    /// The listed machine named `name`.
+    fn machine(&self, name: &str) -> Option<&MachineSessions> {
+        let machines = self.machines.as_ref().ok()?;
+        machines.iter().find(|m| m.server.machine == name)
+    }
+
     /// The client of the machine named `machine`.
     fn client(&self, machine: &str) -> Option<Client> {
-        let machines = self.machines.as_ref().ok()?;
-        let m = machines.iter().find(|m| m.server.machine == machine)?;
-        Some(m.server.client.clone())
+        Some(self.machine(machine)?.server.client.clone())
     }
 
     /// Every listed session, newest update first, sorted once per listing.
@@ -966,10 +959,7 @@ impl Root {
     /// Whether a machine missed the last listing and shows what it
     /// listed before.
     fn stale(&self, machine: &str) -> bool {
-        self.machines.as_ref().is_ok_and(|ms| {
-            ms.iter()
-                .any(|m| m.server.machine == machine && m.stale.is_some())
-        })
+        self.machine(machine).is_some_and(|m| m.stale.is_some())
     }
 }
 

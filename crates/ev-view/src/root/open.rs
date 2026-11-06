@@ -508,10 +508,7 @@ impl Root {
 
     /// Shows a machine's page in place of the selected session.
     pub(super) fn show_machine(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        let Some(m) = machines.iter().find(|m| m.server.machine == name) else {
+        let Some(m) = self.machine(name) else {
             return;
         };
         let page =
@@ -621,11 +618,10 @@ impl Root {
 
     /// Hands the machine page the latest listing of its sessions.
     pub(super) fn refresh_machine_page(&self, cx: &mut Context<Self>) {
-        let (Some(Page::Machine(page)), Ok(machines)) = (&self.page, &self.machines) else {
+        let Some(Page::Machine(page)) = &self.page else {
             return;
         };
-        let name = page.read(cx).machine.clone();
-        if let Some(m) = machines.iter().find(|m| m.server.machine == name) {
+        if let Some(m) = self.machine(&page.read(cx).machine) {
             let sessions = m.sessions.clone();
             page.update(cx, |page, cx| {
                 page.set_sessions(sessions);

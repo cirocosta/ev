@@ -111,7 +111,7 @@ impl Root {
                     );
                 }
                 for session in machine.sessions.as_deref().into_iter().flatten() {
-                    let association = session.project_id.as_deref().filter(|id| !id.is_empty());
+                    let association = listing::project_id(session);
                     if associations.insert(association) {
                         let key = listing::project_key(session).into_owned();
                         let label = self.project_label(&key);
@@ -174,7 +174,7 @@ impl Root {
         let mut labels = BTreeMap::new();
         if !self.activity.query.trim().is_empty() {
             for (_, session) in &all {
-                let association = session.project_id.as_deref().filter(|id| !id.is_empty());
+                let association = listing::project_id(session);
                 labels
                     .entry(association)
                     .or_insert_with(|| self.project_label(&listing::project_key(session)));
@@ -200,7 +200,7 @@ impl Root {
                     .as_ref()
                     .and_then(|f| f.find(entry).map(|i| f.gone(i)))
                     .unwrap_or_else(|| archived(entry.1));
-                let association = entry.1.project_id.as_deref().filter(|id| !id.is_empty());
+                let association = listing::project_id(entry.1);
                 !gone
                     && activity.matches(entry, labels.get(&association).map_or("", String::as_str))
             })

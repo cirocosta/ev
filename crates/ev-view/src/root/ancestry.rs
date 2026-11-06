@@ -10,6 +10,7 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use super::Key;
 use super::listing::{Entry, archived};
+use super::listing_cache::key_hash;
 use crate::attention::{self, Mark, Seen};
 
 /// The deepest indentation; deeper conversations share it.
@@ -238,12 +239,6 @@ pub(super) struct Node<'a> {
 
 fn address(s: &SessionInfo) -> usize {
     std::ptr::from_ref(s) as usize
-}
-
-fn key_hash(machine: &str, id: &str) -> u64 {
-    let mut hasher = FxHasher::default();
-    (machine, id).hash(&mut hasher);
-    hasher.finish()
 }
 
 /// What the trees take from a conversation keyed `key`: its origin and

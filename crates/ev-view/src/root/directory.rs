@@ -38,7 +38,7 @@ impl Root {
             .map(|machines| {
                 machines
                     .iter()
-                    .filter(|m| m.stale.is_none() && m.sessions.is_ok())
+                    .filter(|m| m.reachable())
                     .map(|m| crate::page::Place {
                         machine: m.server.machine.clone(),
                         client: m.server.client.clone(),

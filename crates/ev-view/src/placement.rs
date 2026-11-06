@@ -69,7 +69,7 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
         .iter()
         .map(|m| Site {
             name: &m.server.machine,
-            online: m.sessions.is_ok() && m.stale.is_none(),
+            online: m.reachable(),
             host: m.server.host.as_ref(),
         })
         .collect();

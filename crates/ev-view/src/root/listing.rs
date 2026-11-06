@@ -20,14 +20,18 @@ pub(crate) const GENERAL_KEY: &str = "\0general";
 /// A session and the name of the machine that lists it.
 pub(crate) type Entry<'a> = (&'a str, &'a SessionInfo);
 
-/// The sessions of every machine that could be listed, most recently
-/// updated first.
-pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
-    let mut all: Vec<Entry> = machines
+/// The sessions of every machine that could be listed, in listing order.
+pub(super) fn all(machines: &[MachineSessions]) -> impl Iterator<Item = Entry<'_>> {
+    machines
         .iter()
         .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
         .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
-        .collect();
+}
+
+/// The sessions of every machine that could be listed, most recently
+/// updated first.
+pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
+    let mut all: Vec<Entry> = all(machines).collect();
     sort_newest(&mut all, |s| Some(s.updated), newer);
     all
 }
@@ -157,7 +161,7 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'
     // `project_key`; only a group's first session formats it.
     let mut index: rustc_hash::FxHashMap<Option<&str>, usize> = rustc_hash::FxHashMap::default();
     for &entry in sessions {
-        let project = entry.1.project_id.as_deref().filter(|id| !id.is_empty());
+        let project = project_id(entry.1);
         if let Some(&i) = index.get(&project) {
             groups[i].1.push(entry);
         } else {
@@ -168,10 +172,15 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'
     groups
 }
 
+/// The session's project; a blank association names none.
+pub(super) fn project_id(s: &SessionInfo) -> Option<&str> {
+    s.project_id.as_deref().filter(|id| !id.is_empty())
+}
+
 /// The group a session files under: only an explicit project
 /// association organizes a session as a project.
 pub(crate) fn project_key(s: &SessionInfo) -> Cow<'_, str> {
-    match s.project_id.as_deref().filter(|id| !id.is_empty()) {
+    match project_id(s) {
         Some(id) => Cow::Owned(format!("{PROJECT_PREFIX}{id}")),
         None => Cow::Borrowed(GENERAL_KEY),
     }

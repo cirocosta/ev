@@ -169,7 +169,7 @@ impl Orders {
     }
 }
 
-fn key_hash(machine: &str, id: &str) -> u64 {
+pub(super) fn key_hash(machine: &str, id: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = rustc_hash::FxHasher::default();
     (machine, id).hash(&mut hash);

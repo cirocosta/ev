@@ -54,6 +54,11 @@ impl MachineSessions {
     pub fn sessions_mut(&mut self) -> Result<&mut Vec<SessionInfo>, &mut String> {
         self.sessions.as_mut().map(std::sync::Arc::make_mut)
     }
+
+    /// Whether the machine answered the last listing.
+    pub fn reachable(&self) -> bool {
+        self.stale.is_none() && self.sessions.is_ok()
+    }
 }
 
 /// The shared listing and a handle that wakes its existing worker.

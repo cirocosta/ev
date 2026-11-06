@@ -242,10 +242,8 @@ impl Root {
         if self.unfolded.is_empty() && self.expanded_children.is_empty() {
             return;
         }
-        let listed: rustc_hash::FxHashSet<(&str, &str)> = machines
-            .iter()
-            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
-            .flat_map(|(m, sessions)| sessions.iter().map(move |s| (m, s.id.as_str())))
+        let listed: rustc_hash::FxHashSet<(&str, &str)> = super::listing::all(machines)
+            .map(|(m, s)| (m, s.id.as_str()))
             .collect();
         let known = |machine: &str| {
             machines

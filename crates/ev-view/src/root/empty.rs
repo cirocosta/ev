@@ -3,7 +3,7 @@
 use ev_gui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
-use super::listing::{Entry, archived, project_name};
+use super::listing::{Entry, archived, project_id, project_name};
 use crate::cards::{button, clickable};
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -20,7 +20,7 @@ impl Root {
             // a subagent's workspace is not where the reader works (#323).
             // nor is a general chat's private folder.
             .filter(|e| !archived(e.1) && e.1.parent.is_none())
-            .filter_map(|e| e.1.project_id.as_deref().filter(|id| !id.is_empty()))
+            .filter_map(|e| project_id(e.1))
             .filter(|id| seen.insert(*id))
             .find_map(|id| {
                 key.clear();
@@ -104,11 +104,7 @@ impl Root {
                 "This window discovers servers automatically. To start one on this machine, run ev serve in a terminal.",
                 "Session creation appears when a server is reachable.".into(),
             )),
-            Ok(machines)
-                if !machines
-                    .iter()
-                    .any(|m| m.stale.is_none() && m.sessions.is_ok()) =>
-            {
+            Ok(machines) if !machines.iter().any(crate::feed::MachineSessions::reachable) => {
                 let details = machines
                     .iter()
                     .filter_map(|m| {
