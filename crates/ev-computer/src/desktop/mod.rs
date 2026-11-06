@@ -537,6 +537,29 @@ impl Computer {
         read_delivery(&mut data);
         Ok((data, image))
     }
+    /// physical window input re-checks the bounds listed at `windows` time so a
+    /// moved or resized window fails before any input is planned.
+    fn verified_bounds(&self, request: &Request, target: Option<&Node>) -> Result<()> {
+        if !matches!(
+            request.action(),
+            "physical_click" | "physical_drag" | "physical_scroll"
+        ) || request.string("space") != "window"
+        {
+            return Ok(());
+        }
+        let observed = self
+            .windows
+            .iter()
+            .find(|(id, _)| id == request.string("window"))
+            .map(|(_, n)| n.bounds);
+        if target.as_ref().map(|n| n.bounds) != observed {
+            return Err(Failure::new(
+                "STALE_REF",
+                "window geometry changed since windows; refresh before physical input",
+            ));
+        }
+        Ok(())
+    }
     fn run(&mut self, request: &Request, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
         cx.check()?;
         let action = request.action();
@@ -603,23 +626,7 @@ impl Computer {
                 } else {
                     None
                 };
-                if matches!(
-                    action,
-                    "physical_click" | "physical_drag" | "physical_scroll"
-                ) && request.string("space") == "window"
-                {
-                    let observed = self
-                        .windows
-                        .iter()
-                        .find(|(id, _)| id == request.string("window"))
-                        .map(|(_, n)| n.bounds);
-                    if target.as_ref().map(|n| n.bounds) != observed {
-                        return Err(Failure::new(
-                            "STALE_REF",
-                            "window geometry changed since windows; refresh before physical input",
-                        ));
-                    }
-                }
+                self.verified_bounds(request, target.as_ref())?;
                 if matches!(action, "check" | "uncheck") {
                     let checked = target
                         .as_ref()
