@@ -5,7 +5,7 @@ use ev_gui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Subscription, div, prelude::*,
     px,
 };
-use ev_protocol::{Entry, Item};
+use ev_protocol::Item;
 
 use super::{Connection, HideContextDock, OpenContextDock, SessionView};
 use crate::{
