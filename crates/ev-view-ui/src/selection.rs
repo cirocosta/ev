@@ -1382,18 +1382,22 @@ mod tests {
         cx.read_from_clipboard().and_then(|item| item.text())
     }
 
+    /// A changed leaf drops the selection, in it or in a leaf that stayed.
     #[ev_gui::test]
-    fn dense_source_change_invalidates_unchanged_leaf_selection(cx: &mut TestAppContext) {
-        let (view, cx) = fixture(cx);
-        let selected = selection(&view, cx);
-        drag(cx, at(&selected, 1, 0), at(&selected, 1, 4));
-        view.update(cx, |view, cx| {
-            view.text = "changed".into();
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_keystrokes("cmd-c");
-        assert_ne!(clipboard(cx).as_deref(), Some("last"));
+    fn changed_output_clears_old_selection(cx: &mut TestAppContext) {
+        for (leaf, end) in [(0, 5), (1, 4)] {
+            let (view, cx) = fixture(cx);
+            let selected = selection(&view, cx);
+            drag(cx, at(&selected, leaf, 0), at(&selected, leaf, end));
+            view.update(cx, |view, cx| {
+                view.text = "世".into();
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+            cx.simulate_keystrokes("cmd-c");
+            assert_eq!(clipboard(cx), Some("sentinel".into()));
+        }
     }
 
     #[test]
@@ -1941,28 +1945,9 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn centered_short_wrapped_row(cx: &mut TestAppContext) {
+    fn aligned_short_wrapped_rows(cx: &mut TestAppContext) {
         aligned_wrap(cx, ev_gui::TextAlign::Center);
-    }
-
-    #[ev_gui::test]
-    fn right_aligned_short_wrapped_row(cx: &mut TestAppContext) {
         aligned_wrap(cx, ev_gui::TextAlign::Right);
-    }
-
-    #[ev_gui::test]
-    fn changed_output_clears_old_selection(cx: &mut TestAppContext) {
-        let (view, cx) = fixture(cx);
-        let selected = selection(&view, cx);
-        drag(cx, at(&selected, 0, 0), at(&selected, 0, 5));
-        view.update(cx, |view, cx| {
-            view.text = "世".into();
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(clipboard(cx), Some("sentinel".into()));
     }
 
     struct Two {

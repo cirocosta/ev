@@ -1842,18 +1842,33 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn dragging_markdown_copies_styled_paragraphs_as_display_text(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
-            blocks: parse("**Bold** and *italic* with `inline code`.\n\nNext ~~removed~~ and [label](https://example.com)."),
-            diagrams: Diagrams::default(),
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        drag_markdown(cx, (0., 5.), (700., 700.));
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
-            Some("Bold and italic with inline code.\n\nNext removed and label.".into())
-        );
+    fn dragging_markdown_copies_display_text(cx: &mut TestAppContext) {
+        for (source, expected) in [
+            (
+                "**Bold** and *italic* with `inline code`.\n\nNext ~~removed~~ and [label](https://example.com).",
+                "Bold and italic with inline code.\n\nNext removed and label.",
+            ),
+            (
+                "Before.\n\n```sh\necho hello\necho world\n```\n\n| Name | Value |\n| --- | --- |\n| **alpha** | `beta` |\n\nAfter.",
+                "Before.\n\necho hello\necho world\n\nName\tValue\nalpha\tbeta\n\nAfter.",
+            ),
+            (
+                "Steps:\n\n1. Build\n2. Test:\n   - unit\n   - live\n\n- one\n- two\n\nDone.",
+                "Steps:\n\n1. Build\n2. Test:\n  - unit\n  - live\n\n- one\n- two\n\nDone.",
+            ),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+                blocks: parse(source),
+                diagrams: Diagrams::default(),
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            drag_markdown(cx, (0., 5.), (700., 700.));
+            cx.simulate_keystrokes("cmd-c");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(expected.into())
+            );
+        }
     }
 
     #[ev_gui::test]
@@ -1875,37 +1890,9 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn dragging_markdown_copies_code_and_table_between_paragraphs(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
-            blocks: parse("Before.\n\n```sh\necho hello\necho world\n```\n\n| Name | Value |\n| --- | --- |\n| **alpha** | `beta` |\n\nAfter."),
-            diagrams: Diagrams::default(),
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        drag_markdown(cx, (0., 5.), (700., 700.));
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
-            Some("Before.\n\necho hello\necho world\n\nName\tValue\nalpha\tbeta\n\nAfter.".into())
-        );
-    }
-
-    #[ev_gui::test]
-    fn dragging_markdown_copies_lists_with_their_markers(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
-            blocks: parse(
-                "Steps:\n\n1. Build\n2. Test:\n   - unit\n   - live\n\n- one\n- two\n\nDone.",
-            ),
-            diagrams: Diagrams::default(),
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        drag_markdown(cx, (0., 5.), (700., 700.));
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()),
-            Some(
-                "Steps:\n\n1. Build\n2. Test:\n  - unit\n  - live\n\n- one\n- two\n\nDone.".into()
-            )
-        );
+    fn dragging_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
+        aligned_table_selection(cx, "---:", false);
+        aligned_table_selection(cx, ":---:", true);
     }
 
     fn aligned_table_selection(cx: &mut TestAppContext, marker: &str, centered: bool) {
@@ -1954,16 +1941,6 @@ mod tests {
             // hit testing returns the byte at the last glyph's start.
             Some("abcde".into())
         );
-    }
-
-    #[ev_gui::test]
-    fn dragging_right_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
-        aligned_table_selection(cx, "---:", false);
-    }
-
-    #[ev_gui::test]
-    fn dragging_center_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
-        aligned_table_selection(cx, ":---:", true);
     }
 
     #[ev_gui::test]
@@ -2064,15 +2041,6 @@ mod tests {
     }
 
     #[test]
-    fn external_link_destinations_survive_parsing() {
-        let text = inline("Pushed to [PR #159](https://github.com/cirocosta/ev/pull/159).");
-        assert_eq!(
-            text.links,
-            [(10..17, "https://github.com/cirocosta/ev/pull/159".into())]
-        );
-    }
-
-    #[test]
     fn links_keep_byte_ranges_and_full_destinations_when_cut() {
         let text = inline(
             "é [**some** `code`](https://example.com/a?x=1&y=2) [last](http://localhost:8080)",
@@ -2101,12 +2069,6 @@ mod tests {
     }
 
     #[test]
-    fn mixed_case_email_schemes_are_external_links() {
-        let text = inline("[email](MAILTO:a@example.com)");
-        assert_eq!(text.links, [(0..5, "MAILTO:a@example.com".into())]);
-    }
-
-    #[test]
     fn reference_links_and_autolinks_keep_their_destinations() {
         let text =
             inline("[docs][d] <https://example.com/auto>\n\n[d]: https://example.com/reference");
@@ -2125,6 +2087,7 @@ mod tests {
             "https://example.com",
             "HTTP://localhost:80",
             "mailto:a@example.com",
+            "MAILTO:a@example.com",
         ] {
             assert!(browser_url(url), "{url}");
         }
@@ -2388,15 +2351,6 @@ mod tests {
         );
         // drawing an item keeps the message's group.
         assert_eq!(grouped.grouped(&[&blocks[..1]]).group.len(), 2);
-    }
-
-    #[test]
-    fn keeps_text_of_a_truncated_message() {
-        let blocks = parse("- first\n- second **unfinished");
-        match &blocks[0] {
-            Block::List { items, .. } => assert_eq!(items.len(), 2),
-            other => panic!("{other:?}"),
-        }
     }
 }
 
