@@ -50,7 +50,10 @@ pub(crate) fn compose(session: &Value) -> String {
         };
         section(&mut result, &text);
     }
-    section(&mut result, CODEMODE);
+    section(
+        &mut result,
+        &ev_tools::codemode::prompt_text("codemode.md", CODEMODE),
+    );
     section(&mut result, MEMORY);
     section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {

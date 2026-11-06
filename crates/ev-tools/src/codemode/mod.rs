@@ -19,7 +19,9 @@ pub use value::Value;
 use compile::{Const, Op};
 use ev_protocol::model::ToolSpec;
 use serde_json::json;
+use std::borrow::Cow;
 use std::fmt;
+use std::path::Path;
 
 pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
 
@@ -338,11 +340,20 @@ pub fn arguments(arguments: &serde_json::Value) -> Result<Arguments<'_>, String>
     })
 }
 
+/// Built-in prompt text, or its replacement from the server's
+/// `EV_PROMPT_LAB` directory, so experiments compare variants without a rebuild.
+pub fn prompt_text(name: &str, builtin: &'static str) -> Cow<'static, str> {
+    std::env::var_os("EV_PROMPT_LAB")
+        .and_then(|directory| std::fs::read_to_string(Path::new(&directory).join(name)).ok())
+        .map_or(Cow::Borrowed(builtin), Cow::Owned)
+}
+
 pub fn spec() -> ToolSpec {
+    let description = prompt_text("codemode-tool.md", DESCRIPTION);
     ToolSpec {
         name: TOOL.into(),
         description: format!(
-            "{DESCRIPTION}\nDirect-only tools (not callable inside code mode): {}; call them directly instead. Code mode cannot call itself.",
+            "{description}\nDirect-only tools (not callable inside code mode): {}; call them directly instead. Code mode cannot call itself.",
             FORBIDDEN
                 .iter()
                 .map(|name| format!("`{name}`"))
