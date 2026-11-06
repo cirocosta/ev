@@ -678,22 +678,31 @@ fn freeze(references: &[&Reference]) -> Result<Intent, String> {
     let mut inputs: Vec<VolumeInput> = Vec::new();
     let mut seen = HashSet::new();
     for reference in references {
-        if let Reference::Project(p) = reference {
-            project = Some(p.id.clone());
-            continue;
-        }
-        if matches!(reference, Reference::Directory(_)) {
-            continue;
-        }
+        let mut input = VolumeInput::default();
         let identity = match reference {
+            Reference::Project(p) => {
+                project = Some(p.id.clone());
+                continue;
+            }
+            Reference::Directory(_) => continue,
             Reference::Git {
                 repository,
                 branch,
                 commit,
-            } => ("git", repository.as_str(), branch.as_str(), commit.as_str()),
-            Reference::Folder(path) => ("folder", path.as_str(), "", ""),
-            Reference::Previous { handle, .. } => ("volume", handle.as_str(), "", ""),
-            Reference::Project(_) | Reference::Directory(_) => unreachable!(),
+            } => {
+                input.repository.clone_from(repository);
+                input.branch.clone_from(branch);
+                input.commit.clone_from(commit);
+                ("git", repository.as_str(), branch.as_str(), commit.as_str())
+            }
+            Reference::Folder(path) => {
+                input.directory.clone_from(path);
+                ("folder", path.as_str(), "", "")
+            }
+            Reference::Previous { handle, .. } => {
+                input.volume.clone_from(handle);
+                ("volume", handle.as_str(), "", "")
+            }
         };
         if !seen.insert(identity) {
             continue;
@@ -721,24 +730,7 @@ fn freeze(references: &[&Reference]) -> Result<Intent, String> {
             name = format!("{base}-{suffix}");
             suffix += 1;
         }
-        let mut input = VolumeInput {
-            name,
-            ..VolumeInput::default()
-        };
-        match reference {
-            Reference::Git {
-                repository,
-                branch,
-                commit,
-            } => {
-                input.repository.clone_from(repository);
-                input.branch.clone_from(branch);
-                input.commit.clone_from(commit);
-            }
-            Reference::Folder(path) => input.directory.clone_from(path),
-            Reference::Previous { handle, .. } => input.volume.clone_from(handle),
-            Reference::Project(_) | Reference::Directory(_) => unreachable!(),
-        }
+        input.name = name;
         inputs.push(input);
     }
     Ok((project, cwd, inputs))
