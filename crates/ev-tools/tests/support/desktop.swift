@@ -9,6 +9,10 @@ edit.submenu = commands; menu.addItem(edit); app.mainMenu = menu
 var clicks = 0
 var rowCount = 100
 var sample = 0
+var downs = 0
+var drags = 0
+var ups = 0
+var drops = 0
 let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 560, height: 420), styleMask: [.titled, .closable], backing: .buffered, defer: false)
 window.title = "ev accessible macOS fixture"
 window.setAccessibilityIdentifier("window-a")
@@ -32,6 +36,25 @@ for index in 0 ..< 100 {
 
 pane.documentView = rows; content.addSubview(pane); window.contentView = content
 window.makeKeyAndOrderFront(nil); app.activate()
+/// the owned drag detector: counters observe synthetic posts and a drop lands
+/// only when the release reaches the label surface and no cancel marker exists.
+let dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]) { event in
+    switch event.type {
+    case .leftMouseDown: downs += 1
+    case .leftMouseDragged: drags += 1
+    case .leftMouseUp:
+        ups += 1
+        let point = window.contentView.convert(event.locationInWindow, from: nil)
+        let refused = FileManager.default.fileExists(atPath: root.appendingPathComponent("cancel-drop").path)
+        if !refused, label.frame.contains(point) {
+            drops += 1
+        }
+    default: break
+    }
+    return event
+}
+
+_ = dragMonitor
 let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     MainActor.assumeIsolated {
         let grow = root.appendingPathComponent("large-tree")
@@ -62,7 +85,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         }
         let selection = (window.firstResponder as? NSTextView)?.selectedRange() ?? NSRange(location: 0, length: 0)
         sample += 1
-        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount]
+        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount, "downs": downs, "drags": drags, "ups": ups, "drops": drops]
         if let bytes = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
             try? bytes.write(to: root.appendingPathComponent("state.json"), options: .atomic)
         }

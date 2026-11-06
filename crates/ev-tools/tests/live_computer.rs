@@ -668,6 +668,72 @@ fn physical_workflow(
         moved.to_string(),
     )
     .unwrap();
+    // same-window guarded drag: down at the button, drop on the label surface.
+    let label = driver.find(window, "Ready", None);
+    let button_bounds = driver.call(json!({"action":"get","ref":button}))["bounds"].clone();
+    let label_bounds = driver.call(json!({"action":"get","ref":label}))["bounds"].clone();
+    let center = |element: &Value| {
+        json!({
+            "x": element["x"].as_f64().unwrap() - win["x"].as_f64().unwrap()
+                + element["width"].as_f64().unwrap() / 2.0,
+            "y": element["y"].as_f64().unwrap() - win["y"].as_f64().unwrap()
+                + element["height"].as_f64().unwrap() / 2.0,
+        })
+    };
+    let anchor = center(&button_bounds);
+    let drop = center(&label_bounds);
+    let mid = json!({
+        "x": (anchor["x"].as_f64().unwrap() + drop["x"].as_f64().unwrap()) / 2.0,
+        "y": (anchor["y"].as_f64().unwrap() + drop["y"].as_f64().unwrap()) / 2.0,
+    });
+    let points = vec![anchor, mid, drop];
+    let before = state(&driver.root, |_| true);
+    let drag = driver.call(
+        json!({"action":"physical_drag","window":window,"space":"window","points":points}),
+    );
+    assert_eq!(drag["delivery"], "delivered_unverified");
+    assert_eq!(drag["posts_delivered"], 5);
+    assert_eq!(drag["pointer_moved"], true);
+    let base_drops = before["drops"].as_u64().unwrap();
+    let base_downs = before["downs"].as_u64().unwrap();
+    let base_drags = before["drags"].as_u64().unwrap();
+    let base_ups = before["ups"].as_u64().unwrap();
+    let dropped = state(&driver.root, |v| {
+        v["drops"].as_u64().is_some_and(|n| n == base_drops + 1)
+    });
+    // exactly one down, one up, and one drag per waypoint; no stranded button.
+    assert_eq!(dropped["downs"].as_u64().unwrap(), base_downs + 1);
+    assert_eq!(dropped["drags"].as_u64().unwrap(), base_drags + 2);
+    assert_eq!(dropped["ups"].as_u64().unwrap(), base_ups + 1);
+    fs::write(
+        driver.root.join("physical-drag-readback.json"),
+        dropped.to_string(),
+    )
+    .unwrap();
+    // gated-cancel variant: the fixture refuses the drop, so a delivered release
+    // must leave no drop side effect behind.
+    fs::write(driver.root.join("cancel-drop"), b"refuse").unwrap();
+    let before = dropped.clone();
+    let base_drops = before["drops"].as_u64().unwrap();
+    let base_downs = before["downs"].as_u64().unwrap();
+    let base_drags = before["drags"].as_u64().unwrap();
+    let base_ups = before["ups"].as_u64().unwrap();
+    let cancelled = driver.call(
+        json!({"action":"physical_drag","window":window,"space":"window","points":points}),
+    );
+    assert_eq!(cancelled["delivery"], "delivered_unverified");
+    let refused = state(&driver.root, |v| {
+        v["ups"].as_u64().is_some_and(|n| n == base_ups + 1)
+    });
+    assert_eq!(refused["downs"].as_u64().unwrap(), base_downs + 1);
+    assert_eq!(refused["drags"].as_u64().unwrap(), base_drags + 2);
+    assert_eq!(refused["drops"].as_u64().unwrap(), base_drops);
+    fs::write(
+        driver.root.join("physical-drag-cancel-readback.json"),
+        refused.to_string(),
+    )
+    .unwrap();
+    let _ = fs::remove_file(driver.root.join("cancel-drop"));
 }
 
 #[cfg(target_os = "linux")]

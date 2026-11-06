@@ -8,14 +8,50 @@ root = Path(sys.argv[1])
 kind = sys.argv[2]
 clicks = 0
 row_count = 100
+downs = 0
+drags = 0
+ups = 0
+drops = 0
 
 
 def write_state():
     state = {"pid": os.getpid(), "toolkit": kind, "text": text(), "clicks": clicks,
-             "checked": checked(), "scroll": scroll(), "selection": selection(), "rows": row_count}
+             "checked": checked(), "scroll": scroll(), "selection": selection(), "rows": row_count,
+             "downs": downs, "drags": drags, "ups": ups, "drops": drops}
     pending = root / "state.pending"
     pending.write_text(json.dumps(state, ensure_ascii=False))
     pending.replace(root / "state.json")
+
+
+def drop_accepted(widget, release):
+    # the owned drag detector: a release on the label surface is a drop unless
+    # the cancel marker asks the fixture to refuse it.
+    if (root / "cancel-drop").exists():
+        return False
+    try:
+        _, x, y = widget.translate_coordinates(label, release.x, release.y)
+    except (AttributeError, TypeError):
+        return False
+    allocation = label.get_allocation()
+    return (-4 <= x <= allocation.width + 4
+            and -4 <= y <= allocation.height + 4)
+
+
+def drag_event(widget, event):
+    global downs, drags, ups, drops
+    if event.type == Gdk.EventType.BUTTON_PRESS:
+        downs += 1
+    elif event.type == Gdk.EventType.BUTTON_RELEASE:
+        ups += 1
+        if drop_accepted(widget, event):
+            drops += 1
+    elif (event.type == Gdk.EventType.MOTION_NOTIFY
+          and event.state & Gdk.ModifierType.BUTTON1_MASK):
+        drags += 1
+    else:
+        return False
+    write_state()
+    return False
 
 
 def clicked(*_):
@@ -43,7 +79,7 @@ def grow_rows():
 if kind == "gtk":
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk, GLib
+    from gi.repository import Gdk, GLib, Gtk
     window = Gtk.Window(title="ev accessible GTK fixture")
     window.set_default_size(560, 420)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -54,6 +90,13 @@ if kind == "gtk":
     button = Gtk.Button(label="Activate")
     button.connect("clicked", clicked)
     box.pack_start(button, False, False, 0)
+    # the button owns the implicit grab during a drag, so its handlers see the
+    # whole gesture: press, motion while held, and the release that would drop.
+    button.add_events(Gdk.EventMask.POINTER_MOTION_MASK
+                      | Gdk.EventMask.BUTTON_MOTION_MASK)
+    button.connect("button-press-event", drag_event)
+    button.connect("button-release-event", drag_event)
+    button.connect("motion-notify-event", drag_event)
     check = Gtk.CheckButton(label="Option")
     box.pack_start(check, False, False, 0)
     label = Gtk.Label(label="Ready")
@@ -88,7 +131,7 @@ if kind == "gtk":
     GLib.timeout_add(20, tick)
     Gtk.main()
 else:
-    from PyQt6.QtCore import QTimer
+    from PyQt6.QtCore import QEvent, QObject, QPoint, QTimer
     from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLineEdit, QPushButton, QCheckBox, QLabel, QScrollArea
     app = QApplication([])
     window = QWidget()
@@ -105,6 +148,32 @@ else:
     box.addWidget(check)
     label = QLabel("Ready")
     box.addWidget(label)
+
+    class DragCounter(QObject):
+        # Qt delivers grabbed pointer events through the application filter, so
+        # press/motion/release and the marker-gated drop all stay observable here.
+        def eventFilter(self, _obj, event):
+            global downs, drags, ups, drops, pressed
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonPress:
+                downs += 1
+                pressed = True
+            elif kind == QEvent.Type.MouseMove and pressed:
+                drags += 1
+            elif kind == QEvent.Type.MouseButtonRelease and pressed:
+                ups += 1
+                pressed = False
+                if not (root / "cancel-drop").exists():
+                    origin = label.mapToGlobal(QPoint(0, 0))
+                    point = event.globalPosition().toPoint()
+                    if (origin.x() - 4 <= point.x() <= origin.x() + label.width() + 4
+                            and origin.y() - 4 <= point.y() <= origin.y() + label.height() + 4):
+                        drops += 1
+                write_state()
+            return False
+
+    pressed = False
+    app.installEventFilter(DragCounter(app))
     pane = QScrollArea()
     pane.setAccessibleName("Scrollable content")
     rows = QWidget()
