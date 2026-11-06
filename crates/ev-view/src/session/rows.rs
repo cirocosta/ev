@@ -424,9 +424,10 @@ pub(super) fn wanted_children(
         let Some(child) = &tool.child else { continue };
         let durable = t.state.delegations.iter().find(|d| d.call == tool.call.id);
         if durable.is_none()
-            && t.state.delegations.iter().any(|d| {
-                child.session.starts_with(&d.child) || d.child.starts_with(&child.session)
-            })
+            && t.state
+                .delegations
+                .iter()
+                .any(|d| child.session.starts_with(&d.child) || d.child.starts_with(&child.session))
         {
             continue;
         }
