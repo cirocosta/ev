@@ -350,6 +350,22 @@ pub(super) fn prepare(request: &Request, target: Option<(&Node, u32)>) -> Result
     let locks = caps | x.modifier_mask(0xff7f)?;
     let mut events = Vec::<(u8, u8, i16, i16)>::new();
     if action == "press" || action == "physical_type" {
+        // keyboard events land on the focused window, so a named target must own
+        // focus before the first key down; without the field behavior is unchanged.
+        if let Some((node, pid)) = target {
+            let window = x.correlate(node, pid)?;
+            let active = x
+                .property(x.root, b"_NET_ACTIVE_WINDOW", 1)?
+                .value32()
+                .and_then(|mut ids| ids.next());
+            if active != Some(window) {
+                let reason = match active {
+                    Some(active) => format!("target window is not focused (active X11 window {active:#x}); retry only after re-verifying focus"),
+                    None => "cannot verify focus: no window manager active window; retry only after re-verifying focus".to_string(),
+                };
+                return Err(Failure::new("ACTION_FAILED", reason));
+            }
+        }
         let mut chords = Vec::<Vec<u32>>::new();
         if action == "physical_type" {
             for character in request.string("text").chars() {
@@ -529,7 +545,11 @@ pub(super) fn post(input: &crate::Input, target: Option<(&Node, u32)>) -> Result
     if let Some((node, pid)) = target {
         let window = x.correlate(node, pid)?;
         x.visible(window, node.bounds)?;
-        if !node.bounds.contains(input.point) {
+        // keyboard events carry no meaningful point: the expected-window guard
+        // ran in prepare, so containment would only compare the idle (0,0) point.
+        if !matches!(input.kind.as_str(), "key_down" | "key_up")
+            && !node.bounds.contains(input.point)
+        {
             return Err(Failure::new(
                 "STALE_REF",
                 "input point no longer belongs to target window",
