@@ -142,7 +142,8 @@ impl SessionView {
                     .planning
                     .as_ref()
                     .is_some_and(|plan| plan.enabled),
-                self.goal_status().is_some_and(crate::goal::Stand::active),
+                // paused goals still allow automatic questions; presentation does not gate them.
+                self.goal_status().filter(|stand| stand.active()),
             ) == crate::composer::Mode::Compose;
         self.asking.take_focus = false;
         if was_active || self.asking.active {
@@ -452,6 +453,35 @@ mod tests {
             assert_eq!(view.asking.draft.as_ref().unwrap().id, "q2");
             assert!(view.question_form(Key::top(0, 0), &question()).is_none());
         });
+    }
+
+    #[ev_gui::test]
+    fn paused_goal_question_activates_and_closing_restores_goal_presentation(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("test", "test", cx));
+        view.update(cx, |view, cx| {
+            view.transcript.state.goal = Some(ev_protocol::Goal {
+                status: "paused".into(),
+                ..Default::default()
+            });
+            view.transcript.state.question = Some(question());
+            view.sync_question(cx);
+            assert!(view.answering());
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("question-composer").is_some());
+        view.update(cx, |view, cx| {
+            view.transcript.state.question = None;
+            view.sync_question(cx);
+            view.panes.redraw_box(cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            cx.debug_bounds("composer-mode-indicator-GoalPaused")
+                .is_some()
+        );
     }
 
     #[ev_gui::test]

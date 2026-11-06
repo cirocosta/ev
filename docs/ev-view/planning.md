@@ -11,9 +11,9 @@ session directory. Entering mode does not create the file or start a turn.
    and resolves material decisions before presenting the saved revision.
 3. Open the document link to review or edit the draft. Save human edits before
    asking the model to revise or present it again.
-4. When the idle session shows **Plan ready**, choose **Implement here**, or send
-   `/plan implement` in the viewer or terminal. To opt into the existing audited
-   goal loop, choose **Implement until verified**, or `/plan implement goal`.
+4. When the idle session shows **Plan ready**, choose **Implement until verified**,
+   or send `/plan implement` in the viewer or terminal. This enters Goal mode and
+   continues implementation until verified or blocked.
 
 Readiness is explicit: the native model calls `present_plan` after saving the
 proposal. A file's existence or assistant prose alone does not mark it ready.
@@ -38,21 +38,22 @@ requests implementation in the same session. There is no intermediate mode-off
 request. Later draft changes do not expand the accepted scope: the model must
 compare the live draft and surface material divergence.
 
-Ordinary implementation accepts plans up to 256 KiB. Goal-backed implementation
-uses the full accepted text as the immutable initial goal objective and accepts
-up to 16 KiB (UTF-8 bytes). Larger plans are refused before acceptance: shorten
-and present the plan again, or choose ordinary implementation. Nothing silently
-summarizes or truncates the objective. Later explicit goal edits follow the
-existing goal policy; edits to the plan file do not edit the goal.
+Implementation uses the full accepted text as the immutable initial goal objective
+and accepts up to 16 KiB (UTF-8 bytes). Larger plans are refused before acceptance:
+shorten and present the plan again. Nothing silently summarizes or truncates the
+objective. Later explicit goal edits follow the existing goal policy; edits to
+the plan file do not edit the goal.
 
-Goal-backed execution requires an available Decisions completion auditor and
-explicit user opt-in. The model may recommend it for multi-cycle work but cannot
-enable it. It uses the existing default budget of eight audited turns, not an
-unlimited run. Uncertain audits, interruptions, errors, restart, or exhausted
+Execution requires an available Decisions completion auditor. Choosing
+implementation approves the accepted scope and starts the existing audited goal
+loop. The model cannot enable the auditor. Execution uses the existing default
+budget of eight audited turns, not an unlimited run. Uncertain audits, interruptions, errors, restart, or exhausted
 budgets can pause the goal; inspect the feed and resolve blockers before resuming.
 It does not raise provider budgets or change configuration or permissions.
-Clear an existing paused goal before accepting a goal-backed plan; verified or
-cleared goals can be replaced. Ordinary implementation does not replace goals.
+Clear an existing paused goal before accepting a plan; verified or cleared goals
+can be replaced. Working and auditing goals keep the Goal color and mode label
+in the composer. Paused goals show **Goal paused** with the same styling; verified
+or cleared goals return an empty composer to neutral.
 
 Finish or resolve local messages, attachments, review comments, editor drafts,
 pending saves, and uncertain save outcomes first. Implementation requires an
@@ -71,11 +72,11 @@ A lost reply does not prove failure. Retry implementation with the retained inpu
 identity and immutable attempted snapshot. The server deduplicates an exact
 retry even after the file changes, mode exits, or auditor configuration changes;
 reusing an ID for different content or a different goal choice conflicts. A
-retained uncertain attempt keeps its original choice even if you use the other
-implementation action to retry. A definitive refusal releases the retained attempt;
-resolve the indicated blocker before trying again. If the auditor is unavailable,
-you can choose ordinary implementation of the same ready revision. A changed plan
-still needs review and presentation. Nothing retries a new request on its own.
+retained uncertain attempt keeps its exact original payload, including historical
+non-goal handoffs. A definitive refusal releases the retained attempt; resolve the
+indicated blocker before trying again. If the auditor is unavailable, configure it
+before implementation. A changed plan still needs review and presentation. Nothing
+retries a new request on its own.
 
 Reconnect restores readiness from the event log. Restart remains conservative:
 an accepted input that had not dispatched can be discarded during recovery,

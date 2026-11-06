@@ -108,7 +108,6 @@ impl SessionView {
     pub(super) fn implement_plan(
         &mut self,
         claim: bool,
-        goal: bool,
         draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
@@ -161,7 +160,7 @@ impl SessionView {
                 text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                 mode: "steer".into(),
                 implementation: Some(ev_protocol::PlanImplementation {
-                    goal,
+                    goal: true,
                     version: proposal.version.clone(),
                     content: file.content.clone(),
                 }),
@@ -201,24 +200,15 @@ impl SessionView {
         cx.notify();
     }
 
-    fn implementation_action(view: &Entity<Self>, goal: bool, label: &'static str) -> AnyElement {
+    fn implementation_action(view: &Entity<Self>, label: &'static str) -> AnyElement {
         let view = view.clone();
-        let id = if goal {
-            "planning-implement-goal"
-        } else {
-            "planning-implement"
-        };
-        clickable(id)
-            .debug_selector(move || id.into())
-            .text_color(if goal {
-                theme::muted()
-            } else {
-                theme::planning()
-            })
+        clickable("planning-implement")
+            .min_w(px(96.))
+            .debug_selector(|| "planning-implement".into())
+            .text_color(theme::planning())
             .on_click(move |_, _, cx| {
                 view.update(cx, |v, cx| {
-                    let value = if goal { "implement goal" } else { "implement" };
-                    v.command(crate::commands::Command::Plan, Some(value.into()), cx);
+                    v.command(crate::commands::Command::Plan, Some("implement".into()), cx);
                 });
             })
             .child(label)
@@ -289,36 +279,31 @@ impl SessionView {
                     .child("Plan changed; review and present it again"),
             );
         }
+        let mut actions = div().flex().min_w_0().items_center().gap_2();
         if ready || self.plan_draft.attempt.is_some() {
-            row = row.child(Self::implementation_action(
+            actions = actions.child(Self::implementation_action(
                 view,
-                false,
                 if self.plan_draft.submitting {
                     "Implementing…"
                 } else if self.plan_draft.attempt.is_some() {
                     "Retry implementation"
                 } else {
-                    "Implement here"
+                    "Implement until verified"
                 },
-            ));
-        }
-        if ready && self.plan_draft.attempt.is_none() {
-            row = row.child(Self::implementation_action(
-                view,
-                true,
-                "Implement until verified",
             ));
         }
         let view = view.clone();
         Some(
             row.child(
-                cards::icon_button("planning-recheck", Icon::RotateCw, theme::muted())
-                    .debug_selector(|| "planning-recheck".into())
-                    .size(px(24.))
-                    .p_0()
-                    .flex_none()
-                    .tooltip(|_, cx| cx.new(|_| cards::Tip("Recheck plan")).into())
-                    .on_click(move |_, _, cx| view.update(cx, Self::refresh_plan)),
+                actions.child(
+                    cards::icon_button("planning-recheck", Icon::RotateCw, theme::muted())
+                        .debug_selector(|| "planning-recheck".into())
+                        .size(px(24.))
+                        .p_0()
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| cards::Tip("Recheck plan")).into())
+                        .on_click(move |_, _, cx| view.update(cx, Self::refresh_plan)),
+                ),
             )
             .into_any_element(),
         )
@@ -481,9 +466,23 @@ mod tests {
         (client, worker)
     }
 
+    fn legacy_attempt() -> ev_protocol::Input {
+        ev_protocol::Input {
+            id: ev_client::new_input_id(),
+            text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+            mode: "steer".into(),
+            implementation: Some(ev_protocol::PlanImplementation {
+                goal: false,
+                version: "v1".into(),
+                content: "# Accepted".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn planning_implementation_keeps_snapshot_on_lost_reply_and_preserves_local_work() {
-        for newer_draft in [None, Some("newer draft")] {
+        for (newer_draft, legacy) in [(None, false), (Some("newer draft"), false), (None, true)] {
             let (client, worker) = implementation_client();
             let (completed, completion) = std::sync::mpsc::channel();
             let mut cx = TestAppContext::single();
@@ -503,26 +502,25 @@ mod tests {
                     git_head: None,
                 });
                 v.plan_draft.state = Availability::Available;
-                v.command(
-                    crate::commands::Command::Plan,
-                    Some("implement goal".into()),
-                    cx,
-                );
+                if legacy {
+                    v.plan_draft.attempt = Some(legacy_attempt());
+                }
+                v.command(crate::commands::Command::Plan, Some("implement".into()), cx);
                 assert!(v.plan_draft.submitting);
                 // repeated clicks never enqueue a second identity.
-                v.implement_plan(false, false, None, cx);
+                v.implement_plan(false, None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
                 assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
                 let attempt = v.plan_draft.attempt.clone().unwrap();
                 v.set_box("keep my draft", cx);
-                v.implement_plan(false, false, None, cx);
+                v.implement_plan(false, None, cx);
                 assert!(!v.plan_draft.submitting);
                 assert_eq!(v.box_text(cx), "keep my draft");
                 assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
                 v.set_box("", cx);
-                v.implement_plan(false, false, None, cx);
+                v.implement_plan(false, None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
@@ -540,7 +538,7 @@ mod tests {
                 );
                 v.set_box("/plan implement", cx);
                 let (revision, _) = v.editor.read(cx).draft_snapshot().unwrap();
-                v.implement_plan(false, false, Some(revision), cx);
+                v.implement_plan(false, Some(revision), cx);
                 if let Some(text) = newer_draft {
                     v.set_box(text, cx);
                 }
@@ -570,7 +568,7 @@ mod tests {
             }
             let sent = worker.join().unwrap();
             let plan = sent.implementation.unwrap();
-            assert!(plan.goal);
+            assert_eq!(plan.goal, !legacy);
             assert_eq!(plan.content, "# Accepted");
             view.read_with(&cx, |v, cx| {
                 assert!(!v.transcript.state.planning.as_ref().unwrap().enabled);
@@ -665,9 +663,157 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn planning_input_fold_updates_cached_composer_through_goal_lifecycle(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
+        events(&view, cx, &["session", "planning"]);
+        view.update(cx, |v, cx| {
+            v.transcript.state.planning.as_mut().unwrap().enabled = true;
+            v.panes.redraw_box(cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("composer-mode-indicator-Plan").is_some());
+        for (payload, expected) in [
+            (
+                json!({"type":"input","input":{"id":"accepted","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"mode":"steer","implementation":{"goal":true,"version":"v1","content":"# Accepted"}}}),
+                "Goal",
+            ),
+            (
+                json!({"type":"turn.start","turn_start":{"id":"work"}}),
+                "Goal",
+            ),
+            (
+                json!({"type":"message","message":{"role":"assistant","text":"implementation progress"}}),
+                "Goal",
+            ),
+            (
+                json!({"type":"turn.end","turn_end":{"id":"work","status":"done"}}),
+                "Goal",
+            ),
+            (
+                json!({"type":"goal","goal":{"id":"accepted","action":"pause"}}),
+                "GoalPaused",
+            ),
+            (
+                json!({"type":"goal","goal":{"id":"accepted","action":"resume"}}),
+                "Goal",
+            ),
+            (
+                json!({"type":"goal","goal":{"id":"accepted","action":"audit","verdict":{"verdict":"verified"}}}),
+                "Compose",
+            ),
+            (
+                json!({"type":"goal","goal":{"id":"accepted","action":"clear"}}),
+                "Compose",
+            ),
+        ] {
+            view.update(cx, |v, cx| {
+                let mut event = payload;
+                event["seq"] = json!(v.transcript.state.last_seq + 1);
+                event["time"] = json!("2026-10-29T12:00:00Z");
+                v.apply(
+                    vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                        serde_json::from_value(event).unwrap(),
+                    )))],
+                    cx,
+                );
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let indicator = match expected {
+                "Goal" => Some("composer-mode-indicator-Goal"),
+                "GoalPaused" => Some("composer-mode-indicator-GoalPaused"),
+                _ => None,
+            };
+            assert!(cx.debug_bounds("composer-field").is_some());
+            for selector in [
+                "composer-mode-indicator-Plan",
+                "composer-mode-indicator-Goal",
+                "composer-mode-indicator-GoalPaused",
+            ] {
+                assert_eq!(
+                    cx.debug_bounds(selector).is_some(),
+                    indicator == Some(selector),
+                    "{expected}: {selector}"
+                );
+            }
+            if let Some(indicator) = indicator {
+                for text in ["/plan off", "/goal", ""] {
+                    view.update(cx, |v, cx| v.set_box(text, cx));
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    assert!(cx.debug_bounds(indicator).is_some(), "{expected}: {text}");
+                }
+                cx.update(|window, cx| view.update(cx, |v, cx| v.start_feed_search(window, cx)));
+                cx.update(|window, cx| window.draw(cx).clear());
+                assert!(cx.debug_bounds("composer-mode-indicator-Search").is_some());
+                view.update(cx, SessionView::cancel_feed_search);
+                cx.update(|window, cx| window.draw(cx).clear());
+                assert!(cx.debug_bounds(indicator).is_some());
+                if view.read_with(cx, |v, _| v.last_fork_seq().is_some()) {
+                    view.update(cx, |v, cx| {
+                        assert!(v.open_fork_composer("temporary".into(), cx));
+                    });
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    assert!(cx.debug_bounds("fork-destination").is_some());
+                    view.update(cx, SessionView::cancel_fork_composer);
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    assert!(cx.debug_bounds(indicator).is_some());
+                    view.update(cx, |v, cx| v.set_box("", cx));
+                }
+            }
+        }
+    }
+
+    #[ev_gui::test]
+    fn planning_historical_fork_is_neutral_but_recovered_parent_shows_paused_goal(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
+        for parent in [false, true] {
+            view.update(cx, |v, cx| {
+                v.apply(vec![Followed::Signal(ev_client::Signal::Reset)], cx);
+            });
+            events(&view, cx, &["session"]);
+            let mut batch = vec![];
+            if parent {
+                batch.push(json!({"type":"planning","planning":{"enabled":true}}));
+            }
+            batch.push(json!({"type":"input","input":{"id":"accepted","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"mode":"steer","implementation":{"goal":true,"version":"v1","content":"# Historical"}}}));
+            if parent {
+                batch.push(json!({"type":"goal","goal":{"id":"accepted","action":"pause","reason":"server restarted"}}));
+            }
+            view.update(cx, |v, cx| {
+                let first = v.transcript.state.last_seq + 1;
+                let signals = batch
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, mut value)| {
+                        value["seq"] = json!(first + index as u64);
+                        value["time"] = json!("2026-10-29T12:00:00Z");
+                        Followed::Signal(ev_client::Signal::Event(Box::new(
+                            serde_json::from_value(value).unwrap(),
+                        )))
+                    })
+                    .collect();
+                v.apply(signals, cx);
+                assert_eq!(v.transcript.state.goal.is_some(), parent);
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert_eq!(
+                cx.debug_bounds("composer-mode-indicator-GoalPaused")
+                    .is_some(),
+                parent
+            );
+            assert!(cx.debug_bounds("composer-mode-indicator-Goal").is_none());
+            assert!(cx.debug_bounds("composer-mode-indicator-Plan").is_none());
+        }
+    }
+
+    #[ev_gui::test]
     fn planning_row_keeps_actions_inside_narrow_composer(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
+        events(&view, cx, &["session"]);
         cx.simulate_resize(ev_gui::size(ev_gui::px(400.), ev_gui::px(820.)));
         view.update(cx, |v, _| {
             let path = format!(
@@ -690,10 +836,10 @@ mod tests {
             v.plan_draft.state = Availability::Available;
         });
         cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("planning-implement-goal").is_none());
         for selector in [
             "planning-document",
             "planning-implement",
-            "planning-implement-goal",
             "planning-recheck",
         ] {
             let bounds = cx.debug_bounds(selector).unwrap();
@@ -702,6 +848,18 @@ mod tests {
                 bounds.size.width > ev_gui::px(0.),
                 "{selector} must stay visible"
             );
+        }
+        for width in [152., 248., 400.] {
+            cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(820.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let action = cx.debug_bounds("planning-implement").unwrap();
+            let refresh = cx.debug_bounds("planning-recheck").unwrap();
+            assert!(
+                (action.center().y - refresh.center().y).abs() < ev_gui::px(0.5),
+                "implementation and refresh must share a row: {action:?}, {refresh:?}"
+            );
+            assert!(action.right() <= refresh.left());
+            assert!(action.left() >= ev_gui::px(0.) && refresh.right() <= ev_gui::px(width));
         }
         view.update(cx, |v, cx| {
             v.plan_draft.file.as_mut().unwrap().version = "v2".into();
@@ -719,6 +877,24 @@ mod tests {
                 "{selector} must stay visible"
             );
         }
+        view.update(cx, |v, cx| {
+            v.plan_draft.file.as_mut().unwrap().version = "v1".into();
+            v.panes.redraw_box(cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let action = cx.debug_bounds("planning-implement").unwrap();
+        cx.simulate_click(action.center(), ev_gui::Modifiers::default());
+        view.update(cx, |v, cx| {
+            let input = v.plan_draft.attempt.clone().expect("button submits the saved plan");
+            assert!(input.implementation.as_ref().unwrap().goal);
+            let event = json!({"seq":v.transcript.state.last_seq + 1,"time":"2026-10-29T12:00:00Z","type":"input","input":input});
+            v.apply(vec![Followed::Signal(ev_client::Signal::Event(Box::new(serde_json::from_value(event).unwrap())))], cx);
+            assert!(v.transcript.state.goal.is_some());
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("composer-mode-indicator-Goal").is_some());
+        cx.run_until_parked();
     }
 
     #[ev_gui::test]

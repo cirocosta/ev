@@ -630,7 +630,7 @@ impl SessionView {
             (Command::Plan, Some(value))
                 if matches!(value.trim(), "implement" | "implement goal") =>
             {
-                self.implement_plan(claim, value.trim() == "implement goal", draft, cx);
+                self.implement_plan(claim, draft, cx);
             }
             (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
@@ -676,8 +676,7 @@ impl SessionView {
             None | Some("" | "on") => true,
             Some("off") => false,
             _ => {
-                self.notice =
-                    Some("Use /plan, /plan on, /plan off, or /plan implement [goal]".into());
+                self.notice = Some("Use /plan, /plan on, /plan off, or /plan implement".into());
                 return;
             }
         };
@@ -998,7 +997,7 @@ impl SessionView {
                     .planning
                     .as_ref()
                     .is_some_and(|plan| plan.enabled),
-                self.goal_status().is_some_and(crate::goal::Stand::active),
+                self.goal_status(),
             ),
             choice: Choice {
                 model: self.initial_label(&model, "Server default model"),

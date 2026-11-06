@@ -6,7 +6,7 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement [goal]], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
@@ -45,7 +45,7 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn implement_plan(&mut self, goal: bool) -> Result<()> {
+    fn implement_plan(&mut self) -> Result<()> {
         if self.implementation_pending {
             return self.print(
                 "ev: implementation request is pending; wait for confirmation or reconnect",
@@ -93,7 +93,7 @@ impl Ui<'_> {
                         text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                         mode: "steer".into(),
                         implementation: Some(ev_protocol::PlanImplementation {
-                            goal,
+                            goal: true,
                             version: file.version,
                             content: file.content,
                         }),
@@ -431,7 +431,7 @@ impl Ui<'_> {
             }
             ["/model" | "/effort" | "/provider", ..] => self.configure(&words)?,
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
-                self.implement_plan(words.len() == 3)?;
+                self.implement_plan()?;
             }
             ["/plan"] | ["/plan", "on" | "off"] => {
                 let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");

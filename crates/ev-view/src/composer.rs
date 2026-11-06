@@ -23,22 +23,24 @@ pub enum Mode {
     Comment,
     Fork,
     Goal,
+    GoalPaused,
     Plan,
 }
 
 impl Mode {
-    pub fn of(text: &str, planning: bool, goal: bool) -> Self {
+    pub fn of(text: &str, planning: bool, goal: Option<crate::goal::Stand>) -> Self {
         match text.split_whitespace().next() {
             Some("/search") if text == "/search" => Self::Search,
             Some("/fork") if text.starts_with("/fork") => Self::Fork,
+            _ if planning => Self::Plan,
+            _ if goal.is_some_and(crate::goal::Stand::active) => Self::Goal,
+            _ if goal == Some(crate::goal::Stand::Paused) => Self::GoalPaused,
             Some("/goal") if text.starts_with("/goal") => Self::Goal,
             Some("/plan")
                 if !text.contains('\n') && (text == "/plan" || text.starts_with("/plan ")) =>
             {
                 Self::Plan
             }
-            _ if planning => Self::Plan,
-            _ if goal => Self::Goal,
             _ => Self::Compose,
         }
     }
@@ -51,6 +53,7 @@ impl Mode {
             Self::Comment => "Adding a comment",
             Self::Fork => "Fork",
             Self::Goal => "Goal",
+            Self::GoalPaused => "Goal paused",
             Self::Plan => "Plan",
         }
     }
@@ -62,7 +65,7 @@ impl Mode {
             Self::Answer => Icon::MessageQuestion,
             Self::Comment => Icon::MessageSquarePlus,
             Self::Fork => Icon::GitFork,
-            Self::Goal => Icon::Target,
+            Self::Goal | Self::GoalPaused => Icon::Target,
             Self::Plan => Icon::ListChecks,
         }
     }
@@ -72,13 +75,16 @@ impl Mode {
             Self::Compose => theme::muted(),
             Self::Search | Self::Answer | Self::Comment => theme::link(),
             Self::Fork => theme::accent(),
-            Self::Goal => theme::goal(),
+            Self::Goal | Self::GoalPaused => theme::goal(),
             Self::Plan => theme::planning(),
         }
     }
 
     fn footer_indicator(self) -> Option<AnyElement> {
-        if !matches!(self, Self::Search | Self::Fork | Self::Plan | Self::Goal) {
+        if !matches!(
+            self,
+            Self::Search | Self::Fork | Self::Plan | Self::Goal | Self::GoalPaused
+        ) {
             return None;
         }
         Some(
@@ -92,14 +98,18 @@ impl Mode {
                 .text_xs()
                 .text_color(self.color())
                 .child(icons::icon(self.icon(), 13., self.color()))
-                .child(format!(
-                    "{} mode",
-                    if self == Self::Search {
-                        "Search"
-                    } else {
-                        self.label()
-                    }
-                ))
+                .child(if self == Self::GoalPaused {
+                    self.label().to_string()
+                } else {
+                    format!(
+                        "{} mode",
+                        if self == Self::Search {
+                            "Search"
+                        } else {
+                            self.label()
+                        }
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -1092,19 +1102,57 @@ mod tests {
             "\t/goal prompt",
             " /goal objective",
         ] {
-            assert_eq!(Mode::of(text, false, false), Mode::Compose, "{text:?}");
-            assert_eq!(Mode::of(text, false, true), Mode::Goal, "{text:?}");
-            assert_eq!(Mode::of(text, true, true), Mode::Plan, "{text:?}");
+            assert_eq!(Mode::of(text, false, None), Mode::Compose, "{text:?}");
+            assert_eq!(
+                Mode::of(text, false, Some(crate::goal::Stand::Working)),
+                Mode::Goal,
+                "{text:?}"
+            );
+            assert_eq!(
+                Mode::of(text, true, Some(crate::goal::Stand::Working)),
+                Mode::Plan,
+                "{text:?}"
+            );
         }
         for text in ["/goal", "/goal objective", "/goal\nmultiline objective"] {
-            assert_eq!(Mode::of(text, true, true), Mode::Goal);
+            assert_eq!(
+                Mode::of(text, true, Some(crate::goal::Stand::Working)),
+                Mode::Plan
+            );
         }
         for text in ["/fork", "/fork prompt", "/fork\nprompt", "/fork\tprompt"] {
-            assert_eq!(Mode::of(text, true, true), Mode::Fork);
+            assert_eq!(
+                Mode::of(text, true, Some(crate::goal::Stand::Working)),
+                Mode::Fork
+            );
         }
         for text in ["/plan", "/plan on", "/plan off", "/plan invalid"] {
-            assert_eq!(Mode::of(text, false, true), Mode::Plan);
+            assert_eq!(
+                Mode::of(text, false, Some(crate::goal::Stand::Working)),
+                Mode::Goal
+            );
         }
+    }
+
+    #[test]
+    fn actual_goal_stand_wins_over_command_previews() {
+        use crate::goal::Stand;
+        for (stand, expected) in [
+            (Stand::Working, Mode::Goal),
+            (Stand::Auditing, Mode::Goal),
+            (Stand::Paused, Mode::GoalPaused),
+        ] {
+            for text in ["", "message", "/plan off", "/goal"] {
+                assert_eq!(Mode::of(text, false, Some(stand)), expected);
+            }
+            assert_eq!(Mode::of("/fork prompt", false, Some(stand)), Mode::Fork);
+            assert_eq!(Mode::of("/search", false, Some(stand)), Mode::Search);
+        }
+        for stand in [Stand::Verified, Stand::Cleared] {
+            assert_eq!(Mode::of("", false, Some(stand)), Mode::Compose);
+        }
+        assert_eq!(Mode::Goal.color(), Mode::GoalPaused.color());
+        assert_eq!(Mode::GoalPaused.label(), "Goal paused");
     }
 
     #[test]
@@ -1149,10 +1197,16 @@ mod tests {
                 })
                 .unwrap_or(Mode::Compose);
             assert_eq!(parsed, expected, "command classification for {text:?}");
-            assert_eq!(Mode::of(text, false, false), parsed, "mode for {text:?}");
+            assert_eq!(Mode::of(text, false, None), parsed, "mode for {text:?}");
             if expected == Mode::Compose {
-                assert_eq!(Mode::of(text, false, true), Mode::Goal);
-                assert_eq!(Mode::of(text, true, true), Mode::Plan);
+                assert_eq!(
+                    Mode::of(text, false, Some(crate::goal::Stand::Working)),
+                    Mode::Goal
+                );
+                assert_eq!(
+                    Mode::of(text, true, Some(crate::goal::Stand::Working)),
+                    Mode::Plan
+                );
             }
         }
     }

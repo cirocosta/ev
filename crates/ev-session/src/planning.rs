@@ -106,7 +106,7 @@ impl Session {
             let mut owner = lock(&self.inner);
             let result = match Self::presentation_ready(&owner, &turn, cancel) {
                 Ok(()) => ev_tools::ToolResult {
-                    text: "The saved plan was presented for review. Plan mode remains on; the user can choose Implement here.".into(),
+                    text: "The saved plan was presented for review. Plan mode remains on; the user can choose Implement until verified.".into(),
                     facts: Some(ev_protocol::Facts {
                         proposal: Some(ev_protocol::PlanProposal { version: file.version }),
                         ..Default::default()
@@ -207,11 +207,16 @@ impl Session {
                     self.start_turn();
                     return Ok(());
                 }
+                if !input.implementation.as_ref().unwrap().goal {
+                    return Err(SessionError::conflict(
+                        "plan implementation must continue until verified; retry with goal enabled",
+                    ));
+                }
                 self.implementation_ready(&owner, client, input)?
             };
             if input.implementation.as_ref().unwrap().goal && !self.goals_available() {
                 return Err(SessionError::conflict(
-                    "goal-backed implementation needs a completion auditor; configure decisions in Settings > Defaults, or use ordinary /plan implement",
+                    "plan implementation needs a completion auditor; configure decisions in Settings > Defaults",
                 ));
             }
             self.with_plan_file(&cwd, &path, |file| {
@@ -304,7 +309,7 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            Self::with_goal(false)
+            Self::with_goal(true)
         }
         fn with_goal(goal: bool) -> Self {
             let root = std::env::temp_dir().join(format!("ev-planning-{}", new_id()));
@@ -387,7 +392,7 @@ mod tests {
                 text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                 mode: "steer".into(),
                 implementation: Some(ev_protocol::PlanImplementation {
-                    goal: false,
+                    goal: true,
                     version: text(&file, "version").into(),
                     content: text(&file, "content").into(),
                 }),
@@ -407,12 +412,104 @@ mod tests {
     }
 
     #[test]
+    fn planning_new_handoff_requires_goal_but_legacy_retries_remain_valid() {
+        for omitted in [false, true] {
+            let f = Fixture::with_goal(false);
+            f.present();
+            f.hold_dispatch();
+            let mut value = json!(f.input());
+            value["implementation"]["goal"] = json!(false);
+            if omitted {
+                value["implementation"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("goal");
+            }
+            let input: Input = serde_json::from_value(value).unwrap();
+            let before = lock(&f.session.inner).state.last_seq;
+            assert_eq!(
+                f.session.submit("human", input.clone()).unwrap_err().code,
+                crate::ErrorCode::Conflict
+            );
+            assert_eq!(lock(&f.session.inner).state.last_seq, before);
+            f.append("input", "input", json!(input));
+            std::fs::remove_file(f.root.join(&f.path)).unwrap();
+            f.session.submit("other-controller", input).unwrap();
+            assert!(lock(&f.session.inner).state.view.goal.is_none());
+        }
+    }
+
+    #[test]
+    fn planning_pending_legacy_input_repairs_before_new_admission_policy() {
+        for omitted in [false, true] {
+            let f = Fixture::with_goal(false);
+            f.present();
+            let mut value = json!(f.input());
+            value["implementation"]["goal"] = json!(false);
+            if omitted {
+                value["implementation"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("goal");
+            }
+            let input: Input = serde_json::from_value(value.clone()).unwrap();
+            let before = lock(&f.session.inner).state.last_seq;
+            {
+                let mut owner = lock(&f.session.inner);
+                owner.journal.fail_next_sync();
+                // the undispatched legacy input and its discard repair as one group.
+                assert!(
+                    f.session
+                        .append_group(
+                            &mut owner,
+                            vec![
+                                ("input", "input", value),
+                                (
+                                    "discard",
+                                    "discard",
+                                    json!({"input":input.id,"reason":"not dispatched"})
+                                ),
+                            ],
+                            AppendClass::Normal
+                        )
+                        .is_err()
+                );
+                assert!(owner.journal.pending());
+                assert!(!owner.state.view.seen(&input.id));
+            }
+            std::fs::remove_file(f.root.join(&f.path)).unwrap();
+            f.session.submit("human", input.clone()).unwrap();
+            let owner = lock(&f.session.inner);
+            assert_eq!(owner.state.last_seq, before + 2);
+            assert!(owner.state.view.seen(&input.id));
+            assert!(!owner.state.view.planning.as_ref().unwrap().enabled);
+            assert!(owner.state.view.goal.is_none());
+            assert!(!owner.journal.pending());
+        }
+    }
+
+    #[test]
+    fn planning_new_goal_rejects_oversized_objective_before_acceptance() {
+        let f = Fixture::new();
+        std::fs::write(f.root.join(&f.path), "x".repeat(16 * 1024 + 1)).unwrap();
+        f.present();
+        let input = f.input();
+        let before = lock(&f.session.inner).state.last_seq;
+        let error = f.session.submit("human", input).unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Invalid);
+        assert!(error.to_string().contains("16 KiB"));
+        let owner = lock(&f.session.inner);
+        assert_eq!(owner.state.last_seq, before);
+        assert!(owner.state.view.planning.as_ref().unwrap().enabled);
+        assert!(owner.state.view.goal.is_none());
+    }
+
+    #[test]
     fn planning_goal_handoff_is_atomic_and_retry_preserves_choice_and_snapshot() {
         let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
         let mut input = f.input();
-        input.implementation.as_mut().unwrap().goal = true;
         let before = lock(&f.session.inner).state.last_seq;
         f.session.submit("human", input.clone()).unwrap();
         let owner = lock(&f.session.inner);
@@ -473,8 +570,11 @@ mod tests {
                     .enabled
             );
             input.implementation.as_mut().unwrap().goal = false;
-            f.session.submit("human", input).unwrap();
-            assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
+            assert_eq!(
+                f.session.submit("human", input).unwrap_err().code,
+                crate::ErrorCode::Conflict
+            );
+            assert_eq!(lock(&f.session.inner).state.last_seq, before);
         }
     }
 
@@ -795,8 +895,7 @@ mod tests {
         let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let mut input = f.input();
-        input.implementation.as_mut().unwrap().goal = true;
+        let input = f.input();
         f.session.submit("human", input.clone()).unwrap();
         lock(&f.session.inner).cancel = None;
         f.manager.shutdown().unwrap();
@@ -829,8 +928,7 @@ mod tests {
         let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let mut input = f.input();
-        input.implementation.as_mut().unwrap().goal = true;
+        let input = f.input();
         f.session.submit("human", input.clone()).unwrap();
         lock(&f.session.inner).cancel = None;
         f.append("turn.start", "turn_start", json!({"id":"implementing"}));
@@ -866,8 +964,7 @@ mod tests {
         let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let mut input = f.input();
-        input.implementation.as_mut().unwrap().goal = true;
+        let input = f.input();
         let concurrent = input.clone();
         let session = f.session.clone();
         AFTER_READ.with(|hook| {
