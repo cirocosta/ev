@@ -267,10 +267,6 @@ pub struct MemoryPanel {
     all: bool,
     /// Facts with a change on its way.
     busy: HashSet<String>,
-    /// Counts the panel's renders, for tests of how often it redraws.
-    pub renders: u64,
-    #[cfg(test)]
-    render_row_visits: std::cell::Cell<usize>,
     settling: Option<Task<()>>,
     /// A change arrived while a listing was on its way: list again.
     dirty: bool,
@@ -338,9 +334,6 @@ impl MemoryPanel {
             hovered: None,
             all: false,
             busy: HashSet::new(),
-            renders: 0,
-            #[cfg(test)]
-            render_row_visits: std::cell::Cell::new(0),
             settling: None,
             dirty: false,
             forgetting: None,
@@ -449,13 +442,16 @@ impl MemoryPanel {
         })
     }
 
+    fn reveal_mut(&mut self, key: &GroupKey) -> &mut GroupReveal {
+        self.reveals
+            .entry(key.clone())
+            .or_insert_with(|| GroupReveal::new(key))
+    }
+
     fn reveal_saved(&mut self, fact: &Fact) {
         if matches!(self.scope, Scope::Session(_)) && !fact.forgotten {
             let key = GroupKey::of(fact);
-            self.reveals
-                .entry(key.clone())
-                .or_insert_with(|| GroupReveal::new(&key))
-                .open = true;
+            self.reveal_mut(&key).open = true;
             self.saved = Some(fact.id.clone());
         }
     }
@@ -504,32 +500,21 @@ impl MemoryPanel {
             next += 1;
         }
         let next = last_hidden;
-        let reveal = self
-            .reveals
-            .entry(key.clone())
-            .or_insert_with(|| GroupReveal::new(key));
+        let reveal = self.reveal_mut(key);
         reveal.open = true;
         reveal.limit = next;
+    }
+
+    fn has_fact(&self, id: &str) -> bool {
+        self.current.as_ref().is_some_and(|c| c.contains_key(id))
     }
 
     /// Whether a proposal is about a fact of this panel.
     fn concerns(&self, p: &Proposal) -> bool {
         match &self.scope {
             Scope::Session(id) => p.session == *id,
-            Scope::Project(key) => {
-                p.scope == *key
-                    || self
-                        .current
-                        .as_ref()
-                        .is_some_and(|c| c.contains_key(&p.fact))
-            }
-            Scope::Machine => {
-                p.level == LEVEL_MACHINE
-                    || self
-                        .current
-                        .as_ref()
-                        .is_some_and(|c| c.contains_key(&p.fact))
-            }
+            Scope::Project(key) => p.scope == *key || self.has_fact(&p.fact),
+            Scope::Machine => p.level == LEVEL_MACHINE || self.has_fact(&p.fact),
         }
     }
 
@@ -593,11 +578,7 @@ impl MemoryPanel {
 
     /// Whether a version the store wrote may change what the panel shows.
     fn concerns_version(&self, v: &Version) -> bool {
-        let shown = self
-            .current
-            .as_ref()
-            .is_some_and(|c| c.contains_key(&v.fact.id));
-        shown
+        self.has_fact(&v.fact.id)
             || match &self.scope {
                 Scope::Project(key) => v.fact.scope == *key,
                 Scope::Machine => v.fact.level == LEVEL_MACHINE,
@@ -993,21 +974,18 @@ enum Part {
 
 impl Part {
     /// What the part shows, for telling which parts a change moved.
-    fn key<'a>(&self, panel: &'a MemoryPanel) -> (&Self, Option<&'a str>) {
-        let id = match self {
+    fn id<'a>(&self, panel: &'a MemoryPanel) -> Option<&'a str> {
+        match self {
             Part::Proposal(i) => panel.proposals.get(*i).map(|p| p.id.as_str()),
             Part::Row(i) => panel.rows.get(*i).map(|r| r.fact.id.as_str()),
             _ => None,
-        };
-        (self, id)
+        }
     }
 }
 
 impl MemoryPanel {
     /// What the panel draws, in order.
     fn parts(&self) -> Vec<Part> {
-        #[cfg(test)]
-        self.render_row_visits.set(0);
         let mut parts: Vec<Part> = (0..self.proposals.len()).map(Part::Proposal).collect();
         let shown = &self.rows;
         if shown.is_empty() && self.current.is_some() {
@@ -1034,14 +1012,8 @@ impl MemoryPanel {
                     .copied()
                     .filter(|&position| position >= prefix);
                 let mut visible = prefix;
-                parts.extend(group.rows[..prefix].iter().copied().map(|row| {
-                    #[cfg(test)]
-                    self.render_row_visits.set(self.render_row_visits.get() + 1);
-                    Part::Row(row)
-                }));
+                parts.extend(group.rows[..prefix].iter().copied().map(Part::Row));
                 for position in tail {
-                    #[cfg(test)]
-                    self.render_row_visits.set(self.render_row_visits.get() + 1);
                     parts.push(Part::Row(group.rows[position]));
                     visible += 1;
                 }
@@ -1117,10 +1089,7 @@ impl MemoryPanel {
                         return;
                     }
                     panel.clear_saved(&key);
-                    let reveal = panel
-                        .reveals
-                        .entry(key.clone())
-                        .or_insert_with(|| GroupReveal::new(&key));
+                    let reveal = panel.reveal_mut(&key);
                     reveal.open = !reveal.open;
                     cx.notify();
                 });
@@ -1210,7 +1179,6 @@ impl MemoryPanel {
 
 impl Render for MemoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
         self.take_focus(window, cx);
         let view = cx.entity();
         let now = chrono::Utc::now().fixed_offset();
@@ -1801,20 +1769,12 @@ impl ProjectMemory {
             .parts()
             .into_iter()
             .map(|part| {
-                let id = part.key(panel).1.map(str::to_string);
+                let id = part.id(panel).map(str::to_string);
                 (part, id)
             })
             .collect();
         let old = &self.parts;
-        let prefix = old.iter().zip(&parts).take_while(|(a, b)| a == b).count();
-        let room = old.len().min(parts.len()) - prefix;
-        let suffix = old
-            .iter()
-            .rev()
-            .zip(parts.iter().rev())
-            .take(room)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let (prefix, suffix) = crate::collections::common_ends(old, &parts);
         if prefix + suffix != old.len() || old.len() != parts.len() {
             let range = 1 + prefix..1 + old.len() - suffix;
             self.list.splice(range, parts.len() - prefix - suffix);

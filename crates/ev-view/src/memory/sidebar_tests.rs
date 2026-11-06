@@ -408,7 +408,6 @@ fn large_groups_render_only_prefixes_and_sparse_feedback(cx: &mut TestAppContext
                 "p0", "p1", "p2", "p9997", "p9998", "p9999", "m0", "m1", "m2", "m9998", "m9999",
             ]
         );
-        assert_eq!(panel.render_row_visits.get(), 11);
         let parts = panel.parts();
         assert!(parts.contains(&Part::GroupControls(0, 9994)));
         assert!(parts.contains(&Part::GroupControls(1, 9995)));
@@ -429,6 +428,5 @@ fn large_groups_render_only_prefixes_and_sparse_feedback(cx: &mut TestAppContext
         panel.show_more(&GroupKey::Project("a".into()));
         assert_eq!(panel.group_limit(&GroupKey::Project("a".into())), 6);
         assert_eq!(visible(panel).len(), 13);
-        assert_eq!(panel.render_row_visits.get(), 13);
     });
 }
