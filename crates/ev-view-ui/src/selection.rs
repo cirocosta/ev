@@ -539,7 +539,10 @@ impl Selection {
     /// The element of the text at `slot`, laid out as `layout`.
     pub fn place(&self, Slot(index): Slot, child: AnyElement, layout: TextLayout) -> AnyElement {
         let mut frame = self.0.borrow_mut();
-        let text = frame.layout_mut(index).expect("reserved layout");
+        // a block that outgrew the texts cached for it shows, unselectable.
+        let Some(text) = frame.layout_mut(index) else {
+            return child;
+        };
         text.layout = layout;
         text.placed = true;
         if !frame.lit && !self.1.as_ref().is_some_and(|search| search.contains(index)) {

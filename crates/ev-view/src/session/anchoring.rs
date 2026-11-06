@@ -168,43 +168,39 @@ impl SessionView {
                 let known = lazy
                     .then(|| self.answer_texts(key, stamp, blocks.len(), split_sources))
                     .flatten();
+                let anchored = |b: usize| reading.is_some_and(|anchor| anchor.block == b);
+                let hold = |child| super::reading::preserve(child, self.stream_anchor.clone());
+                if let Some(known) = known {
+                    selection.reserve_shared(known.texts.clone());
+                    let build: markdown::column::Build = {
+                        let plain = plain.clone();
+                        Rc::new(move |b| plain.block(b, plain.first(b)))
+                    };
+                    for (b, range) in known.blocks.iter().enumerate() {
+                        if anchored(b) {
+                            let child =
+                                selection.refill(range.clone(), || plain.block(b, plain.first(b)));
+                            out.block(hold(child), range.clone());
+                        } else {
+                            out.later(&build, range.clone());
+                        }
+                    }
+                    return out.into_any_element();
+                }
                 // with none known yet, every block builds now, and tells its own.
-                let mut learned =
-                    (lazy && known.is_none()).then(|| Vec::with_capacity(blocks.len()));
-                let mut shared: Option<markdown::column::Build> = None;
+                let mut learned = lazy.then(|| Vec::with_capacity(blocks.len()));
                 let mut n = 0;
                 for (b, block) in blocks.iter().enumerate() {
                     let first = n;
                     n += anchors(block);
                     let from = selection.len();
-                    // a join left waiting crosses blocks: those build now.
-                    let joined = selection.joining();
-                    match known.as_ref().and_then(|k| k.blocks[b].clone()) {
-                        Some(range)
-                            if !joined && reading.is_none_or(|anchor| anchor.block != b) =>
-                        {
-                            let known = known.as_ref().expect("known texts");
-                            selection.reserve_all(&known.texts[range]);
-                            let build = shared.get_or_insert_with(|| {
-                                let plain = plain.clone();
-                                Rc::new(move |b| plain.block(b, plain.first(b)))
-                            });
-                            out.later(build, from..selection.len());
-                        }
-                        _ => {
-                            let child = plain.block(b, first);
-                            let child = if reading.is_some_and(|anchor| anchor.block == b) {
-                                super::reading::preserve(child, self.stream_anchor.clone())
-                            } else {
-                                child
-                            };
-                            let to = selection.len();
-                            if let Some(learned) = &mut learned {
-                                learned.push((!joined && !selection.joining()).then_some(from..to));
-                            }
-                            out.block(child, from..to);
-                        }
+                    let child = plain.block(b, first);
+                    let child = if anchored(b) { hold(child) } else { child };
+                    let to = selection.len();
+                    if let Some(learned) = &mut learned {
+                        learned.push(from..to);
                     }
+                    out.block(child, from..to);
                 }
                 if let Some(learned) = learned {
                     self.cache_answer_texts(key, stamp, split_sources, &selection, learned);
@@ -249,7 +245,7 @@ impl SessionView {
         stamp: u64,
         split_sources: bool,
         selection: &crate::selection::Selection,
-        blocks: Vec<Option<std::ops::Range<usize>>>,
+        blocks: Vec<std::ops::Range<usize>>,
     ) {
         let texts = AnswerTexts {
             split_sources,
@@ -261,8 +257,8 @@ impl SessionView {
             .insert(key, (stamp, Rc::new(texts)));
     }
 
-    /// The texts the blocks of the answer at `key` reserved when all
-    /// were last built, while `stamp` says they still hold.
+    /// The texts of the answer at `key` when all its blocks were last
+    /// built, while `stamp` says they still hold.
     fn answer_texts(
         &self,
         key: Key,
@@ -507,14 +503,13 @@ fn with_below(anchor: comments::Anchor, below: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
-/// The texts the blocks of an answer reserve in its selection, and how
-/// each joins the copy, learned when every block was built.
+/// The texts of an answer's selection and how each joins the copy,
+/// learned when every block was built.
 pub(super) struct AnswerTexts {
     split_sources: bool,
     texts: crate::selection::Texts,
-    /// Each block's range of `texts`; `None` for a block that leaves a
-    /// join waiting for the next, or takes one, so it is always built.
-    blocks: Vec<Option<std::ops::Range<usize>>>,
+    /// Each block's range of `texts`.
+    blocks: Vec<std::ops::Range<usize>>,
 }
 
 /// The fewest blocks of an answer that a frame builds only as it lays
@@ -620,13 +615,17 @@ mod tests {
 
     use super::{BUILT, Key, SessionView};
 
-    /// An answer of `blocks` paragraphs, short lists and tables, each
-    /// with words of its own.
+    /// An answer of `blocks` paragraphs, lists, tables, code and quotes,
+    /// each with words of its own. A list that ends empty leaves a join
+    /// waiting for the block after it.
     fn answer(blocks: usize) -> String {
         (0..blocks)
             .map(|b| match b % 6 {
+                1 => format!("```rust\nlet code_{b} = 1;\n```"),
                 2 => format!("- item {b} `a`\n- item {b} **b**"),
+                3 => format!("> quote {b}\n>\n> - nested `{b}`"),
                 4 => format!("| head {b} | more |\n|---|---|\n| cell {b} | `x` |"),
+                5 => format!("- item {b}\n-"),
                 _ => format!(
                     "Paragraph {b} {}",
                     "words to wrap the line ".repeat(1 + b % 9)
@@ -724,6 +723,8 @@ mod tests {
         let all = texts(key);
         assert!(all.len() > 300, "texts: {}", all.len());
         assert!(all.iter().any(|(t, _)| t == "cell 4"), "table cells");
+        let after_empty_item = all.iter().find(|(t, _)| t.starts_with("Paragraph 6 "));
+        assert_ne!(after_empty_item.unwrap().1, crate::selection::Join::BLOCK);
         let mut frames = 0;
         while crate::markdown::column::asked() {
             BUILT.set(0);
