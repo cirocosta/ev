@@ -1767,7 +1767,7 @@ fn updates(mode: Mode) -> Vec<Sample> {
         let timeline = mode == Mode::Timeline;
         black_box(wanted_children(&t, &folds, true, timeline, false));
         let rows = layout(&t, &folds, &children, &views);
-        black_box(changed(&shown, &rows));
+        black_box(crate::collections::common_ends(&shown, &rows));
         shown = rows;
         let now = chrono::Utc::now().fixed_offset();
         black_box(summary::summarize_with(&t, now, &mut summary_memo));
@@ -2159,21 +2159,6 @@ fn layout(
     views: &ToolCache,
 ) -> Vec<(Row, u64)> {
     shaped_rows(t, folds, children, views, 0, false)
-}
-
-/// Counts the rows that stay at the start and at the end, as `relayout`
-/// does to splice only the middle.
-fn changed(old: &[(Row, u64)], new: &[(Row, u64)]) -> (usize, usize) {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let room = old.len().min(new.len()) - prefix;
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take(room)
-        .take_while(|(a, b)| a == b)
-        .count();
-    (prefix, suffix)
 }
 
 /// Repeats the turns of the recorded multi-turn session, with ids made

@@ -410,15 +410,7 @@ impl SessionView {
             .map(|row| (row, self.pane_shape(&model, row)))
             .collect();
         let old = &self.changing.pane_rows;
-        let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
-        let room = old.len().min(rows.len()) - prefix;
-        let suffix = old
-            .iter()
-            .rev()
-            .zip(rows.iter().rev())
-            .take(room)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let (prefix, suffix) = crate::collections::common_ends(old, &rows);
         if prefix + suffix != old.len() || old.len() != rows.len() {
             self.changing
                 .pane
