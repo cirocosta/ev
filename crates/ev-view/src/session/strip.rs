@@ -137,20 +137,14 @@ impl SessionView {
         }
         let model = self.flame_model()?;
         if self.strip.laying_out() {
-            crate::perf::next_frame(window, self.timeline_frame());
+            // the bar is the cheapest pane: notifying it draws the session
+            // view again, but not the transcript, the inspector and the box.
+            crate::perf::next_frame(window, self.panes.bar_id());
         }
         let detail = self.panel.detail(&model, |span| {
             span.detail(&self.transcript, &self.flame_children())
         });
         Some(timeline::render(&self.panel, &model, detail, view, window))
-    }
-
-    /// What a frame of the timeline's layout notifies: the bar, the
-    /// cheapest pane, which draws the session view again but not the
-    /// transcript, the inspector and the box, as notifying the session
-    /// view itself would.
-    pub(super) fn timeline_frame(&self) -> ev_gui::EntityId {
-        self.panes.bar_id()
     }
 
     /// The children's transcripts, by the call that started each.

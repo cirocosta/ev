@@ -20,8 +20,7 @@ impl Mode {
 
 impl SessionView {
     pub(crate) fn showcase(events: &[Event], cx: &mut Context<Self>) -> Self {
-        let (_, rx) = async_channel::unbounded();
-        let mut view = Self::with_feed_mode(
+        let mut view = Self::with_follow(
             "showcase".into(),
             "synthetic-feed".into(),
             ev_client::Client::new(
@@ -29,7 +28,7 @@ impl SessionView {
                 "showcase",
             ),
             crate::subagent::Clients::default(),
-            rx,
+            ev_gui::Task::ready(()),
             Mode::Showcase { semantic: false },
             cx,
         );
@@ -123,13 +122,12 @@ mod tests {
         let job_executed = executed.clone();
         let events = super::super::fixture::diff_session(1, 1);
         let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed_mode(
+            let mut view = SessionView::with_follow(
                 "showcase".into(),
                 "synthetic-feed".into(),
                 client,
                 crate::subagent::Clients::default(),
-                rx,
+                ev_gui::Task::ready(()),
                 Mode::Showcase { semantic: false },
                 cx,
             );

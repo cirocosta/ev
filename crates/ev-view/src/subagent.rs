@@ -26,9 +26,9 @@ enum State {
     Ended(Option<String>),
     /// The window lists no server of the child's machine yet.
     Unlisted,
-    /// The child's server does not know the session yet; it is followed
-    /// again shortly.
-    Missing,
+    /// The child's server does not know the session yet, as a delegated
+    /// call can show before its child exists; it is followed again then.
+    Missing(Instant),
 }
 
 /// The child session of one subagent call.
@@ -40,9 +40,6 @@ pub struct Child {
     state: State,
     follow: Option<Task<()>>,
     endpoint: Option<ev_client::Endpoint>,
-    /// When to follow again a child its server did not know yet: a
-    /// delegated call can show before the child session exists.
-    retry_at: Option<Instant>,
 }
 
 /// What applying a child's batch writes; it can fold a long first replay
@@ -51,7 +48,6 @@ pub struct Fold {
     transcript: Transcript,
     activity: String,
     state: State,
-    retry_at: Option<Instant>,
 }
 
 impl Fold {
@@ -77,10 +73,7 @@ impl Fold {
                     TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,
                     _ => self.transcript.push_owned(e),
                 },
-                Followed::Missing(_) => {
-                    self.retry_at = Some(Instant::now() + RETRY_AFTER);
-                    self.state = State::Missing;
-                }
+                Followed::Missing(_) => self.state = State::Missing(Instant::now() + RETRY_AFTER),
                 Followed::Ended(why) => self.state = State::Ended(why),
                 Followed::Replay(_) => debug_assert!(false, "replays are spread out"),
             }
@@ -119,19 +112,18 @@ impl Child {
             state: State::Unlisted,
             follow: None,
             endpoint: None,
-            retry_at: None,
         }
     }
 
     /// Whether the child's server did not know it yet, so it is to be
     /// followed again after `RETRY_AFTER`.
     pub fn missing(&self) -> bool {
-        matches!(self.state, State::Missing)
+        matches!(self.state, State::Missing(_))
     }
 
     /// Whether the child waits for a client to follow it with.
     pub fn waiting(&self) -> bool {
-        self.follow.is_none() || self.retry_at.is_some_and(|at| Instant::now() >= at)
+        self.follow.is_none() || matches!(self.state, State::Missing(at) if Instant::now() >= at)
     }
 
     pub fn needs_client(&self, client: &Client) -> bool {
@@ -146,7 +138,6 @@ impl Child {
         self.activity.clear();
         let rx = feed::follow(client, self.session.clone());
         self.state = State::Connecting;
-        self.retry_at = None;
         self.follow = Some(cx.spawn(async move |this, cx| {
             while let Some(batch) = feed::next_batch(&rx).await {
                 let Ok(taken) = this.update(cx, |view, _| view.take_child_replay(call, &batch))
@@ -204,7 +195,6 @@ impl Child {
             transcript: std::mem::take(&mut self.transcript),
             activity: std::mem::take(&mut self.activity),
             state: self.state.clone(),
-            retry_at: self.retry_at,
         }
     }
 
@@ -212,7 +202,6 @@ impl Child {
         self.transcript = fold.transcript;
         self.activity = fold.activity;
         self.state = fold.state;
-        self.retry_at = fold.retry_at;
     }
 
     /// What the child is doing, in a few words, while it runs: the call
@@ -232,7 +221,7 @@ impl Child {
     pub fn status(&self) -> String {
         match &self.state {
             State::Unlisted => format!("Waiting for {} to be listed", self.machine),
-            State::Missing => format!("Waiting for the session to start on {}", self.machine),
+            State::Missing(_) => format!("Waiting for the session to start on {}", self.machine),
             State::Connecting => "Connecting".into(),
             State::Lost(why) => format!("Reconnecting: {why}"),
             State::Ended(Some(why)) => format!("Could not follow: {why}"),
@@ -324,8 +313,10 @@ mod tests {
             child.status()
         );
         // not right away: after a short wait.
-        assert!(child.retry_at.is_some_and(|at| at > Instant::now()));
-        child.retry_at = Some(Instant::now());
+        assert!(matches!(child.state, State::Missing(at) if at > Instant::now()));
+        child.follow = Some(Task::ready(()));
+        assert!(!child.waiting());
+        child.state = State::Missing(Instant::now());
         assert!(child.waiting());
     }
 

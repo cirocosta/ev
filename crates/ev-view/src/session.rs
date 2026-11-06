@@ -422,17 +422,10 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let follow = Self::follow_session(client.clone(), id.clone(), cx);
-        // the follow above folds the first replay as it reads it; the
-        // feed given here is closed.
-        let (_, closed) = async_channel::unbounded();
-        let mut view = Self::with_feed(machine, id, client, clients, closed, cx);
-        view.follow_task = follow;
-        view
+        Self::with_follow(machine, id, client, clients, follow, Mode::Live, cx)
     }
 
     /// A view of a session whose events come from `rx`.
-    // initialization keeps the session-owned fields together.
-    #[allow(clippy::too_many_lines)]
     pub fn with_feed(
         machine: String,
         id: String,
@@ -441,17 +434,18 @@ impl SessionView {
         rx: async_channel::Receiver<Followed>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_feed_mode(machine, id, client, clients, rx, showcase::Mode::Live, cx)
+        let follow = Self::follow_folded(rx, None, cx);
+        Self::with_follow(machine, id, client, clients, follow, Mode::Live, cx)
     }
 
     // initialization keeps the session-owned fields together.
     #[allow(clippy::too_many_lines)]
-    fn with_feed_mode(
+    fn with_follow(
         machine: String,
         id: String,
         client: Client,
         clients: Clients,
-        rx: async_channel::Receiver<Followed>,
+        follow_task: Task<()>,
         showcase: showcase::Mode,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -567,7 +561,7 @@ impl SessionView {
             slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
-            follow_task: Self::follow(rx, cx),
+            follow_task,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
             changing: changing::Changing::new(cx),
@@ -854,6 +848,7 @@ mod voicing;
 use composing::{Confirm, PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming, Surface};
 use rows::{Folds, Row, ToolCache};
+use showcase::Mode;
 use steering::Steering;
 use strip::Strip;
 pub use voicing::Here;

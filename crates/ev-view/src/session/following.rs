@@ -109,14 +109,6 @@ impl SessionView {
         }
     }
 
-    /// Applies what `rx` brings, everything already waiting in one update.
-    pub(super) fn follow(
-        rx: async_channel::Receiver<Followed>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        Self::follow_folded(rx, None, cx)
-    }
-
     /// Follows session `id`, its first replay folded on the follow's
     /// thread as it is read.
     pub(super) fn follow_session(
@@ -136,9 +128,9 @@ impl SessionView {
         )
     }
 
-    /// As [`SessionView::follow`], taking the first replay's fold from
-    /// `folded` once the replay arrives.
-    fn follow_folded(
+    /// Applies what `rx` brings, everything already waiting in one update,
+    /// taking the first replay's fold from `folded` once the replay arrives.
+    pub(super) fn follow_folded(
         rx: async_channel::Receiver<Followed>,
         mut folded: Option<FoldedReplay>,
         cx: &mut Context<Self>,
@@ -743,9 +735,10 @@ impl SessionView {
         changed
     }
 
-    /// Keeps what the markdown, tool and terminal caches hold for `keep`.
+    /// Keeps what the markdown, refs, tool and terminal caches hold for `keep`.
     fn retain_call_caches(&self, keep: impl Fn(&Key) -> bool) {
         self.markdown.borrow_mut().retain(|key, _| keep(key));
+        self.refs.borrow_mut().retain(|key, _| keep(key));
         self.tool_views.retain(&keep);
         self.terminal_surfaces.retain(&keep);
     }

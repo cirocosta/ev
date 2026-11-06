@@ -1397,7 +1397,7 @@ fn timeline_opens(cx: &mut App) -> Vec<Vec<Sample>> {
                 // what the frame that asked for the next one notifies.
                 window
                     .update(cx, |view, _, cx| {
-                        let pane = view.timeline_frame();
+                        let pane = view.panes.bar_id();
                         let app: &mut App = cx;
                         app.notify(pane);
                     })
