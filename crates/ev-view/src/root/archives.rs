@@ -222,7 +222,7 @@ mod tests {
                         .update(cx, |editor, cx| editor.set_text("unsaved draft", cx));
                 });
                 // a review is an operation: history waits for it to resolve.
-                root.back(cx);
+                root.traverse_history(super::super::workbench::Direction::Previous, cx);
                 assert_eq!(root.archive_review.as_ref(), Some(&previous));
                 match navigation {
                     0 => root.request_settings(cx),
@@ -269,7 +269,7 @@ mod tests {
             root.select_tab(&other, cx);
             root.open_archived_record(&other.0, &other.1, false, cx);
             root.show_archive(None, cx);
-            root.back(cx);
+            root.traverse_history(super::super::workbench::Direction::Previous, cx);
             root.close_selected_tab(cx);
             root.begin_archive_review(&other, cx);
             assert!(!root.settings.visible);

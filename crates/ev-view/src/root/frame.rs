@@ -169,10 +169,8 @@ impl Root {
             )
             .on_action(
                 cx.listener(|root, _: &crate::session::OpenExplorer, window, cx| {
-                    if let Some(session) = root
-                        .session
-                        .as_ref()
-                        .filter(|_| root.page.is_none() && !root.settings.visible)
+                    if let Some(session) =
+                        root.session.as_ref().filter(|_| root.shows_conversation())
                     {
                         session.update(cx, |v, cx| v.toggle_explorer(window, cx));
                     }
@@ -180,21 +178,15 @@ impl Root {
             )
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleFilePreview, _, cx| {
-                    if let Some(session) = root
-                        .session
-                        .as_ref()
-                        .filter(|_| root.page.is_none() && !root.settings.visible)
+                    if let Some(session) =
+                        root.session.as_ref().filter(|_| root.shows_conversation())
                     {
                         session.update(cx, crate::session::SessionView::toggle_file_preview);
                     }
                 }),
             )
             .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
-                if let Some(session) = root
-                    .session
-                    .as_ref()
-                    .filter(|_| root.page.is_none() && !root.settings.visible)
-                {
+                if let Some(session) = root.session.as_ref().filter(|_| root.shows_conversation()) {
                     session.update(cx, crate::session::SessionView::toggle_voice);
                 }
             }))
@@ -294,7 +286,7 @@ impl Root {
                 .child("Restoring workbench...")
                 .into_any_element();
         }
-        if !self.settings.visible && self.page.is_none() && !self.workbench.columns.is_empty() {
+        if self.shows_conversation() && !self.workbench.columns.is_empty() {
             return self.workbench_pane(window, cx);
         }
         main_pane(self.main_view()).h_full().into_any_element()
@@ -375,8 +367,7 @@ impl Root {
     fn show_meter(&self, cx: &Context<Self>) {
         let Some(hub) = &self.voice else { return };
         let voice = hub.read(cx);
-        let dictating = !self.settings.visible
-            && self.page.is_none()
+        let dictating = self.shows_conversation()
             && self
                 .session
                 .as_ref()

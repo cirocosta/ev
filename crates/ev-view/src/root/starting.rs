@@ -552,18 +552,7 @@ impl Root {
         plan: Plan,
         cx: &mut Context<Self>,
     ) {
-        self.start_setup_with_input(machine, client, plan, None, cx);
-    }
-
-    pub(super) fn start_setup_with_input(
-        &mut self,
-        machine: String,
-        client: Client,
-        plan: Plan,
-        initial: Option<Input>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.start_setup_with_origin(machine, client, plan, initial, None, cx)
+        self.start_setup_with_origin(machine, client, plan, None, None, cx);
     }
 
     pub(super) fn start_setup_with_origin(
@@ -947,8 +936,7 @@ impl Root {
             }
         }
         if self.shows_setup(id) {
-            self.page = None;
-            self.page_events = std::rc::Rc::default();
+            self.clear_page();
         }
         self.setups.remove(at);
         cx.notify();
@@ -1018,11 +1006,12 @@ mod tests {
             ..Input::default()
         };
         root.update(cx, |root, cx| {
-            assert!(root.start_setup_with_input(
+            assert!(root.start_setup_with_origin(
                 "mac".into(),
                 nowhere(),
                 plain("frozen-create-id"),
                 Some(first.clone()),
+                None,
                 cx
             ));
             let setup = &root.setups[0];

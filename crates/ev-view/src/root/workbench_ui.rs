@@ -64,7 +64,7 @@ impl Root {
             row = row.child(self.peer_column(&column, many, widths.clone(), window, cx));
         }
         let inspector = self
-            .focused_session()
+            .session
             .as_ref()
             .and_then(|view| view.read(cx).workbench_inspector(cx));
         div()

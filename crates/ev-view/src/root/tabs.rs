@@ -232,7 +232,7 @@ impl Root {
         let select = surface.clone();
         let title = self.tab_title(key).to_owned();
         let file = matches!(surface, Surface::File { .. })
-            .then(|| self.tab_file(key))
+            .then(|| self.file_tabs.get(key).cloned())
             .flatten();
         let hint = file.as_ref().map_or_else(
             || format!("{} ({})", title, key.0),
@@ -308,7 +308,7 @@ impl Root {
                 cx.listener(move |root, e: &ev_gui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if let Some(file) = matches!(menu, Surface::File { .. })
-                        .then(|| root.tab_file(menu.owner()))
+                        .then(|| root.file_tabs.get(menu.owner()).cloned())
                         .flatten()
                     {
                         let owner = menu.owner().clone();
@@ -396,8 +396,7 @@ impl Root {
                     previous.update(cx, crate::session::SessionView::cancel_dictation);
                 }
                 self.hide_settings(cx);
-                self.page = None;
-                self.page_events = std::rc::Rc::default();
+                self.clear_page();
                 self.open = None;
                 self.selected = Some(owner.clone());
                 self.session = self.retained.get(owner).cloned();
@@ -727,8 +726,7 @@ impl Root {
         if self.settings.visible {
             self.dismiss_settings(cx);
         } else if self.page.is_some() {
-            self.page = None;
-            self.page_events = std::rc::Rc::default();
+            self.clear_page();
             // a page replaced the conversation used last: it comes back.
             if let Some(key) = self.tab_used.last().cloned() {
                 self.without_visits(|root| root.select_tab(&key, cx));
@@ -737,10 +735,6 @@ impl Root {
             session.update(cx, crate::session::SessionView::close_overlay);
         }
         self.focus_composer(cx);
-    }
-
-    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        self.traverse_history(Direction::Previous, cx);
     }
 
     /// Puts the cursor in the open session's message box.
@@ -821,10 +815,6 @@ fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Di
 }
 
 impl Root {
-    fn tab_file(&self, key: &Key) -> Option<crate::session::FileTab> {
-        self.file_tabs.get(key).cloned()
-    }
-
     /// Notes the file the tab `key` shows; whether that changed.
     pub(super) fn keep_file_tab(
         tabs: &mut std::collections::HashMap<Key, crate::session::FileTab>,

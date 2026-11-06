@@ -63,11 +63,12 @@ enum QuitState {
     Ready,
 }
 impl Persistence {
-    fn acknowledge_quit(&mut self, generation: u64) -> bool {
+    /// Settles the quit save of `generation`, unless a newer one owns it.
+    fn acknowledge_quit(&mut self, generation: u64, quit: QuitState) -> bool {
         if generation != self.generation {
             return false;
         }
-        self.quit = QuitState::Ready;
+        self.quit = quit;
         true
     }
 
@@ -799,15 +800,16 @@ impl Root {
                 .spawn(async move { store.flush() })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                if generation != root.persistence.generation {
+                let quit = if result.is_ok() {
+                    QuitState::Ready
+                } else {
+                    QuitState::Idle
+                };
+                if !root.persistence.acknowledge_quit(generation, quit) {
                     return;
                 }
-                root.persistence.quit = QuitState::Idle;
                 match result {
                     Ok(()) => {
-                        if !root.persistence.acknowledge_quit(generation) {
-                            return;
-                        }
                         cx.defer(move |cx| {
                             if close_window {
                                 if let Some(handle) = window {
@@ -1104,9 +1106,9 @@ mod tests {
         let barrier_generation = persistence.generation;
         persistence.generation = 2;
         persistence.quit = QuitState::Pending;
-        assert!(!persistence.acknowledge_quit(barrier_generation));
+        assert!(!persistence.acknowledge_quit(barrier_generation, QuitState::Ready));
         assert!(!matches!(persistence.quit, QuitState::Ready));
-        assert!(persistence.acknowledge_quit(2));
+        assert!(persistence.acknowledge_quit(2, QuitState::Ready));
     }
 
     #[test]

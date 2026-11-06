@@ -214,8 +214,7 @@ impl Root {
                 view.workbench_mode(false, cx);
             });
         }
-        self.page = None;
-        self.page_events = Rc::default();
+        self.clear_page();
         self.selected = Some(key.clone());
         self.reveal(&key.0, &key.1);
         // a newer choice replaces a request still waiting for its session.
@@ -231,6 +230,12 @@ impl Root {
         self.sync_focus(cx);
         self.sync_notification(cx);
         cx.notify();
+    }
+
+    /// Drops the page and what the root hears from it.
+    pub(super) fn clear_page(&mut self) {
+        self.page = None;
+        self.page_events = Rc::default();
     }
 
     pub(super) fn reveal_focused_column(&mut self) {
@@ -464,8 +469,7 @@ impl Root {
         request: &OpenSession,
         cx: &mut Context<Self>,
     ) {
-        let active = !self.settings.visible
-            && self.page.is_none()
+        let active = self.shows_conversation()
             && self.session.as_ref().is_some_and(|view| view == source);
         if active {
             self.open_new(request, cx);

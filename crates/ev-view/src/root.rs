@@ -279,10 +279,6 @@ pub fn keep_drafts(cx: &mut ev_gui::App) -> bool {
 }
 
 impl Root {
-    pub(crate) fn focused_session(&self) -> Option<Entity<SessionView>> {
-        self.session.clone()
-    }
-
     /// A window fed listings by `feed`; a listing that is already in
     /// draws in the first frame.
     pub fn new(
@@ -718,12 +714,17 @@ impl Root {
         let conversation = self
             .workbench
             .focused_session()
-            .filter(|_| !self.settings.visible && self.page.is_none())
+            .filter(|_| self.shows_conversation())
             .cloned();
         self.inbox.update(cx, |inbox, cx| {
             let active = active.unwrap_or(inbox.active());
             inbox.set_focus(active, conversation, cx);
         });
+    }
+
+    /// Whether no page or settings cover the conversations.
+    fn shows_conversation(&self) -> bool {
+        self.page.is_none() && !self.settings.visible
     }
 
     fn sync_focus(&self, cx: &mut Context<Self>) {

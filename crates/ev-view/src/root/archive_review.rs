@@ -450,7 +450,7 @@ impl Root {
         for key in completed {
             self.close_tab(key, cx);
         }
-        if closes_selection && self.page.is_none() && !self.settings.visible {
+        if closes_selection && self.shows_conversation() {
             self.focus_composer(cx);
         }
     }

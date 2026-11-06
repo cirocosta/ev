@@ -11,7 +11,7 @@ use crate::theme;
 impl Root {
     /// The newest live project whose Auto choice can start a session, as
     /// its key, machine and directory.
-    pub(super) fn start_of(&self, all: &[Entry]) -> Option<(String, String, String)> {
+    pub(super) fn start_of(&self, all: &[Entry]) -> Option<(String, String)> {
         // this runs on every frame of the empty pane: look each project up
         // once, in one key buffer, rather than formatting a key per session.
         let mut seen = rustc_hash::FxHashSet::default();
@@ -27,7 +27,7 @@ impl Root {
                 key.push_str(super::listing::PROJECT_PREFIX);
                 key.push_str(id);
                 let machine = self.placements.projects.get(key.as_str())?.clone()?;
-                Some((key.clone(), machine, String::new()))
+                Some((key.clone(), machine))
             })
             .or_else(|| {
                 let mut keys: Vec<_> = self
@@ -39,7 +39,7 @@ impl Root {
                 keys.sort();
                 keys.into_iter().find_map(|key| {
                     let machine = self.placements.projects.get(key)?.clone()?;
-                    Some((key.clone(), machine, String::new()))
+                    Some((key.clone(), machine))
                 })
             })
     }
@@ -124,20 +124,20 @@ impl Root {
     }
 
     fn empty_actions(
-        start: Option<(String, String, String)>,
+        start: Option<(String, String)>,
         waiting: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         let has_project = start.is_some();
         let mut actions = div().w_full().flex().flex_col().items_start();
-        if let Some((key, machine, cwd)) = start {
+        if let Some((key, machine)) = start {
             let destination = format!("{} on {machine}", project_name(&key));
             actions = actions
                 .child(
                     button("empty-new", true)
                         .debug_selector(|| "empty-new".into())
                         .on_click(cx.listener(move |root, _, _, cx| {
-                            root.start_project(&key, Some(&machine), cwd.clone(), cx);
+                            root.draft_for_project(&key, Some(&machine), cx);
                         }))
                         .child(icons::icon(Icon::Plus, 13., theme::ground()))
                         .child("New session"),
@@ -227,7 +227,7 @@ impl Root {
 #[derive(Clone)]
 pub(super) struct Facts {
     pub(super) waiting: usize,
-    pub(super) start: Option<(String, String, String)>,
+    pub(super) start: Option<(String, String)>,
 }
 
 fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {

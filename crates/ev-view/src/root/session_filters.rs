@@ -8,6 +8,7 @@ use ev_gui::{
     Render, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
+use super::workbench::Direction;
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -277,46 +278,45 @@ impl Controls {
             self.close_menu(true, window, cx);
             cx.stop_propagation();
         } else if key == "tab" && !modifiers.platform && !modifiers.control && !modifiers.alt {
-            if let Some(menu) = &self.menu {
-                let current = menu
-                    .rows
-                    .iter()
-                    .position(|row| row.focus.is_focused(window))
-                    .unwrap_or(0);
-                let next = if modifiers.shift {
-                    (current + menu.rows.len() - 1) % menu.rows.len()
+            if self.menu.is_some() {
+                let direction = if modifiers.shift {
+                    Direction::Previous
                 } else {
-                    (current + 1) % menu.rows.len()
+                    Direction::Next
                 };
-                window.focus(&menu.rows[next].focus);
-                menu.scroll.scroll_to_item(next);
-                cx.notify();
+                self.step_menu(direction, window, cx);
             } else if modifiers.shift {
                 window.focus_prev();
             } else {
                 window.focus_next();
             }
             cx.stop_propagation();
-        } else if matches!(key, "up" | "down")
-            && !modifiers.modified()
-            && let Some(menu) = &self.menu
-        {
-            let current = menu
-                .rows
-                .iter()
-                .position(|row| row.focus.is_focused(window))
-                .unwrap_or(0);
-            let next = if key == "up" {
-                (current + menu.rows.len() - 1) % menu.rows.len()
+        } else if matches!(key, "up" | "down") && !modifiers.modified() && self.menu.is_some() {
+            let direction = if key == "up" {
+                Direction::Previous
             } else {
-                (current + 1) % menu.rows.len()
+                Direction::Next
             };
-            window.focus(&menu.rows[next].focus);
-            menu.scroll.scroll_to_item(next);
-            cx.notify();
+            self.step_menu(direction, window, cx);
             cx.stop_propagation();
         }
         // native focusable-div clicks handle Enter/Space on release, not key-down.
+    }
+
+    /// Moves focus one row through the open menu, wrapping at its ends.
+    fn step_menu(&self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let current = menu
+            .rows
+            .iter()
+            .position(|row| row.focus.is_focused(window))
+            .unwrap_or(0);
+        let next = direction.wrapped(current, menu.rows.len());
+        window.focus(&menu.rows[next].focus);
+        menu.scroll.scroll_to_item(next);
+        cx.notify();
     }
 
     fn trigger(

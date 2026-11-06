@@ -117,16 +117,6 @@ impl Root {
         }
     }
 
-    pub(super) fn start_project(
-        &mut self,
-        key: &str,
-        machine: Option<&str>,
-        _cwd: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.draft_for_project(key, machine, cx);
-    }
-
     pub(super) fn request_new(
         &mut self,
         request: crate::session::RequestNew,
@@ -518,23 +508,13 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            root.start_project(
-                super::super::listing::GENERAL_KEY,
-                None,
-                "/must/not/reuse".into(),
-                cx,
-            );
+            root.draft_for_project(super::super::listing::GENERAL_KEY, None, cx);
             assert!(root.new_session.is_some());
             assert!(
                 root.setups.is_empty(),
                 "opening a prompt must not provision"
             );
-            root.start_project(
-                super::super::listing::GENERAL_KEY,
-                Some("mac"),
-                "/must/not/reuse".into(),
-                cx,
-            );
+            root.draft_for_project(super::super::listing::GENERAL_KEY, Some("mac"), cx);
             assert!(root.setups.is_empty());
         });
     }
@@ -677,10 +657,9 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            root.start_project(
+            root.draft_for_project(
                 "\0project:01234567890123456789012345678901",
                 Some("mac"),
-                "/must/not/reuse".into(),
                 cx,
             );
             assert!(matches!(root.page, Some(super::super::Page::NewSession(_))));

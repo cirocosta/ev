@@ -87,9 +87,11 @@ pub(super) fn window_keys(
     on::<SelectTab7>(root, cx, |r, cx| r.select_tab_at(Some(6), cx));
     on::<SelectTab8>(root, cx, |r, cx| r.select_tab_at(Some(7), cx));
     on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
-    on::<super::Back>(root, cx, Root::back);
-    on::<super::Forward>(root, cx, |root, cx| {
-        root.traverse_history(Direction::Next, cx);
+    on::<super::Back>(root, cx, |r, cx| {
+        r.traverse_history(Direction::Previous, cx);
+    });
+    on::<super::Forward>(root, cx, |r, cx| {
+        r.traverse_history(Direction::Next, cx);
     });
     on::<super::Home>(root, cx, Root::show_new_session);
     on::<super::FocusComposer>(root, cx, Root::focus_composer);
