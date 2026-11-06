@@ -198,6 +198,51 @@ fn data_builtins() {
 }
 
 #[test]
+fn type_inspects_json_without_comparing_collections() {
+    assert_eq!(
+        ok(r#"(map value [null true 42 9007199254740993 "x" [] {}] (type value))"#),
+        r#"["null","boolean","number","number","string","array","object"]"#
+    );
+    let source =
+        r#"(map value [null {"n":2} []] (if (= (type value) "object") (get value "n") 0))"#;
+    assert_eq!(ok(source), "[0,2,0]");
+    assert!(err("(type)").contains("type"));
+    assert!(err("(type 1 2)").contains("type"));
+    for value in ["recipe", "[recipe]", r#"{"nested":[recipe]}"#] {
+        let source = format!(r#"(let recipe (defer "read_file" {{"path":"x"}}) (type {value}))"#);
+        let mut host = Fake::default();
+        let error = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
+        assert!(error.message.contains("unresolved recipe"), "{error}");
+        assert!(host.calls.is_empty());
+    }
+    let limits = Limits {
+        bytes: 5,
+        ..Limits::default()
+    };
+    assert!(eval_with("(type null)", &limits, &mut Fake::default()).is_ok());
+    let limits = Limits {
+        bytes: 3,
+        ..Limits::default()
+    };
+    assert!(
+        eval_with("(type null)", &limits, &mut Fake::default())
+            .unwrap_err()
+            .message
+            .contains("data bytes")
+    );
+    let limits = Limits {
+        values: 0,
+        ..Limits::default()
+    };
+    assert!(
+        eval_with("(type null)", &limits, &mut Fake::default())
+            .unwrap_err()
+            .message
+            .contains("values")
+    );
+}
+
+#[test]
 fn contains_preserves_scalar_comparison_failures_and_short_circuits() {
     for source in [
         "(contains [{} 1] 1)",

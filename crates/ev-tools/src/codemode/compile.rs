@@ -39,6 +39,7 @@ pub enum Op {
     Get(u32),
     Has,
     Len,
+    Type,
     Keys,
     Add,
     Sub,
@@ -401,7 +402,7 @@ impl Reader<'_> {
 /// The most arguments each fixed-arity form takes.
 fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
-        "not" | "len" | "keys" | "json" | "str" | "reverse" | "resolve" => 1,
+        "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
         | "-" | "/" | "round" | "defer" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
@@ -724,6 +725,7 @@ impl Compiler {
             }
             "has" => (Op::Has, Some((2, "container key"))),
             "len" => (Op::Len, Some((1, "value"))),
+            "type" => (Op::Type, Some((1, "value"))),
             "keys" => (Op::Keys, Some((1, "object"))),
             "-" if n == 1 => {
                 // (- a) negates: 0 - a.

@@ -313,6 +313,14 @@ impl Vm<'_> {
                 };
                 stack.push(Value::Num(count(n)));
             }
+            Op::Type => {
+                let value = pop(stack);
+                value.concrete()?;
+                let kind = value.kind();
+                budget.values(1)?;
+                budget.bytes(kind.len())?;
+                stack.push(Value::str(kind));
+            }
             Op::Keys => {
                 let Value::Obj(o) = pop(stack) else {
                     return Err("keys needs an object".into());
