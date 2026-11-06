@@ -359,7 +359,7 @@ impl SessionView {
             }),
             selected: composing || self.reviewing.placement.in_range(row.entry, row.item, line),
             below: self.below(ix, spot, view),
-            on_hover: Some(hover_handler(view, hovered, spot)),
+            on_hover: Some(Box::new(hover_handler(view, hovered, spot))),
         }
     }
 
@@ -473,21 +473,19 @@ fn hover_handler(
     view: &Entity<SessionView>,
     hovered: &Rc<Cell<Option<Spot>>>,
     spot: Spot,
-) -> comments::OnHover {
+) -> impl Fn(&bool, &mut ev_gui::Window, &mut ev_gui::App) + 'static {
     let (view, hovered) = (view.clone(), Rc::clone(hovered));
-    Box::new(
-        move |on: &bool, _: &mut ev_gui::Window, cx: &mut ev_gui::App| {
-            let was = hovered.get();
-            if *on {
-                hovered.set(Some(spot));
-            } else if was == Some(spot) {
-                hovered.set(None);
-            }
-            if hovered.get() != was {
-                view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
-            }
-        },
-    )
+    move |on, _, cx| {
+        let was = hovered.get();
+        if *on {
+            hovered.set(Some(spot));
+        } else if was == Some(spot) {
+            hovered.set(None);
+        }
+        if hovered.get() != was {
+            view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+        }
+    }
 }
 
 /// An anchor with the cards under it; the anchor alone when it has none.

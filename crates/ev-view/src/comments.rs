@@ -55,7 +55,8 @@ pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         )
 }
 
-pub type OnHover = Box<dyn Fn(&bool, &mut ev_gui::Window, &mut ev_gui::App) + 'static>;
+type Hover = dyn Fn(&bool, &mut Window, &mut App);
+pub type OnHover = Box<Hover>;
 
 /// `body` as an anchor, `inset` pixels right of the margin that holds
 /// its comment `button`. Only the hovered anchor gets a button, so the
@@ -64,7 +65,7 @@ pub fn anchor(
     body: impl IntoElement,
     button: Option<Stateful<Div>>,
     inset: f32,
-    on_hover: OnHover,
+    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Anchor {
     // the anchor reaches into the margin, so the button stays shown while
     // the pointer goes to it.
@@ -91,7 +92,7 @@ pub struct Anchor {
     body: AnyElement,
     button: Option<AnyElement>,
     inset: Pixels,
-    on_hover: Rc<OnHover>,
+    on_hover: Rc<Hover>,
 }
 
 impl IntoElement for Anchor {
@@ -614,18 +615,13 @@ mod tests {
                 let hovered = self.hovered.clone();
                 let button =
                     (hovered.get() == Some(n)).then(|| div().id(("button", n)).size(px(20.)));
-                anchor(
-                    text,
-                    button,
-                    24.,
-                    Box::new(move |on, _, _| {
-                        if *on {
-                            hovered.set(Some(n));
-                        } else if hovered.get() == Some(n) {
-                            hovered.set(None);
-                        }
-                    }),
-                )
+                anchor(text, button, 24., move |on, _, _| {
+                    if *on {
+                        hovered.set(Some(n));
+                    } else if hovered.get() == Some(n) {
+                        hovered.set(None);
+                    }
+                })
             }))
         }
     }
