@@ -75,10 +75,24 @@ impl Act {
     }
 }
 
-/// A sidebar row whose card shows after the pointer rests on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Hover {
-    Session(Key),
+/// The hover card that shows, and what lasts only as long as it does.
+pub(super) struct Card {
+    key: Key,
+    /// Whether the pointer is on the card.
+    hovered: bool,
+    pub(super) context: Option<ev_gui::WeakEntity<crate::question::QuestionContext>>,
+    context_changed: Option<ev_gui::Subscription>,
+}
+
+impl Card {
+    pub(super) fn new(key: Key) -> Self {
+        Self {
+            key,
+            hovered: false,
+            context: None,
+            context_changed: None,
+        }
+    }
 }
 
 /// Who has control of `s`, when acting takes it from another client.
@@ -94,7 +108,7 @@ pub(super) enum MenuMode {
 impl Root {
     /// The pointer entered or left a session's row: its card shows after
     /// a rest, or at once when another card already shows.
-    pub(super) fn hovered(&mut self, key: Hover, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn hovered(&mut self, key: Key, on: bool, cx: &mut Context<Self>) {
         // the sidebar is a cached view: its rows' hover fills only follow
         // the pointer when it draws again, which costs well under a
         // millisecond.
@@ -107,7 +121,7 @@ impl Root {
             return;
         }
         self.hover = Some(key.clone());
-        if self.menu.is_some() || self.card.as_ref() == Some(&key) {
+        if self.menu.is_some() || self.shows_card(&key) {
             return;
         }
         // with a card open, the next row's card follows quickly, unless the
@@ -122,10 +136,10 @@ impl Root {
             let _ = this.update(cx, |root, cx| {
                 if root.hover.as_ref() == Some(&key)
                     && root.menu.is_none()
-                    && !root.card_hovered
+                    && root.card.as_ref().is_none_or(|card| !card.hovered)
                     && !root.context_open(cx)
                 {
-                    root.card = Some(key);
+                    root.card = Some(Card::new(key));
                     root.armed = None;
                     cx.notify();
                 }
@@ -136,16 +150,18 @@ impl Root {
 
     /// Whether the card of session `key` shows.
     pub(super) fn shows_card(&self, key: &Key) -> bool {
-        matches!(&self.card, Some(Hover::Session(k)) if k == key)
+        self.card.as_ref().is_some_and(|card| card.key == *key)
     }
 
     pub(super) fn question_context(
         &self,
         cx: &App,
     ) -> Option<ev_gui::Entity<crate::question::QuestionContext>> {
-        self.card_context
-            .as_ref()
-            .and_then(ev_gui::WeakEntity::upgrade)
+        self.card
+            .as_ref()?
+            .context
+            .as_ref()?
+            .upgrade()
             .filter(|context| context.read(cx).is_open())
     }
 
@@ -157,10 +173,11 @@ impl Root {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HIDE_AFTER).await;
             let _ = this.update(cx, |root, cx| {
-                if root.card.is_some()
-                    && !root.card_hovered
+                if root
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| !card.hovered && root.hover.as_ref() != Some(&card.key))
                     && !root.context_open(cx)
-                    && root.hover != root.card
                 {
                     root.hide_card(cx);
                 }
@@ -171,9 +188,6 @@ impl Root {
 
     pub(super) fn hide_card(&mut self, cx: &mut Context<Self>) {
         self.card = None;
-        self.card_hovered = false;
-        self.card_context = None;
-        self.card_context_subscription = None;
         self.armed = None;
         cx.notify();
     }
@@ -388,7 +402,9 @@ impl Root {
             .text_size(px(13.))
             .text_color(theme::text())
             .on_hover(cx.listener(|root, on: &bool, _, cx| {
-                root.card_hovered = *on;
+                if let Some(card) = &mut root.card {
+                    card.hovered = *on;
+                }
                 if !*on {
                     Self::hide_card_later(cx);
                 }
@@ -502,17 +518,19 @@ impl Root {
                 .detached()
                 .on_create(move |context, cx| {
                     let _ = root.update(cx, |root, cx| {
-                        if root.card_context.as_ref() == Some(&context.downgrade()) {
+                        let Some(card) = &mut root.card else {
+                            return;
+                        };
+                        if card.context.as_ref() == Some(&context.downgrade()) {
                             return;
                         }
-                        root.card_context = Some(context.downgrade());
-                        root.card_context_subscription =
-                            Some(cx.observe(&context, |_, context, cx| {
-                                if !context.read(cx).is_open() {
-                                    Self::hide_card_later(cx);
-                                }
-                                cx.notify();
-                            }));
+                        card.context = Some(context.downgrade());
+                        card.context_changed = Some(cx.observe(&context, |_, context, cx| {
+                            if !context.read(cx).is_open() {
+                                Self::hide_card_later(cx);
+                            }
+                            cx.notify();
+                        }));
                     });
                 }),
             );

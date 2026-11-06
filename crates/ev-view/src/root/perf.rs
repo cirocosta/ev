@@ -4,7 +4,7 @@
 
 use ev_gui::{App, AppContext as _, WindowHandle, px};
 
-use super::card::Hover;
+use super::card::Card;
 use super::fixture::{PROJECTS, at, machines, machines_with};
 use super::listing::entries;
 use super::{Root, Seen};
@@ -424,9 +424,9 @@ fn card(cx: &mut App) -> Vec<Sample> {
 
 fn card_for(cx: &mut App, session: usize) -> Vec<Sample> {
     let window = open(cx, true);
-    let key = Hover::Session(("mac".into(), format!("{session:032x}")));
+    let key: super::Key = ("mac".into(), format!("{session:032x}"));
     frames(cx, window, |root, i| {
-        root.card = (i % 2 == 0).then(|| key.clone());
+        root.card = (i % 2 == 0).then(|| Card::new(key.clone()));
     })
 }
 
@@ -865,7 +865,7 @@ fn question_context(cx: &mut App) -> Vec<Sample> {
                 questions: vec![maximum_query()],
                 ..Default::default()
             });
-            root.card = Some(Hover::Session(key));
+            root.card = Some(Card::new(key));
             cx.notify();
         })
         .unwrap();
@@ -875,7 +875,8 @@ fn question_context(cx: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |root, window, cx| {
-                    let context = root.card_context.as_ref().unwrap().upgrade().unwrap();
+                    let context = root.card.as_ref().unwrap().context.as_ref();
+                    let context = context.unwrap().upgrade().unwrap();
                     context.update(cx, |state, cx| state.toggle(window, cx));
                 })
                 .unwrap();

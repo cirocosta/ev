@@ -63,7 +63,6 @@ use crate::placement::{Placements, Preferences};
 use crate::session::{OpenSession, SessionView};
 use crate::subagent::Clients;
 
-use card::Hover;
 use empty::Facts;
 use frame::Part;
 use listing::trail;
@@ -223,13 +222,9 @@ pub struct Root {
     /// time it built its rows, with the hash of what it read then: the
     /// pane shows it while that holds, rather than read every session.
     facts: std::cell::RefCell<Option<(u64, Facts)>>,
-    /// The row under the pointer, the row whose hover card shows, and
-    /// whether the pointer is on that card.
-    hover: Option<Hover>,
-    card: Option<Hover>,
-    card_hovered: bool,
-    card_context: Option<ev_gui::WeakEntity<crate::question::QuestionContext>>,
-    card_context_subscription: Option<ev_gui::Subscription>,
+    /// The row under the pointer, and the hover card that shows.
+    hover: Option<Key>,
+    card: Option<card::Card>,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
     menu_mode: card::MenuMode,
@@ -524,9 +519,6 @@ impl Root {
             hover: None,
             facts: std::cell::RefCell::default(),
             card: None,
-            card_hovered: false,
-            card_context: None,
-            card_context_subscription: None,
             menu: None,
             menu_mode: card::MenuMode::Session,
             file_path_menu: None,

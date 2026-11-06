@@ -6,7 +6,7 @@ use ev_gui::{
 };
 
 use super::ancestry::STEP;
-use super::card::{self, Hover};
+use super::card;
 use super::listing::{Entry, archived, entry_at};
 use super::sidebar::{ROW_HEIGHT, SIDE_PAD, Side};
 use super::starting::State;
@@ -42,10 +42,8 @@ impl Root {
                         row.bg(theme::selected())
                     })
                     .on_drop(
-                        cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
-                            super::project::Drag::Session(key) => {
-                                root.begin_archive(key, cx);
-                            }
+                        cx.listener(|root, drag: &super::project::Drag, _, cx| {
+                            root.begin_archive(&drag.0, cx);
                         }),
                     )
                     .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
@@ -230,11 +228,10 @@ impl Root {
         let key: Key = (machine.clone(), s.id.clone());
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
-        let hover = Hover::Session(key.clone());
         // hover actions are built only for the row under the pointer. a
         // subagent shown archived under its parent but still open gets
         // neither: deleting it alone would only be refused.
-        let pointed = self.hover.as_ref() == Some(&hover);
+        let pointed = self.hover.as_ref() == Some(&key);
         let action = if !pointed {
             None
         } else if archived(s) {
@@ -326,14 +323,14 @@ impl Root {
         let selected = (self.sidebar_keyboard && self.sidebar_cursor.as_ref() == Some(key))
             || self.selected.as_ref() == Some(key);
         let (machine, id) = key.clone();
-        let hover = Hover::Session(key.clone());
+        let hover = key.clone();
         let drag_key = key.clone();
         let menu_key = key.clone();
         clickable(ev_gui::ElementId::Name(format!("{machine}/{id}").into()))
             .debug_selector(|| format!("{machine}/{id}"))
             .group("session-row")
             .when(draggable, |row| {
-                row.on_drag(super::project::Drag::Session(drag_key), |drag, _, _, cx| {
+                row.on_drag(super::project::Drag(drag_key), |drag, _, _, cx| {
                     cx.new(|_| drag.clone())
                 })
             })

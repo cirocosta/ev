@@ -1141,7 +1141,7 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
         cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
         root.update(cx, |root, cx| {
             root.place_projects();
-            root.hovered(super::card::Hover::Session(key.clone()), true, cx);
+            root.hovered(key.clone(), true, cx);
         });
         advance_context(cx, 401);
         assert!(root.read_with(cx, |root, _| root.shows_card(&key)));
@@ -1149,12 +1149,13 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
             .debug_bounds("context-trigger")
             .expect("sidebar context trigger");
         root.update(cx, |root, cx| {
-            root.hovered(super::card::Hover::Session(key.clone()), false, cx);
+            root.hovered(key.clone(), false, cx);
         });
         cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
         advance_context(cx, 351);
         let context = root.read_with(cx, |root, _| {
-            root.card_context.as_ref().unwrap().upgrade().unwrap()
+            let context = root.card.as_ref().unwrap().context.as_ref();
+            context.unwrap().upgrade().unwrap()
         });
         assert!(context.read_with(cx, |context, _| context.is_open()));
         if pinned {
@@ -1206,7 +1207,7 @@ fn sidebar_context_drops_stale_questions() {
         cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
         root.update(cx, |root, cx| {
             root.place_projects();
-            root.hovered(super::card::Hover::Session(key.clone()), true, cx);
+            root.hovered(key.clone(), true, cx);
         });
         advance_context(cx, 401);
         let trigger = cx.debug_bounds("context-trigger").expect("context trigger");

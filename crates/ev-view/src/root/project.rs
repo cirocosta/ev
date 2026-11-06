@@ -4,9 +4,7 @@ use super::Root;
 use super::starting::Plan;
 
 #[derive(Clone)]
-pub(super) enum Drag {
-    Session(super::Key),
-}
+pub(super) struct Drag(pub(super) super::Key);
 impl ev_gui::Render for Drag {
     fn render(
         &mut self,
@@ -19,9 +17,7 @@ impl ev_gui::Render for Drag {
             .py_1()
             .bg(crate::theme::raised())
             .text_color(crate::theme::text())
-            .child(match self {
-                Self::Session(_) => "Move conversation",
-            })
+            .child("Move conversation")
     }
 }
 
