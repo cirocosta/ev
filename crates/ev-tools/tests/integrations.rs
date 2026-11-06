@@ -1,8 +1,12 @@
 use ev_protocol::model::{Message, ToolCall};
 use ev_tools::integrations::{BlobStore, BrowserTools, ComputerTools, McpTools};
-use ev_tools::{ToolError, ToolSet};
+use ev_tools::{ToolError, ToolExtension, ToolSet};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
 
 fn call(name: &str, args: Value) -> ToolCall {
     ToolCall {
@@ -201,4 +205,103 @@ fn mcp_restore_reads_successful_selections_in_log_order() {
         .collect();
     assert_eq!(added, ["mcp__local__alpha", "mcp__local__zulu"]);
     assert!(tools.effect(&call("mcp__local__zulu", json!({}))).is_ok());
+}
+
+#[test]
+fn computer_tools_close_waits_for_the_in_flight_execute_and_drops_the_backend() {
+    // the tool wrapper, not just the computer, must serialize close()
+    // against an in-flight chord: close() blocks on the same mutex the
+    // execute holds and returns only after the execute returned, dropping
+    // the backend exactly once, after the held-key release ran. pinned at
+    // this layer with ev-computer's test-support fake because `Backend`
+    // and the computer's backend field are private to it. the ordering is
+    // asserted through state only the in-flight execute can write (the
+    // release counter), not timestamps: the wrapper releases its mutex
+    // before the worker can record its return.
+    let world = Arc::new(Mutex::new(
+        ev_computer::desktop::test_support::World::default(),
+    ));
+    world.lock().unwrap().chord_block = true;
+    let tools = Arc::new(ComputerTools::for_tests(
+        ev_computer::desktop::test_support::computer(Arc::clone(&world)),
+        blobs(),
+    ));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let tools = Arc::clone(&tools);
+        let cancelled = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            tools
+                .execute(
+                    &call("computer", json!({"action":"press","key":"Cmd+Shift+A"})),
+                    &cancelled,
+                )
+                .unwrap()
+                .text
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = world.lock().unwrap();
+        if state.blocked && state.posts == 2 {
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < until,
+            "the chord's second post never parked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // the in-flight execute holds the tool mutex and the backend is alive.
+    assert!(tools.in_use());
+    assert_eq!(world.lock().unwrap().dropped, 0);
+    // close() starts while the chord is parked and must still be waiting
+    // a moment later: the parked execute cannot finish before the cancel
+    // below, and a close() that stops waiting instead of blocking on the
+    // mutex would have completed here.
+    let close_done = Arc::new(AtomicBool::new(false));
+    let closer = {
+        let tools = Arc::clone(&tools);
+        let close_done = Arc::clone(&close_done);
+        std::thread::spawn(move || {
+            tools.close();
+            close_done.store(true, Ordering::Release);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    {
+        let state = world.lock().unwrap();
+        assert!(
+            !close_done.load(Ordering::Acquire),
+            "close() completed while the chord was in flight"
+        );
+        assert_eq!(state.posts, 2, "the chord stopped being parked");
+        assert!(
+            state.released.is_empty(),
+            "the release ran before close() was waiting"
+        );
+        assert_eq!(state.dropped, 0, "the backend dropped mid-execute");
+    }
+    cancelled.store(true, Ordering::Release);
+    let text = worker.join().unwrap();
+    closer.join().unwrap();
+    assert!(
+        close_done.load(Ordering::Acquire),
+        "close() never completed"
+    );
+    let envelope: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(envelope["error"]["code"], "CANCELLED");
+    assert_eq!(envelope["error"]["delivery"], "uncertain");
+    assert_eq!(envelope["error"]["posts_delivered"], 1);
+    let state = world.lock().unwrap();
+    assert_eq!(state.posts, 2, "one post landed, one was interrupted");
+    assert_eq!(
+        state.released,
+        vec![55],
+        "the held cmd key-up release ran inside the execute, before close returned"
+    );
+    assert_eq!(state.dropped, 1, "close() dropped the backend exactly once");
+    drop(state);
+    assert!(!tools.in_use());
 }

@@ -15,6 +15,11 @@ uuid = { version = "1", features = ["v4"] }
 [lints]
 workspace = true
 
+[features]
+# the test-only desktop backend injection `desktop::test_support` exposes;
+# never enabled by production builds.
+test-support = []
+
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.31", features = ["signal", "process", "fs"] }
 

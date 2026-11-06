@@ -1963,6 +1963,7 @@ dependencies = [
  "ev-computer",
  "ev-mcp",
  "ev-protocol",
+ "ev-tools",
  "ignore",
  "image",
  "memchr",

@@ -26,6 +26,15 @@ nix = { version = "0.31", features = ["signal", "process", "poll", "fs"] }
 [dev-dependencies]
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# the close-ordering test injects ev-computer's fake desktop backend and
+# calls ev-tools' own test-only constructor: both seams are feature-gated,
+# and these dev edges turn them on for test builds only, never for release.
+ev-computer = { path = "../ev-computer", features = ["test-support"] }
+ev-tools = { path = ".", features = ["test-support"] }
+
+[features]
+# the test-only computer backend-injection constructor on `ComputerTools`.
+test-support = []
 
 [lints]
 workspace = true

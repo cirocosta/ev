@@ -10,6 +10,9 @@ mod sequence;
 mod transport;
 #[cfg(target_os = "linux")]
 pub use linux::worker as linux_worker;
+/// Test-only backend injection for downstream tool tests.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tests;
 pub use request::{ACTIONS, Request};
