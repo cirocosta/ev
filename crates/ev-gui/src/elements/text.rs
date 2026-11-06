@@ -24,6 +24,10 @@ impl Element for &'static str {
         None
     }
 
+    fn wants_dispatch_node(&self) -> bool {
+        false
+    }
+
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -81,6 +85,10 @@ impl Element for SharedString {
 
     fn id(&self) -> Option<ElementId> {
         None
+    }
+
+    fn wants_dispatch_node(&self) -> bool {
+        false
     }
 
     fn request_layout(
@@ -230,6 +238,10 @@ impl Element for StyledText {
 
     fn id(&self) -> Option<ElementId> {
         None
+    }
+
+    fn wants_dispatch_node(&self) -> bool {
+        false
     }
 
     fn request_layout(

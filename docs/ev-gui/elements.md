@@ -58,8 +58,9 @@ covers the reuse mechanics.
 
 ## The Element trait
 
-`Element` has two associated types, four required methods and a provided
-`into_any`; the [custom element guide](custom-elements.md) shows full
+`Element` has two associated types, four required methods and provided
+`wants_dispatch_node` and `into_any`; the
+[custom element guide](custom-elements.md) shows full
 signatures. `id()` returns an optional `ElementId`, and the three phases each
 receive an optional `GlobalElementId`, `&mut Window` and `&mut App`:
 

@@ -35,6 +35,10 @@ impl Element for Svg {
         self.interactivity.element_id.clone()
     }
 
+    fn wants_dispatch_node(&self) -> bool {
+        self.interactivity.wants_dispatch_node()
+    }
+
     fn request_layout(
         &mut self,
         global_id: Option<&GlobalElementId>,

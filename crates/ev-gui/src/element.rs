@@ -95,6 +95,13 @@ pub trait Element: 'static + IntoElement {
         cx: &mut App,
     );
 
+    /// Whether this element records into the dispatch tree as it draws: a key
+    /// context, focus, a view, a deferred draw, or key and action listeners. One
+    /// that does not shares the node around it, so a cached view replays fewer.
+    fn wants_dispatch_node(&self) -> bool {
+        true
+    }
+
     /// Convert this element into a dynamically-typed [`AnyElement`].
     fn into_any(self) -> AnyElement {
         AnyElement::new(self)
@@ -414,7 +421,11 @@ impl<E: Element> Drawable<E> {
                 }
 
                 let bounds = window.layout_bounds(layout_id);
-                let node_id = window.next_frame.dispatch_tree.push_node();
+                let tree = &mut window.next_frame.dispatch_tree;
+                let shared = tree
+                    .active_node_id()
+                    .filter(|_| !self.element.wants_dispatch_node());
+                let node_id = shared.unwrap_or_else(|| tree.push_node());
                 let prepaint = self.element.prepaint(
                     global_id.as_ref(),
                     bounds,
@@ -422,7 +433,9 @@ impl<E: Element> Drawable<E> {
                     window,
                     cx,
                 );
-                window.next_frame.dispatch_tree.pop_node();
+                if shared.is_none() {
+                    window.next_frame.dispatch_tree.pop_node();
+                }
 
                 if global_id.is_some() {
                     window.element_id_stack.pop();

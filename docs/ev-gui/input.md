@@ -12,9 +12,9 @@ Input takes one of two routes, both built fresh every frame:
 - Mouse events go by position. Elements register hitboxes in prepaint and
   mouse listeners in paint, in one flat list; each listener decides if an
   event is for it, usually by asking whether its hitbox is hovered.
-- Key events go by focus. Every element gets a node in the frame's
-  `DispatchTree` with key contexts and key and action listeners. A key
-  event travels the path between the root and the focused node.
+- Key events go by focus. Elements with focus, a key context, or key and
+  action listeners get a node in the frame's `DispatchTree`. A key event
+  travels the path between the root and the focused node.
 
 Actions sit between keys and code. A binding maps a keystroke in a key
 context to an action; `on_action` handlers on the focus path run it. The
@@ -120,9 +120,11 @@ ev-gui binds no Tab key; ev-view surfaces such as
 
 The dispatch tree ([key_dispatch.rs](../../crates/ev-gui/src/key_dispatch.rs))
 is built as elements draw. In [element.rs](../../crates/ev-gui/src/element.rs)
-each element's prepaint pushes a node and pops it after its children, so
-nodes mirror the element tree and hold focus and view ids. Paint re-enters
-each node (`set_active_node`) to attach key context and listeners.
+an element's prepaint pushes a node and pops it after its children, and the
+nodes hold focus and view ids. Paint re-enters each node (`set_active_node`)
+to attach key context and listeners. An element whose `wants_dispatch_node`
+is false shares the node around it: text, and divs and svgs with nothing to
+register. Custom elements keep their own node unless they opt out.
 
 ```mermaid
 flowchart TD

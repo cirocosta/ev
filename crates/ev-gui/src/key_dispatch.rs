@@ -447,7 +447,12 @@ impl DispatchTree {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use crate::{Action, DispatchTree, KeyBinding, KeyContext, Keymap};
+    use crate::{
+        Action, AnyView, AppContext as _, Context, DispatchTree, FocusHandle,
+        InteractiveElement as _, IntoElement, KeyBinding, KeyContext, Keymap, Keystroke,
+        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+        StyledText, TestAppContext, Window, deferred, div, svg,
+    };
 
     #[derive(PartialEq, Eq)]
     struct TestAction;
@@ -486,5 +491,117 @@ mod tests {
         let keybinding = tree.bindings_for_action(&TestAction, &contexts);
 
         assert!(keybinding[0].action.partial_eq(&TestAction))
+    }
+
+    actions!(node_sharing, [Routed]);
+
+    struct Plain;
+
+    impl Render for Plain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child("text")
+                .child(SharedString::from("shared"))
+                .child(StyledText::new("styled"))
+                .child(svg().path("icon.svg"))
+                .child(div().id("clickable").on_click(|_, _, _| {}))
+                .child(div().id("stateful").child(div().child("nested")))
+        }
+    }
+
+    #[ev_gui::test]
+    fn plain_tree_shares_the_nodes_around_it(cx: &mut TestAppContext) {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| Plain))
+                .unwrap()
+        });
+        window
+            .update(cx, |_, window, _| {
+                // the root view's node is the only one: nothing in it listens for keys.
+                assert_eq!(window.rendered_frame.dispatch_tree.len(), 1);
+            })
+            .unwrap();
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        renders: u32,
+        keys: u32,
+        actions: u32,
+    }
+
+    /// Listeners on either side of plain divs, in a view that replays.
+    struct Listening {
+        focus: FocusHandle,
+        seen: Rc<RefCell<Seen>>,
+    }
+
+    impl Render for Listening {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.seen.borrow_mut().renders += 1;
+            let (keys, actions) = (self.seen.clone(), self.seen.clone());
+            // the plain root shares the view's node, outside the range that
+            // replays; a deferred draw's parent must stay inside that range.
+            div().child(deferred(div())).child(
+                div()
+                    .key_context("outer")
+                    .on_action(move |_: &Routed, _, _| actions.borrow_mut().actions += 1)
+                    .child(
+                        div().child(
+                            div()
+                                .track_focus(&self.focus)
+                                .on_key_down(move |_, _, _| keys.borrow_mut().keys += 1),
+                        ),
+                    ),
+            )
+        }
+    }
+
+    struct Host(AnyView);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.0.clone().cached(StyleRefinement::default()))
+        }
+    }
+
+    #[ev_gui::test]
+    fn listeners_below_plain_elements_keep_dispatch(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let view_seen = seen.clone();
+        let (window, focus) = cx.update(|cx| {
+            cx.bind_keys(vec![KeyBinding::new("ctrl-g", Routed, Some("outer"))]);
+            let focus = cx.focus_handle();
+            let listening = cx.new(|_| Listening {
+                focus: focus.clone(),
+                seen: view_seen,
+            });
+            let window = cx
+                .open_window(Default::default(), |_, cx| {
+                    cx.new(|_| Host(listening.into()))
+                })
+                .unwrap();
+            (window, focus)
+        });
+        window
+            .update(cx, |_, window, _| window.focus(&focus))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.dispatch_keystroke(*window, Keystroke::parse("a").unwrap());
+        cx.dispatch_keystroke(*window, Keystroke::parse("ctrl-g").unwrap());
+        assert_eq!(seen.borrow().keys, 1);
+        assert_eq!(seen.borrow().actions, 1);
+
+        // draw the host alone, so the cached view's nodes move to the new frame.
+        let renders = seen.borrow().renders;
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+
+        cx.dispatch_keystroke(*window, Keystroke::parse("a").unwrap());
+        cx.dispatch_keystroke(*window, Keystroke::parse("ctrl-g").unwrap());
+        assert_eq!(seen.borrow().renders, renders, "the view replayed");
+        assert_eq!(seen.borrow().keys, 2);
+        assert_eq!(seen.borrow().actions, 2);
     }
 }

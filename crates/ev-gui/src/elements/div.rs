@@ -1074,6 +1074,10 @@ impl Element for Div {
         self.interactivity.element_id.clone()
     }
 
+    fn wants_dispatch_node(&self) -> bool {
+        self.interactivity.wants_dispatch_node()
+    }
+
     #[stacksafe]
     fn request_layout(
         &mut self,
@@ -1299,6 +1303,20 @@ impl Interactivity {
     /// The element's handlers, made on first use.
     fn handlers(&mut self) -> &mut Handlers {
         self.handlers.get_or_insert_with(Box::default)
+    }
+
+    /// Whether painting this records into the dispatch tree. Keep it in step
+    /// with `paint_keyboard_listeners` and the focus handle's uses.
+    pub(crate) fn wants_dispatch_node(&self) -> bool {
+        self.key_context.is_some()
+            || self.focusable
+            || self.tracked_focus_handle.is_some()
+            || self.handlers.as_ref().is_some_and(|handlers| {
+                !handlers.key_down_listeners.is_empty()
+                    || !handlers.key_up_listeners.is_empty()
+                    || !handlers.modifiers_changed_listeners.is_empty()
+                    || !handlers.action_listeners.is_empty()
+            })
     }
 
     /// Whether the element shows a tooltip.
@@ -2654,6 +2672,10 @@ where
 
     fn id(&self) -> Option<ElementId> {
         self.element.id()
+    }
+
+    fn wants_dispatch_node(&self) -> bool {
+        self.element.wants_dispatch_node()
     }
 
     fn request_layout(
