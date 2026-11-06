@@ -10,7 +10,8 @@ use ev_gui::{
 use ev_protocol::{Entry, Item, Turn};
 
 use super::rows::{
-    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, step_quiet, stream_key, tool_view,
+    DiffLine, DiffRow, PREVIEW_BLOCKS, Row, Step, TestRow, ToolView, row_entry, step_quiet,
+    stream_key, tool_view,
 };
 use super::{Key, SessionView};
 use crate::border;
@@ -587,7 +588,8 @@ impl SessionView {
                 return div().into_any_element();
             };
             let diagrams = self.diagrams(key, view).grouped(&[kept, tail]);
-            let blocks = Rc::new(kept.iter().chain(tail).cloned().collect::<Vec<_>>());
+            let blocks = kept.iter().chain(tail).take(PREVIEW_BLOCKS).cloned();
+            let blocks = Rc::new(blocks.collect::<Vec<_>>());
             let clip = crate::selection::ClipBounds::default();
             let markdown = collapsed_stream_column(
                 clip.clone(),
@@ -595,7 +597,7 @@ impl SessionView {
                 blocks,
                 diagrams,
                 self.list_width.get().map_or(px(640.), column_width),
-                self.streamed.text.len() as u64,
+                self.rows[ix].1,
             );
             let markdown = cards::disclosure::markdown(key, false, markdown, view)
                 .clip_bounds(clip)
@@ -1305,6 +1307,51 @@ mod selection_identity_tests {
             built > 0 && built < 500,
             "built {built} of 1001 blocks for a small tail update"
         );
+    }
+
+    /// The fewest pixels a block can take: past the fold they still
+    /// overflow it, and text landing there asks for no more frames.
+    #[ev_gui::test]
+    fn collapsed_stream_below_its_fold_builds_only_what_reaches_it(cx: &mut TestAppContext) {
+        let events = crate::session::fixture::answer_session(1, "");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = crate::session::test_view("test", "test", cx);
+            view.apply(crate::session::batch(events[..4].to_vec()), cx);
+            view.folds.open.extend(view.turn_entries());
+            view.folds.latest = None;
+            view.streamed.text = "---\n\n".repeat(100);
+            view.relayout(true);
+            view
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        for _ in 0..20 {
+            if !markdown::column::asked() {
+                break;
+            }
+            view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            cx.debug_bounds("answer-clip").unwrap().size.height,
+            px(cards::disclosure::CAP)
+        );
+        assert!(cx.debug_bounds("answer-more").is_some());
+        let shape = view.read_with(cx, |view, _| view.rows.last().unwrap().1);
+        STREAM_BUILDS.with(|n| n.set(0));
+        view.update(cx, |view, cx| {
+            view.streamed.text.push_str("---\n\nmore");
+            view.restream();
+            view.panes.redraw_transcript(cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            view.read_with(cx, |view, _| view.rows.last().unwrap().1),
+            shape
+        );
+        let built = STREAM_BUILDS.with(std::cell::Cell::get);
+        assert!(built > 0 && built <= PREVIEW_BLOCKS, "built {built}");
+        assert!(!markdown::column::asked(), "a frame below the fold");
     }
 
     struct FoldedStream {

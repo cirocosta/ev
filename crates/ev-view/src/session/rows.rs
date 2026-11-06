@@ -478,6 +478,12 @@ pub(super) fn shaped_rows(
     activity_rows(t, folds, children, shaped, originals, from, views)
 }
 
+/// The blocks a collapsed answer draws as it streams. A column keeps
+/// 10 px between blocks, so the disclosure's 240 px fold falls within
+/// these whatever their heights, and these alone overflow it.
+pub(super) const PREVIEW_BLOCKS: usize = 26;
+const _: () = assert!(25. * markdown::column::GAP >= crate::cards::disclosure::CAP);
+
 /// The entry of the turn whose streaming text shows, while the running
 /// turn is open and the model streams text.
 fn stream_entry(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<usize> {
@@ -488,7 +494,7 @@ fn stream_entry(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<us
 
 /// The streaming rows with their shapes, after parsing what the text
 /// added: a row per final block, which never changes, then one for the
-/// blocks that may, shaped by the text's length.
+/// blocks that may, shaped by the text's length; or one for the preview.
 pub(super) fn stream_rows(
     t: &Transcript,
     folds: &Folds,
@@ -517,7 +523,7 @@ pub(super) fn stream_rows(
     if stream_key(t).is_some_and(|key| !folds.text_full(key)) {
         return vec![(
             Row::Stream(entry, usize::MAX),
-            streamed.text.len() as u64 ^ sources(kept) ^ sources(tail),
+            preview_shape(kept, tail) ^ sources(kept) ^ sources(tail),
         )];
     }
     let mut rows = Vec::with_capacity(kept.len() + 1);
@@ -529,6 +535,32 @@ pub(super) fn stream_rows(
         rows.push((Row::Stream(entry, kept.len()), shape));
     }
     rows
+}
+
+/// What a collapsed answer shows as it streams: the blocks that reach
+/// its fold, and the diagrams of the whole message, which share a scale.
+/// Text that lands below the fold leaves it unchanged.
+fn preview_shape(kept: &[Block], tail: &[Block]) -> u64 {
+    use std::fmt::Write as _;
+    use std::hash::Hasher as _;
+    // blocks have no `Hash`; their debug text says what they draw.
+    struct Hashing(std::hash::DefaultHasher);
+    impl std::fmt::Write for Hashing {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hashing = Hashing(std::hash::DefaultHasher::new());
+    for block in kept.iter().chain(tail).take(PREVIEW_BLOCKS) {
+        let _ = write!(hashing, "{block:?}");
+    }
+    for part in [kept, tail] {
+        for hash in markdown::diagram_hashes(part) {
+            hashing.0.write_u64(hash);
+        }
+    }
+    hashing.0.finish()
 }
 
 /// The rows of the lines being spoken, after every entry, each shaped by

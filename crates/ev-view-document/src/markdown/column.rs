@@ -105,7 +105,7 @@ impl PendingShift {
 pub type Pending = Rc<RefCell<Option<PendingShift>>>;
 
 /// Space between blocks.
-const GAP: f32 = 10.;
+pub const GAP: f32 = 10.;
 /// How far past the part seen last blocks are laid out, in views: a
 /// frame that scrolls further lays out the blocks it shows alone.
 const REACH: f32 = 0.25;

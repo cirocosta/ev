@@ -1153,6 +1153,32 @@ fn stream_rows_preserve_shapes_for_nested_diagram_toggles() {
     assert_eq!(shown_rows[diagram_part].1, hash);
 }
 
+#[test]
+fn collapsed_stream_shape_follows_what_its_preview_shows() {
+    let (transcript, folds, _) = streaming_transcript();
+    let shape = |text: &str| {
+        let streamed = Streamed {
+            text: text.into(),
+            gap: false,
+        };
+        super::stream_rows(&transcript, &folds, &streamed, &mut Growing::default())[0].1
+    };
+    let long = stream_text(40, false, None);
+    assert_eq!(shape(&long), shape(&format!("{long} and more")));
+    assert_ne!(shape("the text"), shape("the text and more"));
+    assert_ne!(
+        shape(&long),
+        shape(&long.replacen("paragraph", "Paragraph", 1)),
+        "same length, other text"
+    );
+    let diagram = format!("{long}\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n");
+    assert_ne!(
+        shape(&long),
+        shape(&diagram),
+        "the message's diagrams scale"
+    );
+}
+
 fn open_all(t: &Transcript, folds: &mut Folds) {
     folds.open.extend(
         t.entries
@@ -1752,7 +1778,8 @@ fn expanded_streamed_text_shows_a_row_per_final_block() {
         gap: false,
     };
     let rows = stream_rows(&running, &folds, &streamed, &mut growing);
-    assert_eq!(rows, [(Row::Stream(e, usize::MAX), 9)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, Row::Stream(e, usize::MAX));
     let key = stream_key(&running).unwrap();
     streamed.text.push_str("\n\nOne.\n\nTwo.\n\nThree");
     let collapsed = stream_rows(&running, &folds, &streamed, &mut growing);
