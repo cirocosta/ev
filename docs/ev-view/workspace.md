@@ -60,7 +60,7 @@ controls (`chrome_inset`).
 
 The sidebar has one activity feed, not duplicate project and machine trees.
 [session_list.rs](../../crates/ev-view/src/root/session_list.rs) builds plain
-`SideRow` values; [sidebar.rs](../../crates/ev-view/src/root/sidebar.rs) draws
+`Side` values; [sidebar.rs](../../crates/ev-view/src/root/sidebar.rs) draws
 only visible rows in a virtual list. Preparation rows come first, followed by
 one row per `(machine, session id)` and any listing errors. The Archive footer
 opens the separate retained-record library.

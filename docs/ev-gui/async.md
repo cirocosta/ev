@@ -241,7 +241,7 @@ seeded `StdRng`:
 same seed gives the same interleaving, so a failing seed reproduces.
 With `test-support`, `block_with_timeout` counts a random number of
 ticks (`0..=1000`) instead of time,
-`block` advances the fake clock to the next timer when nothing else
+`block_test` advances the fake clock to the next timer when nothing else
 can run. An editor test moves time explicitly
 ([mapping_tests.rs](../../crates/ev-view-editor/src/file_editor/mapping_tests.rs)):
 

@@ -102,7 +102,7 @@ thread and wraps what it reports in `Followed`:
 - `Followed::Replay(messages)` for the whole first replay, held until the
   replay ends at its `live` frame (or a loss, reset, or end), then sent in one
   piece.
-- `Followed::Ended(reason)` when the follow stops.
+- `Followed::Ended(reason)` when it stops, `Followed::Missing(why)` if not found.
 
 A subagent's call can appear before its child session exists, so a "not
 found" follow is retried with growing waits (`NOT_FOUND_WAITS`, about 20
@@ -164,8 +164,8 @@ Folding a long first replay would block the frame that opens it, so:
 
 `apply_with` makes one pass over a batch and then redraws only what changed. A
 batch of only `text` frames redraws the streaming rows, a batch of only `meta`
-events redraws the bar and inspector, and plain status activity lays out rows
-but repaints only the chrome. Other batches lay out and repaint changed rows.
+events redraws the bar and inspector, and plain status activity redraws only
+the chrome. Other batches lay out and repaint changed rows.
 
 ## The root view
 

@@ -281,9 +281,8 @@ entry!("app.something", "Toggle Something", "cmd-shift-y", crate::root::ToggleSo
 on::<super::ToggleSomething>(root, cx, Root::toggle_something);
 ```
 
-The defaults must still validate (`defaults_unbind_reset_and_conflicts`), and
-the default key needs a borrowed label in `hints::label`
-(`catalog_labels_are_borrowed`). Add a `MenuItem` in `menus()` if it belongs
+The defaults must still validate (`defaults_unbind_reset_and_conflicts`). Add a
+`MenuItem` in `menus()` if it belongs
 in the menu bar. The palette's Actions scope picks the entry up automatically.
 
 ## Invariants and pitfalls

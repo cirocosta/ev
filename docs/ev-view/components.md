@@ -204,7 +204,7 @@ Behavior worth knowing:
 - `reserve` holds a place for a text whose element is not built yet, and
   `reserve_shared` for all of a scope's texts, so a virtualized column (see
   [documents](documents.md)) still copies in order. A block built later must
-  reserve exactly the texts held for it: one more panics in `place`. Under a
+  reserve the texts held for it: one more shows but cannot be selected. Under a
   fold, a copy keeps only text laid out in the last frame: the fold cannot
   place the rest.
 - `scope_as_search` adds document-local search highlights (`Search`);
