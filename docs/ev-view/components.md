@@ -203,7 +203,8 @@ Behavior worth knowing:
   has focus.
 - `reserve` and `reserve_all` hold a place for texts whose elements are not
   built yet, so a virtualized column (see [documents](documents.md)) still
-  copies in order.
+  copies in order. Under a fold, a copy keeps only text laid out in the
+  last frame: the fold cannot place the rest.
 - `scope_as_search` adds document-local search highlights (`Search`);
   `Selection::dragged` lets link handlers ignore the click that ends a drag.
 

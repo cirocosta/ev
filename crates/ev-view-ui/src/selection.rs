@@ -613,7 +613,8 @@ impl Selection {
             len
         };
         if let Some(clip) = frame.clip {
-            let Some(layout) = frame.layout(leaf) else {
+            // text not laid out has no geometry to test against the fold.
+            let Some(layout) = frame.layout(leaf).filter(|layout| layout.placed) else {
                 return 0..0;
             };
             let visible = layout.visible_bytes(clip);
@@ -1620,6 +1621,53 @@ mod tests {
             "offscreen but unfolded text stays selected"
         );
         assert!(!copy.contains("line 19"), "folded text is not copied");
+    }
+
+    /// One text in view, then what a long answer holds for blocks out of
+    /// view: one built but never laid out, and one only reserved.
+    struct Unlaid {
+        folded: bool,
+        selection: Option<Selection>,
+    }
+    impl Render for Unlaid {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            scope_as("unlaid".into(), |selection| {
+                self.selection = Some(selection.clone());
+                let shown = selection.text(StyledText::new("shown"), "shown", Join::BLOCK);
+                let from = selection.len();
+                drop(selection.text(StyledText::new("built"), "built", Join::BLOCK));
+                selection.unplace(from..selection.len());
+                selection.reserve_all(&[("reserved".into(), Join::BLOCK)]);
+                div().w(px(160.)).child(shown).into_any_element()
+            })
+            .clip_height(self.folded.then(|| px(240.)))
+        }
+    }
+
+    #[ev_gui::test]
+    fn folding_a_selection_over_unlaid_texts_copies_what_was_laid_out(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Unlaid {
+            folded: false,
+            selection: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |v, _| v.selection.clone().unwrap());
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 2));
+        selected.0.borrow().state.as_ref().unwrap().borrow_mut().end =
+            Position { leaf: 2, byte: 8 };
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("shown\n\nbuilt\n\nreserved"),
+            "without a fold, unlaid text stays selected"
+        );
+        view.update(cx, |v, cx| {
+            v.folded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("shown"));
     }
 
     #[ev_gui::test]
