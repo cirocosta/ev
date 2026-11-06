@@ -1,5 +1,6 @@
 //! Drawing the rows of the transcript list.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use ev_gui::{
@@ -114,14 +115,14 @@ impl SessionView {
                 let collapsed = (!self.folds.open.contains(&entry)).then(|| {
                     let text = prompt(turn);
                     if text.starts_with(crate::jev::RESUME) {
-                        return "Resumed the goal".to_string();
+                        return Cow::Borrowed("Resumed the goal");
                     }
                     match crate::jev::continuation(text) {
-                        Some(reason) => format!(
+                        Some(reason) => Cow::Owned(format!(
                             "Continued after Jev \u{b7} {}",
                             crate::cards::capitalize(reason)
-                        ),
-                        None => text.to_string(),
+                        )),
+                        None => Cow::Borrowed(text),
                     }
                 });
                 let header = cards::turn_header(

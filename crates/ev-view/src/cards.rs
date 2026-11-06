@@ -174,7 +174,7 @@ pub fn turn_header(
                 .truncate()
                 .text_size(px(theme::SMALL))
                 .text_color(theme::muted())
-                .child(prompt.lines().next().unwrap_or_default().to_string()),
+                .child(SharedString::new(prompt.lines().next().unwrap_or_default())),
         ),
         None => row.child(div().mx_3().flex_1().h(px(1.)).bg(theme::border())),
     };
