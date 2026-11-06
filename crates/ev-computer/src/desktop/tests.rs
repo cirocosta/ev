@@ -1250,6 +1250,53 @@ fn cleanup_continues_after_one_release_failure() {
     assert_eq!(releases, vec![0, 55]);
 }
 #[test]
+fn drag_request_validation_rejects_points_outside_the_contract() {
+    let valid = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":10,"y":10}]});
+    assert!(Request::parse(&valid).is_ok());
+    let edge = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100000,"y":-100000},{"x":0,"y":0}]});
+    assert!(Request::parse(&edge).is_ok());
+    let too_many: Vec<_> = (0..17).map(|i| json!({"x":i,"y":i})).collect();
+    let mut exactly_sixteen: Vec<_> = (0..16).map(|i| json!({"x":i,"y":i})).collect();
+    exactly_sixteen[0] = json!({"x":-100000,"y":100000});
+    for invalid in [
+        json!({"action":"physical_drag","space":"window","window":"w","points":[]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":too_many}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":0,"y":0,"z":1}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":100000.5,"y":0},{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":-100000.5,"y":0},{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":"1","y":0},{"x":0,"y":0}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},[0,1]]}),
+        json!({"action":"physical_drag","space":"window","window":"w"}),
+        json!({"action":"physical_drag","window":"w","points":[{"x":0,"y":0},{"x":1,"y":1}]}),
+        json!({"action":"physical_drag","space":"screen","points":[{"x":0,"y":0},{"x":1,"y":1}]}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":1,"y":1}],"unverified_drop":"yes"}),
+        json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":1,"y":1}],"x":1}),
+    ] {
+        assert!(Request::parse(&invalid).is_err(), "{invalid}");
+    }
+    assert!(Request::parse(&json!({"action":"physical_drag","space":"window","window":"w","points":exactly_sixteen})).is_ok());
+    // points and unverified_drop stay exclusive to physical_drag.
+    for foreign in [
+        json!({"action":"click","ref":"@a:0","points":[{"x":0,"y":0},{"x":1,"y":1}]}),
+        json!({"action":"click","ref":"@a:0","unverified_drop":true}),
+        json!({"action":"physical_click","space":"window","x":1,"y":1,"points":[{"x":0,"y":0},{"x":1,"y":1}]}),
+        json!({"action":"physical_click","space":"window","x":1,"y":1,"unverified_drop":true}),
+        json!({"action":"snapshot","window":"w","points":[{"x":0,"y":0},{"x":1,"y":1}]}),
+    ] {
+        assert!(Request::parse(&foreign).is_err(), "{foreign}");
+    }
+    // JSON cannot carry non-finite coordinates; an overflowing literal is rejected
+    // by serde or by the +/-100000 rule.
+    match serde_json::from_str::<Value>(
+        r#"{"action":"physical_drag","space":"window","window":"w","points":[{"x":1e400,"y":0},{"x":0,"y":0}]}"#,
+    ) {
+        Ok(value) => assert!(Request::parse(&value).is_err()),
+        Err(_) => {}
+    }
+}
+#[test]
 fn denied_child_does_not_hide_accessible_siblings() {
     let (mut computer, world) = setup();
     {

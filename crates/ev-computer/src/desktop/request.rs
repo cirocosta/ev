@@ -26,6 +26,7 @@ pub const ACTIONS: &[&str] = &[
     "scroll_into_view",
     "press",
     "physical_click",
+    "physical_drag",
     "physical_scroll",
     "physical_type",
     "launch",
@@ -64,6 +65,7 @@ impl Request {
             "scroll" => ("ref direction", "steps"),
             "press" => ("key", ""),
             "physical_click" => ("x y space", "window button count"),
+            "physical_drag" => ("space window points", "unverified_drop"),
             "physical_scroll" => ("x y space direction", "window steps"),
             "physical_type" => ("text", ""),
             "launch" => ("app", ""),
@@ -100,6 +102,33 @@ impl Request {
                     return Err(Failure::invalid(
                         "coordinates must be finite points within +/-100000",
                     ));
+                }
+            } else if key == "points" {
+                let Some(points) = value.as_array() else {
+                    return Err(Failure::invalid(
+                        "points must be an array of {x,y} waypoints",
+                    ));
+                };
+                if !(2..=16).contains(&points.len()) {
+                    return Err(Failure::invalid("points must contain 2..=16 waypoints"));
+                }
+                for point in points {
+                    let valid = point.as_object().is_some_and(|object| {
+                        object.len() == 2
+                            && [object.get("x"), object.get("y")].into_iter().all(|v| {
+                                v.and_then(Value::as_f64)
+                                    .is_some_and(|n| n.is_finite() && n.abs() <= 100_000.0)
+                            })
+                    });
+                    if !valid {
+                        return Err(Failure::invalid(
+                            "each point must be an object with finite x and y within +/-100000",
+                        ));
+                    }
+                }
+            } else if key == "unverified_drop" {
+                if value.as_bool().is_none() {
+                    return Err(Failure::invalid("unverified_drop must be a boolean"));
                 }
             } else if key == "child_offset" {
                 if value.as_u64().is_none_or(|n| n > 2_147_483_647) {
@@ -212,6 +241,10 @@ impl Request {
                 "window space requires window; screen space omits window",
             ));
         }
+        // the XOR rule alone would admit screen space because it omits window.
+        if action == "physical_drag" && request.string("space") != "window" {
+            return Err(Failure::invalid("physical_drag requires window space"));
+        }
         if action == "press" {
             crate::input::key_inputs(&request.chord()).map_err(|_| Failure::invalid("unsupported key chord; use Cmd/Control/Ctrl/Shift/Option/Alt and a letter, digit, Enter, Tab, Escape, Space, arrow, navigation key or F1..F12"))?;
         }
@@ -219,6 +252,26 @@ impl Request {
     }
     pub fn action(&self) -> &str {
         self.string("action")
+    }
+    /// the validated drag waypoints; validation already checked shape and bounds.
+    pub(crate) fn points(&self) -> Result<Vec<crate::Point>> {
+        self.fields["points"]
+            .as_array()
+            .ok_or_else(|| Failure::invalid("physical_drag requires points"))?
+            .iter()
+            .map(|point| {
+                Ok(crate::Point {
+                    x: point
+                        .get("x")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| Failure::invalid("each point needs finite x and y"))?,
+                    y: point
+                        .get("y")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| Failure::invalid("each point needs finite x and y"))?,
+                })
+            })
+            .collect()
     }
     pub(crate) fn string(&self, key: &str) -> &str {
         self.fields.get(key).and_then(Value::as_str).unwrap_or("")
@@ -259,6 +312,6 @@ impl Request {
         .then(|| format!("computer {} on the shared desktop", self.action()))
     }
     pub fn schema() -> Value {
-        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2}})
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":2,"maxItems":16,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: consent to drop without the same-window guard, for cross-window gestures; macOS only; Linux rejects it"}})
     }
 }

@@ -268,7 +268,7 @@ fn computer(action: &str) -> Words {
             "Requesting pointer move",
             "Requested pointer move",
         ),
-        "drag" => ("request drag", "Requesting drag", "Requested drag"),
+        "drag" | "physical_drag" => ("request drag", "Requesting drag", "Requested drag"),
         "bounds" => (
             "request window resize",
             "Requesting window resize",
@@ -327,6 +327,12 @@ mod tests {
                 json!({"action":"physical_click"}),
                 "Requesting click",
                 "Requested click",
+            ),
+            (
+                "computer",
+                json!({"action":"physical_drag","points":[{"x":1,"y":1},{"x":2,"y":2}]}),
+                "Requesting drag",
+                "Requested drag",
             ),
         ] {
             let call = call(name, args);
@@ -391,6 +397,7 @@ mod tests {
         for (action, completed) in [
             ("set_value", "Requested text entry"),
             ("physical_type", "Requested text entry"),
+            ("physical_drag", "Requested drag"),
             ("focus_element", "Requested control focus"),
             ("close_app", "Requested app close"),
             ("scroll_into_view", "Requested scroll"),
