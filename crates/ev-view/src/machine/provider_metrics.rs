@@ -32,14 +32,18 @@ struct Row {
     latency_complete: bool,
 }
 
+/// The last answer for the selected window.
+struct Shown {
+    rows: Vec<Row>,
+    detail: String,
+}
+
 pub(super) struct ProviderMetrics {
     client: ev_client::Client,
     window: &'static str,
     expanded: bool,
-    rows: Vec<Row>,
-    detail: String,
+    shown: Option<Shown>,
     error: Option<String>,
-    received: bool,
     select_window: Option<std::sync::mpsc::Sender<&'static str>>,
     poll: Task<()>,
     controls: Option<[ev_gui::FocusHandle; 3]>,
@@ -56,10 +60,8 @@ impl ProviderMetrics {
             client,
             window: "15m",
             expanded: false,
-            rows: Vec::new(),
-            detail: String::new(),
+            shown: None,
             error: None,
-            received: false,
             select_window: None,
             poll: Task::ready(()),
             controls: None,
@@ -67,10 +69,8 @@ impl ProviderMetrics {
     }
     pub(super) fn set_client(&mut self, client: ev_client::Client, cx: &mut Context<Self>) {
         self.client = client;
-        self.rows.clear();
-        self.received = false;
+        self.shown = None;
         self.error = None;
-        self.detail.clear();
         self.start(cx);
     }
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -83,10 +83,8 @@ impl ProviderMetrics {
             return;
         }
         self.window = window;
-        self.rows.clear();
-        self.received = false;
+        self.shown = None;
         self.error = None;
-        self.detail.clear();
         if let Some(select) = &self.select_window {
             let _ = select.send(window);
         }
@@ -102,31 +100,23 @@ impl ProviderMetrics {
         }
         match update.result {
             Ok(snapshot) => {
-                self.rows = snapshot
-                    .rows
-                    .iter()
-                    .map(|row| project(row, snapshot.observed_seconds, snapshot.window_seconds))
-                    .collect();
-                self.detail = format!(
-                    "{}s observed · {}s window · {} dropped series calls",
-                    snapshot.observed_seconds,
-                    snapshot.window_seconds,
-                    snapshot.dropped_series_calls
-                );
-                self.received = true;
+                self.shown = Some(Shown {
+                    rows: snapshot
+                        .rows
+                        .iter()
+                        .map(|row| project(row, snapshot.observed_seconds, snapshot.window_seconds))
+                        .collect(),
+                    detail: format!(
+                        "{}s observed · {}s window · {} dropped series calls",
+                        snapshot.observed_seconds,
+                        snapshot.window_seconds,
+                        snapshot.dropped_series_calls
+                    ),
+                });
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
         }
-    }
-    fn top(&self) -> u64 {
-        self.rows
-            .iter()
-            .flat_map(|r| &r.points)
-            .filter_map(|p| p.p99_ms)
-            .max()
-            .unwrap_or(1)
-            .max(1)
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -215,12 +205,12 @@ impl Render for ProviderMetrics {
                     cx.notify();
                 })),
         );
-        let mut section = div().on_key_down(ev_view_ui::controls::tab_navigation).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.detail.clone())).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: observed successful calls in integer milliseconds; p95 ≥20, p99 ≥100 successes. Rolling p99 uses the same selected window; capacity omissions and insufficient samples are gaps.")).child(controls);
+        let mut section = div().on_key_down(ev_view_ui::controls::tab_navigation).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.shown.as_ref().map_or_else(String::new, |shown| shown.detail.clone()))).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: observed successful calls in integer milliseconds; p95 ≥20, p99 ≥100 successes. Rolling p99 uses the same selected window; capacity omissions and insufficient samples are gaps.")).child(controls);
         if let Some(error) = &self.error {
             section = section.child(
                 projects::note(format!(
                     "{}: {error}",
-                    if self.received {
+                    if self.shown.is_some() {
                         "Stale · last successful poll"
                     } else {
                         "Metrics unavailable"
@@ -229,14 +219,14 @@ impl Render for ProviderMetrics {
                 .text_color(theme::danger()),
             );
         }
-        if !self.received {
+        let Some(shown) = &self.shown else {
             return section.child(projects::note(if self.error.is_some() {
                 "No metrics received"
             } else {
                 "Asking the server"
             }));
-        }
-        if self.rows.is_empty() {
+        };
+        if shown.rows.is_empty() {
             return section.child(projects::note("No completed provider calls in this window"));
         }
         let mut header = div().flex().gap_2().text_xs().text_color(theme::faint());
@@ -257,8 +247,15 @@ impl Render for ProviderMetrics {
                 .child(format!("Rolling {} p99", self.window)),
         );
         section = section.child(header);
-        let top = self.top();
-        for (index, row) in self.rows.iter().enumerate() {
+        let top = shown
+            .rows
+            .iter()
+            .flat_map(|r| &r.points)
+            .filter_map(|p| p.p99_ms)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        for (index, row) in shown.rows.iter().enumerate() {
             section = section.child(
                 div()
                     .flex()
@@ -419,20 +416,22 @@ mod tests {
     fn observed_zero_has_a_tick_while_missing_point_stays_blank(cx: &mut ev_gui::TestAppContext) {
         let (_entity, cx) = cx.add_window_view(|_, _| {
             let mut view = view();
-            view.received = true;
-            view.rows.push(Row {
-                points: vec![
-                    Point::default(),
-                    Point {
-                        p99_ms: Some(0),
-                        ..Default::default()
-                    },
-                    Point {
-                        p99_ms: Some(39),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
+            view.shown = Some(Shown {
+                rows: vec![Row {
+                    points: vec![
+                        Point::default(),
+                        Point {
+                            p99_ms: Some(0),
+                            ..Default::default()
+                        },
+                        Point {
+                            p99_ms: Some(39),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                detail: String::new(),
             });
             view
         });
@@ -452,17 +451,18 @@ mod tests {
         entity.update(cx, |view, cx| {
             let (select, selected) = std::sync::mpsc::channel();
             view.select_window = Some(select);
-            view.received = true;
-            view.rows.push(Row::default());
+            view.shown = Some(Shown {
+                rows: vec![Row::default()],
+                detail: String::new(),
+            });
             view.select("1h", cx);
             assert_eq!(selected.try_recv().unwrap(), "1h");
-            assert!(view.rows.is_empty());
-            assert!(!view.received);
+            assert!(view.shown.is_none());
             view.accept(feed::ProviderMetricsUpdate {
                 window: "15m",
                 result: Ok(ev_client::ProviderMetrics::default()),
             });
-            assert!(!view.received);
+            assert!(view.shown.is_none());
         });
     }
     #[test]
@@ -504,7 +504,7 @@ mod tests {
             window: "15m",
             result: Err(ev_client::Error::Invalid("offline".into())),
         });
-        assert!(view.received && view.error.is_some());
+        assert!(view.shown.is_some() && view.error.is_some());
         view.window = "1h";
         view.accept(feed::ProviderMetricsUpdate {
             window: "15m",
