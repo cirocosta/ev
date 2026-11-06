@@ -213,15 +213,15 @@ pub struct Event {
     #[serde(default)]
     pub shell_lifecycle: Option<Box<crate::ShellLifecycle>>,
     #[serde(default)]
-    pub workspace_base: Option<WorkspaceBase>,
+    pub workspace_base: Option<Box<WorkspaceBase>>,
     #[serde(default)]
     pub workspace_ready: Option<Box<WorkspaceReady>>,
     #[serde(default)]
-    pub workspace_error: Option<WorkspaceError>,
+    pub workspace_error: Option<Box<WorkspaceError>>,
     #[serde(default)]
-    pub input: Option<Input>,
+    pub input: Option<Box<Input>>,
     #[serde(default)]
-    pub discard: Option<Discard>,
+    pub discard: Option<Box<Discard>>,
     #[serde(default)]
     pub turn_start: Option<TurnStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,17 +235,17 @@ pub struct Event {
     #[serde(default)]
     pub approval: Option<Box<Approval>>,
     #[serde(default)]
-    pub decision: Option<Decision>,
+    pub decision: Option<Box<Decision>>,
     #[serde(default)]
     pub question: Option<Box<Question>>,
     #[serde(default)]
     pub answer: Option<Box<Answer>>,
     #[serde(default)]
-    pub turn_end: Option<TurnEnd>,
+    pub turn_end: Option<Box<TurnEnd>>,
     #[serde(default)]
     pub compact: Option<Box<Compact>>,
     #[serde(default)]
-    pub settings: Option<Change>,
+    pub settings: Option<Box<Change>>,
     #[serde(default)]
     pub meta: Option<Box<MetaChange>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,7 +278,7 @@ pub struct Event {
     #[serde(default)]
     pub text: Option<Text>,
     #[serde(default)]
-    pub live: Option<Live>,
+    pub live: Option<Box<Live>>,
     #[serde(default)]
     pub control: Option<Control>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,6 +298,9 @@ pub struct ChildActivity {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
 }
+
+// every decoded event moves this much, and a replay keeps one per event.
+const _: () = assert!(size_of::<Event>() <= 1024);
 
 impl Event {
     /// Reports whether the event belongs to the log rather than being a

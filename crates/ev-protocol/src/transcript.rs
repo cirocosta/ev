@@ -427,7 +427,7 @@ impl Transcript {
                 }
             }
             Rest::TurnEnd => {
-                if let Some(end) = &e.turn_end {
+                if let Some(end) = e.turn_end.as_deref() {
                     self.end_turn(e.time, end.clone());
                 }
             }
@@ -470,7 +470,7 @@ impl Transcript {
             }
             Rest::TurnEnd => {
                 if let Some(end) = e.turn_end.take() {
-                    self.end_turn(e.time, end);
+                    self.end_turn(e.time, *end);
                 }
             }
         }
@@ -960,7 +960,7 @@ impl Transcript {
             crate::TYPE_WORKSPACE_ERROR if e.workspace_error.is_some() => {
                 setup.end = Some(e.time);
                 setup.failed = true;
-                setup.error.clone_from(&e.workspace_error);
+                setup.error = e.workspace_error.as_deref().cloned();
             }
             _ => {}
         }
@@ -1303,7 +1303,7 @@ impl Transcript {
     }
 
     fn decision(&mut self, e: &Event) {
-        let Some(decision) = e.decision.clone() else {
+        let Some(decision) = e.decision.as_deref() else {
             return;
         };
         for item in self
@@ -1321,7 +1321,7 @@ impl Transcript {
             } = item
                 && approval.id == decision.approval
             {
-                *slot = Some(decision);
+                *slot = Some(decision.clone());
                 *decided = Some(e.time);
                 return;
             }

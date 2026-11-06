@@ -1423,9 +1423,11 @@ impl Prefolder {
             .map(|m| (m.role.clone(), m.attachments.clone()));
         let mut rest = self.transcript.fold_owned(e);
         if rest.input.is_none() {
-            rest.input = input.map(|id| ev_protocol::Input {
-                id,
-                ..Default::default()
+            rest.input = input.map(|id| {
+                Box::new(ev_protocol::Input {
+                    id,
+                    ..Default::default()
+                })
             });
         }
         if rest.message.is_none() {

@@ -85,7 +85,7 @@ pub struct State {
 /// copy: the input of an input event, or the prompt of a prompt event.
 #[derive(Debug, Default)]
 pub struct Moved {
-    pub input: Option<Input>,
+    pub input: Option<Box<Input>>,
     pub prompt: Option<Box<crate::Prompt>>,
 }
 
@@ -200,8 +200,8 @@ impl State {
             TYPE_INPUT => self.apply_input(
                 e.seq,
                 match moved.input {
-                    Some(input) => Some(Cow::Owned(input)),
-                    None => e.input.as_ref().map(Cow::Borrowed),
+                    Some(input) => Some(Cow::Owned(*input)),
+                    None => e.input.as_deref().map(Cow::Borrowed),
                 },
             ),
             TYPE_DISCARD => self.apply_discard(e),

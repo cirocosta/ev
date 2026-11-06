@@ -705,7 +705,7 @@ impl<'a> Ui<'a> {
                     }
                 }
             }
-            TYPE_LIVE => self.go_live(event.live.as_ref())?,
+            TYPE_LIVE => self.go_live(event.live.as_deref())?,
             TYPE_TURN_START => {
                 if !self.live {
                     self.replay.turn();
@@ -714,7 +714,7 @@ impl<'a> Ui<'a> {
                     self.turn = start.id;
                 }
             }
-            TYPE_TURN_END => self.turn_ended(event.turn_end)?,
+            TYPE_TURN_END => self.turn_ended(event.turn_end.map(|end| *end))?,
             TYPE_MESSAGE => self.message(event.seq, event.message)?,
             ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT => {
                 self.nested(event)?;
