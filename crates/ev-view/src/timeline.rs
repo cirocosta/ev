@@ -225,14 +225,12 @@ impl SessionView {
                 }
             }
             Some(Hover::Cell(i)) => {
-                if let Some(cell) = cells(&model.graph, &self.panel.graph_path(&model.graph)).get(i)
-                {
-                    let mut frame = &model.graph;
-                    self.panel.path.clear();
-                    for &index in &cell.path {
-                        frame = &frame.children[index];
-                        self.panel.path.push((frame.kind, frame.label.clone()));
-                    }
+                let tiles = cells(&model.graph, &self.panel.graph_path(&model.graph));
+                if i < tiles.len() {
+                    self.panel.path = trail(&tiles, i)
+                        .into_iter()
+                        .map(|frame| (frame.kind, frame.label.clone()))
+                        .collect();
                     self.panel.selected = None;
                 }
             }
@@ -1178,8 +1176,6 @@ struct Tile<'a> {
     start: f64,
     end: f64,
     frame: &'a Frame,
-    /// The frame, by child index from the root.
-    path: Vec<usize>,
 }
 
 impl Tile<'_> {
@@ -1202,50 +1198,54 @@ fn cells<'a>(root: &'a Frame, path: &[usize]) -> Vec<Tile<'a>> {
     let mut out = Vec::new();
     let mut frame = root;
     for depth in 0..=path.len() {
-        out.push(cell(frame, depth, (0., 1.), &path[..depth]));
+        out.push(cell(frame, depth, (0., 1.)));
         if let Some(next) = path.get(depth).and_then(|&i| frame.children.get(i)) {
             frame = next;
         } else {
             break;
         }
     }
-    let depth = out.len() - 1;
-    let mut trail = path[..depth].to_vec();
-    lay(frame, depth, (0., 1.), &mut trail, &mut out);
+    lay(frame, out.len() - 1, (0., 1.), &mut out);
     out
 }
 
-fn cell<'a>(frame: &'a Frame, row: usize, (start, end): (f64, f64), path: &[usize]) -> Tile<'a> {
+fn cell(frame: &Frame, row: usize, (start, end): (f64, f64)) -> Tile<'_> {
     Tile {
         row,
         start,
         end,
         frame,
-        path: path.to_vec(),
     }
 }
 
-fn lay<'a>(
-    frame: &'a Frame,
-    row: usize,
-    (start, end): (f64, f64),
-    path: &mut Vec<usize>,
-    out: &mut Vec<Tile<'a>>,
-) {
+fn lay<'a>(frame: &'a Frame, row: usize, (start, end): (f64, f64), out: &mut Vec<Tile<'a>>) {
     let mut at = start;
     #[allow(clippy::cast_precision_loss)]
     let per_ms = (end - start) / frame.ms.max(1) as f64;
-    for (i, child) in frame.children.iter().enumerate() {
+    for child in &frame.children {
         #[allow(clippy::cast_precision_loss)]
         let to = at + child.ms as f64 * per_ms;
-        path.push(i);
-        out.push(cell(child, row + 1, (at, to), path));
+        out.push(cell(child, row + 1, (at, to)));
         if to - at > 1e-4 {
-            lay(child, row + 1, (at, to), path, out);
+            lay(child, row + 1, (at, to), out);
         }
-        path.pop();
         at = to;
     }
+}
+
+/// The frames from under the root down to the tile at `index`. Tiles lie
+/// in walk order: a tile's parent is the nearest one before it a row up.
+fn trail<'a>(tiles: &[Tile<'a>], index: usize) -> Vec<&'a Frame> {
+    let mut row = tiles[index].row;
+    let mut frames = Vec::with_capacity(row);
+    for tile in tiles[..=index].iter().rev() {
+        if row > 0 && tile.row == row {
+            frames.push(tile.frame);
+            row -= 1;
+        }
+    }
+    frames.reverse();
+    frames
 }
 
 fn paint_graph(
@@ -1351,7 +1351,7 @@ mod tests {
         );
         let all = cells(&root, &[]);
         let b = all.iter().find(|c| c.frame.label == "b").unwrap();
-        assert_eq!((b.row, b.path.as_slice()), (1, &[1][..]));
+        assert_eq!(b.row, 1);
         assert!((b.start - 0.6).abs() < 1e-9 && (b.end - 1.).abs() < 1e-9);
 
         let zoomed = cells(&root, &[0]);
@@ -1369,6 +1369,12 @@ mod tests {
             ]
         );
         assert!(zoomed[1].detail(&root).contains("60% of shown work"));
+        let labels = |index| -> Vec<_> {
+            let frames = trail(&zoomed, index);
+            frames.iter().map(|f| f.label.clone()).collect()
+        };
+        assert_eq!(labels(0), Vec::<String>::new());
+        assert_eq!(labels(3), ["a", "y"]);
     }
 
     #[test]
