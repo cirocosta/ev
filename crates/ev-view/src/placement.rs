@@ -18,41 +18,8 @@ pub struct Site<'a> {
     pub host: Option<&'a Host>,
 }
 
-/// A machine as the menu offers it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
-    pub machine: String,
-    pub online: bool,
-    /// The load per CPU, when the machine reports it.
-    pub load: Option<f64>,
-    /// Why Auto picked it, or why not, in a few faint words.
-    pub why: &'static str,
-    /// Whether the reader last chose it for the project.
-    pub preferred: bool,
-}
-
-impl Choice {
-    /// Whether a session can start there.
-    pub fn usable(&self) -> bool {
-        self.online
-    }
-}
-
-/// The machines offering an explicit organizational project, online first.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Placement {
-    pub choices: Vec<Choice>,
-}
-
-impl Placement {
-    /// The machine Auto picks, if any qualifies.
-    pub fn auto(&self) -> Option<&Choice> {
-        self.choices.first().filter(|c| c.usable())
-    }
-}
-
 /// How a usable machine ranks; lower is better.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank<'a> {
     short: bool,
     load: u32,
@@ -60,91 +27,22 @@ struct Rank<'a> {
     name: &'a str,
 }
 
-/// Rank explicitly eligible machines; no repository or directory discovery.
-fn place(sites: &[Site], eligible: &[&str], preferred: Option<&str>) -> Placement {
-    let mut ranked: Vec<(Rank, Choice)> = Vec::new();
-    let mut rest: Vec<Choice> = Vec::new();
-    for site in sites {
-        let found = eligible.iter().position(|m| *m == site.name);
-        let load = site.host.and_then(load_per_cpu);
-        let mut choice = Choice {
-            machine: site.name.to_string(),
-            online: site.online && found.is_some(),
-            load,
-            why: "",
-            preferred: preferred == Some(site.name),
-        };
-        match found {
-            Some(_) if site.online => {
-                let rank = Rank {
-                    short: site.host.is_some_and(short_of_memory),
-                    load: load.map_or(u32::MAX, step),
-                    other: !choice.preferred,
-                    name: site.name,
-                };
-                ranked.push((rank, choice));
-            }
-            Some(_) => {
-                choice.why = "offline";
-                rest.push(choice);
-            }
-            None => {
-                choice.why = "project unavailable";
-                rest.push(choice);
-            }
-        }
-    }
-    ranked.sort_by(|a, b| a.0.cmp(&b.0));
-    explain(&mut ranked);
-    // unavailable machines come last, ordered by name.
-    rest.sort_by(|a, b| a.machine.cmp(&b.machine));
-    let mut choices: Vec<Choice> = ranked.into_iter().map(|(_, c)| c).collect();
-    choices.extend(rest);
-    Placement { choices }
-}
-
-/// Says why the first machine won over the second, and why each other
-/// one lost to the first.
-fn explain(ranked: &mut [(Rank, Choice)]) {
-    let Some(&(best, _)) = ranked.first() else {
-        return;
-    };
-    let why = match ranked.get(1) {
-        None => "only available machine",
-        Some((next, _)) => won(&best, next),
-    };
-    ranked[0].1.why = why;
-    for (rank, choice) in ranked.iter_mut().skip(1) {
-        choice.why = lost(rank, &best);
-    }
-}
-
-fn won(best: &Rank, next: &Rank) -> &'static str {
-    if best.short != next.short {
-        "enough memory"
-    } else if best.load != next.load {
-        "least loaded"
-    } else if best.other != next.other {
-        "last chosen"
-    } else {
-        ""
-    }
-}
-
-fn lost(rank: &Rank, best: &Rank) -> &'static str {
-    if rank.short != best.short {
-        "low memory"
-    } else if rank.load == u32::MAX {
-        "load unknown"
-    } else if rank.load != best.load {
-        "busier"
-    } else {
-        ""
-    }
+/// The best online eligible machine; no repository or directory discovery.
+fn place(sites: &[Site], eligible: &[&str], preferred: Option<&str>) -> Option<String> {
+    sites
+        .iter()
+        .filter(|s| s.online && eligible.contains(&s.name))
+        .min_by_key(|s| Rank {
+            short: s.host.is_some_and(short_of_memory),
+            load: s.host.and_then(load_per_cpu).map_or(u32::MAX, step),
+            other: preferred != Some(s.name),
+            name: s.name,
+        })
+        .map(|s| s.name.to_owned())
 }
 
 /// The load of a machine against its CPUs.
-pub fn load_per_cpu(host: &Host) -> Option<f64> {
+fn load_per_cpu(host: &Host) -> Option<f64> {
     (host.cpus > 0).then(|| host.load1 / f64::from(host.cpus))
 }
 
@@ -160,9 +58,10 @@ fn short_of_memory(host: &Host) -> bool {
     host.mem_available > 0 && host.mem_available < MIN_FREE
 }
 
+/// The machine Auto picks for each project, if any qualifies.
 #[derive(Debug, Default)]
 pub struct Placements {
-    pub projects: HashMap<String, Placement>,
+    pub projects: HashMap<String, Option<String>>,
 }
 
 pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) -> Placements {
@@ -244,7 +143,7 @@ mod tests {
         machines[0].work_projects = Ok(vec![project.clone()]);
         let placements = all(&machines, &HashMap::new());
         let key = format!("{}{}", crate::root::PROJECT_PREFIX, project.id);
-        assert_eq!(placements.projects[&key].auto().unwrap().machine, "mac");
+        assert_eq!(placements.projects[&key].as_deref(), Some("mac"));
         machines[0].work_projects.as_mut().unwrap()[0].archived = true;
         assert!(!all(&machines, &HashMap::new()).projects.contains_key(&key));
     }

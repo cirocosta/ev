@@ -220,8 +220,8 @@ involved. `place` ranks online machines that offer the project by:
 3. The machine you last chose for this project.
 4. Name.
 
-Offline machines and machines without the project come last, with a reason
-such as "offline" or "project unavailable". Auto is the first usable choice.
+Auto is the best-ranked machine. A project that no online machine offers has no
+Auto choice.
 Existing `view-placement.json` preferences remain advisory ranking hints.
 [place.rs](../../crates/ev-view/src/root/place.rs) refreshes placement facts from
 the last listing for empty-state creation. The sidebar has no placement menu;

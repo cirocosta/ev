@@ -212,12 +212,7 @@ impl Root {
         }
         set(self.unfolded.iter()).hash(&mut h);
         set(self.expanded_children.iter()).hash(&mut h);
-        set(self
-            .placements
-            .projects
-            .iter()
-            .map(|(key, p)| (key, p.auto().map(|c| &c.machine))))
-        .hash(&mut h);
+        set(self.placements.projects.iter()).hash(&mut h);
         h.finish()
     }
 

@@ -26,8 +26,8 @@ impl Root {
                 key.clear();
                 key.push_str(super::listing::PROJECT_PREFIX);
                 key.push_str(id);
-                let choice = self.placements.projects.get(key.as_str())?.auto()?;
-                Some((key.clone(), choice.machine.clone(), String::new()))
+                let machine = self.placements.projects.get(key.as_str())?.clone()?;
+                Some((key.clone(), machine, String::new()))
             })
             .or_else(|| {
                 let mut keys: Vec<_> = self
@@ -38,8 +38,8 @@ impl Root {
                     .collect();
                 keys.sort();
                 keys.into_iter().find_map(|key| {
-                    let choice = self.placements.projects.get(key)?.auto()?;
-                    Some((key.clone(), choice.machine.clone(), String::new()))
+                    let machine = self.placements.projects.get(key)?.clone()?;
+                    Some((key.clone(), machine, String::new()))
                 })
             })
     }
