@@ -4,7 +4,7 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use ev_gui::{Bounds, Pixels, TextStyle, Window, WrappedLine, point, px, size};
 
-use super::{FileEditor, GUTTER, Line, Shaped, colors, display_segment, syntax::Span};
+use super::{FileEditor, GUTTER, Line, Shaped, colors, display_fragment, syntax::Span};
 
 type DisplayMap = Rc<Vec<(usize, usize)>>;
 
@@ -13,6 +13,7 @@ struct Row {
     layout: WrappedLine,
     map: DisplayMap,
     spans: Vec<Span>,
+    column: usize,
 }
 
 #[derive(Default)]
@@ -20,41 +21,31 @@ pub(super) struct Rows {
     entries: HashMap<usize, Row>,
     style: Option<TextStyle>,
     font_size: Pixels,
-    horizontal: usize,
 }
 
 impl Rows {
-    pub(super) fn prepare(
-        &mut self,
-        style: &TextStyle,
-        horizontal: usize,
-        visible: Range<usize>,
-        window: &Window,
-    ) {
+    pub(super) fn prepare(&mut self, style: &TextStyle, visible: Range<usize>, window: &Window) {
         let font_size = style.font_size.to_pixels(window.rem_size());
-        if self.style.as_ref() != Some(style)
-            || self.horizontal != horizontal
-            || self.font_size != font_size
-        {
+        if self.style.as_ref() != Some(style) || self.font_size != font_size {
             self.entries.clear();
             self.style = Some(style.clone());
-            self.horizontal = horizontal;
             self.font_size = font_size;
         }
         let nearby = visible.start.saturating_sub(4)..visible.end.saturating_add(4);
         self.entries.retain(|row, _| nearby.contains(row));
     }
 
-    pub(super) fn shape(
+    pub(super) fn shape_fragment(
         &mut self,
-        row: usize,
         source: &str,
         start: usize,
+        column: usize,
         spans: &[Span],
         window: &mut Window,
     ) -> Option<(WrappedLine, DisplayMap)> {
-        if let Some(cached) = self.entries.get(&row)
+        if let Some(cached) = self.entries.get(&start)
             && cached.source.as_ref() == source
+            && cached.column == column
             && cached
                 .spans
                 .iter()
@@ -63,20 +54,20 @@ impl Rows {
         {
             return Some((cached.layout.clone(), cached.map.clone()));
         }
-        let (display, map) = display_segment(source, self.horizontal);
+        let (display, map) = display_fragment(source, column, usize::MAX);
         let style = self.style.as_ref()?;
         let spans: Vec<_> = line_spans(spans, start, &map).collect();
         let layout = colors::shape_row(window, style, display, &map, &spans)?;
         let map = Rc::new(map);
-        // minified rows must not leave megabyte-sized copies in the cache.
         if source.len() <= super::LONG_LINE {
             self.entries.insert(
-                row,
+                start,
                 Row {
                     source: source.into(),
                     layout: layout.clone(),
                     map: map.clone(),
                     spans,
+                    column,
                 },
             );
         }
@@ -92,84 +83,65 @@ impl FileEditor {
         window: &mut Window,
     ) -> Shaped {
         let buffer = &self.buffer;
-        let partial = usize::from(self.offset > px(0.));
-        let last = (self.first_line + self.visible_rows + partial).min(buffer.rows());
-        let visible = self.first_line.min(last)..last;
-        self.origin_rows.prepare(style, 0, visible.clone(), window);
-        let mut limit = 0;
-        for row in visible.clone() {
-            let start = buffer.row_start(row);
-            let source = &buffer.text()[start..buffer.row_end(row)];
-            if let Some((layout, map)) = self.origin_rows.shape(
-                row,
-                source,
-                start,
-                self.highlighting.spans(buffer.revision()),
-                window,
-            ) {
-                // a bounded segment cannot prove that a minified line fits.
-                if map.last().is_some_and(|&(end, _)| end < source.len()) {
-                    limit = usize::MAX;
-                    break;
-                }
-                let mut excess = layout.unwrapped_layout.width - self.text_width;
-                if row == buffer.row(self.cursor()) {
-                    let local = self.cursor() - start;
-                    if let Some(&(_, index)) = map.iter().find(|&&(offset, _)| offset == local) {
-                        excess = excess.max(
-                            layout.unwrapped_layout.x_for_index(index) + self.caret()
-                                - self.text_width,
-                        );
-                    }
-                }
-                if excess > px(0.) {
-                    limit = limit.max(
-                        map.iter()
-                            .position(|&(_, index)| {
-                                layout.unwrapped_layout.x_for_index(index) >= excess
-                            })
-                            .unwrap_or(map.len().saturating_sub(1)),
-                    );
-                }
-            }
-        }
-        self.horizontal_limit = limit;
-        self.horizontal = self.horizontal.min(limit);
-        if self.horizontal == limit {
-            self.horizontal_rest = px(0.);
-        }
-        self.rows.prepare(style, self.horizontal, visible, window);
-        let mut lines = Vec::with_capacity(last - self.first_line.min(last));
-        let mut top = -self.offset;
-        for row in self.first_line.min(last)..last {
-            let start = buffer.row_start(row);
-            let original = &buffer.text()[start..buffer.row_end(row)];
-            let cache = if self.horizontal == 0 {
-                &mut self.origin_rows
-            } else {
-                &mut self.rows
+        self.first_line = self.first_line.min(buffer.rows() - 1);
+        self.normalize_scroll(window);
+        let buffer = &self.buffer;
+        let last = (self.first_line + self.visible_rows + 2).min(buffer.rows());
+        self.rows.prepare(
+            style,
+            buffer.row_start(self.first_line)..buffer.row_end(last - 1) + 1,
+            window,
+        );
+        let mut lines = Vec::with_capacity(self.visible_rows + 1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut screen = (self.offset / self.line_height).floor() as usize;
+        let mut top = self.line_height * screen - self.offset;
+        let mut row = self.first_line;
+        while row < buffer.rows() && top < bounds.size.height && lines.len() < 257 {
+            let Some(fragment) = self.wrapping.fragment(buffer, row, screen, window) else {
+                row += 1;
+                screen = 0;
+                continue;
             };
-            if let Some((layout, map)) = cache.shape(
-                row,
+            let start = buffer.row_start(row) + fragment.range.start;
+            let end = buffer.row_start(row) + fragment.range.end;
+            let original = &buffer.text()[start..end];
+            if let Some((layout, map)) = self.rows.shape_fragment(
                 original,
                 start,
+                fragment.column,
                 self.highlighting.spans(buffer.revision()),
                 window,
             ) {
+                let next = if !fragment.last {
+                    end
+                } else if row + 1 < buffer.rows() {
+                    buffer.row_start(row + 1)
+                } else {
+                    buffer.text().len() + 1
+                };
                 lines.push(Line {
                     start,
-                    next: if row + 1 < buffer.rows() {
-                        buffer.row_start(row + 1)
-                    } else {
-                        buffer.text().len() + 1
-                    },
+                    next,
                     top,
                     layout,
                     map,
+                    row,
+                    continuation: screen > 0,
                 });
-                top += self.line_height;
             }
+            top += self.line_height;
+            screen += 1;
         }
+        if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            self.rows
+                .entries
+                .retain(|start, _| *start >= first.start && *start < last.next);
+        }
+        self.wrapping.retain(
+            self.first_line.saturating_sub(4)..row.saturating_add(5),
+            buffer.row(self.cursor()),
+        );
         Shaped {
             revision: buffer.revision(),
             bounds: Bounds::new(

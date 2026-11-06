@@ -240,19 +240,19 @@ it on for `.md` and `.markdown` files
 
 ## The file editor
 
-`FileEditor`
-([file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs)) is the
-editor for workspace files and, through the draft editor, for long composer
-drafts (see [composer](composer.md)). A session view holds one open file. It
-reads and saves through the session's server (`save_file` or
-`save_skill_file`), sending back the version it loaded.
+`FileEditor` ([file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs))
+edits workspace files and long composer drafts (see [composer](composer.md)).
+A session view holds one open file. It reads and saves through the session's
+server (`save_file` or `save_skill_file`), sending back the version it loaded.
 
-It opens in `NORMAL` mode, and the footer
-([footer.rs](../../crates/ev-view-editor/src/file_editor/footer.rs)) shows
-the mode, command feedback, the modified state, and `Ln N, Col M`. The
-command set
-([buffer/commands.rs](../../crates/ev-view-editor/src/file_editor/buffer/commands.rs))
-is deliberately small:
+Long lines soft-wrap at the viewport edge without inserting file newlines.
+Continuation rows have no line number. Wheel scrolling and `ctrl-e` traverse
+screen rows; `j`/`k`, arrow keys, and line commands retain logical-line semantics.
+Horizontal wheel movement does not shift the text.
+
+It opens in `NORMAL` mode. The [footer](../../crates/ev-view-editor/src/file_editor/footer.rs)
+shows mode, command feedback, modified state, and `Ln N, Col M`. The deliberately
+small [command set](../../crates/ev-view-editor/src/file_editor/buffer/commands.rs) includes:
 
 - Motions `h l j k 0 ^ $ gg G w b e` with counts; operators `d c y` with a
   motion or doubled (`dd`); `x s D C S r`.

@@ -37,6 +37,7 @@ pub mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
+mod wrapping;
 
 #[path = "file_editor/search.rs"]
 mod search;
@@ -168,13 +169,8 @@ pub struct FileEditor {
     /// how far the view sits below the top of the first line, in pixels:
     /// wheel scrolling moves by pixels, not whole rows.
     offset: Pixels,
-    horizontal: usize,
-    horizontal_limit: usize,
-    /// wheel movement not yet worth a whole column.
-    horizontal_rest: Pixels,
-    /// the size of a row and of a column as last drawn.
+    /// the height of a screen row as last drawn.
     line_height: Pixels,
-    column_width: Pixels,
     visible_rows: usize,
     viewport_height: Pixels,
     focus: FocusHandle,
@@ -184,13 +180,12 @@ pub struct FileEditor {
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
     rows: rows::Rows,
-    origin_rows: rows::Rows,
+    wrapping: wrapping::Wrapping,
     highlighting: highlighting::Highlighting,
     /// where the status bar was painted last; presses there select nothing.
     footer: Bounds<Pixels>,
     selecting: bool,
     /// where a run of up and down moves aims, so it keeps its column.
-    goal: Option<Pixels>,
     goal_column: Option<usize>,
     reveal_pending: bool,
     text_width: Pixels,
@@ -225,11 +220,7 @@ impl FileEditor {
             buffer: Buffer::default(),
             first_line: 0,
             offset: px(0.),
-            horizontal: 0,
-            horizontal_limit: 0,
-            horizontal_rest: px(0.),
             line_height: px(20.),
-            column_width: px(8.),
             visible_rows: 25,
             viewport_height: px(500.),
             focus: cx.focus_handle(),
@@ -238,11 +229,10 @@ impl FileEditor {
             marked: None,
             shaped: None,
             rows: rows::Rows::default(),
-            origin_rows: rows::Rows::default(),
+            wrapping: wrapping::Wrapping::default(),
             highlighting: highlighting::Highlighting::default(),
             footer: Bounds::default(),
             selecting: false,
-            goal: None,
             goal_column: None,
             reveal_pending: true,
             text_width: px(0.),
@@ -322,14 +312,13 @@ impl FileEditor {
         self.first_line = self.buffer.row(self.buffer.cursor);
         self.offset = px(0.);
         self.marked = None;
-        self.goal = None;
         self.goal_column = None;
         self.selecting = false;
         // a new buffer counts its revisions from zero again.
+        self.wrapping = wrapping::Wrapping::default();
         self.shaped = None;
         self.dirty.set(None);
         self.reversed = false;
-        self.horizontal = 0;
         self.reveal();
         self.search_document_changed(cx);
         self.request_highlighting(cx);
@@ -343,7 +332,6 @@ impl FileEditor {
         self.reversed = false;
         self.marked = None;
         self.selecting = false;
-        self.goal = None;
         self.goal_column = None;
         self.reveal();
         cx.notify();
@@ -386,7 +374,6 @@ impl FileEditor {
         if let Some(text) = self.buffer.take_yank() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        self.goal = None;
         self.goal_column = None;
         self.selected = self.buffer.cursor..self.buffer.cursor;
         self.reversed = false;
@@ -404,54 +391,79 @@ impl FileEditor {
     }
     fn reveal(&mut self) {
         self.reveal_pending = true;
-        let row = self.buffer.row(self.cursor());
-        if row < self.first_line || (row == self.first_line && self.offset > px(0.)) {
-            self.first_line = row;
-            self.offset = px(0.);
-        } else {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let visible = (((self.viewport_height + self.offset) / self.line_height).floor()
-                as usize)
-                .clamp(1, self.visible_rows);
-            if row >= self.first_line + visible {
-                // painted rows include a partial last row; reveal needs a complete line.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let rows = ((self.viewport_height / self.line_height).floor() as usize)
-                    .clamp(1, self.visible_rows);
-                self.first_line = row.saturating_sub(rows - 1);
-                self.offset = px(0.);
+    }
+    /// resolve continuation rows only when a cursor or viewport asks for them.
+    fn prepare_wrapping(&mut self, window: &mut Window, style: &ev_gui::TextStyle) {
+        let width = (self.text_width - px(8.)).max(px(1.));
+        self.wrapping.prepare(&self.buffer, style, width, window);
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn normalize_scroll(&mut self, window: &mut Window) {
+        self.first_line = self.first_line.min(self.buffer.rows() - 1);
+        while self.offset < px(0.) && self.first_line > 0 {
+            self.first_line -= 1;
+            let end = self.buffer.row_end(self.first_line) - self.buffer.row_start(self.first_line);
+            let last = self
+                .wrapping
+                .screen_for_byte(&self.buffer, self.first_line, end, window);
+            self.offset += self.line_height * (last + 1);
+        }
+        self.offset = self.offset.max(px(0.));
+        loop {
+            let screen = (self.offset / self.line_height).floor() as usize;
+            if self
+                .wrapping
+                .fragment(&self.buffer, self.first_line, screen, window)
+                .is_some()
+            {
+                break;
             }
+            let end = self.buffer.row_end(self.first_line) - self.buffer.row_start(self.first_line);
+            let last = self
+                .wrapping
+                .screen_for_byte(&self.buffer, self.first_line, end, window);
+            if self.first_line + 1 == self.buffer.rows() {
+                self.offset = self.line_height * last;
+                break;
+            }
+            self.offset -= self.line_height * (last + 1);
+            self.first_line += 1;
         }
     }
-    /// measure fresh text, including input that has not been painted yet.
-    fn reveal_horizontal(&mut self, window: &mut Window, style: &ev_gui::TextStyle) {
+
+    fn reveal_wrapped(&mut self, window: &mut Window) {
         if !self.reveal_pending {
             return;
         }
         self.reveal_pending = false;
-        let cursor = self.cursor();
-        let start = self.buffer.line_start(cursor);
-        let column = graphemes::graphemes(&self.text()[start..cursor]).count();
-        self.horizontal = self.horizontal.min(column).max(column.saturating_sub(255));
-        let original = &self.text()[start..self.buffer.line_end(cursor)];
-        let (display, map) = display_segment(original, self.horizontal);
-        let Some(line) = shape(window, style, display, style.color) else {
-            return;
-        };
-        let local = cursor - start;
-        let index = map
-            .iter()
-            .find(|(original, _)| *original == local)
-            .map_or(0, |(_, i)| *i);
-        let excess =
-            line.unwrapped_layout.x_for_index(index) - (self.text_width - self.caret()).max(px(0.));
-        if excess > px(0.) {
-            let advance = map
-                .iter()
-                .take_while(|(original, _)| *original <= local)
-                .position(|(_, i)| line.unwrapped_layout.x_for_index(*i) >= excess)
-                .unwrap_or(column - self.horizontal);
-            self.horizontal += advance;
+        let row = self.buffer.row(self.cursor());
+        let local = self.cursor() - self.buffer.row_start(row);
+        let screen = self
+            .wrapping
+            .screen_for_byte(&self.buffer, row, local, window);
+        let mut y = self.line_height * screen;
+        if row >= self.first_line && row - self.first_line <= self.visible_rows {
+            for preceding in self.first_line..row {
+                let end = self.buffer.row_end(preceding) - self.buffer.row_start(preceding);
+                let last = self
+                    .wrapping
+                    .screen_for_byte(&self.buffer, preceding, end, window);
+                y += self.line_height * (last + 1);
+            }
+            y -= self.offset;
+            if y >= px(0.) && y + self.line_height <= self.viewport_height {
+                return;
+            }
+        }
+        // anchor at the caret, then walk back by complete screen rows.
+        let below = row >= self.first_line && y >= px(0.);
+        self.first_line = row;
+        self.offset = self.line_height * screen;
+        if below {
+            let room = (self.viewport_height / self.line_height).floor().max(1.) - 1.;
+            self.offset -= self.line_height * room;
+            self.normalize_scroll(window);
         }
     }
 
@@ -461,21 +473,18 @@ impl FileEditor {
     }
 
     /// moves the viewport by a scroll wheel's movement, pixel for pixel.
-    fn scroll(&mut self, delta: ev_gui::ScrollDelta, cx: &mut Context<Self>) {
+    fn scroll(&mut self, delta: ev_gui::ScrollDelta, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_insert_escape();
-        let movement = delta.pixel_delta(self.line_height);
-        (self.first_line, self.offset) = scrolled(
-            (self.first_line, self.offset),
-            movement.y,
-            self.line_height,
-            self.buffer.rows() - 1,
-        );
-        (self.horizontal, self.horizontal_rest) = scrolled(
-            (self.horizontal, self.horizontal_rest),
-            movement.x,
-            self.column_width,
-            self.horizontal_limit,
-        );
+        let movement = delta.pixel_delta(self.line_height).y;
+        if movement == px(0.) {
+            return;
+        }
+        let style = self.wrapping.style().unwrap_or_else(|| window.text_style());
+        self.prepare_wrapping(window, &style);
+        self.offset -= movement;
+        self.normalize_scroll(window);
+        // wheel intent supersedes a cursor reveal queued before this frame.
+        self.reveal_pending = false;
         cx.notify();
     }
 
@@ -490,22 +499,30 @@ impl FileEditor {
     }
 
     /// scroll one row, moving the cursor only when the top edge passes it.
-    fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_insert_escape();
         if self.buffer.insert {
             cx.propagate();
             return;
         }
-        // whole rows, as vim scrolls: drop what the wheel left of a row.
-        self.first_line = (self.first_line + 1).min(self.buffer.rows() - 1);
-        self.offset = px(0.);
-        let cursor = self.cursor();
-        if self.buffer.row(cursor) < self.first_line {
-            self.buffer.cursor = cursor;
-            self.buffer.move_to_row(self.first_line);
-            self.selected = self.buffer.cursor..self.buffer.cursor;
-            self.reversed = false;
-            self.reveal_pending = true;
+        let style = self.wrapping.style().unwrap_or_else(|| window.text_style());
+        self.prepare_wrapping(window, &style);
+        self.offset = self.line_height * ((self.offset / self.line_height).floor() + 1.);
+        self.normalize_scroll(window);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let screen = (self.offset / self.line_height).floor() as usize;
+        if let Some(fragment) =
+            self.wrapping
+                .fragment(&self.buffer, self.first_line, screen, window)
+        {
+            let start = self.buffer.row_start(self.first_line) + fragment.range.start;
+            if self.cursor() < start {
+                self.buffer.cursor = self.cursor();
+                self.buffer.move_to_row(self.first_line);
+                self.buffer.cursor = self.buffer.cursor.max(start);
+                self.selected = self.buffer.cursor..self.buffer.cursor;
+                self.reversed = false;
+            }
         }
         cx.notify();
     }
@@ -536,7 +553,6 @@ impl FileEditor {
         self.selected = offset..offset;
         self.buffer.set_cursor(offset);
         self.reversed = false;
-        self.goal = None;
         self.goal_column = None;
         self.reveal();
         cx.notify();
@@ -555,7 +571,6 @@ impl FileEditor {
             self.reversed = !self.reversed;
             self.selected = self.selected.end..self.selected.start;
         }
-        self.goal = None;
         self.goal_column = None;
         self.reveal();
         cx.notify();
@@ -588,25 +603,7 @@ impl FileEditor {
         let Some(target) = self.buffer.adjacent(cursor, down) else {
             return cursor;
         };
-        if column == preferred {
-            self.capture_vertical_goal(start, cursor);
-        }
-        if let Some(shaped) = self.shaped()
-            && let Some(line) = shaped.lines.iter().find(|l| l.start == target)
-            && let Some(x) = self.goal
-        {
-            return self.buffer.clamp_offset(shaped.index(point(x, line.top)));
-        }
         self.buffer.column_offset(target, preferred)
-    }
-
-    fn capture_vertical_goal(&mut self, start: usize, cursor: usize) {
-        if let Some(shaped) = self.shaped()
-            && shaped.lines.iter().any(|l| l.start == start)
-        {
-            let x = shaped.position(cursor).x;
-            self.goal.get_or_insert(x);
-        }
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -631,10 +628,8 @@ impl FileEditor {
     /// such moves started in.
     fn step_row(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
         let to = self.vertical(down);
-        let goal = self.goal;
         let column = self.goal_column;
         self.go(to, select, cx);
-        self.goal = goal;
         self.goal_column = column;
     }
 
@@ -901,7 +896,6 @@ impl EntityInputHandler for FileEditor {
         if let Some(inserted) = self.input(range, text, cx) {
             self.selected = inserted.end..inserted.end;
             self.marked = None;
-            self.goal = None;
             self.goal_column = None;
             self.reveal();
             if typed == Some("k") {
@@ -939,6 +933,9 @@ impl EntityInputHandler for FileEditor {
     ) -> Option<Bounds<Pixels>> {
         let shaped = self.shaped()?;
         let range = self.range_from_utf16(&range);
+        if !shaped.contains(range.start) {
+            return None;
+        }
         let start = shaped.position(range.start);
         let end = shaped.position(range.end);
         // the input method needs only the first row of the range.
@@ -965,10 +962,13 @@ impl EntityInputHandler for FileEditor {
 }
 
 /// a line of text as last drawn.
+#[cfg_attr(test, derive(Clone))]
 struct Line {
     /// the offset of its first byte in the text.
     start: usize,
     next: usize,
+    row: usize,
+    continuation: bool,
     top: Pixels,
     layout: WrappedLine,
     /// (offset in the line, index in the layout) at each grapheme, then
@@ -977,6 +977,7 @@ struct Line {
 }
 
 /// the text as last drawn: the lines in view.
+#[cfg_attr(test, derive(Clone))]
 struct Shaped {
     revision: u64,
     bounds: Bounds<Pixels>,
@@ -985,6 +986,12 @@ struct Shaped {
 }
 
 impl Shaped {
+    fn contains(&self, offset: usize) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.start <= offset && offset < line.next)
+    }
+
     /// where an offset sits, from the top left of the text. an offset at
     /// a wrap starts the next row.
     fn position(&self, offset: usize) -> Point<Pixels> {
@@ -1080,39 +1087,29 @@ fn shape(
         .next()
 }
 
-/// a scroll position, as a whole step and the pixels past it, moved by a
-/// wheel's pixels; a positive delta scrolls back. the step stays within
-/// `0..=last`. f64, since f32 pixels lose whole pixels deep in a long file.
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
-fn scrolled(
-    (step, rest): (usize, Pixels),
-    delta: Pixels,
-    unit: Pixels,
-    last: usize,
-) -> (usize, Pixels) {
-    let unit = f64::from(f32::from(unit)).max(1.);
-    let at = step as f64 * unit + f64::from(f32::from(rest)) - f64::from(f32::from(delta));
-    let at = at.clamp(0., last as f64 * unit);
-    let step = (at / unit).floor() as usize;
-    (step, px((at - step as f64 * unit) as f32))
-}
 /// the text with tabs expanded to four-column stops, from grapheme `skip`
 /// for at most 256 graphemes, and the map from offsets in `text` to
 /// offsets in what shows, which keeps hit testing on the original bytes.
+#[cfg(any(test, feature = "perf"))]
 fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
-    let mut display = String::with_capacity(text.len().min(1024));
-    let mut map = Vec::with_capacity(text.len().min(256) + 1);
     let mut graphemes = graphemes::graphemes(text);
     let mut column = 0;
     for (_, grapheme) in graphemes.by_ref().take(skip) {
         column += Buffer::column_width(grapheme, column);
     }
-    let mut end = text.len();
-    for (offset, grapheme) in graphemes.take(256) {
+    let start = graphemes.next().map_or(text.len(), |(at, _)| at);
+    let (display, mut map) = display_fragment(&text[start..], column, 256);
+    for (offset, _) in &mut map {
+        *offset += start;
+    }
+    (display, map)
+}
+
+fn display_fragment(text: &str, mut column: usize, limit: usize) -> (String, Vec<(usize, usize)>) {
+    let mut display = String::with_capacity(text.len().min(1024));
+    let mut map = Vec::with_capacity(text.len().min(256) + 1);
+    let mut end = 0;
+    for (offset, grapheme) in graphemes::graphemes(text).take(limit) {
         map.push((offset, display.len()));
         let width = Buffer::column_width(grapheme, column);
         if grapheme == "\t" {
@@ -1163,17 +1160,15 @@ impl FileEditorElement {
         let editor = self.editor.read(cx);
         let origin = shaped.bounds.origin;
         let ranges = if editor.buffer.visual_mode().is_some() {
-            editor
-                .buffer
-                .visual_ranges_for_rows(editor.first_line..editor.first_line + shaped.lines.len())
+            editor.buffer.visual_ranges_for_rows(
+                editor.first_line..shaped.lines.last().map_or(editor.first_line, |l| l.row + 1),
+            )
         } else if editor.selected.is_empty() {
             Vec::new()
         } else {
             vec![editor.selected.clone()]
         };
-        let cursor_row = editor.buffer.row(editor.cursor());
-        let visible =
-            (editor.first_line..editor.first_line + shaped.lines.len()).contains(&cursor_row);
+        let visible = shaped.contains(editor.cursor());
         let row = visible.then(|| {
             let at = point(px(0.), shaped.position(editor.cursor()).y);
             fill(
@@ -1267,26 +1262,51 @@ impl Element for FileEditorElement {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let rows = ((bounds.size.height / line_height).ceil() as usize).clamp(1, 256);
         let width = (bounds.size.width - GUTTER).max(px(0.));
-        let column_width = window
-            .text_system()
-            .em_advance(
-                window.text_system().resolve_font(&style.font()),
-                style.font_size.to_pixels(window.rem_size()),
-            )
-            .unwrap_or(px(8.));
         self.editor.update(cx, |editor, cx| {
             let height_changed =
                 editor.viewport_height != bounds.size.height || editor.line_height != line_height;
+            editor.first_line = editor.first_line.min(editor.buffer.rows() - 1);
+            let reflow = editor.text_width != width;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let old_screen = (editor.offset / editor.line_height).floor() as usize;
+            let anchor = (reflow && editor.wrapping.is_current(&editor.buffer))
+                .then(|| {
+                    editor
+                        .wrapping
+                        .fragment(&editor.buffer, editor.first_line, old_screen, window)
+                })
+                .flatten();
+            let rest = editor.offset - editor.line_height * old_screen;
             editor.line_height = line_height;
-            editor.column_width = column_width;
             editor.viewport_height = bounds.size.height;
             if editor.visible_rows != rows || height_changed {
                 editor.visible_rows = rows;
                 editor.reveal();
             }
-            editor.reveal_pending |= editor.text_width != width;
+            editor.reveal_pending |= reflow
+                && editor.shaped().is_some_and(|s| {
+                    s.contains(editor.cursor())
+                        && s.lines.first().is_some_and(|l| {
+                            l.row == editor.first_line
+                                && anchor.as_ref().is_some_and(|a| {
+                                    l.start
+                                        == editor.buffer.row_start(editor.first_line)
+                                            + a.range.start
+                                })
+                        })
+                });
             editor.text_width = width;
-            editor.reveal_horizontal(window, &style);
+            editor.prepare_wrapping(window, &style);
+            if let Some(anchor) = anchor {
+                let screen = editor.wrapping.screen_for_byte(
+                    &editor.buffer,
+                    editor.first_line,
+                    anchor.range.start,
+                    window,
+                );
+                editor.offset = line_height * screen + rest;
+            }
+            editor.reveal_wrapped(window);
             editor.request_highlighting(cx);
         });
         let shaped = self.editor.update(cx, |editor, _| {
@@ -1321,10 +1341,19 @@ impl FileEditorElement {
     ) {
         let editor = self.editor.read(cx);
         let focus = editor.focus.clone();
-        let first = editor.first_line;
         let current_row = editor.buffer.row(editor.cursor());
-        let markers: Vec<_> = (first..=first + editor.visible_rows)
-            .map(|row| editor.changes.marker(row, editor.buffer.revision()))
+        let markers: Vec<_> = painted
+            .shaped
+            .as_ref()
+            .into_iter()
+            .flat_map(|s| &s.lines)
+            .map(|line| {
+                if line.continuation {
+                    changes::Marker::default()
+                } else {
+                    editor.changes.marker(line.row, editor.buffer.revision())
+                }
+            })
             .collect();
         window.handle_input(
             &focus,
@@ -1341,11 +1370,14 @@ impl FileEditorElement {
         let mut number_style = style.clone();
         number_style.font_size = px(11.).into();
         let height = shaped.line_height;
-        for (row, line) in shaped.lines.iter().enumerate() {
+        for (line, marker) in shaped.lines.iter().zip(markers) {
             let origin = shaped.bounds.origin + point(px(0.), line.top);
-            let active = first + row == current_row;
-            let number = (first + row + 1).to_string();
-            let marker = markers.get(row).copied().unwrap_or_default();
+            let active = line.row == current_row;
+            let number = if line.continuation {
+                String::new()
+            } else {
+                (line.row + 1).to_string()
+            };
             let color = match marker.kind {
                 changes::Kind::Added => theme::added(),
                 changes::Kind::Modified => theme::accent(),
@@ -1467,10 +1499,12 @@ impl FileEditor {
                     .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
                     .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))
                     .on_key_down(cx.listener(Self::key_down))
-                    .on_scroll_wheel(cx.listener(|editor, e: &ev_gui::ScrollWheelEvent, _, cx| {
-                        editor.scroll(e.delta, cx);
-                        cx.stop_propagation();
-                    }))
+                    .on_scroll_wheel(cx.listener(
+                        |editor, e: &ev_gui::ScrollWheelEvent, window, cx| {
+                            editor.scroll(e.delta, window, cx);
+                            cx.stop_propagation();
+                        },
+                    ))
                     .on_action(cx.listener(Self::visual_block))
                     .on_action(cx.listener(Self::scroll_down))
                     .on_action(cx.listener(Self::paste))
@@ -1554,30 +1588,6 @@ mod tests {
     use super::*;
     use ev_gui::ScrollDelta;
 
-    #[test]
-    fn wheel_pixels_move_the_view_pixel_for_pixel() {
-        let lh = px(20.);
-        // slow trackpad movement adds up instead of jumping whole rows.
-        let mut at = (0, px(0.));
-        for _ in 0..3 {
-            at = scrolled(at, px(-5.), lh, 100);
-        }
-        assert_eq!(at, (0, px(15.)));
-        assert_eq!(scrolled(at, px(-5.), lh, 100), (1, px(0.)));
-        // a fast flick moves as far as it says, no more.
-        assert_eq!(scrolled((1, px(0.)), px(-45.), lh, 100), (3, px(5.)));
-        // a positive delta scrolls back across a row edge.
-        assert_eq!(scrolled((3, px(5.)), px(10.), lh, 100), (2, px(15.)));
-        // the view stops at the first and the last row.
-        assert_eq!(scrolled((1, px(4.)), px(100.), lh, 100), (0, px(0.)));
-        assert_eq!(scrolled((99, px(0.)), px(-100.), lh, 100), (100, px(0.)));
-        // deep in a long file, whole pixels still count.
-        assert_eq!(
-            scrolled((900_000, px(0.)), px(-1.), lh, 1_000_000),
-            (900_000, px(1.))
-        );
-    }
-
     #[ev_gui::test]
     fn wheel_lines_scroll_by_the_row_height(cx: &mut ev_gui::TestAppContext) {
         let text = "x\n".repeat(50);
@@ -1588,15 +1598,16 @@ mod tests {
                 for _ in 0..3 {
                     editor.sync_command("j", cx);
                 }
-                editor.scroll(ScrollDelta::Lines(point(0., -3.)), cx);
+                editor.scroll(ScrollDelta::Lines(point(0., -3.)), window, cx);
                 assert_eq!((editor.first_line, editor.offset), (3, px(0.)));
-                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), cx);
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), window, cx);
                 assert_eq!((editor.first_line, editor.offset), (3, px(8.)));
                 // a command on the partly hidden top row shows it whole.
                 editor.sync_command("0", cx);
+                editor.reveal_wrapped(window);
                 assert_eq!((editor.first_line, editor.offset), (3, px(0.)));
                 // ctrl-e scrolls to the next whole row.
-                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), cx);
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), window, cx);
                 editor.scroll_down(&ScrollDown, window, cx);
                 assert_eq!((editor.first_line, editor.offset), (4, px(0.)));
             });
@@ -1853,8 +1864,8 @@ mod hit_tests {
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             let shaped = editor.shaped.as_ref().unwrap();
-            assert_eq!(shaped.lines.len(), 1);
-            assert!(shaped.lines[0].layout.len() <= 256);
+            assert!(shaped.lines.len() <= editor.visible_rows + 1);
+            assert!(shaped.lines.iter().all(|l| l.layout.len() <= 256));
         });
     }
 }
@@ -1987,6 +1998,8 @@ mod review_regressions {
                 editor.first_line = 0;
                 editor.sync_command("i", cx);
                 editor.replace_text_in_range(None, "\n", window, cx);
+                editor.prepare_wrapping(window, &window.text_style());
+                editor.reveal_wrapped(window);
                 assert_eq!(editor.first_line, 1);
             });
         });
