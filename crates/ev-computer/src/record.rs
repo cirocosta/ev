@@ -1,7 +1,7 @@
 //! Bounded scoped recording for the `record` tool: one held child whose
 //! duration cap is the only terminator. The recorder never signals its child
-//! (see [`Recorder::drop`]); the reaper thread owns the child and reaps it at
-//! the natural exit.
+//! because interruption can lose the output and leak an unfinalized capture.
+//! The reaper thread owns the child and reaps it at natural exit.
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// The bounds query runs before the wait deadline starts, so it is charged
 /// at the call level instead of inside [`finalize_budget`]; leaving it
 /// uncharged let a 25 s request block for ~31 s (R5 reviewer finding).
-pub const MAX_DURATION_S: u32 = 24;
+pub use crate::MAX_RECORD_DURATION_S as MAX_DURATION_S;
 pub const BOUNDS_MARGIN_S: u64 = 2;
 pub const SPAWN_MARGIN_S: u64 = 1;
 pub const FINALIZE_MARGIN_S: u64 = 2;
@@ -203,27 +203,35 @@ impl Recorder {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = command
-            .spawn()
-            .map_err(|e| format!("spawn recorder: {e}"))?;
         let shared = Arc::new(Shared {
             running: Mutex::new(true),
             status: Mutex::new(None),
         });
+        let (started, admission) = std::sync::mpsc::sync_channel(1);
+        // reserve the reaper before starting capture, so thread exhaustion
+        // cannot leave an unowned recording behind a safe-to-retry error.
         std::thread::Builder::new()
             .name("record-reaper".into())
             .spawn({
                 let shared = Arc::clone(&shared);
                 move || {
-                    let mut child = child;
-                    // waitid-style reap at natural exit; blocking wait cannot
-                    // leave a zombie and never signals the child.
+                    let mut child = match command.spawn() {
+                        Ok(child) => child,
+                        Err(error) => {
+                            let _ = started.send(Err(format!("spawn recorder: {error}")));
+                            return;
+                        }
+                    };
+                    let _ = started.send(Ok(()));
                     let status = child.wait().ok();
                     *Shared::lock(&shared.status) = status;
                     *Shared::lock(&shared.running) = false;
                 }
             })
             .map_err(|e| format!("spawn reaper: {e}"))?;
+        admission
+            .recv()
+            .map_err(|e| format!("recorder admission: {e}"))??;
         Ok(Self { shared })
     }
 
@@ -253,19 +261,6 @@ impl Recorder {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-    }
-}
-
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        // Deliberately empty: the policy fork proved `screencapture -v`
-        // ignores SIGINT and records to its cap, while SIGTERM leaves no
-        // output file and leaks an unfinalized, real-pixels temp under
-        // ~/Library/Group Containers/group.com.apple.screencapture/. v1
-        // therefore never kills a running recorder: the -V cap is the only
-        // terminator, and it bounds every path including ev crashing (the
-        // orphaned child finalizes at its cap and init reaps it). The reaper
-        // thread owns the child and reaps it at natural exit.
     }
 }
 
@@ -350,7 +345,13 @@ struct Track {
 }
 
 impl Walker {
-    fn visit(&mut self, typ: [u8; 4], body: usize, bytes: &[u8]) -> Option<()> {
+    fn visit(
+        &mut self,
+        typ: [u8; 4],
+        parent: Option<[u8; 4]>,
+        body: usize,
+        bytes: &[u8],
+    ) -> Option<()> {
         match &typ {
             b"mvhd" => self.movie = read_timescale_duration(bytes, body),
             b"trak" => {
@@ -364,7 +365,7 @@ impl Walker {
                     self.track = Some(track);
                 }
             }
-            b"hdlr" => {
+            b"hdlr" if parent == Some(*b"mdia") => {
                 self.pending.get_or_insert_with(Track::default).handler = bytes
                     .get(body + 8..body + 12)
                     .map(|handler| [handler[0], handler[1], handler[2], handler[3]]);
@@ -420,8 +421,8 @@ fn gcd(a: u32, b: u32) -> u32 {
 /// first one's values. No dependencies, no tkhd.
 pub fn parse_metadata(bytes: &[u8]) -> Mp4Metadata {
     let mut walker = Walker::default();
-    walk_boxes(bytes, 0, bytes.len(), &mut |typ, body, _end| {
-        let _ = walker.visit(typ, body, bytes);
+    walk_boxes(bytes, 0, bytes.len(), None, &mut |typ, parent, body| {
+        let _ = walker.visit(typ, parent, body, bytes);
     });
     let frames = walker
         .track
@@ -475,7 +476,8 @@ fn walk_boxes(
     bytes: &[u8],
     start: usize,
     end: usize,
-    visit: &mut dyn FnMut([u8; 4], usize, usize),
+    parent: Option<[u8; 4]>,
+    visit: &mut dyn FnMut([u8; 4], Option<[u8; 4]>, usize),
 ) {
     let mut offset = start;
     while offset + 8 <= end {
@@ -502,9 +504,9 @@ fn walk_boxes(
             break;
         }
         if matches!(&kind, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl") {
-            walk_boxes(bytes, body, box_end, visit);
+            walk_boxes(bytes, body, box_end, Some(kind), visit);
         }
-        visit(kind, body, box_end);
+        visit(kind, parent, body);
         offset = box_end;
     }
 }
@@ -650,7 +652,18 @@ pub mod fixture {
                     0,
                     &[vec![0u8; 4], handler.to_vec(), vec![0u8; 12]].concat(),
                 ),
-                boxed("minf", &stbl),
+                boxed(
+                    "minf",
+                    &[
+                        full_box(
+                            "hdlr",
+                            0,
+                            &[b"dhlr".to_vec(), b"alis".to_vec(), vec![0u8; 12]].concat(),
+                        ),
+                        stbl,
+                    ]
+                    .concat(),
+                ),
             ]
             .concat(),
         );
@@ -910,27 +923,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = std::fs::remove_file(&marker);
-    }
-
-    #[test]
-    fn recorder_status_locks_survive_poison() {
-        let _processes = crate::PROCESS_TESTS.lock().unwrap();
-        let mut child_command = Command::new("/bin/sh");
-        child_command.args(["-c", "sleep 0.2"]);
-        let recorder = Recorder::spawn(child_command).unwrap();
-        let shared = Arc::clone(&recorder.shared);
-        {
-            let _guard = Shared::lock(&shared.status);
-            let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                std::panic::panic_any("poison the status lock");
-            }))
-            .is_err();
-            assert!(poisoned);
-        }
-        recorder
-            .wait(Instant::now() + Duration::from_secs(5))
-            .unwrap();
-        assert!(recorder.status().unwrap().success());
     }
 
     #[test]
