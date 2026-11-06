@@ -80,11 +80,13 @@ impl Root {
         self.show_page(Page::Archive(page), events, cx);
     }
 
+    /// Every route back to the page refreshes it, so a hidden library waits.
     pub(super) fn refresh_archive_page(&self, cx: &mut Context<Self>) {
-        if let Some(page) = &self.archive_library {
-            let records = self.archive_records();
-            page.update(cx, |page, cx| page.refresh(records, cx));
-        }
+        let Some(Page::Archive(page)) = &self.page else {
+            return;
+        };
+        let records = self.archive_records();
+        page.update(cx, |page, cx| page.refresh(records, cx));
     }
 
     pub(super) fn open_archived_record(

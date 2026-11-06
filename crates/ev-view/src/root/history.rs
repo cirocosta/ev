@@ -326,6 +326,36 @@ mod tests {
     }
 
     #[test]
+    fn hidden_archive_catches_up_when_shown_again() {
+        let mut cx = TestAppContext::single();
+        let root = cx.new(|cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root
+        });
+        // every third fixture session is closed: 6, 9, 12 and 15.
+        let upto = |end| Ok(fixture::listing((5..end).map(fixture::session)));
+        root.update(&mut cx, |root, cx| {
+            let live = ("mac".into(), format!("{:032x}", 5));
+            root.show_archive(None, cx);
+            let library = root.archive_library.clone().unwrap();
+            assert_eq!(library.read(cx).listed(), 1);
+            root.select_tab(&live, cx);
+            root.take_listing(upto(10), cx);
+            assert_eq!(library.read(cx).listed(), 1, "a hidden library waits");
+            root.traverse_history(Direction::Previous, cx);
+            assert_eq!(library.read(cx).listed(), 2, "history restores it fresh");
+            root.select_tab(&live, cx);
+            root.take_listing(upto(13), cx);
+            root.show_archive(None, cx);
+            assert_eq!(library.read(cx).listed(), 3, "reentry shows it fresh");
+            root.request_settings(cx);
+            root.take_listing(upto(16), cx);
+            assert_eq!(library.read(cx).listed(), 4, "settings leaves it behind");
+        });
+    }
+
+    #[test]
     fn directory_visits_return_to_the_live_page() {
         let mut cx = TestAppContext::single();
         let root = cx.new(|cx| {
