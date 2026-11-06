@@ -616,7 +616,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             });
     }
     if matches!(tool.call.name.as_str(), "shell" | "experiment") {
-        let (_, host) = tools::shell_action(&tool.call);
+        let host = tools::shell_host(&tool.call);
         return div()
             .flex()
             .items_center()

@@ -4,19 +4,9 @@ use super::{argument, display_atom, hint, invisible, plural, succeeded};
 use ev_gui::SharedString;
 use ev_protocol::{ToolCall, ToolCallItem, ToolResult};
 
-/// A shell card's action and, for a recognized ssh command, its host.
-/// Ambiguous shell syntax never names a host.
-pub fn shell_action(call: &ToolCall) -> (&'static str, Option<&str>) {
-    match argument(call, "action") {
-        "poll" => ("Polled command", None),
-        "stop" => ("Stopped command", None),
-        "list" => ("Listed commands", None),
-        "" | "run" => match remote(call) {
-            Some((host, _)) => ("on", Some(host)),
-            None => ("", None),
-        },
-        _ => ("Shell", None),
-    }
+/// The host of a recognized ssh command. Ambiguous shell syntax never names one.
+pub fn shell_host(call: &ToolCall) -> Option<&str> {
+    remote(call).map(|(host, _)| host)
 }
 
 /// A short command preview, without recognized SSH transport arguments.
@@ -299,13 +289,6 @@ mod tests {
     use crate::tools::{Body, body, exact_hint};
     use serde_json::json;
 
-    fn shell_title(call: &ToolCall) -> String {
-        match shell_action(call) {
-            (action, Some(host)) => format!("{action} {host}"),
-            (action, None) => action.into(),
-        }
-    }
-
     fn shell(command: &str) -> ToolCall {
         ToolCall {
             id: "c".into(),
@@ -322,7 +305,7 @@ mod tests {
             "ssh -- xps uname -a",
         ] {
             let call = shell(command);
-            assert_eq!(shell_title(&call), "on xps");
+            assert_eq!(shell_host(&call), Some("xps"));
             assert_eq!(shell_hint(&call), "uname -a");
             assert_eq!(exact_hint(&call), command);
             assert!(
@@ -350,7 +333,7 @@ mod tests {
             "ssh -o xps",
         ] {
             let call = shell(command);
-            assert_eq!(shell_title(&call), "", "{command}");
+            assert_eq!(shell_host(&call), None, "{command}");
             assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command}");
             assert!(
                 matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
@@ -496,18 +479,18 @@ mod tests {
     }
 
     #[test]
-    fn shell_titles_name_the_action() {
-        for (action, title) in [
-            ("poll", "Polled command"),
-            ("stop", "Stopped command"),
-            ("list", "Listed commands"),
-            ("future", "Shell"),
-            ("run", "on xps"),
-            ("", "on xps"),
+    fn only_a_run_names_its_host() {
+        for (action, host) in [
+            ("poll", None),
+            ("stop", None),
+            ("list", None),
+            ("future", None),
+            ("run", Some("xps")),
+            ("", Some("xps")),
         ] {
             let mut call = shell("ssh xps pwd");
             call.arguments["action"] = json!(action);
-            assert_eq!(shell_title(&call), title);
+            assert_eq!(shell_host(&call), host);
         }
     }
 

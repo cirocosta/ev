@@ -19,7 +19,7 @@ pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub use program::Program;
 pub use sessions::{SessionResult, session_result};
 pub(crate) mod timing;
-pub use activity_view::{Machine, group_tally, machines, shell_action, shell_hint};
+pub use activity_view::{Machine, group_tally, machines, shell_hint, shell_host};
 
 /// How a call ended, from the result and, for shell, its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
