@@ -391,17 +391,30 @@ mod computer_tests {
             .collect();
         assert!(!table.is_empty(), "computer operations table is missing");
         for action in ev_computer::desktop::ACTIONS {
+            let needle = format!("`{action}`");
             assert!(
-                table.iter().any(|row| row.contains(&format!("`{action}`"))),
+                table.iter().any(|row| row
+                    .split('|')
+                    .enumerate()
+                    // skip the leading empty cell and the Purpose column
+                    .any(|(index, cell)| index != 1 && cell.contains(&needle))),
                 "computer operations table is missing {action}"
             );
         }
     }
 
+    fn collapse_whitespace(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<&str>>().join(" ")
+    }
+
     #[test]
     fn computer_documentation_contract_preserves_compact_defaults() {
         let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
-        let spec = tools.specs().remove(0);
+        let spec = tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "computer")
+            .unwrap();
         assert!(spec.description.contains(
             "Compact snapshot/find/wait rows omit only false name_truncated, null value and empty actions/states; get stays full."
         ));
@@ -413,28 +426,39 @@ mod computer_tests {
             spec.parameters["properties"]["projection"]["description"],
             "snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"
         );
-        let guide = include_str!("../../../docs/computer.md");
-        assert!(guide.contains("`snapshot` defaults to a depth-3 skeleton."));
-        assert!(guide.contains("(default\n`full`)"));
-        assert!(guide.contains(
+        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
+        assert!(guide.contains(&collapse_whitespace(
+            "`snapshot` defaults to a depth-3 skeleton."
+        )));
+        assert!(guide.contains(&collapse_whitespace("(default\n`full`)")));
+        assert!(guide.contains(&collapse_whitespace(
             "They omit only `name_truncated:false`, `value:null`, `states:{}`,\nand `actions:[]`"
-        ));
+        )));
     }
 
     #[test]
     fn computer_documentation_contract_preserves_delivery_and_visibility_honesty() {
         let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools.specs().remove(0).description;
+        let description = tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "computer")
+            .unwrap()
+            .description;
         // no settling contract exists yet; pin only the current dispatch/completion distinction.
         assert!(description.contains(
             "Successful mutations normally report delivered_unverified: dispatch succeeded; verify the outcome with get/observation, then continue without replaying the mutation."
         ));
-        let guide = include_str!("../../../docs/computer.md");
-        assert!(
-            guide.contains("native dispatch is not proof of application or\nbusiness completion.")
-        );
-        assert!(guide.contains("Unsupported/unknown state does not satisfy either polarity."));
-        assert!(guide.contains("Visible crops can include unrelated content."));
+        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
+        assert!(guide.contains(&collapse_whitespace(
+            "native dispatch is not proof of application or\nbusiness completion."
+        )));
+        assert!(guide.contains(&collapse_whitespace(
+            "Unsupported/unknown state does not satisfy either polarity."
+        )));
+        assert!(guide.contains(&collapse_whitespace(
+            "Visible crops can include unrelated content."
+        )));
     }
 
     #[test]
@@ -466,21 +490,20 @@ mod computer_tests {
     #[test]
     fn computer_schema_and_invalid_admission_use_common_contract() {
         let tools = ComputerTools::new("schema", Arc::new(|_| Err(ToolError("unused".into()))));
-        let specs = tools.specs();
-        assert_eq!(specs[0].parameters["properties"]["ref"]["type"], "string");
+        let spec = tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "computer")
+            .unwrap();
+        assert_eq!(spec.parameters["properties"]["ref"]["type"], "string");
+        assert!(spec.description.contains("wait_window {title,match:exact}"));
+        assert!(spec.description.contains("When codemode is offered"));
         assert!(
-            specs[0]
-                .description
-                .contains("wait_window {title,match:exact}")
-        );
-        assert!(specs[0].description.contains("When codemode is offered"));
-        assert!(
-            specs[0]
-                .description
+            spec.description
                 .contains("snapshot {window,depth:1,projection:compact}")
         );
         assert_eq!(
-            specs[0].parameters["properties"]["projection"]["enum"],
+            spec.parameters["properties"]["projection"]["enum"],
             json!(["full", "compact"])
         );
         let call = ToolCall {
