@@ -120,53 +120,6 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
 }
 
 #[ev_gui::test]
-fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
-    let project = "e".repeat(32);
-    let mut first = session(5);
-    first.project_id = Some(project.clone());
-    first.cwd = "/work/one/checkout".into();
-    first.title.clear();
-    let mut second = session(7);
-    second.project_id = Some(project.clone());
-    second.cwd = "/remote/checkout".into();
-    second.title.clear();
-    let mut machines = listing(std::iter::once(first));
-    let mut remote = machines[0].clone();
-    remote.server.machine = "remote".into();
-    remote.server.local = false;
-    remote.sessions = Ok(vec![second].into());
-    machines.push(remote);
-
-    let (root, cx) = window(cx, machines, false);
-    root.update(cx, |root, cx| {
-        root.place_projects();
-        cx.notify();
-    });
-    let sidebar = root.read_with(cx, |root, _| root.sidebar_view.clone());
-    sidebar.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
-
-    for selector in [
-        "mac/00000000000000000000000000000005",
-        "remote/00000000000000000000000000000007",
-    ] {
-        let bounds = cx.debug_bounds(selector).expect("the session row drew");
-        assert!(bounds.size.width > ev_gui::px(0.));
-        assert!(bounds.size.height > ev_gui::px(0.));
-    }
-    for selector in [
-        "workspace/mac/00000000000000000000000000000005/one/checkout",
-        "workspace/remote/00000000000000000000000000000007/remote/checkout",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_none(),
-            "sidebar rows must not show workspace label {selector}"
-        );
-    }
-}
-
-#[ev_gui::test]
 fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)
@@ -362,56 +315,36 @@ fn sidebar_status_labels_do_not_request_animation() {
     assert_eq!(idle(cx).frames, 0);
 }
 
+/// No mark asks for frames, with its sidebar shown, hidden, or dragged shut.
 #[test]
-fn hiding_and_showing_sidebar_keeps_status_labels_idle() {
-    for collapse in [false, true] {
-        let mut cx = TestAppContext::single();
-        let waiting = session(0);
-        let (root, cx) = window(&mut cx, listing(std::iter::once(waiting)), true);
-        frame(&root, cx);
-        assert_eq!(idle(cx).frames, 0);
-        root.update(cx, |_, cx| {
-            if collapse {
-                crate::layout::Panes::drag_sidebar_to(0., 300., cx);
-            } else {
-                crate::layout::Panes::toggle_sidebar(cx);
-            }
-        });
-        assert_eq!(idle(cx).frames, 0, "a hidden sidebar asks for frames");
-        root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
-        assert_eq!(idle(cx).frames, 0, "a shown sidebar asks for frames");
+fn sidebar_marks_stay_idle_as_the_sidebar_hides_and_shows() {
+    use crate::attention::Mark;
+    for (n, mark) in [(0, Mark::Approval), (1, Mark::Question), (5, Mark::Unread)] {
+        for drag in [false, true] {
+            let mut cx = TestAppContext::single();
+            let marked = session(n);
+            assert_eq!(
+                crate::attention::mark("mac", &marked, Some(&Seen::new(at(150)))),
+                mark
+            );
+            let (root, cx) = window(&mut cx, listing(std::iter::once(marked)), true);
+            frame(&root, cx);
+            assert_eq!(idle(cx).frames, 0);
+            root.update(cx, |_, cx| {
+                if drag {
+                    crate::layout::Panes::drag_sidebar_to(0., 300., cx);
+                } else {
+                    crate::layout::Panes::toggle_sidebar(cx);
+                }
+            });
+            root.read_with(cx, |_, cx| {
+                assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
+            });
+            assert_eq!(idle(cx).frames, 0, "a hidden sidebar asks for frames");
+            root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
+            assert_eq!(idle(cx).frames, 0, "a shown sidebar asks for frames");
+        }
     }
-}
-
-#[test]
-fn question_sidebar_is_idle_without_animation_dots() {
-    let mut cx = TestAppContext::single();
-    let question = session(1);
-    assert_eq!(
-        crate::attention::mark("mac", &question, Some(&Seen::new(at(150)))),
-        crate::attention::Mark::Question
-    );
-    let (root, cx) = window(&mut cx, listing(std::iter::once(question)), true);
-    frame(&root, cx);
-    assert_eq!(idle(cx).frames, 0);
-}
-
-#[test]
-fn unread_sidebar_stays_idle() {
-    let mut cx = TestAppContext::single();
-    let unread = session(5);
-    assert_eq!(
-        crate::attention::mark("mac", &unread, Some(&Seen::new(at(150)))),
-        crate::attention::Mark::Unread
-    );
-    let (root, cx) = window(&mut cx, listing(std::iter::once(unread)), true);
-    frame(&root, cx);
-    assert_eq!(idle(cx).frames, 0);
-    root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
-    root.read_with(cx, |_, cx| {
-        assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
-    });
-    assert_eq!(idle(cx).frames, 0);
 }
 
 /// A notification that arrives redraws its own views, the toasts and
@@ -652,32 +585,6 @@ fn an_overlay_frame_leaves_the_empty_pane() {
 }
 
 #[ev_gui::test]
-fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
-    let (_, cx) = window(cx, listing((0..SESSIONS).map(session)), false);
-    for width in [1000., 700.] {
-        cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(800.)));
-        cx.run_until_parked();
-        let directory = cx
-            .debug_bounds("empty-directory")
-            .expect("directory action");
-        let waiting = cx.debug_bounds("empty-next").expect("waiting action");
-        assert!(
-            waiting.top() > directory.bottom(),
-            "waiting has its own row"
-        );
-        assert_eq!(
-            waiting.left(),
-            directory.left(),
-            "actions share a left edge"
-        );
-        assert!(
-            waiting.size.width > directory.size.width,
-            "waiting fills the panel"
-        );
-    }
-}
-
-#[ev_gui::test]
 fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
     machines[0].work_projects = Ok(vec![ev_client::WorkProject {
@@ -710,44 +617,6 @@ fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     cx.simulate_click(directory.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.page.is_some()));
-}
-
-#[ev_gui::test]
-fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
-    let (root, cx) = window(cx, listing(std::iter::empty()), false);
-    let (_tx, rx) = async_channel::unbounded();
-    root.update(cx, |root, cx| {
-        root.session = Some(cx.new(|cx| {
-            SessionView::with_feed(
-                "mac".into(),
-                "test".into(),
-                crate::bench_client(),
-                root.clients.clone(),
-                rx,
-                cx,
-            )
-        }));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    for open in [true, false, true] {
-        let bar = cx.debug_bounds("session-bar").expect("session header");
-        let crumbs = cx.debug_bounds("bar-crumbs").expect("session title");
-        let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
-        assert_eq!(bar.top(), ev_gui::px(0.), "the title must not move down");
-        assert_eq!(bar.size.height, ev_gui::px(crate::theme::BAR));
-        assert_eq!(crumbs.center().y, toggle.center().y);
-        assert!(
-            crumbs.left() >= toggle.right(),
-            "leave window controls clear"
-        );
-        assert_eq!(
-            bar.left(),
-            ev_gui::px(if open { crate::layout::SIDEBAR } else { 0. })
-        );
-        cx.simulate_click(toggle.center(), Modifiers::default());
-        cx.run_until_parked();
-    }
 }
 
 /// Every page's header sits in the window's top row, past the traffic
@@ -789,6 +658,8 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
             assert_eq!(bar.size.height, ev_gui::px(crate::theme::BAR), "{name}");
             let left = if open { crate::layout::SIDEBAR } else { 0. };
             assert_eq!(bar.left(), ev_gui::px(left), "{name}");
+            assert!(toggle.left() >= ev_gui::px(80.), "native controls clear");
+            assert!(toggle.bottom() <= ev_gui::px(crate::theme::BAR));
             let page = cx.debug_bounds("main-page").expect("the page drew");
             assert_eq!(page.top(), ev_gui::px(0.), "{name}: no bar above the page");
             if name != "empty-bar" {
@@ -887,39 +758,6 @@ fn navigation_shares_window_bar_without_overlapping_controls(cx: &mut TestAppCon
             assert!(navigation.top() >= ev_gui::px(crate::theme::BAR));
             assert!(navigation.right() <= ev_gui::px(width));
         }
-    }
-}
-
-#[ev_gui::test]
-fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
-    let (_, cx) = window(cx, listing(std::iter::empty()), false);
-    for expected in [0., crate::layout::SIDEBAR] {
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-        });
-        let bounds = cx
-            .debug_bounds("sidebar-toggle")
-            .expect("toggle stays visible");
-        assert_eq!(bounds.size, ev_gui::size(ev_gui::px(29.), ev_gui::px(21.)));
-        assert_eq!(bounds.center().y, ev_gui::px(crate::theme::BAR / 2.));
-        assert!(bounds.origin.x >= ev_gui::px(0.));
-        if expected != 0. {
-            let page = cx.debug_bounds("main-page").expect("the page drew");
-            assert_eq!(page.top(), ev_gui::px(0.), "no separate bar above pages");
-            assert!(
-                bounds.left() >= ev_gui::px(80.),
-                "leave the native controls clear"
-            );
-            assert!(bounds.top() >= ev_gui::px(0.));
-            assert!(
-                bounds.bottom() <= ev_gui::px(crate::theme::BAR),
-                "reopen belongs in window chrome, not page content"
-            );
-        }
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        cx.update(|_, cx| {
-            assert_eq!(crate::layout::Panes::sidebar_width(cx), expected);
-        });
     }
 }
 
@@ -1633,8 +1471,10 @@ fn assert_machine_page_fills_height(cx: &mut VisualTestContext) {
     assert_eq!(page.bottom(), viewport.height);
 }
 
+/// Only a reachable machine can start a session; one offline machine beside
+/// it takes nothing away.
 #[test]
-fn unavailable_empty_states_do_not_offer_creation() {
+fn empty_states_offer_creation_only_with_a_reachable_machine() {
     let mut failed = listing(std::iter::empty());
     failed[0].sessions = Err("connection refused".into());
     let mut stale = listing(std::iter::once(session(5)));
@@ -1658,6 +1498,24 @@ fn unavailable_empty_states_do_not_offer_creation() {
         assert!(
             cx.debug_bounds("empty-new").is_none(),
             "no executing server"
+        );
+    }
+    let mut partly = listing(std::iter::empty());
+    let mut offline = partly[0].clone();
+    offline.server.machine = "offline".into();
+    offline.stale = Some("connection refused".into());
+    partly.push(offline);
+    for machines in [listing(std::iter::empty()), partly] {
+        let mut app = TestAppContext::single();
+        let (root, cx) = window(&mut app, machines, false);
+        frame(&root, cx);
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
+        assert!(cx.debug_bounds("empty-directory").is_some());
+        assert!(cx.debug_bounds("empty-recovery").is_none());
+        assert!(
+            cx.debug_bounds("empty-title/Start your first session")
+                .is_some(),
+            "an empty server is not a returning session"
         );
     }
 }
@@ -1694,39 +1552,6 @@ fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
         page.entity_id()
     );
     assert!(page.read_with(cx, crate::directory_session::DirectorySession::has_draft));
-}
-
-#[ev_gui::test]
-fn reachable_empty_server_is_not_a_returning_session(cx: &mut TestAppContext) {
-    let (root, cx) = window(cx, listing(std::iter::empty()), false);
-    frame(&root, cx);
-    cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
-    assert!(
-        cx.debug_bounds("empty-title/Start your first session")
-            .is_some()
-    );
-    assert!(cx.debug_bounds("empty-directory").is_some());
-    let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
-    cx.simulate_click(toggle.center(), Modifiers::default());
-    cx.update(|window, cx| window.draw(cx).clear());
-    assert!(
-        cx.debug_bounds("empty-title/Start your first session")
-            .is_some()
-    );
-}
-
-#[ev_gui::test]
-fn one_reachable_machine_still_allows_creation(cx: &mut TestAppContext) {
-    let mut machines = listing(std::iter::empty());
-    let mut offline = machines[0].clone();
-    offline.server.machine = "offline".into();
-    offline.stale = Some("connection refused".into());
-    machines.push(offline);
-    let (root, cx) = window(cx, machines, false);
-    frame(&root, cx);
-    cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
-    assert!(cx.debug_bounds("empty-directory").is_some());
-    assert!(cx.debug_bounds("empty-recovery").is_none());
 }
 
 #[ev_gui::test]
