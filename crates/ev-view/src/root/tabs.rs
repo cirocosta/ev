@@ -65,20 +65,13 @@ impl Render for Strip {
         self.root
             .update(cx, |root, cx| {
                 if let Some(id) = self.column {
-                    if let Some(column) = root
-                        .workbench
-                        .columns
-                        .iter()
-                        .find(|column| column.id == id)
-                        .cloned()
-                    {
-                        return root.peer_tabs(
-                            &column,
-                            std::mem::take(&mut self.reveal_active),
-                            cx,
-                        );
-                    }
-                    return div().into_any_element();
+                    let root = &*root;
+                    return match root.workbench.columns.iter().find(|c| c.id == id) {
+                        Some(column) => {
+                            root.peer_tabs(column, std::mem::take(&mut self.reveal_active), cx)
+                        }
+                        None => div().into_any_element(),
+                    };
                 }
                 root.tab_strip(cx).into_any_element()
             })
@@ -549,7 +542,7 @@ impl Root {
                     .find(|tab| {
                         *tab != keep
                             && Some(*tab) != self.selected.as_ref()
-                            && !self.workbench.visible(*tab)
+                            && !self.workbench.visible(tab)
                             && !self.workbench.groups.iter().any(|g| {
                                 references.contains(&g.owner) && g.dock.as_ref() == Some(tab)
                             })

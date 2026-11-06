@@ -286,10 +286,6 @@ impl Root {
                 .h_full()
                 .into_any_element();
         }
-        self.conversation_content(window, cx)
-    }
-
-    fn conversation_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.persistence.loading() {
             return div()
                 .flex_1()

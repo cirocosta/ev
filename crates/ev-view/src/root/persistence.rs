@@ -573,7 +573,7 @@ impl Root {
             self.retained
                 .iter()
                 .filter(|(key, view)| {
-                    !self.workbench.visible(*key) && view.read(cx).has_local_work(cx)
+                    !self.workbench.visible(key) && view.read(cx).has_local_work(cx)
                 })
                 .map(|(key, _)| key.clone()),
         );

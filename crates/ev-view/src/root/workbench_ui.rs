@@ -10,18 +10,16 @@ impl Root {
         self.peer_tab_views
             .retain(|id, _| self.workbench.columns.iter().any(|column| column.id == *id));
         if self.workbench.columns.len() == 1 {
-            let column = self.workbench.columns[0].clone();
+            let column = &self.workbench.columns[0];
+            let focused = self.workbench.focused == column.active;
+            let tabbed = column.tabs.len() > 1;
             if let Some(Surface::Session(key)) = column.active.as_ref()
                 && let Some(view) = self.retained.get(key).cloned()
             {
                 self.column_reveal.borrow_mut().take();
-                let strip = (column.tabs.len() > 1).then(|| self.tab_strip_view(window, cx));
+                let strip = tabbed.then(|| self.tab_strip_view(window, cx));
                 view.update(cx, |view, cx| {
-                    view.surface_mode(
-                        false,
-                        self.workbench.focused.as_ref() == column.active.as_ref(),
-                        cx,
-                    );
+                    view.surface_mode(false, focused, cx);
                     view.set_tab_strip(strip, cx);
                 });
                 return super::frame::main_pane(AnyView::from(view).into_any_element())
@@ -69,7 +67,6 @@ impl Root {
             .focused_session()
             .as_ref()
             .and_then(|view| view.read(cx).workbench_inspector(cx));
-        let _ = window;
         div()
             .flex()
             .flex_1()
@@ -351,9 +348,6 @@ impl Root {
             self.reveal_focused_column();
             cx.notify();
         }
-    }
-    pub(super) fn promote_surface(&mut self, cx: &mut Context<Self>) {
-        self.move_beside(cx);
     }
 
     fn drop_tab(&mut self, key: &Surface, column: u64, cx: &mut Context<Self>) {
