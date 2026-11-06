@@ -442,100 +442,64 @@ fn plain_title(cwd: &str, machine: &str) -> String {
     format!("New session in {} on {machine}", super::project_name(cwd))
 }
 
-/// One attempt, off the window's thread: the plan with what it pinned,
-/// and the session or why not.
+/// One attempt, off the window's thread: the session or why not. `plan`
+/// keeps what it pinned.
 fn attempt(
     client: &Client,
-    plan: Plan,
+    plan: &mut Plan,
     cancel: &AtomicBool,
     progress: &async_channel::Sender<String>,
-) -> (Plan, Result<SessionInfo, String>) {
+) -> Result<SessionInfo, String> {
     // a cancelled attempt stops before each request it has not sent.
     let stopped = || cancel.load(Ordering::Relaxed);
-    match plan {
+    if stopped() {
+        return Err(String::new());
+    }
+    let (create, inputs, request) = match plan {
         Plan::Plain(create) => {
-            let created = if stopped() {
-                Err(String::new())
-            } else {
-                client
-                    .create(&create)
-                    .map_err(|e| format!("Could not start the session: {e}"))
-            };
-            (Plan::Plain(create), created)
+            return client
+                .create(create)
+                .map_err(|e| format!("Could not start the session: {e}"));
         }
         Plan::Volume {
             create,
             inputs,
             request,
-        } => {
-            if stopped() {
-                return (
-                    Plan::Volume {
-                        create,
-                        inputs,
-                        request,
-                    },
-                    Err(String::new()),
-                );
-            }
-            let request = match request.map_or_else(
-                || {
-                    client
-                        .volume_session_request(inputs.clone())
-                        .map(|mut request| {
-                            request.id.clone_from(&create.id);
-                            request.project_id.clone_from(&create.project_id);
-                            if !create.provider.is_empty() {
-                                request.settings.provider.clone_from(&create.provider);
-                            }
-                            if !create.model.is_empty() {
-                                request.settings.model.clone_from(&create.model);
-                            }
-                            if !create.effort.is_empty() {
-                                request.settings.effort.clone_from(&create.effort);
-                            }
-                            Box::new(request)
-                        })
-                },
-                Ok,
-            ) {
-                Ok(request) => request,
-                Err(error) => {
-                    return (
-                        Plan::Volume {
-                            create,
-                            inputs,
-                            request: None,
-                        },
-                        Err(error.to_string()),
-                    );
-                }
-            };
-            let result = if stopped() {
-                Err(String::new())
-            } else {
-                client
-                    .create_volume_session(&request, |message| {
-                        if stopped() {
-                            return ControlFlow::Break(());
-                        }
-                        if let Some(message) = message {
-                            let _ = progress.try_send(message.to_owned());
-                        }
-                        ControlFlow::Continue(())
-                    })
-                    .map_err(|e| format!("Setup failed: {e}"))
-            };
-            (
-                Plan::Volume {
-                    create,
-                    inputs,
-                    request: Some(request),
-                },
-                result,
-            )
+        } => (create, inputs, request),
+    };
+    let request = if let Some(request) = request {
+        request
+    } else {
+        let mut pinned = client
+            .volume_session_request(inputs.clone())
+            .map_err(|e| e.to_string())?;
+        pinned.id.clone_from(&create.id);
+        pinned.project_id.clone_from(&create.project_id);
+        if !create.provider.is_empty() {
+            pinned.settings.provider.clone_from(&create.provider);
         }
+        if !create.model.is_empty() {
+            pinned.settings.model.clone_from(&create.model);
+        }
+        if !create.effort.is_empty() {
+            pinned.settings.effort.clone_from(&create.effort);
+        }
+        request.insert(Box::new(pinned))
+    };
+    if stopped() {
+        return Err(String::new());
     }
+    client
+        .create_volume_session(request, |message| {
+            if stopped() {
+                return ControlFlow::Break(());
+            }
+            if let Some(message) = message {
+                let _ = progress.try_send(message.to_owned());
+            }
+            ControlFlow::Continue(())
+        })
+        .map_err(|e| format!("Setup failed: {e}"))
 }
 
 impl Root {
@@ -720,7 +684,11 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let (plan, outcome) = cx
                 .background_executor()
-                .spawn(async move { attempt(&client, plan, &cancel, &tx) })
+                .spawn(async move {
+                    let mut plan = plan;
+                    let outcome = attempt(&client, &mut plan, &cancel, &tx);
+                    (plan, outcome)
+                })
                 .await;
             let _ = this.update(cx, |root, cx| root.setup_done(&id, plan, outcome, cx));
         })
