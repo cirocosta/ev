@@ -1642,6 +1642,8 @@ fn drag_keeps_dispatching_after_a_waypoint_that_never_landed() {
     // move, down, the second drag, and the up; the rejected waypoint is absent.
     assert_eq!(envelope["posts_delivered"], 4);
     assert_eq!(envelope["cleanup"], "complete");
+    // the skipped waypoint is visible so the caller can weigh the drop's path.
+    assert_eq!(envelope["skipped_waypoints"], 1);
 }
 
 #[test]
@@ -1678,6 +1680,45 @@ fn drag_waypoints_do_not_advance_the_cleanup_point_when_rejected() {
     assert_eq!(releases.len(), 1);
     // the last confirmed waypoint; the rejected waypoint and the drop never count.
     assert_eq!(releases[0].point, crate::Point { x: 20.0, y: 20.0 });
+}
+
+#[test]
+fn a_rejected_click_up_is_not_a_guarded_drop() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(
+        vec![
+            pointer_input("move", 10.0, 10.0),
+            pointer_input("down", 10.0, 10.0),
+            pointer_input("up", 10.0, 10.0),
+        ],
+        &cx,
+        |input, cleanup, _| {
+            if cleanup {
+                releases.push(input.clone());
+                Ok(())
+            } else if input.kind == "up" {
+                Err(Failure::new(
+                    "STALE_REF",
+                    "input point no longer belongs to target window",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(2));
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "up");
+    // a click has no waypoints: the rejected up is the plain rejection, not a
+    // drag cancel, so the anchor-snap message must not claim one.
+    assert!(!error.message.contains("guarded drop rejected"), "{error}");
 }
 
 #[test]
@@ -1872,6 +1913,8 @@ fn physical_drag_reaches_the_backend_when_geometry_matches() {
     );
     assert_eq!(result["ok"], true);
     assert_eq!(result["data"]["delivery"], "delivered_unverified");
+    // a drag with no skipped waypoints does not invent the field.
+    assert_eq!(result["data"]["skipped_waypoints"], Value::Null);
 }
 
 #[test]

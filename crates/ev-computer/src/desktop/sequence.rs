@@ -14,6 +14,10 @@ struct Held {
     event: Input,
     anchor: crate::Point,
     cleanup_point: crate::Point,
+    /// a waypoint moved while this button was down. only a drag's rejected
+    /// release is a guarded drop: a plain click's rejected up is not one,
+    /// so the anchor-snap message must not fire for it.
+    drag: bool,
 }
 
 /// pointer-position events move the release point while a button is held.
@@ -30,6 +34,9 @@ pub(super) fn deliver(
     let mut held = Vec::<Held>::new();
     let mut delivered = 0;
     let mut rejected_drop = false;
+    // waypoints that never landed but did not stop the gesture; the envelope
+    // reports the gap so a caller can weigh what the drop actually traversed.
+    let mut skipped = 0usize;
     let result = (|| {
         for input in events {
             // deadline/cancellation between events says nothing about any event;
@@ -41,6 +48,7 @@ pub(super) fn deliver(
                     event: input.clone(),
                     anchor: input.point,
                     cleanup_point: input.point,
+                    drag: false,
                 });
             }
             if let Err(error) = post(&input, false, cx) {
@@ -53,11 +61,14 @@ pub(super) fn deliver(
                         r.kind == input.kind && r.key == input.key && r.button == input.button
                     });
                 if error.delivery == "not_delivered" && !interrupted && in_stream {
-                    // the guarded drop was rejected: the button is still down, so
-                    // cancel the drag at the anchor instead of the last waypoint.
-                    rejected_drop = true;
-                    if let Some(entry) = held.last_mut() {
-                        entry.cleanup_point = entry.anchor;
+                    let drag = held.last().is_some_and(|h| h.drag);
+                    if drag {
+                        // the guarded drop was rejected: the button is still down, so
+                        // cancel the drag at the anchor instead of the last waypoint.
+                        rejected_drop = true;
+                        if let Some(entry) = held.last_mut() {
+                            entry.cleanup_point = entry.anchor;
+                        }
                     }
                     return Err(error);
                 }
@@ -67,6 +78,10 @@ pub(super) fn deliver(
                     } else if !interrupted && !held.is_empty() && advances(&input) {
                         // a waypoint that never landed: keep dispatching the gesture
                         // and leave the release point at the last confirmed position.
+                        skipped += 1;
+                        if let Some(entry) = held.last_mut() {
+                            entry.drag = true;
+                        }
                         continue;
                     }
                     return Err(error);
@@ -77,6 +92,7 @@ pub(super) fn deliver(
                     && let Some(entry) = held.last_mut()
                 {
                     entry.cleanup_point = input.point;
+                    entry.drag = true;
                 }
                 return Err(error);
             }
@@ -86,6 +102,7 @@ pub(super) fn deliver(
                 && let Some(entry) = held.last_mut()
             {
                 entry.cleanup_point = input.point;
+                entry.drag = true;
             }
             if held
                 .last()
@@ -149,7 +166,9 @@ pub(super) fn deliver(
         }
         e
     })?;
-    Ok(
-        json!({"delivery":"delivered_unverified","retry_safe":false,"posts_delivered":delivered,"cleanup":"complete"}),
-    )
+    let mut envelope = json!({"delivery":"delivered_unverified","retry_safe":false,"posts_delivered":delivered,"cleanup":"complete"});
+    if skipped > 0 {
+        envelope["skipped_waypoints"] = skipped.into();
+    }
+    Ok(envelope)
 }
