@@ -52,8 +52,11 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
             )
         })
     };
-    let toggles: [(&str, Toggle); 13] = [
+    let toggles: [(&str, Toggle); 14] = [
         ("toggle", |v, cx| v.toggle(Key::top(0, 1), cx)),
+        ("text", |v, cx| {
+            v.text_disclosure_changed(Key::top(0, 1), cx);
+        }),
         ("full", |v, cx| v.toggle_full(Key::top(0, 1), cx)),
         ("program", |v, cx| {
             v.inspect_program(Key::top(0, 1), true, cx);

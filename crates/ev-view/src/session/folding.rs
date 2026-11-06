@@ -48,7 +48,7 @@ impl SessionView {
             self.splice(ix..ix + 1, &self.rows[ix..=ix]);
             self.mark_latest_unseen();
         }
-        cx.notify();
+        self.panes.redraw_transcript(cx);
     }
 
     /// keeps the focused block-comment editor outside a collapsed preview.
