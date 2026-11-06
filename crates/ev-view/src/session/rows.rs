@@ -420,31 +420,27 @@ pub(super) fn wanted_children(
 ) -> Vec<((usize, usize), ev_protocol::Child)> {
     let mut wanted = Vec::new();
     let mut extra = 0;
-    for (entry, e) in t.entries.iter().enumerate() {
-        let Entry::Turn(turn) = e else { continue };
-        for (item, i) in turn.items.iter().enumerate() {
-            let Item::Tool(tool) = i else { continue };
-            let Some(child) = &tool.child else { continue };
-            let durable = t.state.delegations.iter().find(|d| d.call == tool.call.id);
-            if durable.is_none()
-                && t.state.delegations.iter().any(|d| {
-                    child.session.starts_with(&d.child) || d.child.starts_with(&child.session)
-                })
-            {
-                continue;
-            }
-            let running = live
-                && durable.map_or(turn.end.is_none() && tool.result.is_none(), |d| {
-                    !d.terminal()
-                });
-            // the Changes view shows what every child changed.
-            if running || changes || folds.calls.contains(&Key::top(entry, item)) {
-                wanted.push(((entry, item), child.clone()));
-            } else if timeline && extra < TIMELINE_CHILDREN {
-                // the timeline shows what every child did.
-                extra += 1;
-                wanted.push(((entry, item), child.clone()));
-            }
+    for (entry, item, turn, tool) in t.spawned() {
+        let Some(child) = &tool.child else { continue };
+        let durable = t.state.delegations.iter().find(|d| d.call == tool.call.id);
+        if durable.is_none()
+            && t.state.delegations.iter().any(|d| {
+                child.session.starts_with(&d.child) || d.child.starts_with(&child.session)
+            })
+        {
+            continue;
+        }
+        let running = live
+            && durable.map_or(turn.end.is_none() && tool.result.is_none(), |d| {
+                !d.terminal()
+            });
+        // the Changes view shows what every child changed.
+        if running || changes || folds.calls.contains(&Key::top(entry, item)) {
+            wanted.push(((entry, item), child.clone()));
+        } else if timeline && extra < TIMELINE_CHILDREN {
+            // the timeline shows what every child did.
+            extra += 1;
+            wanted.push(((entry, item), child.clone()));
         }
     }
     wanted

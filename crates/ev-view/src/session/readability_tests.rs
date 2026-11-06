@@ -56,20 +56,16 @@ fn fixture(name: &str) -> Vec<Event> {
 
 #[ev_gui::test]
 fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestAppContext) {
-    let session = session(&super::super::fixture::diff_session(1, 1), cx);
+    let mut events = super::super::fixture::diff_session(1, 1);
+    let spawn = events
+        .iter_mut()
+        .find_map(|e| e.message.as_mut()?.tool_calls.first_mut())
+        .unwrap();
+    spawn.name = "subagent".into();
+    spawn.arguments =
+        serde_json::json!({"task": "Review changes", "machine": "test", "session": "child"});
+    let session = session(&events, cx);
     session.update(cx, |v, _| {
-        let Entry::Turn(turn) = &mut v.transcript.entries[0] else {
-            panic!("turn")
-        };
-        let Item::Tool(tool) = &mut turn.items[1] else {
-            panic!("tool")
-        };
-        tool.call.name = "subagent".into();
-        tool.call.arguments = serde_json::json!({"task":"Review changes"});
-        tool.child = Some(ev_protocol::Child {
-            machine: "test".into(),
-            session: "child".into(),
-        });
         v.children
             .insert((0, 1), Child::new("test".into(), "child".into()));
         v.relayout(true);

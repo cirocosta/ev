@@ -527,19 +527,14 @@ fn output_subrows_keep_their_anchor_when_indentation_changes() {
 
 fn install_child(view: &mut SessionView, count: usize) {
     let call = (0, 1);
-    view.transcript =
-        ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
-    let Entry::Turn(parent) = &mut view.transcript.entries[0] else {
-        panic!("parent turn")
-    };
-    let Item::Tool(tool) = &mut parent.items[1] else {
-        panic!("parent call")
-    };
-    tool.call.name = "subagent".into();
-    tool.child = Some(ev_protocol::Child {
-        machine: "local".into(),
-        session: "child".into(),
-    });
+    let mut events = super::super::fixture::diff_session(1, 1);
+    let spawn = events
+        .iter_mut()
+        .find_map(|e| e.message.as_mut()?.tool_calls.first_mut())
+        .unwrap();
+    spawn.name = "subagent".into();
+    spawn.arguments = serde_json::json!({"machine": "local", "session": "child"});
+    view.transcript = ev_protocol::Transcript::from_events(&events);
     let mut child = crate::subagent::Child::new("local".into(), "child".into());
     child.transcript =
         ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(count, 1));

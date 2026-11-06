@@ -789,6 +789,19 @@ impl Transcript {
         self.entries.iter().filter_map(turn_of)
     }
 
+    /// The subagent calls in log order: their entry, item, turn, and call.
+    pub fn spawned(&self) -> impl Iterator<Item = (usize, usize, &Turn, &ToolCallItem)> {
+        self.spawns.iter().filter_map(|spawn| {
+            let Entry::Turn(turn) = self.entries.get(spawn.entry)? else {
+                return None;
+            };
+            let Item::Tool(tool) = turn.items.get(spawn.item)? else {
+                return None;
+            };
+            Some((spawn.entry, spawn.item, turn, tool))
+        })
+    }
+
     /// The turns after the first `skip`, without walking the entries before them.
     pub fn turns_from(&self, skip: usize) -> impl Iterator<Item = &Turn> {
         let start = self

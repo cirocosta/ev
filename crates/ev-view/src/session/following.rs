@@ -704,7 +704,12 @@ impl SessionView {
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
         let mut changed = self.children.len() != followed;
-        self.retain_call_caches(|key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c)));
+        // call-scoped caches fill only for followed children.
+        if changed {
+            self.retain_call_caches(|key| {
+                key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c))
+            });
+        }
         for (call, link) in wanted {
             let machine = linked_machine(&link.machine, &self.machine).to_owned();
             let client = if machine == self.machine {
