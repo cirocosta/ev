@@ -1249,6 +1249,237 @@ fn cleanup_continues_after_one_release_failure() {
     assert_eq!(result.unwrap_err().delivery, "uncertain");
     assert_eq!(releases, vec![0, 55]);
 }
+
+fn pointer_input(kind: &str, x: f64, y: f64) -> crate::Input {
+    crate::Input {
+        kind: kind.into(),
+        point: crate::Point { x, y },
+        ..crate::Input::default()
+    }
+}
+
+fn drag_events() -> Vec<crate::Input> {
+    vec![
+        pointer_input("move", 10.0, 10.0),
+        pointer_input("down", 10.0, 10.0),
+        pointer_input("drag", 20.0, 20.0),
+        pointer_input("drag", 40.0, 50.0),
+        pointer_input("up", 60.0, 70.0),
+    ]
+}
+
+#[test]
+fn drag_waypoints_advance_the_cleanup_point_on_delivery() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            releases.push(input.clone());
+            Ok(())
+        } else if input.kind == "up" {
+            // the drop itself may have landed; it is a drop, not a waypoint.
+            Err(Failure::new("TIMEOUT", "drop reply lost").uncertain())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(4));
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "up");
+    // the last delivered waypoint, not the anchor and not the drop point.
+    assert_eq!(releases[0].point, crate::Point { x: 40.0, y: 50.0 });
+}
+
+#[test]
+fn drag_waypoints_advance_the_cleanup_point_when_a_move_may_have_landed() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(
+        vec![
+            pointer_input("move", 10.0, 10.0),
+            pointer_input("down", 10.0, 10.0),
+            pointer_input("drag", 40.0, 50.0),
+        ],
+        &cx,
+        |input, cleanup, _| {
+            if cleanup {
+                releases.push(input.clone());
+                Ok(())
+            } else if input.kind == "drag" {
+                Err(Failure::new("TIMEOUT", "waypoint reply lost").uncertain())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(2));
+    assert_eq!(releases.len(), 1);
+    // the possibly-landed waypoint, not the previous confirmed position.
+    assert_eq!(releases[0].point, crate::Point { x: 40.0, y: 50.0 });
+}
+
+#[test]
+fn drag_keeps_dispatching_after_a_waypoint_that_never_landed() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut rejected = 0;
+    let result = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            return Ok(());
+        }
+        if input.kind == "drag" && input.point.y == 20.0 {
+            rejected += 1;
+            return Err(Failure::new("STALE_REF", "waypoint rejected before dispatch"));
+        }
+        Ok(())
+    });
+    let envelope = result.unwrap();
+    assert_eq!(rejected, 1);
+    assert_eq!(envelope["delivery"], "delivered_unverified");
+    assert_eq!(envelope["retry_safe"], false);
+    // move, down, the second drag, and the up; the rejected waypoint is absent.
+    assert_eq!(envelope["posts_delivered"], 4);
+    assert_eq!(envelope["cleanup"], "complete");
+}
+
+#[test]
+fn drag_waypoints_do_not_advance_the_cleanup_point_when_rejected() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            releases.push(input.clone());
+            Ok(())
+        } else if input.kind == "drag" && input.point.y == 50.0 {
+            Err(Failure::new("STALE_REF", "waypoint rejected before dispatch"))
+        } else if input.kind == "up" {
+            Err(Failure::new("TIMEOUT", "drop reply lost").uncertain())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(3));
+    assert_eq!(releases.len(), 1);
+    // the last confirmed waypoint; the rejected waypoint and the drop never count.
+    assert_eq!(releases[0].point, crate::Point { x: 20.0, y: 20.0 });
+}
+
+#[test]
+fn a_rejected_final_up_cancels_the_drag_at_the_down_anchor() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            releases.push(input.clone());
+            Ok(())
+        } else if input.kind == "up" {
+            Err(Failure::new(
+                "STALE_REF",
+                "input point no longer belongs to target window",
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(4));
+    assert!(error.message.contains("guarded drop rejected"), "{error}");
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "up");
+    // cancel-drag semantics: the anchor, never the last waypoint.
+    assert_eq!(releases[0].point, crate::Point { x: 10.0, y: 10.0 });
+}
+
+#[test]
+fn rejected_drop_cleanup_failure_stays_uncertain_and_resets() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            Err(Failure::new("TIMEOUT", "cleanup release lost").uncertain())
+        } else if input.kind == "up" {
+            Err(Failure::new(
+                "STALE_REF",
+                "input point no longer belongs to target window",
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, Some(4));
+    assert!(
+        error.message.contains("held state uncertain")
+            && error.message.contains("STALE_REF"),
+        "{error}"
+    );
+}
+
+#[test]
+fn drag_rejects_changed_window_geometry_before_input() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
+        crate::Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+    let w = handle(&mut computer);
+    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
+        crate::Rect { x: 5.0, y: 5.0, width: 100.0, height: 100.0 };
+    let result = run(
+        &mut computer,
+        json!({"action":"physical_drag","window":w,"space":"window","points":[{"x":10,"y":10},{"x":40,"y":40}]}),
+    );
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["code"], "STALE_REF");
+    assert_eq!(result["error"]["delivery"], "not_delivered");
+    assert_eq!(result["error"]["retry_safe"], true);
+    assert_eq!(world.lock().unwrap().actions, 0);
+}
+
+#[test]
+fn physical_drag_reaches_the_backend_when_geometry_matches() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().nodes.get_mut("window").unwrap().bounds =
+        crate::Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+    let w = handle(&mut computer);
+    let result = run(
+        &mut computer,
+        json!({"action":"physical_drag","window":w,"space":"window","points":[{"x":10,"y":10},{"x":40,"y":40}]}),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["delivery"], "delivered_unverified");
+}
+
 #[test]
 fn drag_request_validation_rejects_points_outside_the_contract() {
     let valid = json!({"action":"physical_drag","space":"window","window":"w","points":[{"x":0,"y":0},{"x":10,"y":10}]});

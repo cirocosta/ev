@@ -28,6 +28,7 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
                     delivery: "uncertain",
                     reset: false,
                     details: None,
+                    posts: None,
                 });
             }
             Ok(None) => {}
@@ -62,6 +63,7 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
                 delivery: "uncertain",
                 reset: false,
                 details: None,
+                posts: None,
             });
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -72,5 +74,6 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
         delivery: "uncertain",
         reset: false,
         details: None,
+        posts: None,
     })
 }
