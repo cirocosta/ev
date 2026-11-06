@@ -540,6 +540,82 @@ pub(super) fn prepare(request: &Request, target: Option<(&Node, u32)>) -> Result
     }
     serde_json::to_value(events).map_err(error)
 }
+/// the global probe behind release_input: held buttons from the pointer
+/// mask, held modifiers from the same rows `prepare` rejects, and other
+/// pressed keys from the keymap. Linux v1 releases buttons and modifiers
+/// only; other held keys are reported conservatively, never released.
+pub(super) fn held() -> Result<Value> {
+    let x = X::new()?;
+    let pointer = x
+        .connection
+        .query_pointer(x.root)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let mask = u16::from(pointer.mask);
+    let keyboard = x
+        .connection
+        .query_keymap()
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let caps = x.modifier_mask(0xffe5)?;
+    let locks = caps | x.modifier_mask(0xff7f)?;
+    let mapping = x
+        .connection
+        .get_modifier_mapping()
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let setup = x.connection.setup();
+    let min = u16::from(setup.min_keycode);
+    if usize::from(u16::from(setup.max_keycode) - min + 1) > keyboard.keys.len() * 8 {
+        return Err(Failure::new("LIMIT_EXCEEDED", "X11 keymap exceeds bounds"));
+    }
+    let width = mapping.keycodes.len() / 8;
+    // X modifier rows: shift, lock, control and mod1..mod5; names follow the
+    // chord mapping prepare uses for alt and cmd.
+    let names = [
+        "shift", "lock", "control", "alt", "mod2", "mod3", "cmd", "mod5",
+    ];
+    let pressed = |code: u8| -> bool {
+        let bit = usize::from(u16::from(code) - min);
+        keyboard.keys[bit / 8] & (1u8 << (bit % 8)) != 0
+    };
+    let row_of = |code: u8| -> Option<usize> {
+        if width == 0 {
+            return None;
+        }
+        mapping
+            .keycodes
+            .chunks_exact(width)
+            .position(|keys| keys.contains(&code))
+    };
+    let mut modifiers = Vec::<&str>::new();
+    let mut modifier_keys = Vec::<u16>::new();
+    let mut keys = Vec::<u16>::new();
+    for code in setup.min_keycode..=setup.max_keycode {
+        if !pressed(code) {
+            continue;
+        }
+        match row_of(code) {
+            Some(row) if (1u16 << row) & locks == 0 => {
+                modifiers.push(names[row]);
+                modifier_keys.push(u16::from(code));
+            }
+            // a pressed key outside the released modifier rows: lock keys and
+            // plain keys alike are conservative v1 reports, never released.
+            _ => keys.push(u16::from(code)),
+        }
+    }
+    let buttons = (8u16..=12)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| u64::from(bit - 7))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"modifiers":modifiers,"modifier_keys":modifier_keys,"buttons":buttons,"keys":keys,"pointer":{"x":f64::from(pointer.root_x),"y":f64::from(pointer.root_y)}}),
+    )
+}
 pub(super) fn post(input: &crate::Input, target: Option<(&Node, u32)>) -> Result<Value> {
     let x = X::new()?;
     if let Some((node, pid)) = target {
