@@ -28,10 +28,11 @@ frame N handles input that arrives between frames N and N+1.
 `Context::notify` calls `App::notify(entity_id)`
 ([app.rs](../../crates/ev-gui/src/app.rs)). The app keeps
 `window_invalidators_by_entity`: for each entity, the windows whose last
-frame read it. That map is rebuilt after every draw by
+frame read it. That map is updated after every draw by
 `Window::record_entities_accessed`, from the set `EntityMap` fills on every
 `read`, `update` (a lease) and `insert`
-([entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs)).
+([entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs)). Releasing an
+entity or closing a window removes its entries.
 
 - If no window read the entity, `notify` only queues `Effect::Notify`, which
   runs `observe` callbacks when effects flush. No window redraws.

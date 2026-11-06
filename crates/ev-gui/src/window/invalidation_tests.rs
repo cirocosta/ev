@@ -225,3 +225,56 @@ fn focus_moved_while_drawing_redraws_its_readers_next(cx: &mut TestAppContext) {
     draw(cx);
     assert!(seen.get(), "the reader draws with the focus that moved");
 }
+
+struct ModelReader(Option<Entity<u8>>);
+
+impl Render for ModelReader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(model) = &self.0 {
+            model.read(cx);
+        }
+        div()
+    }
+}
+
+/// A long session creates entities without end: those released and those
+/// of closed windows must leave the map from entity to windows.
+#[ev_gui::test]
+fn released_entities_and_closed_windows_are_forgotten(cx: &mut TestAppContext) {
+    let model = cx.update(|cx| cx.new(|_| 0_u8));
+    let id = model.entity_id();
+    let (view, cx) = cx.add_window_view(|_, _| ModelReader(Some(model.clone())));
+    let known = |cx: &VisualTestContext, id| {
+        cx.cx
+            .update(|cx| cx.window_invalidators_by_entity.contains_key(&id))
+    };
+    let read = |model: Option<Entity<u8>>, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.0 = model;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    assert!(known(cx, id), "the window read it");
+
+    read(None, cx);
+    assert!(!known(cx, id), "no window reads it now");
+    model.update(cx, |_, cx| cx.notify());
+    assert!(!known(cx, id), "a notification is not a read");
+    read(Some(model.clone()), cx);
+    assert!(known(cx, id), "the window reads it again");
+
+    // no draw follows: this is what a cached view that named it would see.
+    view.update(cx, |view, _| view.0 = None);
+    drop(model);
+    cx.cx.update(|_| ());
+    assert!(!known(cx, id), "released");
+
+    let root = view.entity_id();
+    let window = cx.update(|window, _| window.window_handle()).id;
+    assert!(known(cx, root));
+    cx.update(|window, _| window.remove_window());
+    assert!(!known(cx, root), "a closed window reads nothing");
+    cx.cx
+        .update(|cx| assert!(!cx.tracked_entities.contains_key(&window)));
+}

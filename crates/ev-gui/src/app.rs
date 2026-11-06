@@ -2,7 +2,6 @@ use std::{
     any::{TypeId, type_name},
     cell::{BorrowMutError, Ref, RefCell, RefMut},
     marker::PhantomData,
-    mem,
     ops::{Deref, DerefMut},
     path::PathBuf,
     rc::{Rc, Weak},
@@ -422,25 +421,22 @@ impl App {
         invalidator: WindowInvalidator,
         entities: &FxHashSet<EntityId>,
     ) {
-        let mut tracked_entities =
-            std::mem::take(self.tracked_entities.entry(window_handle.id).or_default());
-        for entity in tracked_entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .and_modify(|windows| {
-                    windows.remove(&window_handle.id);
-                });
+        let tracked = self.tracked_entities.entry(window_handle.id).or_default();
+        for entity in tracked.difference(entities) {
+            if let Some(windows) = self.window_invalidators_by_entity.get_mut(entity) {
+                windows.remove(&window_handle.id);
+                if windows.is_empty() {
+                    self.window_invalidators_by_entity.remove(entity);
+                }
+            }
         }
-        for entity in entities.iter() {
+        for entity in entities.difference(tracked) {
             self.window_invalidators_by_entity
                 .entry(*entity)
                 .or_default()
                 .insert(window_handle.id, invalidator.clone());
         }
-        tracked_entities.clear();
-        tracked_entities.extend(entities.iter().copied());
-        self.tracked_entities
-            .insert(window_handle.id, tracked_entities);
+        tracked.clone_from(entities);
     }
 
     pub(crate) fn new_observer(&mut self, key: EntityId, value: Handler) -> Subscription {
@@ -724,6 +720,7 @@ impl App {
             for (entity_id, mut entity) in dropped {
                 self.observers.remove(&entity_id);
                 self.event_listeners.remove(&entity_id);
+                self.window_invalidators_by_entity.remove(&entity_id);
                 for release_callback in self.release_listeners.remove(&entity_id) {
                     release_callback(entity.as_mut(), self);
                 }
@@ -808,6 +805,12 @@ impl App {
             cx.window_update_stack.pop();
 
             if window.removed {
+                cx.record_entities_accessed(
+                    window.handle,
+                    window.invalidator.clone(),
+                    &FxHashSet::default(),
+                );
+                cx.tracked_entities.remove(&id);
                 cx.window_handles.remove(&id);
                 cx.windows.remove(id);
             } else {
@@ -1172,21 +1175,17 @@ impl App {
 
     /// Tell ev-gui that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
-        let window_invalidators = mem::take(
-            self.window_invalidators_by_entity
-                .entry(entity_id)
-                .or_default(),
-        );
-
-        if window_invalidators.is_empty() {
+        let Some(window_invalidators) = self.window_invalidators_by_entity.remove(&entity_id)
+        else {
             if self.pending_notifications.insert(entity_id) {
                 self.pending_effects
                     .push_back(Effect::Notify { emitter: entity_id });
             }
-        } else {
-            for invalidator in window_invalidators.values() {
-                invalidator.invalidate_view(entity_id, self);
-            }
+            return;
+        };
+
+        for invalidator in window_invalidators.values() {
+            invalidator.invalidate_view(entity_id, self);
         }
 
         self.window_invalidators_by_entity
