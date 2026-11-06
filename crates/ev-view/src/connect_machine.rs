@@ -79,7 +79,7 @@ fn worker_name(host: &str) -> String {
 fn poll_operation(
     request: &SSHRequest,
     cancelled: &AtomicBool,
-    tx: &std::sync::mpsc::Sender<Result<SSHOperation, String>>,
+    tx: &async_channel::Sender<Result<SSHOperation, String>>,
 ) {
     let client = local();
     let deadline = Instant::now() + Duration::from_secs(240);
@@ -94,7 +94,7 @@ fn poll_operation(
             return;
         }
         let running = result.as_ref().is_ok_and(|o| o.state == "running");
-        if tx.send(result.map_err(|e| e.to_string())).is_err() {
+        if tx.send_blocking(result.map_err(|e| e.to_string())).is_err() {
             let _ = client.ssh_cancel(&request.id);
             return;
         }
@@ -105,7 +105,7 @@ fn poll_operation(
         result = client.ssh_operation(&request.id);
     }
     let _ = client.ssh_cancel(&request.id);
-    let _ = tx.send(Err(
+    let _ = tx.send_blocking(Err(
         "Connection timed out. Check the host before retrying; setup may have completed.".into(),
     ));
 }
@@ -424,27 +424,11 @@ impl ConnectMachine {
         for field in &self.fields {
             field.update(cx, |e, cx| e.set_enabled(false, cx));
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        // the worker stops on `cancelled` or a final answer, which ends this delivery.
+        let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || poll_operation(&request, &cancelled, &tx));
-        cx.spawn(async move |this, cx| {
-            loop {
-                ev_gui::Timer::after(Duration::from_millis(100)).await;
-                let mut finished = false;
-                while let Ok(result) = rx.try_recv() {
-                    let updated = this.update(cx, |this, cx| this.receive(generation, result, cx));
-                    if !matches!(updated, Ok(true)) {
-                        finished = true;
-                        break;
-                    }
-                }
-                if finished
-                    || !this
-                        .update(cx, |this, _| this.generation == generation)
-                        .unwrap_or(false)
-                {
-                    break;
-                }
-            }
+        crate::feed::deliver(rx, cx, move |this, result, cx| {
+            this.receive(generation, result, cx);
         })
         .detach();
         cx.notify();
@@ -454,9 +438,9 @@ impl ConnectMachine {
         generation: u64,
         result: Result<SSHOperation, String>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         if generation != self.generation {
-            return false;
+            return;
         }
         self.activity = if result.as_ref().is_ok_and(|o| o.state == "running") {
             Activity::Working
@@ -499,7 +483,6 @@ impl ConnectMachine {
             }
         }
         cx.notify();
-        self.activity == Activity::Working
     }
     fn persist(&mut self, operation: &SSHOperation, cx: &mut Context<Self>) {
         self.activity = Activity::Saving;
@@ -1060,17 +1043,17 @@ mod tests {
         form.update(&mut cx, |form, cx| {
             form.generation = 2;
             form.error = Some("current error".into());
-            assert!(!form.receive(
+            form.receive(
                 1,
                 Ok(SSHOperation {
                     state: "ready".into(),
                     ..Default::default()
                 }),
-                cx
-            ));
+                cx,
+            );
             assert!(form.activity == Activity::Editing);
             assert_eq!(form.error.as_deref(), Some("current error"));
-            assert!(!form.receive(1, Err("old error".into()), cx));
+            form.receive(1, Err("old error".into()), cx);
             assert_eq!(form.error.as_deref(), Some("current error"));
         });
     }
