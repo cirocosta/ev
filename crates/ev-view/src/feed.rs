@@ -26,6 +26,13 @@ const METRICS_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
 /// How far back a machine's activity goes.
 const ACTIVITY_WINDOW: &str = "1h";
+/// What a session follow holds for its view; a first replay is one message.
+/// Past this it stops reading, and what its server gives up sending comes
+/// back in the replay from the follow's cursor.
+const FOLLOW_QUEUE: usize = 4096;
+/// What a notification or voice follow holds for its view; each starts
+/// again from the server's current state when its stream is cut.
+const SIGNAL_QUEUE: usize = 64;
 
 /// The sessions of one server, or why they could not be listed.
 #[derive(Debug, Clone)]
@@ -472,7 +479,7 @@ pub fn follow_folding(
     session: String,
     mut fold: impl ReplayFold,
 ) -> Receiver<Followed> {
-    let (tx, rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::bounded(FOLLOW_QUEUE);
     thread::spawn(move || {
         // a subagent's call shows before its server creates the child
         // session, so a session not found yet is asked for again a few
@@ -555,7 +562,7 @@ impl Drop for NotificationFollow {
 /// Follows one machine's notifications until its owner drops the follow.
 /// Retain the lifetime handle alongside the task delivering the receiver.
 pub fn notifications(client: Client) -> (Receiver<NotifySignal>, NotificationFollow) {
-    let (tx, rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::bounded(SIGNAL_QUEUE);
     let follow = NotificationFollow::default();
     let stop = Arc::clone(&follow.0);
     thread::spawn(move || {
@@ -569,7 +576,7 @@ pub fn notifications(client: Client) -> (Receiver<NotifySignal>, NotificationFol
 /// any other refusal, such as while the server restarts, is followed
 /// again after a wait.
 pub fn voice(client: Client) -> Receiver<Result<ev_client::VoiceSignal, String>> {
-    let (tx, rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::bounded(SIGNAL_QUEUE);
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
         loop {
@@ -693,6 +700,18 @@ pub fn deliver<V: 'static, T: 'static>(
             }
         }
     })
+}
+
+/// A follow's next message and what waits behind it, to apply at once;
+/// `None` once the follow has ended.
+pub async fn next_batch(rx: &Receiver<Followed>) -> Option<Vec<Followed>> {
+    let mut batch = vec![rx.recv().await.ok()?];
+    while batch.len() < FOLLOW_QUEUE
+        && let Ok(next) = rx.try_recv()
+    {
+        batch.push(next);
+    }
+    Some(batch)
 }
 
 /// Runs `work` away from the main thread and hands its result to the
@@ -1008,9 +1027,12 @@ mod tests {
 
 #[cfg(test)]
 mod replay_tests {
-    use super::{Followed, ReplayFold, follow_folding};
+    use super::{FOLLOW_QUEUE, Followed, ReplayFold, follow_folding};
+    use async_channel::Receiver;
     use ev_client::{Client, Endpoint, Signal};
+    use std::future::Future as _;
     use std::io::{BufRead as _, BufReader, Write as _};
+    use std::time::{Duration, Instant};
 
     /// What a fold saw: the kinds of events pushed, and whether it ended.
     #[derive(Clone, Default)]
@@ -1143,5 +1165,123 @@ mod replay_tests {
         );
         assert_eq!(replay, ["connected", "session", "message", "close"]);
         assert_eq!(rest, ["ended None"]);
+    }
+
+    /// A server that gives each connection in turn its body, then cuts it
+    /// without ending the stream; its join gives the request lines.
+    fn serve(bodies: Vec<String>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let answer = |body: String| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                // a follow that stops reading closes this mid-write.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
+                    body.len()
+                );
+                request
+            };
+            bodies.into_iter().map(answer).collect()
+        });
+        (Client::new(Endpoint::Tcp(address), "viewer"), server)
+    }
+
+    fn event(seq: u64) -> String {
+        line(&format!(
+            r#"{{"seq":{seq},"time":"TIME","type":"message","message":{{"role":"assistant","text":"hi"}}}}"#
+        )) + "\n"
+    }
+
+    /// A first replay, then more events than the follow's queue holds.
+    fn overflowing(last: u64) -> String {
+        let mut body = session() + "\n" + &line(r#"{"time":"TIME","type":"live","live":{}}"#);
+        body.push('\n');
+        body.extend((2..=last).map(event));
+        body
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "never {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// [`next_batch`] on this thread, as a view's task would await it.
+    fn next_batch(rx: &Receiver<Followed>) -> Option<Vec<Followed>> {
+        let mut next = std::pin::pin!(super::next_batch(rx));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(batch) = next.as_mut().poll(&mut cx) {
+                return batch;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A view that stalls until the queue is full, on a stream its server
+    /// then cuts mid-line, as its write deadline does, still gets every
+    /// persisted event once and in order: the follow waits rather than
+    /// drops, and asks again from the last it delivered.
+    #[test]
+    fn a_stalled_view_loses_no_persisted_event() {
+        let cut = FOLLOW_QUEUE as u64 + 100;
+        let closed = cut + 6;
+        let mut first = overflowing(cut);
+        first.push_str(&event(cut + 1)[..20]);
+        let mut second: String = (cut + 1..closed).map(event).collect();
+        second.push_str(&line(&format!(
+            r#"{{"seq":{closed},"time":"TIME","type":"close","close":{{}}}}"#
+        )));
+        second.push('\n');
+        let (client, server) = serve(vec![first, second]);
+
+        let rx = super::follow(client, "s".into());
+        wait_until("filled the queue", || rx.is_full());
+
+        let (mut seqs, mut lost) = (Vec::new(), 0);
+        while let Some(batch) = next_batch(&rx) {
+            assert!(batch.len() <= FOLLOW_QUEUE);
+            for message in Followed::flatten(batch) {
+                match message {
+                    Followed::Signal(Signal::Event(e)) if e.persisted() => seqs.push(e.seq),
+                    Followed::Signal(Signal::Lost(_)) => lost += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(seqs, (1..=closed).collect::<Vec<_>>());
+        assert_eq!(lost, 1);
+        let requests = server.join().unwrap();
+        assert!(requests[0].contains("after=0 "), "{requests:?}");
+        assert!(
+            requests[1].contains(&format!("after={cut} ")),
+            "{requests:?}"
+        );
+    }
+
+    /// A follow blocked on a full queue ends with its view, which is what
+    /// keeps the bound from pinning a thread and a connection.
+    #[test]
+    fn a_blocked_follow_ends_with_its_view() {
+        let (client, _server) = serve(vec![overflowing(FOLLOW_QUEUE as u64 + 100)]);
+        let seen = Seen::default();
+        let rx = follow_folding(client, "s".into(), seen.clone());
+        wait_until("filled the queue", || rx.is_full());
+        drop(rx);
+        // the follow's thread owns the other handle on the fold.
+        wait_until("ended the follow", || {
+            std::sync::Arc::strong_count(&seen.0) == 1
+        });
     }
 }

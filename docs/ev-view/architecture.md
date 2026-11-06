@@ -208,6 +208,11 @@ elsewhere and comes back through one of four patterns:
 the signal to stop. Dropping a view therefore stops its follow: the task ends,
 the receiver drops, and the feed thread sees the closed channel.
 
+Session follows, notifications, and voice queue a bounded number of messages.
+Past that, the feed thread waits for the view and stops reading its stream, so
+its server may cut the stream. A follow reconnects from its cursor, and a
+notification or voice follow from the server's current state.
+
 ## Submitting requests
 
 Requests that act on a session go through `Steering` in

@@ -143,11 +143,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            while let Ok(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(next) = rx.try_recv() {
-                    batch.push(next);
-                }
+            while let Some(batch) = crate::feed::next_batch(&rx).await {
                 // the follow leaves the fold before it sends the replay.
                 let prefolded = folded
                     .take()

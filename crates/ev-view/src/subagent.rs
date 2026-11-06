@@ -152,11 +152,7 @@ impl Child {
         self.state = State::Connecting;
         self.retry_at = None;
         self.follow = Some(cx.spawn(async move |this, cx| {
-            while let Ok(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(next) = rx.try_recv() {
-                    batch.push(next);
-                }
+            while let Some(batch) = feed::next_batch(&rx).await {
                 let Ok(taken) =
                     this.update(cx, |view, _| view.take_child_replay(call, batch.len()))
                 else {
