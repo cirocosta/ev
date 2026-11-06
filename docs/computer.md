@@ -149,12 +149,12 @@ changes. Screen-space pointer input uses `space:"screen"` and omits `window`
 (physical_drag is window-space only). Click accepts `button:"left"|"right"` and
 `count:1|2`. Physical scroll requires a direction and accepts `steps:1..10`.
 
-`press` sends a global chord to current focus. Supported modifiers are `Cmd`,
-`Control`/`Ctrl`, `Shift`, and `Option`/`Alt`, case-insensitively. Keys include
-letters, digits, punctuation with native mappings, Enter, Tab, Escape, Space,
-arrows, Home/End, PageUp/PageDown, Backspace/Delete and F1..F12.
-`physical_type` injects Unicode on macOS; X11 supports mapped printable ASCII,
-Tab and newline. Both routes leave the clipboard alone. Verify focus first.
+`press` sends a global chord to current focus. Supported modifiers are `Cmd`, `Control`/`Ctrl`, `Shift`, and
+`Option`/`Alt`, case-insensitively. Keys include letters, digits, punctuation with native mappings, Enter, Tab,
+Escape, Space, arrows, Home/End, PageUp/PageDown, Backspace/Delete and F1..F12. `physical_type` injects Unicode
+on macOS; X11 supports mapped printable ASCII, Tab and newline. Both routes leave the clipboard alone and accept
+an optional `window` guard: dispatch rejects with `not_delivered` when that window is not focused; retry only
+after re-verifying focus. Without the window they go to current focus.
 
 `physical_drag` presses at `points[0]`, moves through the remaining window-space
 waypoints, and releases at the last one; `points` takes 2..=16 `{x,y}` entries
