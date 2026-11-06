@@ -1007,6 +1007,92 @@ fn interrupted_chord_releases_held_modifiers_in_the_fixture() {
     .unwrap();
 }
 
+/// `release_input` must recover a strand whose ledger knowledge is gone. The
+/// strand is deterministic: the strand poster posts one synthetic left move
+/// and down against the focused fixture and exits without the matching up -
+/// the "helper dies after the down" shape the ledger tests pin. The probe
+/// reads global HID state, so the pass must observe the strand, release it,
+/// and the fixture must count the up. This run is also the planned G.1
+/// vehicle for "`held()` observes synthetic posts": the entry probe's
+/// `released` list proves the synthetic down was observed, and the follow-up
+/// clean probe proves the HID state cleared. Compiled but never run in CI.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "posts real input against an owned fixture and needs a graphical session with OS permissions"]
+fn strand_release_input_recovers_a_helper_that_dies_after_the_down() {
+    let temporary = temporary_fixture();
+    let root = temporary.path().to_path_buf();
+    let _fixture = launch(&root, "macos", temporary);
+    let tools =
+        ToolSet::new(root.clone(), BTreeMap::new()).with_extension(Arc::new(ComputerTools::new(
+            "strand-release",
+            Arc::new(|_| panic!("no capture in the strand probe")),
+        )));
+    let mut driver = Driver {
+        tools,
+        root: root.clone(),
+        sequence: 0,
+    };
+    let title = "ev accessible macOS fixture";
+    let listed =
+        driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}))["windows"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(listed.len(), 1, "one fixture window: {listed:?}");
+    let bounds = listed[0]["bounds"].clone();
+    driver.call(json!({"action":"focus_window","window":listed[0]["window"].clone()}));
+    // the strand point sits inside the owned window so the synthesized release
+    // is delivered to the fixture and counted.
+    let x = bounds["x"].as_f64().unwrap() + 100.0;
+    let y = bounds["y"].as_f64().unwrap() + 220.0;
+    let source = root.join("strand.swift");
+    fs::write(&source, include_str!("support/strand.swift")).unwrap();
+    let poster = root.join("strand-poster");
+    assert!(
+        Command::new("/usr/bin/xcrun")
+            .args(["swiftc", "-O"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&poster)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(&poster)
+            .args([x.to_string(), y.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // the strand is observable and unpaired before recovery runs.
+    state(&root, |v| v["downs"].as_i64().unwrap_or(0) >= 1);
+    state(&root, |v| v["ups"].as_i64().unwrap_or(0) == 0);
+    let envelope = driver.call(json!({"action":"release_input"}));
+    assert!(
+        envelope["released"]
+            .as_array()
+            .is_some_and(|released| released.iter().any(|control| control == "button 1")),
+        "the probe must observe the synthetic strand: {envelope}"
+    );
+    assert!(
+        envelope["posts_delivered"].as_i64().unwrap_or(0) >= 1,
+        "the strand release must post: {envelope}"
+    );
+    state(&root, |v| v["ups"].as_i64().unwrap_or(0) >= 1);
+    // the HID state cleared: a second call's probe is clean, which is the
+    // observed-by-state counterpart of the fixture's counted up.
+    let again = driver.call(json!({"action":"release_input"}));
+    assert_eq!(again["already_released"], true, "{again}");
+    fs::write(
+        root.join("strand-release-readback.json"),
+        json!({"envelope":envelope,"second_call":again}).to_string(),
+    )
+    .unwrap();
+    driver.tools.close();
+}
+
 fn long_text_and_identity(
     driver: &mut Driver,
     window: &Value,

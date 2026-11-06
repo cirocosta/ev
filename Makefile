@@ -46,7 +46,7 @@ shell-check:
 
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
-COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift
+COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift crates/ev-tools/tests/support/strand.swift
 
 swift-format-version:
 	@test "$$("$(SWIFTFORMAT)" --version)" = "$(SWIFTFORMAT_VERSION)" || { \
