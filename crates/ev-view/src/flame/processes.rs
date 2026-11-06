@@ -10,8 +10,6 @@ pub(super) struct Process {
     owner: Option<(usize, usize)>,
     origin: Option<(usize, usize)>,
     id: String,
-    session: String,
-    call_id: String,
     start: i64,
     end: i64,
     label: String,
@@ -185,8 +183,6 @@ fn collect_measured(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec
             owner,
             origin,
             id: life.id.clone(),
-            session: t.state.session.id.clone(),
-            call_id: life.call_id.clone(),
             start,
             end,
             label,
@@ -237,8 +233,6 @@ fn collect_legacy(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<P
             owner,
             origin: Some(process.origin),
             id: process.id.clone(),
-            session: t.state.session.id.clone(),
-            call_id: origin.call.id.clone(),
             start: ms(first.time),
             end: ms(result.time),
             label,
@@ -405,11 +399,7 @@ pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
                 failed,
             });
         }
-        chart.relationships.push(super::Relationship {
-            session: p.session,
-            call_id: p.call_id,
-            members: group,
-        });
+        chart.relationships.push(group);
     }
 }
 

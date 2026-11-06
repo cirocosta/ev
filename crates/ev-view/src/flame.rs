@@ -184,7 +184,8 @@ pub struct Chart {
     axis: Axis,
     pub markers: Vec<Marker>,
     pub process_heading: Option<usize>,
-    relationships: Vec<Relationship>,
+    /// The spans and markers of each process, which light up together.
+    relationships: Vec<Vec<Identity>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,19 +198,12 @@ pub struct Marker {
     pub failed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Relationship {
-    session: String,
-    call_id: String,
-    members: Vec<Identity>,
-}
-
 impl Chart {
     pub fn related_to(&self, id: Identity) -> &[Identity] {
         self.relationships
             .iter()
-            .find(|g| g.members.contains(&id))
-            .map_or(&[], |g| g.members.as_slice())
+            .find(|members| members.contains(&id))
+            .map_or(&[], Vec::as_slice)
     }
 
     #[cfg(test)]
@@ -785,11 +779,6 @@ fn step_node(
     match step.kind {
         StepKind::Model => {
             node.detail = Detail::Model { ms };
-            node.target = if within.is_none() {
-                step.item.map(|i| (entry, i))
-            } else {
-                None
-            };
             node.children = phases(&node);
         }
         StepKind::Compact => {
@@ -1409,6 +1398,27 @@ struct Busy {
     by: [i64; 4],
 }
 
+impl Busy {
+    fn add(&mut self, other: Busy) {
+        self.all += other.all;
+        for (sum, ms) in self.by.iter_mut().zip(other.by) {
+            *sum += ms;
+        }
+    }
+
+    /// `head` and the time in all, then the time of each `Work` that took any.
+    fn parts(&self, head: &str) -> Vec<String> {
+        let mut parts = vec![format!("{head} {}", theme::duration(self.all))];
+        for work in Work::ALL {
+            let ms = self.by[work as usize];
+            if ms > 0 {
+                parts.push(format!("{} {}", work.label(), theme::duration(ms)));
+            }
+        }
+        parts
+    }
+}
+
 /// What a step keeps busy, or nothing for time spent queued.
 fn busy_kind(turn: &Turn, step: &Step) -> Option<Work> {
     Some(match step.kind {
@@ -1452,44 +1462,23 @@ fn union_ms(spans: &mut [(Time, Time)]) -> i64 {
 fn selected_summary(turns: &[Rc<Laid>], range: Range) -> String {
     let mut total = Busy::default();
     for turn in turns {
-        let busy = busy_of(turn.work.iter().filter_map(|&(work, start, end)| {
-            let (start, end) = clipped(start, end, Some(range));
-            (end > start).then_some((work, start, end))
-        }));
-        total.all += busy.all;
-        for (sum, ms) in total.by.iter_mut().zip(busy.by) {
-            *sum += ms;
-        }
+        total.add(busy_of(turn.work.iter().filter_map(
+            |&(work, start, end)| {
+                let (start, end) = clipped(start, end, Some(range));
+                (end > start).then_some((work, start, end))
+            },
+        )));
     }
-    let mut parts = vec![format!("Slice busy {}", theme::duration(total.all))];
-    for work in Work::ALL {
-        if total.by[work as usize] > 0 {
-            parts.push(format!(
-                "{} {}",
-                work.label(),
-                theme::duration(total.by[work as usize])
-            ));
-        }
-    }
-    parts.join(" · ")
+    total.parts("Slice busy").join(" · ")
 }
 
 /// The line above the chart: busy time by kind, and the tokens.
 fn summary(t: &Transcript, turns: &[Rc<Laid>]) -> String {
     let mut b = Busy::default();
     for laid in turns {
-        b.all += laid.busy.all;
-        for (sum, ms) in b.by.iter_mut().zip(laid.busy.by) {
-            *sum += ms;
-        }
+        b.add(laid.busy);
     }
-    let mut parts = vec![format!("Busy {}", theme::duration(b.all))];
-    for work in Work::ALL {
-        let ms = b.by[work as usize];
-        if ms > 0 {
-            parts.push(format!("{} {}", work.label(), theme::duration(ms)));
-        }
-    }
+    let mut parts = b.parts("Busy");
     let usage = t.state.usage;
     if usage.total() > 0 {
         let cached = if usage.cached_input_tokens > 0 && usage.input_tokens > 0 {
