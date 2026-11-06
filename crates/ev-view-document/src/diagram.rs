@@ -691,24 +691,26 @@ pub fn settle(cx: &mut App) {
 mod tests {
     use super::*;
     use ev_gui::{
-        AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-        ScrollDelta, StyleRefinement, Styled as _, TestAppContext, TouchPhase, div,
+        AnyView, AppContext as _, Context, Entity, EntityId, IntoElement, ParentElement as _,
+        Render, ScrollDelta, StyleRefinement, Styled as _, TestAppContext, TouchPhase, div,
     };
 
-    struct Wide(u64, Rc<Cell<usize>>);
+    fn renders(views: [EntityId; 2], cx: &TestAppContext) -> [usize; 2] {
+        cx.read(|cx| views.map(|view| cx.view_renders(view)))
+    }
+
+    struct Wide(u64);
 
     impl Render for Wide {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.1.set(self.1.get() + 1);
             div().w(px(150.)).child(canvas(self.0, Rc::new([self.0])))
         }
     }
 
-    struct Other(Rc<Cell<usize>>);
+    struct Other;
 
     impl Render for Other {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.set(self.0.get() + 1);
             div().size_full()
         }
     }
@@ -747,15 +749,11 @@ mod tests {
             "flowchart LR\n  F[foxtrot] --> G[golf] --> H[hotel] --> I[india] --> J[juliet]";
         let hash = hash(source);
         check(source, hash).unwrap();
-        let (left, right) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            Twice(
-                cx.new(|_| Wide(hash, left.clone())),
-                cx.new(|_| Wide(hash, right.clone())),
-            )
-        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Twice(cx.new(|_| Wide(hash)), cx.new(|_| Wide(hash))));
         cx.update(|window, cx| window.draw(cx).clear());
-        let before = (left.get(), right.get());
+        let views = view.read_with(cx, |view, _| [view.0.entity_id(), view.1.entity_id()]);
+        let before = renders(views, cx);
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(50.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
@@ -763,8 +761,9 @@ mod tests {
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        assert!(left.get() > before.0, "the scrolled view draws again");
-        assert!(right.get() > before.1, "the other view of it does too");
+        let after = renders(views, cx);
+        assert!(after[0] > before[0], "the scrolled view draws again");
+        assert!(after[1] > before[1], "the other view of it does too");
     }
 
     struct Later(Entity<Wide>, Option<Entity<Wide>>);
@@ -791,9 +790,7 @@ mod tests {
         let source = "flowchart LR\n  K[kilo] --> L[lima] --> M[mike] --> N[november] --> O[oscar]";
         let hash = hash(source);
         check(source, hash).unwrap();
-        let (left, right) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let (view, cx) =
-            cx.add_window_view(|_, cx| Later(cx.new(|_| Wide(hash, left.clone())), None));
+        let (view, cx) = cx.add_window_view(|_, cx| Later(cx.new(|_| Wide(hash)), None));
         cx.update(|window, cx| window.draw(cx).clear());
         for n in 0..=KEPT {
             let other = format!("flowchart LR\n  A{n} --> B{n}");
@@ -801,12 +798,15 @@ mod tests {
         }
         check(source, hash).unwrap();
         view.update(cx, |later, cx| {
-            later.1 = Some(cx.new(|_| Wide(hash, right.clone())));
+            later.1 = Some(cx.new(|_| Wide(hash)));
             cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        let before = (left.get(), right.get());
+        let views = view.read_with(cx, |view, _| {
+            [view.0.entity_id(), view.1.as_ref().unwrap().entity_id()]
+        });
+        let before = renders(views, cx);
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(200.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
@@ -814,9 +814,10 @@ mod tests {
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        assert!(right.get() > before.1, "the scrolled view draws again");
+        let after = renders(views, cx);
+        assert!(after[1] > before[1], "the scrolled view draws again");
         assert!(
-            left.get() > before.0,
+            after[0] > before[0],
             "the view from before the eviction does too"
         );
     }
@@ -827,12 +828,11 @@ mod tests {
         let source = "flowchart TD\n  P[papa] --> Q[quebec]";
         let hash = hash(source);
         check(source, hash).unwrap();
-        let renders = Rc::new(Cell::new(0));
         let laid_out = LAYOUTS.with(Cell::get);
         cx.update(|cx| {
             let window: ev_gui::AnyWindowHandle = cx
                 .open_window(ev_gui::WindowOptions::default(), |_, cx| {
-                    cx.new(|_| Wide(hash, renders.clone()))
+                    cx.new(|_| Wide(hash))
                 })
                 .unwrap()
                 .into();
@@ -899,24 +899,23 @@ mod tests {
         let source = "flowchart TD\n  A[one] --> B[two] --> C[three]";
         let hash = hash(source);
         check(source, hash).unwrap();
-        let renders = Rc::new(Cell::new(0));
-        let window = cx.update(|cx| {
+        let (wide, window) = cx.update(|cx| {
             let bounds = ev_gui::Bounds::centered(None, ev_gui::size(px(400.), px(600.)), cx);
             let options = ev_gui::WindowOptions {
                 window_bounds: Some(ev_gui::WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
-            let window: ev_gui::AnyWindowHandle = cx
-                .open_window(options, |_, cx| cx.new(|_| Wide(hash, renders.clone())))
-                .unwrap()
-                .into();
+            let wide = cx.new(|_| Wide(hash));
+            let id = wide.entity_id();
+            let window: ev_gui::AnyWindowHandle =
+                cx.open_window(options, |_, _| wide).unwrap().into();
             window
                 .update(cx, |_, window, cx| window.draw(cx).clear())
                 .unwrap();
             assert!(!ready(hash), "the frame left the layout to a worker");
-            window
+            (id, window)
         });
-        let drawn = renders.get();
+        let drawn = cx.read(|cx| cx.view_renders(wide));
         cx.run_until_parked();
         cx.update(|cx| {
             window
@@ -924,7 +923,8 @@ mod tests {
                 .unwrap();
         });
         assert!(ready(hash), "the layout landed");
-        assert!(renders.get() > drawn, "the view that drew it draws again");
+        let after = cx.read(|cx| cx.view_renders(wide));
+        assert!(after > drawn, "the view that drew it draws again");
     }
 
     /// Scrolling a wide diagram sideways draws again the view that shows
@@ -935,15 +935,11 @@ mod tests {
             "flowchart LR\n  A[alpha] --> B[bravo] --> C[charlie] --> D[delta] --> E[echo]";
         let hash = hash(source);
         check(source, hash).unwrap();
-        let (wide, other) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            Both(
-                cx.new(|_| Wide(hash, wide.clone())),
-                cx.new(|_| Other(other.clone())),
-            )
-        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Both(cx.new(|_| Wide(hash)), cx.new(|_| Other)));
         cx.update(|window, cx| window.draw(cx).clear());
-        let before = (wide.get(), other.get());
+        let views = view.read_with(cx, |view, _| [view.0.entity_id(), view.1.entity_id()]);
+        let before = renders(views, cx);
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(50.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
@@ -956,8 +952,9 @@ mod tests {
             scrolled.is_some_and(|at| at > 0.),
             "the diagram overflows and scrolls"
         );
-        assert!(wide.get() > before.0, "the diagram's view draws again");
-        assert_eq!(other.get(), before.1, "the view beside it is reused");
+        let after = renders(views, cx);
+        assert!(after[0] > before[0], "the diagram's view draws again");
+        assert_eq!(after[1], before[1], "the view beside it is reused");
     }
 
     #[test]

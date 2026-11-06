@@ -1991,11 +1991,10 @@ mod tests {
         }
     }
 
-    struct Beside(Rc<std::cell::Cell<usize>>);
+    struct Beside;
 
     impl Render for Beside {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.set(self.0.get() + 1);
             div().size_full()
         }
     }
@@ -2018,17 +2017,19 @@ mod tests {
     #[ev_gui::test]
     fn a_selection_drag_redraws_only_its_view(cx: &mut TestAppContext) {
         LIT.with(|lit| lit.borrow_mut().clear());
-        let renders = Rc::new(std::cell::Cell::new(0));
         let (pair, cx) = cx.add_window_view(|_, cx| {
             use ev_gui::AppContext as _;
-            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
+            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside))
         });
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
         draw(cx);
         let held = pair.read_with(cx, |pair, _| pair.0.clone());
         let selection = held.read_with(cx, |held, _| held.0.clone().unwrap());
         let points = [0, 3, 8, 12].map(|byte| at(&selection, 0, byte));
-        let before = renders.get();
+        let renders = |cx: &VisualTestContext| {
+            pair.read_with(cx, |pair, cx| cx.view_renders(pair.1.entity_id()))
+        };
+        let before = renders(cx);
         cx.simulate_mouse_down(points[0], MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         for to in &points[1..] {
@@ -2043,7 +2044,7 @@ mod tests {
         assert_eq!(clipboard(cx), Some("first second".into()));
         cx.simulate_keystrokes("escape");
         draw(cx);
-        assert_eq!(renders.get(), before, "the view beside it is reused");
+        assert_eq!(renders(cx), before, "the view beside it is reused");
     }
 
     /// A cached view whose scope has focus but is no longer lit, as after
@@ -2052,10 +2053,9 @@ mod tests {
     #[ev_gui::test]
     fn a_focused_scope_lights_again_in_its_next_frame(cx: &mut TestAppContext) {
         LIT.with(|lit| lit.borrow_mut().clear());
-        let renders = Rc::new(std::cell::Cell::new(0));
         let (pair, cx) = cx.add_window_view(|_, cx| {
             use ev_gui::AppContext as _;
-            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
+            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside))
         });
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
         draw(cx);
