@@ -1,5 +1,8 @@
 //! Explicit XTEST input and visible-region capture with conservative window correlation.
-use super::super::{Failure, Node, Request, Result};
+use super::super::{
+    Failure, Node, Request, Result,
+    x11_state::{key_pressed, split_mask},
+};
 use serde_json::{Value, json};
 use x11rb::{
     connection::Connection,
@@ -540,13 +543,8 @@ pub(super) fn prepare(request: &Request, target: Option<(&Node, u32)>) -> Result
     }
     serde_json::to_value(events).map_err(error)
 }
-/// the global probe behind release_input: held buttons from the pointer
-/// mask (bits 8..=15 cover X buttons 1..=8, including the horizontal scroll
-/// buttons 6/7 ev itself posts), held modifiers from the same rows `prepare`
-/// rejects, and other pressed keys from the keymap. Residual mask bits no
-/// control accounts for are reported as `unmatched_bits` so stranded state
-/// cannot read as a clean desktop. Linux v1 releases buttons and modifiers
-/// only; other held keys are reported conservatively, never released.
+/// Global held-input probe. Core QueryPointer reports only buttons 1..5;
+/// QueryKeymap reports all keycodes. Other keys remain unreleased on Linux.
 pub(super) fn held() -> Result<Value> {
     let x = X::new()?;
     let pointer = x
@@ -571,20 +569,12 @@ pub(super) fn held() -> Result<Value> {
         .reply()
         .map_err(error)?;
     let setup = x.connection.setup();
-    let min = u16::from(setup.min_keycode);
-    if usize::from(u16::from(setup.max_keycode) - min + 1) > keyboard.keys.len() * 8 {
-        return Err(Failure::new("LIMIT_EXCEEDED", "X11 keymap exceeds bounds"));
-    }
     let width = mapping.keycodes.len() / 8;
     // X modifier rows: shift, lock, control and mod1..mod5; names follow the
     // chord mapping prepare uses for alt and cmd.
     let names = [
         "shift", "lock", "control", "alt", "mod2", "mod3", "cmd", "mod5",
     ];
-    let pressed = |code: u8| -> bool {
-        let bit = usize::from(u16::from(code) - min);
-        keyboard.keys[bit / 8] & (1u8 << (bit % 8)) != 0
-    };
     let row_of = |code: u8| -> Option<usize> {
         if width == 0 {
             return None;
@@ -599,7 +589,7 @@ pub(super) fn held() -> Result<Value> {
     let mut keys = Vec::<u16>::new();
     let mut rows = 0u16;
     for code in setup.min_keycode..=setup.max_keycode {
-        if !pressed(code) {
+        if !key_pressed(&keyboard.keys, code) {
             continue;
         }
         match row_of(code) {
@@ -619,26 +609,6 @@ pub(super) fn held() -> Result<Value> {
     )
 }
 
-/// splits the pointer mask into releasable X button numbers and residual
-/// bits no control accounts for. Mask bits 8..=15 are buttons 1..=8,
-/// including the horizontal scroll buttons 6/7 ev itself posts; lock masks
-/// stay excluded, and a pressed modifier row accounts its own mask bit, so
-/// a residual bit is latched state no release can clear.
-fn split_mask(mask: u16, locks: u16, rows: u16) -> (Vec<u64>, Vec<u64>) {
-    let mut buttons = Vec::new();
-    let mut unmatched = Vec::new();
-    for bit in 0..=15u16 {
-        if mask & (1 << bit) == 0 {
-            continue;
-        }
-        if (8..=15).contains(&bit) {
-            buttons.push(u64::from(bit - 7));
-        } else if locks & (1 << bit) == 0 && rows & (1 << bit) == 0 {
-            unmatched.push(u64::from(bit));
-        }
-    }
-    (buttons, unmatched)
-}
 pub(super) fn post(input: &crate::Input, target: Option<(&Node, u32)>) -> Result<Value> {
     let x = X::new()?;
     if let Some((node, pid)) = target {
@@ -831,36 +801,5 @@ mod tests {
         let request = Request::parse(&json!({"action":"physical_type","text":"aA!"})).unwrap();
         assert!(prepare(&request, None).is_ok());
         eprintln!("owned Xvfb Caps Lock + Num Lock enabled; pointer and text plans accepted");
-    }
-
-    // split_mask is pure, so these run wherever the linux module compiles;
-    // on non-Linux hosts they are compile-checked only, via
-    // `cargo check --target x86_64-unknown-linux-gnu -p ev-computer --tests`.
-    #[test]
-    fn mask_scan_maps_button_bits_eight_to_fifteen_to_buttons_one_to_eight() {
-        // horizontal scroll: ev posts X buttons 6/7, so a mid-scroll death
-        // must leave a releasable control, not an invisible strand.
-        let (buttons, unmatched) = split_mask(1 << 13, 0, 0);
-        assert_eq!(buttons, vec![6]);
-        assert!(unmatched.is_empty());
-        let (buttons, unmatched) = split_mask((1 << 8) | (1 << 15), 0, 0);
-        assert_eq!(buttons, vec![1, 8]);
-        assert!(unmatched.is_empty());
-    }
-
-    #[test]
-    fn mask_scan_reports_residual_bits_no_control_accounts_for() {
-        // a latched non-lock modifier bit with no pressed key behind it.
-        let (buttons, unmatched) = split_mask(1, 0, 0);
-        assert!(buttons.is_empty());
-        assert_eq!(unmatched, vec![0]);
-        // a pressed modifier row accounts its own mask bit, and lock masks
-        // stay excluded the way prepare excludes them.
-        let (buttons, unmatched) = split_mask(1 | (1 << 9), 0, 1);
-        assert_eq!(buttons, vec![2]);
-        assert!(unmatched.is_empty());
-        let (buttons, unmatched) = split_mask(1 << 1, 1 << 1, 0);
-        assert!(buttons.is_empty());
-        assert!(unmatched.is_empty());
     }
 }

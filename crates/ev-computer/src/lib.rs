@@ -10,6 +10,8 @@ use input::Input;
 use serde::{Deserialize, Serialize};
 use std::{io::Cursor, sync::Mutex};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
+/// Recording admission limit, available even on hosts that cannot record.
+pub const MAX_RECORD_DURATION_S: u32 = 24;
 static DESKTOP: Mutex<()> = Mutex::new(());
 // process fixtures measure protocol behavior, not concurrent cold executable startup.
 #[cfg(test)]
@@ -115,6 +117,9 @@ pub fn artifact_png(
     downsample: Option<FitBox>,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
     use image::{GenericImageView, ImageEncoder, ImageFormat, ImageReader};
+    if downsample.is_some_and(|fit| fit.width == 0 || fit.height == 0) {
+        return Err("downsample width and height must be positive".into());
+    }
     if data.len() > MAX_IMAGE_BYTES {
         return Err("artifact image exceeds 16 MiB; crop or downsample a smaller one".into());
     }

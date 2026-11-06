@@ -9,6 +9,8 @@ mod request;
 mod sequence;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod transport;
+#[cfg(any(target_os = "linux", test))]
+mod x11_state;
 #[cfg(target_os = "linux")]
 pub use linux::worker as linux_worker;
 /// Test-only backend injection for downstream tool tests.
@@ -585,7 +587,7 @@ impl Computer {
                     if error.code == "TIMEOUT"
                         && let Some(observed) = &last
                     {
-                        describe_last_poll(&mut error, observed);
+                        describe_last_poll(&mut error, observed, request);
                     }
                     return Err(error);
                 }
@@ -607,7 +609,7 @@ impl Computer {
                 if stopped.code == "TIMEOUT"
                     && let Some(observed) = &last
                 {
-                    describe_last_poll(&mut stopped, observed);
+                    describe_last_poll(&mut stopped, observed, request);
                 }
                 return Err(stopped);
             }
@@ -758,10 +760,14 @@ fn value_matches(value: Option<&str>, pattern: &str, mode: &str) -> bool {
 /// the ref-wait timeout describes the last poll's observation, not the whole
 /// interval and not permanent absence; the observed value is what the caller
 /// would have to fetch with get otherwise.
-fn describe_last_poll(error: &mut Failure, node: &Node) {
+fn describe_last_poll(error: &mut Failure, node: &Node, request: &Request) {
     error.message = format!(
-        "predicate did not hold at the last poll (value: {})",
+        "predicate did not hold at the last poll (expected value: {:?}, match: {:?}, state: {:?}; value: {}, states: {:?})",
+        request.string("value"),
+        request.string("match"),
+        request.string("state"),
         node.value.as_deref().unwrap_or("omitted"),
+        node.states,
     );
 }
 fn state_matches(node: &Node, predicate: &str) -> bool {

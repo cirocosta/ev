@@ -77,6 +77,8 @@ impl Mac {
     ) -> Result<Value> {
         let mut data = Value::Object(request.fields.clone());
         data["id"] = target.map_or(Value::Null, |n| n.id.clone().into());
+        // the helper guard resolves native identities, not public window handles.
+        data["window"] = data["id"].clone();
         let point = self.call("prepare_input", data, cx, false)?;
         let point = crate::Point {
             x: point["x"].as_f64().unwrap_or(0.0),

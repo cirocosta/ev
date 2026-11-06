@@ -306,11 +306,11 @@ func axPrepareInput(_ data: [String: Any]) throws -> [String: Any] {
 
 /// the global HID probe behind release_input: held modifiers by name, held
 /// buttons by index, and stuck non-modifier key codes. The probe reads
-/// combined system state, so it sees ev's own synthetic strand and any
-/// human-held input alike; recovery releases what it reports.
+/// combined session state, including synthetic and human input;
+/// recovery releases what it reports.
 func axHeld() throws -> [String: Any] {
     guard CGPreflightPostEventAccess() else { throw AXFailure("PERMISSION_DENIED", "event posting permission unavailable") }
-    let flags = CGEventSource.flagsState(.hidSystemState)
+    let flags = CGEventSource.flagsState(.combinedSessionState)
     var modifiers = [String]()
     // Caps Lock is latched state, not a held modifier (pattern of held()).
     for (mask, name) in [(CGEventFlags.maskCommand, "cmd"), (.maskShift, "shift"), (.maskAlternate, "option"), (.maskControl, "control"), (.maskSecondaryFn, "fn")] {
@@ -320,7 +320,7 @@ func axHeld() throws -> [String: Any] {
     }
     var buttons = [Int]()
     for button: UInt32 in 0 ..< 32 {
-        if let native = CGMouseButton(rawValue: button), CGEventSource.buttonState(.hidSystemState, button: native) {
+        if let native = CGMouseButton(rawValue: button), CGEventSource.buttonState(.combinedSessionState, button: native) {
             buttons.append(Int(button))
         }
     }
@@ -328,7 +328,7 @@ func axHeld() throws -> [String: Any] {
     // keycodes 54..63 are the modifier and lock keys themselves: they report
     // as modifier names above (or are latched, like Caps Lock).
     var keys = [Int]()
-    for code: UInt16 in 0 ..< 128 where CGEventSource.keyState(.hidSystemState, key: code) {
+    for code: UInt16 in 0 ..< 128 where CGEventSource.keyState(.combinedSessionState, key: code) {
         if !(54 ... 63).contains(Int(code)) {
             keys.append(Int(code))
         }
@@ -407,6 +407,9 @@ func axHandle(_ request: [String: Any]) throws -> Any {
         let event = try inputEvent(input)
         if request["op"] as? String != "release_event", let id = data["id"] as? String {
             let entry = try axResolve(id)
+            if ["key_down", "key_up", "text_down", "text_up"].contains(input.kind) {
+                try focused(axCGWindow(entry))
+            }
             if ["move", "down", "up", "scroll"].contains(input.kind) {
                 let window = try axCGWindow(entry)
                 if let bounds = data["bounds"] as? [String: Double] {
