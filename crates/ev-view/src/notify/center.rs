@@ -258,7 +258,12 @@ impl Render for Center {
         let tall = (f32::from(window.viewport_size().height) - theme::BAR - 24.).max(240.);
         let body = self.body(tall, cx);
         let inbox = self.inbox.read(cx);
-        let unread = inbox.all().filter(|(_, n)| !n.read).count();
+        // `body` just laid out every unread notification as a card.
+        let unread = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Card(_)))
+            .count();
         // under the bell, wherever the sidebar's edge was dragged.
         let bell = bell_bounds(crate::layout::Panes::sidebar_width(cx));
         let handle = self.inbox.clone();

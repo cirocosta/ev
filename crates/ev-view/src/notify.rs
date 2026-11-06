@@ -255,7 +255,10 @@ impl Inbox {
         self.sync_answers();
         for id in raised {
             let key = (machine.to_string(), id);
-            if self.watched(&key) {
+            if self
+                .get(&key)
+                .is_some_and(|n| self.watches(machine, &n.target.session))
+            {
                 self.read(&[key], cx);
                 continue;
             }
@@ -270,17 +273,14 @@ impl Inbox {
         cx.notify();
     }
 
-    /// Whether the reader looks at the session of a notification now.
-    fn watched(&self, key: &NotificationKey) -> bool {
-        let Some(n) = self.get(key) else {
-            return false;
-        };
+    /// Whether the reader looks at this session now.
+    fn watches(&self, machine: &str, session: &str) -> bool {
         self.focus.active
             && self
                 .focus
                 .selected
                 .as_ref()
-                .is_some_and(|(m, s)| *m == key.0 && *s == n.target.session)
+                .is_some_and(|(m, s)| m == machine && s == session)
     }
 
     /// Notes where the reader looks; what they now see is read.
@@ -297,7 +297,7 @@ impl Inbox {
         self.focus = focus;
         let seen: Vec<NotificationKey> = self
             .all()
-            .filter(|(m, n)| !n.read && self.watched(&((*m).to_string(), n.id.clone())))
+            .filter(|(m, n)| !n.read && self.watches(m, &n.target.session))
             .map(|(m, n)| (m.to_string(), n.id.clone()))
             .collect();
         if !seen.is_empty() {
