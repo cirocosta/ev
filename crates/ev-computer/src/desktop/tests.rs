@@ -1,11 +1,13 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent fixture knob a single test toggles.
 struct World {
     nodes: HashMap<String, Node>,
     children: HashMap<String, Vec<String>>,
     actions: usize,
     fail_after_dispatch: bool,
+    reject_drop: bool,
     deny_first_child: bool,
     deny_all_children: bool,
     child_reads: usize,
@@ -59,7 +61,29 @@ impl Backend for Fake {
         }
         Ok(world.nodes[&world.children[&node.id][index]].clone())
     }
-    fn act(&mut self, _: &Request, _: Option<&Node>, _: &Context<'_>) -> Result<Value> {
+    fn act(
+        &mut self,
+        request: &Request,
+        _target: Option<&Node>,
+        cx: &Context<'_>,
+    ) -> Result<Value> {
+        let reject = self.0.lock().unwrap().reject_drop && request.action() == "physical_drag";
+        if reject {
+            // the drop rejection flows through the real ledger so the error
+            // envelope is shaped by sequence::deliver, not constructed by hand.
+            return super::sequence::deliver(drag_events(), cx, |input, cleanup, _| {
+                if cleanup {
+                    Ok(())
+                } else if input.kind == "up" {
+                    Err(Failure::new(
+                        "STALE_REF",
+                        "input point no longer belongs to target window",
+                    ))
+                } else {
+                    Ok(())
+                }
+            });
+        }
         let mut world = self.0.lock().unwrap();
         world.actions += 1;
         if world.fail_after_dispatch {
@@ -1462,6 +1486,76 @@ fn rejected_drop_cleanup_failure_stays_uncertain_and_resets() {
 }
 
 #[test]
+fn an_interrupted_drop_timeout_releases_at_the_last_confirmed_waypoint() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, _| {
+        if cleanup {
+            releases.push(input.clone());
+            Ok(())
+        } else if input.kind == "up" {
+            // a pre-send timeout proves nothing about the drop, so it is not a
+            // guarded rejection: the release point stays at the last waypoint.
+            Err(Failure::new("TIMEOUT", "drop reply lost"))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "TIMEOUT");
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(4));
+    assert!(!error.message.contains("guarded drop rejected"), "{error}");
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "up");
+    // the last confirmed waypoint, never the down anchor.
+    assert_eq!(releases[0].point, crate::Point { x: 40.0, y: 50.0 });
+}
+
+#[test]
+fn a_not_delivered_down_posts_no_cleanup_release() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    let mut releases = Vec::new();
+    let error = super::sequence::deliver(
+        vec![
+            pointer_input("down", 10.0, 10.0),
+            pointer_input("drag", 40.0, 50.0),
+            pointer_input("up", 60.0, 70.0),
+        ],
+        &cx,
+        |input, cleanup, _| {
+            if cleanup {
+                releases.push(input.clone());
+                Ok(())
+            } else {
+                posts.push(input.clone());
+                Err(Failure::new(
+                    "STALE_REF",
+                    "input point no longer belongs to target window",
+                ))
+            }
+        },
+    )
+    .unwrap_err();
+    // the ledger pops the failed down, so nothing is held: zero delivered
+    // posts, no cleanup release, and the envelope stays a plain rejection.
+    assert_eq!(error.delivery, "not_delivered");
+    assert_eq!(error.posts, None);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].kind, "down");
+    assert!(releases.is_empty());
+}
+
+#[test]
 fn drag_rejects_changed_window_geometry_before_input() {
     let (mut computer, world) = setup();
     world
@@ -1522,6 +1616,29 @@ fn physical_drag_reaches_the_backend_when_geometry_matches() {
     );
     assert_eq!(result["ok"], true);
     assert_eq!(result["data"]["delivery"], "delivered_unverified");
+}
+
+#[test]
+fn a_rejected_drop_envelope_serializes_its_post_count() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().reject_drop = true;
+    let w = handle(&mut computer);
+    let result = run(
+        &mut computer,
+        json!({"action":"physical_drag","window":w,"space":"window","points":[{"x":10,"y":10},{"x":40,"y":40}]}),
+    );
+    // the wire error body carries the ledger's confirmed post count too, not
+    // only the success envelope.
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["delivery"], "uncertain");
+    assert_eq!(result["error"]["posts_delivered"], 4);
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("guarded drop rejected")),
+        "{}",
+        result["error"]["message"]
+    );
 }
 
 #[test]
