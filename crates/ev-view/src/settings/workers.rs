@@ -1,16 +1,22 @@
 use super::{Settings, store};
 use crate::{editor::Editor, theme};
-use ev_gui::{App, Context, Entity, Focusable, Window, div, prelude::*, px};
+use ev_gui::{App, Context, Entity, Focusable, Subscription, Window, div, prelude::*, px};
+
+pub(super) struct WorkerRow {
+    pub(super) fields: [Entity<Editor>; 4],
+    pub(super) remove: ev_gui::FocusHandle,
+    _observed: [Subscription; 4],
+}
 
 impl Settings {
     pub(super) fn worker_form(&self, cx: &App) -> Vec<store::SSHWorker> {
         self.workers
             .iter()
-            .map(|fields| store::SSHWorker {
-                name: fields[0].read(cx).text().to_string(),
-                host: fields[1].read(cx).text().to_string(),
-                config: fields[2].read(cx).text().to_string(),
-                socket: fields[3].read(cx).text().to_string(),
+            .map(|row| store::SSHWorker {
+                name: row.fields[0].read(cx).text().to_string(),
+                host: row.fields[1].read(cx).text().to_string(),
+                config: row.fields[2].read(cx).text().to_string(),
+                socket: row.fields[3].read(cx).text().to_string(),
             })
             .collect()
     }
@@ -23,19 +29,16 @@ impl Settings {
                 e
             })
         });
-        self.worker_subscriptions.push(
-            fields
-                .iter()
-                .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
-                .collect(),
-        );
-        self.workers.push(fields);
-        self.worker_controls.push(cx.focus_handle());
+        self.workers.push(WorkerRow {
+            _observed: fields
+                .each_ref()
+                .map(|field| cx.observe(field, |_, _, cx| cx.notify())),
+            fields,
+            remove: cx.focus_handle(),
+        });
     }
     pub(super) fn reset_workers(&mut self, form: &store::Form, cx: &mut Context<Self>) {
         self.workers.clear();
-        self.worker_controls.clear();
-        self.worker_subscriptions.clear();
         self.ssh_invalid.clone_from(&form.ssh_invalid);
         for worker in &form.ssh_workers {
             self.push_worker(worker, cx);
@@ -47,19 +50,17 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || self.confirming || self.snapshot.is_none() {
+        if !self.editable() {
             return;
         }
         self.ssh_invalid = None;
         if let Some(index) = remove {
             self.workers.remove(index);
-            self.worker_controls.remove(index);
-            self.worker_subscriptions.remove(index);
             window.focus(&self.worker_add);
         } else if self.workers.len() < 32 {
             self.push_worker(&store::SSHWorker::default(), cx);
-            if let Some(fields) = self.workers.last() {
-                window.focus(&fields[0].focus_handle(cx));
+            if let Some(row) = self.workers.last() {
+                window.focus(&row.fields[0].focus_handle(cx));
             }
         }
         self.sync_workers(cx);
@@ -67,7 +68,7 @@ impl Settings {
     }
     pub(super) fn activate_worker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.workers_toggle.is_focused(window) {
-            if !(self.busy || self.confirming || self.snapshot.is_none()) {
+            if self.editable() {
                 self.workers_open = !self.workers_open;
                 self.sync_workers(cx);
                 cx.notify();
@@ -82,9 +83,9 @@ impl Settings {
             return true;
         }
         if let Some(index) = self
-            .worker_controls
+            .workers
             .iter()
-            .position(|h| h.is_focused(window))
+            .position(|row| row.remove.is_focused(window))
         {
             self.change_worker(Some(index), window, cx);
             return true;
@@ -92,7 +93,7 @@ impl Settings {
         false
     }
     pub(super) fn workers_section(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let enabled = !(self.busy || self.confirming || self.snapshot.is_none());
+        let enabled = self.editable();
         let mut section = div()
             .flex()
             .flex_col()
@@ -129,7 +130,7 @@ impl Settings {
         if let Some(error) = &self.ssh_invalid {
             section = section.child(error.clone());
         }
-        for (index, fields) in self.workers.iter().enumerate() {
+        for (index, worker) in self.workers.iter().enumerate() {
             let mut row = div().flex().flex_col().gap_2();
             for (i, label) in [
                 "Name (target ssh:NAME)",
@@ -146,14 +147,14 @@ impl Settings {
                             .p_2()
                             .rounded_md()
                             .bg(theme::panel())
-                            .child(fields[i].clone()),
+                            .child(worker.fields[i].clone()),
                     ),
                 );
             }
             row = row.child(
                 div()
                     .id(("remove-worker", index))
-                    .track_focus(&self.worker_controls[index])
+                    .track_focus(&worker.remove)
                     .cursor_pointer()
                     .p_2()
                     .focus(|s| s.bg(theme::hover()))

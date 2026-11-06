@@ -419,17 +419,7 @@ impl Providers {
             .spawn(async move { client.set_provider_auth(&revision, &id, source, &key) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if generation != this.generation {
-                    return;
-                }
-                this.set_busy(false, cx);
-                match result {
-                    Ok(s) => this.accept(s, cx),
-                    Err(e) => this.status = e.to_string(),
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.loaded(generation, result, cx));
         })
         .detach();
     }

@@ -81,9 +81,7 @@ enum CloseIntent {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     embedded: bool,
-    workers: Vec<[Entity<Editor>; 4]>,
-    worker_controls: Vec<ev_gui::FocusHandle>,
-    worker_subscriptions: Vec<Vec<Subscription>>,
+    workers: Vec<workers::WorkerRow>,
     worker_add: ev_gui::FocusHandle,
     workers_toggle: ev_gui::FocusHandle,
     workers_open: bool,
@@ -148,8 +146,6 @@ impl Settings {
         let mut this = Self {
             embedded,
             workers: Vec::new(),
-            worker_controls: Vec::new(),
-            worker_subscriptions: Vec::new(),
             worker_add: cx.focus_handle(),
             workers_toggle: cx.focus_handle(),
             workers_open: false,
@@ -287,14 +283,17 @@ impl Settings {
         self.confirming = false;
         self.finish_close(window, cx);
     }
+    fn editable(&self) -> bool {
+        !self.busy && !self.confirming && self.snapshot.is_some()
+    }
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
         self.sync_workers(cx);
     }
     fn sync_workers(&mut self, cx: &mut Context<Self>) {
-        let enabled = !self.busy && !self.confirming && self.snapshot.is_some();
+        let enabled = self.editable();
         let tab_stop = enabled && self.tab == Tab::General && self.workers_open;
-        for field in self.workers.iter().flatten() {
+        for field in self.workers.iter().flat_map(|row| &row.fields) {
             field.update(cx, |e, cx| {
                 e.set_enabled(enabled, cx);
                 e.set_tab_stop(tab_stop);
@@ -361,9 +360,7 @@ impl Settings {
                     .as_ref()
                     .err()
                     .is_some_and(|e| e.contains("changed on disk"));
-                let conflict = this.conflict;
                 this.finish(result, cx);
-                this.conflict = conflict;
             });
         })
         .detach();
@@ -459,9 +456,9 @@ impl Settings {
             if !self.busy && self.snapshot.is_some() {
                 handles.push(self.workers_toggle.clone());
                 if self.workers_open {
-                    for (fields, remove) in self.workers.iter().zip(&self.worker_controls) {
-                        handles.extend(fields.iter().map(|field| field.focus_handle(cx)));
-                        handles.push(remove.clone());
+                    for row in &self.workers {
+                        handles.extend(row.fields.iter().map(|field| field.focus_handle(cx)));
+                        handles.push(row.remove.clone());
                     }
                     handles.push(self.worker_add.clone());
                 }
@@ -620,6 +617,7 @@ mod tests {
                 s.activate_worker(window, cx);
                 for (field, value) in
                     s.workers[0]
+                        .fields
                         .iter()
                         .zip(["mini", "mini", "", "/remote/ev.sock"])
                 {
@@ -628,7 +626,7 @@ mod tests {
                 assert!(s.blocks_close(cx));
                 s.save(cx);
                 assert!(s.busy);
-                window.focus(&s.worker_controls[0]);
+                window.focus(&s.workers[0].remove);
                 s.activate_worker(window, cx);
                 assert_eq!(s.workers.len(), 1, "pending writes freeze worker removal");
             });
@@ -644,7 +642,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |s, cx| {
                 assert!(!s.dirty(cx));
-                s.workers[0][0].update(cx, |e, cx| e.set_text("unsaved", cx));
+                s.workers[0].fields[0].update(cx, |e, cx| e.set_text("unsaved", cx));
                 assert!(!s.allow_close(cx));
                 s.discard_close(window, cx);
                 assert_eq!(s.worker_form(cx)[0].name, "mini");
