@@ -86,7 +86,7 @@ Elements opt in with `.track_focus(&handle)`, which during prepaint calls
 `Window::set_focus_handle` to attach the id to the element's dispatch node.
 
 `Window::focus(&handle)` sets `window.focus` at once, clears pending
-keystrokes and refreshes. Focus events and styles wait for the next draw,
+keystrokes and draws again the views that read focus. Focus events and styles wait for the next draw,
 which compares old and new focus paths (focus ids from root to focus).
 `Context::on_blur` fires when the handle itself loses focus; `on_focus_out`
 when focus leaves it or its descendants.

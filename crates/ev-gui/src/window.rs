@@ -1077,7 +1077,8 @@ impl Window {
                             .retain(&(), |callback| callback(window, cx));
 
                         window.bounds_changed(cx);
-                        window.refresh();
+                        // the draw compares activation and tells focus listeners.
+                        window.focus_changed(window.focus);
                     })
                     .log_err();
             }
@@ -1574,6 +1575,8 @@ impl Window {
 
     /// Returns whether this window is focused by the operating system (receiving key events).
     pub fn is_window_active(&self) -> bool {
+        // activation draws again the views that read focus.
+        self.read_focus();
         self.active.get()
     }
 

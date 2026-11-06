@@ -371,3 +371,40 @@ fn a_drag_move_reuses_cached_views(cx: &mut TestAppContext) {
     let after = counts(&root, cx);
     assert!(after[2] > before[2], "every view paints for the new drag");
 }
+
+/// Activating or leaving a window draws the views that read focus or
+/// activation, and reuses the others: it is the frame a user switching
+/// windows watches.
+#[ev_gui::test]
+fn activation_redraws_only_its_readers(cx: &mut TestAppContext) {
+    let mut handle = None;
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let focus = cx.focus_handle();
+        handle = Some(focus.clone());
+        let input = body(move |_| div().size_full().track_focus(&focus), cx);
+        let reader = body(
+            |window| {
+                let active = window.is_window_active();
+                div().size_full().when(active, |d| d.bg(rgb(0x0000ff)))
+            },
+            cx,
+        );
+        Root(vec![input, reader, body(|_| div().size_full(), cx)])
+    });
+    let handle = handle.unwrap();
+    cx.update(|window, _| window.focus(&handle));
+    cx.run_until_parked();
+    for active in [true, false] {
+        let before = counts(&root, cx);
+        if active {
+            cx.update(|window, _| window.activate_window());
+        } else {
+            cx.deactivate_window();
+        }
+        cx.run_until_parked();
+        let after = counts(&root, cx);
+        assert!(after[0] > before[0], "the focused element's view draws");
+        assert!(after[1] > before[1], "the view that read activation draws");
+        assert_eq!(after[2], before[2], "an unrelated view is reused");
+    }
+}

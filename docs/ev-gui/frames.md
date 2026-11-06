@@ -52,11 +52,11 @@ entity or closing a window removes its entries.
 | `Window::on_next_frame` | queues a callback run at the start of the next frame callback |
 | `Window::request_animation_frame` | `on_next_frame` that notifies the current view |
 
-Window activation, `MouseExited` and the start and end of a drag all
-`refresh`, so they redraw every view, cached or not. A drag move only draws
-a frame from the caches, so that the preview follows the pointer. `focus`
-and `blur` draw again the views
-that read focus and those of the elements that lost and gained it. When an
+`MouseExited` and the start and end of a drag all `refresh`, so they redraw
+every view, cached or not. A drag move only draws a frame from the caches,
+so that the preview follows the pointer. `focus`, `blur` and window
+activation draw again the views that read focus or activation and those of
+the elements that lost and gained focus. When an
 element's hover style flips, its mouse move listener only notifies the view
 that painted it, which is cheaper. A hover that changes only the cursor
 notifies nothing: the cursor follows the last frame's hit test.
