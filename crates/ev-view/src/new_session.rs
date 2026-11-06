@@ -469,13 +469,14 @@ impl NewSession {
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
-        if let Some(reference) = self.results(cx).get(self.highlighted).cloned() {
+        let results = self.results(cx);
+        let folder = self.folder_offered(cx);
+        if let Some(reference) = results.get(self.highlighted).cloned() {
             self.insert(reference, cx);
-        } else if self.folder_offered(cx) && self.highlighted == self.results(cx).len() {
+        } else if folder && self.highlighted == results.len() {
             self.focus = Focus::Folder;
             cx.notify();
-        } else if self.highlighted == self.results(cx).len() + usize::from(self.folder_offered(cx))
-        {
+        } else if self.highlighted == results.len() + usize::from(folder) {
             self.open_directory(cx);
         } else {
             self.open_git(cx);
@@ -877,7 +878,11 @@ impl NewSession {
         let mut picker = div().flex().flex_col().gap_1();
         if self.picking(cx) {
             let mut group = "";
-            for (index, reference) in self.results(cx).into_iter().enumerate() {
+            let results = self.results(cx);
+            let folder_row = results.len();
+            let folder = self.folder_offered(cx);
+            let directory_row = folder_row + usize::from(folder);
+            for (index, reference) in results.into_iter().enumerate() {
                 if reference.kind() != group {
                     group = reference.kind();
                     picker = picker.child(div().text_xs().text_color(theme::faint()).child(group));
@@ -911,7 +916,7 @@ impl NewSession {
                         ),
                 );
             }
-            if self.folder_offered(cx) {
+            if folder {
                 picker = picker
                     .child(
                         div()
@@ -921,28 +926,22 @@ impl NewSession {
                     )
                     .child(
                         button("mention-folder", "Choose folder...")
-                            .when(self.highlighted == self.results(cx).len(), |d| {
-                                d.bg(theme::selected())
-                            })
+                            .when(self.highlighted == folder_row, |d| d.bg(theme::selected()))
                             .on_click(cx.listener(|this, _, window, cx| this.folder(window, cx))),
                     );
             }
             picker = picker.child(
                 button("mention-directory", "Use existing directory...")
-                    .when(
-                        self.highlighted
-                            == self.results(cx).len() + usize::from(self.folder_offered(cx)),
-                        |d| d.bg(theme::selected()),
-                    )
+                    .when(self.highlighted == directory_row, |d| {
+                        d.bg(theme::selected())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
             );
             picker = picker.child(
                 button("mention-git", "Copy Git repository...")
-                    .when(
-                        self.highlighted
-                            == self.results(cx).len() + usize::from(self.folder_offered(cx)) + 1,
-                        |d| d.bg(theme::selected()),
-                    )
+                    .when(self.highlighted == directory_row + 1, |d| {
+                        d.bg(theme::selected())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.open_git(cx))),
             );
             if self.loading {
