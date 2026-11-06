@@ -68,7 +68,16 @@ pub(super) fn recover(
         }
         return Err(error);
     }
-    let remaining = probe(&mut call, &parse)?;
+    let remaining = match probe(&mut call, &parse) {
+        Ok(remaining) => remaining,
+        Err(mut error) => {
+            // the releases were confirmed; losing their verification is still
+            // a failure after confirmed posts.
+            error.delivery = "uncertain";
+            error.posts = Some(posts);
+            return Err(error);
+        }
+    };
     if !remaining.controls.is_empty() {
         let names = remaining
             .controls
