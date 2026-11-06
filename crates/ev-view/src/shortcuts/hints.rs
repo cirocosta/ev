@@ -16,54 +16,10 @@ pub fn key(id: &str, cx: &App) -> Option<Cow<'static, str>> {
 
 fn key_with(id: &str, values: &Overrides) -> Option<Cow<'static, str>> {
     let entry = CATALOG.iter().find(|entry| entry.id == id)?;
-    effective(entry, values).map(label)
+    effective(entry, values).map(|key| Cow::Owned(label(key)))
 }
 
-fn label(key: &str) -> Cow<'static, str> {
-    let default = match key {
-        "cmd-q" => "Cmd-Q",
-        "cmd-ctrl-alt-right" => "Cmd-Ctrl-Alt-Right",
-        "cmd-ctrl-alt-left" => "Cmd-Ctrl-Alt-Left",
-        "cmd-alt-shift-r" => "Cmd-Alt-Shift-R",
-        "cmd-alt-shift-left" => "Cmd-Alt-Shift-Left",
-        "cmd-alt-shift-right" => "Cmd-Alt-Shift-Right",
-        "cmd-alt-w" => "Cmd-Alt-W",
-        "cmd-alt-down" => "Cmd-Alt-Down",
-        "cmd-alt-s" => "Cmd-Alt-S",
-        "cmd-alt-up" => "Cmd-Alt-Up",
-        "cmd-alt-g" => "Cmd-Alt-G",
-        "cmd-alt-=" => "Cmd-Alt-=",
-        "cmd-alt--" => "Cmd-Alt--",
-        "cmd-alt-right" => "Cmd-Alt-Right",
-        "cmd-alt-]" => "Cmd-Alt-]",
-        "cmd-alt-[" => "Cmd-Alt-[",
-
-        "cmd-," => "Cmd-,",
-        "cmd-j" => "Cmd-J",
-        "cmd-b" => "Cmd-B",
-        "cmd-r" => "Cmd-R",
-        "cmd-shift-c" => "Cmd-Shift-C",
-        "cmd-shift-i" => "Cmd-Shift-I",
-        "cmd-shift-v" => "Cmd-Shift-V",
-        "cmd-n" => "Cmd-N",
-        "cmd-shift-n" => "Cmd-Shift-N",
-        "cmd-w" => "Cmd-W",
-        "cmd-shift-t" => "Cmd-Shift-T",
-        "cmd-m" => "Cmd-M",
-        "cmd-e" => "Cmd-E",
-        "cmd-k" => "Cmd-K",
-        "cmd-p" => "Cmd-P",
-        "ctrl-g" => "Ctrl-G",
-        "enter" => "Enter",
-        "cmd-enter" => "Cmd-Enter",
-        "shift-enter" => "Shift-Enter",
-        "escape" => "Esc",
-        _ => return Cow::Owned(custom_label(key)),
-    };
-    Cow::Borrowed(default)
-}
-
-fn custom_label(key: &str) -> String {
+fn label(key: &str) -> String {
     let mut label = String::with_capacity(key.len());
     for (index, part) in key.split('-').enumerate() {
         if index > 0 {
@@ -187,18 +143,12 @@ mod tests {
     }
 
     #[test]
-    fn catalog_labels_match_the_general_format() {
-        for default in CATALOG.iter().filter_map(|entry| entry.default) {
-            assert_eq!(label(default), custom_label(default));
-        }
-    }
-
-    #[test]
-    fn custom_labels_preserve_modifiers_and_unicode_uppercase() {
+    fn labels_preserve_modifiers_and_unicode_uppercase() {
         assert_eq!(label("ctrl-alt-shift-fn-space"), "Ctrl-Alt-Shift-Fn-Space");
         assert_eq!(label("cmd-tab"), "Cmd-Tab");
         assert_eq!(label("ctrl-escape"), "Ctrl-Esc");
         assert_eq!(label("ctrl-ß"), "Ctrl-SS");
+        assert_eq!(label("cmd-alt--"), "Cmd-Alt--");
     }
 
     #[test]
