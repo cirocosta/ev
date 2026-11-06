@@ -350,6 +350,7 @@ impl SessionView {
                 continue;
             }
             let stream = super::rows::stream_key(&self.transcript);
+            let entries = self.transcript.entries.len();
             match message {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
                 Followed::Signal(Signal::Lost(why)) => {
@@ -380,6 +381,16 @@ impl SessionView {
                 Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
             self.carry_stream_folds(stream);
+            // a refused meta event leaves a note, which needs its row.
+            if this == Scope::Meta
+                && (entries, stream)
+                    != (
+                        self.transcript.entries.len(),
+                        super::rows::stream_key(&self.transcript),
+                    )
+            {
+                scope = Some(Scope::All);
+            }
         }
         self.settle_plan_attempt();
         if check_plan && self.replayed {
@@ -1247,6 +1258,43 @@ mod live_tests {
             "drew nothing: {before} renders, then {after}"
         );
     }
+
+    /// A refused meta event leaves a note, which shows wherever it landed:
+    /// after the entries, or in the running turn.
+    #[ev_gui::test]
+    fn a_refused_meta_event_shows_its_note(cx: &mut TestAppContext) {
+        let (view, cx) = live(cx);
+        let refuse = |view: &Entity<SessionView>, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                let meta = persisted(view, json!({"type":"meta","meta":{}}));
+                view.apply(vec![meta], cx);
+            });
+        };
+        refuse(&view, cx);
+        view.read_with(cx, |view, _| {
+            let entry = view.transcript.entries.len() - 1;
+            assert!(
+                view.rows.iter().any(|(row, _)| *row == Row::Note(entry)),
+                "no row for the note: {:?}",
+                view.transcript.entries[entry]
+            );
+        });
+        start_turn(&view, cx);
+        refuse(&view, cx);
+        view.read_with(cx, |view, _| {
+            let entry = view.transcript.entries.len() - 1;
+            let ev_protocol::Entry::Turn(turn) = &view.transcript.entries[entry] else {
+                panic!("the turn runs");
+            };
+            let note = turn.items.len() - 1;
+            assert!(matches!(turn.items[note], ev_protocol::Item::Note(_)));
+            assert!(
+                (view.rows.iter()).any(|(row, _)| *row == Row::Item(entry, note)),
+                "no row for the note in the running turn: {:?}",
+                view.rows
+            );
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1481,7 +1529,7 @@ pub(crate) const PREFOLD_FROM: usize = 512;
 enum Scope {
     /// Text frames: only the streaming rows.
     Text,
-    /// An edit of the title or description: no row.
+    /// An edit of the title or description: no row, unless it was refused.
     Meta,
     /// Ordinary status frames: the chrome's status and elapsed summary.
     Activity,
