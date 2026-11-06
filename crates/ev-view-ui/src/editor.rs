@@ -859,23 +859,12 @@ impl Editor {
         Some(self.clamp(shaped.index(local)))
     }
 
-    fn offset_to_utf16(&self, offset: usize) -> usize {
-        self.text[..offset.min(self.text.len())]
-            .chars()
-            .map(char::len_utf16)
-            .sum()
-    }
-
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        utf16_to_byte(&self.text, offset)
-    }
-
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+        byte_to_utf16(&self.text, range.start)..byte_to_utf16(&self.text, range.end)
     }
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+        utf16_to_byte(&self.text, range.start)..utf16_to_byte(&self.text, range.end)
     }
 
     /// The range an input method replaces: the one it names, else the
@@ -990,8 +979,16 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let offset = self.offset_at(at)?;
-        Some(self.offset_to_utf16(offset))
+        Some(byte_to_utf16(&self.text, offset))
     }
+}
+
+/// The UTF-16 offset of a byte offset into `text`.
+pub fn byte_to_utf16(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum()
 }
 
 /// The byte offset of a UTF-16 offset into `text`.
@@ -1626,6 +1623,9 @@ mod tests {
         assert_eq!(utf16_to_byte("にほん", 1), 3);
         assert_eq!(utf16_to_byte("a😀b", 3), 5, "an emoji is two utf-16 units");
         assert_eq!(utf16_to_byte("ab", 9), 2);
+        assert_eq!(byte_to_utf16("にほん", 3), 1);
+        assert_eq!(byte_to_utf16("a😀b", 5), 3, "an emoji is two utf-16 units");
+        assert_eq!(byte_to_utf16("ab", 9), 2);
     }
 }
 

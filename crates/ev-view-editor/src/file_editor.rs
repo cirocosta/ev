@@ -51,7 +51,7 @@ use ev_gui::{
     MouseUpEvent, PaintQuad, Pixels, Point, Style, TextAlign, TextRun, UTF16Selection, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use ev_view_ui::editor::{next_word, previous_word, utf16_to_byte};
+use ev_view_ui::editor::{byte_to_utf16, next_word, previous_word, utf16_to_byte};
 #[cfg(test)]
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -799,15 +799,8 @@ impl FileEditor {
         Some(self.buffer.clamp_offset(shaped.index(local)))
     }
 
-    fn offset_to_utf16(&self, offset: usize) -> usize {
-        self.text()[..offset.min(self.text().len())]
-            .chars()
-            .map(char::len_utf16)
-            .sum()
-    }
-
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+        byte_to_utf16(self.text(), range.start)..byte_to_utf16(self.text(), range.end)
     }
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -967,7 +960,7 @@ impl EntityInputHandler for FileEditor {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let offset = self.offset_at(at)?;
-        Some(self.offset_to_utf16(offset))
+        Some(byte_to_utf16(self.text(), offset))
     }
 }
 

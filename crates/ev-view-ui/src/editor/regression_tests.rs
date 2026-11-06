@@ -253,7 +253,7 @@ fn navigation_matches_complete_grapheme_boundaries(cx: &mut ev_gui::TestAppConte
             }
             for start in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
                 for end in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
-                    let expected = editor.offset_to_utf16(start)..editor.offset_to_utf16(end);
+                    let expected = byte_to_utf16(text, start)..byte_to_utf16(text, end);
                     assert_eq!(editor.range_to_utf16(&(start..end)), expected);
                 }
             }
