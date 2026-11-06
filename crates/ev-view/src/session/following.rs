@@ -286,18 +286,12 @@ impl SessionView {
         let children = !self.transcript.state.delegations.is_empty();
         let mut lifecycle = false;
         // workspace lifecycle events update the first entry, even when
-        // unreadable events have added notes after it.
-        let mut setup_changed = false;
-        let mut fork_created = false;
-        let mut mail_delivered = false;
-        // a batch of text frames changes only the streaming row.
-        let mut only_text = true;
+        // unreadable events have added notes after it; forks and mail too.
+        let mut rewind = false;
         let mut streamed = false;
-        let mut only_meta = !batch.is_empty();
-        // ordinary activity changes only the inspector's status and elapsed
-        // summary. compaction and the timeline also change transcript content.
-        let mut only_activity = !batch.is_empty()
-            && self.replayed
+        let mut scope = None;
+        // compaction and the timeline make activity change transcript content.
+        let plain_activity = self.replayed
             && self.connection == Connection::Live
             && self.activity != "compacting"
             && !self.strip.open;
@@ -307,7 +301,7 @@ impl SessionView {
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
         for message in batch {
-            if let Followed::Signal(Signal::Event(e)) = &message {
+            let this = if let Followed::Signal(Signal::Event(e)) = &message {
                 let kind = e.kind.as_str();
                 check_plan |= (kind == TYPE_LIVE && !self.replayed)
                     || (self.replayed
@@ -322,25 +316,32 @@ impl SessionView {
                         ));
                 lifecycle |= kind == TYPE_DELEGATION
                     || children && matches!(kind, TYPE_APPROVAL | TYPE_DECISION);
-                setup_changed |= matches!(
+                rewind |= matches!(
                     kind,
-                    TYPE_WORKSPACE_BASE | TYPE_WORKSPACE_READY | TYPE_WORKSPACE_ERROR
-                );
-                fork_created |= kind == ev_protocol::TYPE_FORK_CREATED;
-                mail_delivered |= e.message.as_ref().is_some_and(|m| !m.mail.is_empty());
-                only_meta &= kind == TYPE_META;
-                only_activity &= kind == TYPE_STATUS
-                    && e.status.as_ref().is_none_or(|s| s.activity != "compacting");
+                    TYPE_WORKSPACE_BASE
+                        | TYPE_WORKSPACE_READY
+                        | TYPE_WORKSPACE_ERROR
+                        | ev_protocol::TYPE_FORK_CREATED
+                ) || e.message.as_ref().is_some_and(|m| !m.mail.is_empty());
                 ended |= kind == TYPE_TURN_END;
                 streamed |= self.apply_stream(e);
-                if kind == TYPE_TEXT {
-                    continue;
+                let compacting = e
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.activity == "compacting");
+                match kind {
+                    TYPE_TEXT => Scope::Text,
+                    TYPE_META => Scope::Meta,
+                    TYPE_STATUS if plain_activity && !compacting => Scope::Activity,
+                    _ => Scope::All,
                 }
             } else {
-                only_meta = false;
-                only_activity = false;
+                Scope::All
+            };
+            scope = Some(scope.filter(|s| *s != this).map_or(this, |_| Scope::All));
+            if this == Scope::Text {
+                continue;
             }
-            only_text = false;
             match message {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
                 Followed::Signal(Signal::Lost(why)) => {
@@ -383,9 +384,7 @@ impl SessionView {
         // completing replay opens earlier turns, not just the last entry; a
         // folded replay's entries are all new, live frame or not.
         let from = if lifecycle
-            || setup_changed
-            || fork_created
-            || mail_delivered
+            || rewind
             || (!was_replayed && self.replayed)
             || matches!(fold, Fold::Done(_))
         {
@@ -404,32 +403,29 @@ impl SessionView {
         }
         // any ordinary session may be previewed; text-only frames must update its dock.
         cx.emit(super::context_dock::Updated);
-        if only_meta && !reset {
-            // an edit of the title or description changes no row.
-            self.tell_named(cx);
-            self.panes.redraw_chrome(cx);
-            return;
-        }
-        if only_activity {
-            self.refresh_after_status(last, cx);
-            return;
-        }
-        if self.feed_search.is_some() {
-            self.sync_search_sources(if reset { 0 } else { from }, reset, cx);
-        }
-        if only_text {
-            // text frames change only the streaming rows.
-            if streamed {
-                self.restream();
-                self.mark_latest_unseen();
-                self.panes.redraw_transcript(cx);
+        // an empty batch changed nothing, as text frames with no text.
+        match scope.unwrap_or(Scope::Text) {
+            Scope::Text => {
+                self.sync_search_sources(from, reset, cx);
+                if streamed {
+                    self.restream();
+                    self.mark_latest_unseen();
+                    self.panes.redraw_transcript(cx);
+                }
             }
-            return;
+            Scope::Meta => {
+                self.tell_named(cx);
+                self.panes.redraw_chrome(cx);
+            }
+            Scope::Activity => self.refresh_after_status(last, cx),
+            Scope::All => {
+                self.sync_search_sources(from, reset, cx);
+                self.reading_after_batch(reading, reset);
+                self.refresh_after_events(reset, from, &terminal_entries, cx);
+                self.apply_restored_anchor(cx);
+                self.apply_message_reveal(cx);
+            }
         }
-        self.reading_after_batch(reading, reset);
-        self.refresh_after_events(reset, from, &terminal_entries, cx);
-        self.apply_restored_anchor(cx);
-        self.apply_message_reveal(cx);
     }
 
     fn apply_stream(&mut self, event: &ev_protocol::Event) -> bool {
@@ -1303,6 +1299,18 @@ impl Drop for Spent {
 /// How many replayed messages a first replay needs to fold away from the
 /// drawing thread; shorter ones fold faster than a hand-off.
 pub(super) const PREFOLD_FROM: usize = 512;
+
+/// What a batch can have changed; a mix can have changed anything.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// Text frames: only the streaming rows.
+    Text,
+    /// An edit of the title or description: no row.
+    Meta,
+    /// Ordinary status frames: the chrome's status and elapsed summary.
+    Activity,
+    All,
+}
 
 /// Where a batch's events reach the transcript.
 pub(super) enum Fold {
