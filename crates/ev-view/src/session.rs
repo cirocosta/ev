@@ -7,8 +7,8 @@ use std::rc::Rc;
 use ev_client::Client;
 use ev_gui::{
     AnyElement, AnyView, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
-    ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task, Window,
-    div, prelude::*, px,
+    ListAlignment, ListState, ParentElement, Pixels, Render, Size, Styled, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use ev_protocol::{Input, Streamed, Transcript};
 
@@ -142,8 +142,7 @@ pub struct SessionView {
     /// the window owns navigation; this view only places its strip.
     tab_strip: Option<AnyView>,
     presentation: pane::Presentation,
-    surface_width: Rc<Cell<Option<Pixels>>>,
-    surface_height: Rc<Cell<Option<Pixels>>>,
+    surface: Rc<Cell<Option<Size<Pixels>>>>,
     restore_anchor: Option<(local::LocalState, u64)>,
     opening: listing::Opening,
     /// Latest-position hint for the UI only; never permission to follow content.
@@ -346,13 +345,17 @@ impl Drop for SessionView {
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 
 impl SessionView {
+    /// Whether neither the file editor nor Changes covers the conversation.
+    fn conversation_in_front(&self) -> bool {
+        (!self.files.visible || self.presentation.managed) && !self.changing.open
+    }
+
     /// Whether another surface hides the message box: the file editor,
     /// Changes, a draft, search, markup, an inspector, a preview, a question
     /// or a review comment; its draft stays, but nothing may send, dictate
     /// or attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
-        (self.files.visible && !self.presentation.managed)
-            || self.changing.open
+        !self.conversation_in_front()
             || self.draft.is_some()
             || self.feed_search.is_some()
             || self.attaching.markup.is_some()
@@ -364,10 +367,8 @@ impl SessionView {
 
     pub(super) fn stop_in_header(&self) -> bool {
         // search replaces the protected draft but still renders a Stop footer.
-        let search_footer = self.feed_search.is_some()
-            && (!self.files.visible || self.presentation.managed)
-            && !self.changing.open
-            && self.draft.is_none();
+        let search_footer =
+            self.feed_search.is_some() && self.conversation_in_front() && self.draft.is_none();
         self.composer_hidden() && !search_footer
     }
 
@@ -491,8 +492,7 @@ impl SessionView {
                 external: false,
                 focus: pane::Focus::Session,
             },
-            surface_width: Rc::default(),
-            surface_height: Rc::default(),
+            surface: Rc::default(),
             restore_anchor: None,
             opening: listing::Opening::Pending,
             at_tail,
@@ -693,8 +693,7 @@ impl SessionView {
     fn render_traced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view: Entity<Self> = cx.entity();
         self.prepare_search(window, cx);
-        let conversation =
-            (!self.files.visible || self.presentation.managed) && !self.changing.open;
+        let conversation = self.conversation_in_front();
         if self.presentation.focus == pane::Focus::Session
             && self.prompt_inspector.is_none()
             && self.diagram_preview.is_none()
@@ -723,14 +722,8 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = ((conversation || self.commenting()) && self.draft.is_none()).then(|| {
-            self.panes.composer(
-                window,
-                cx,
-                self.surface_width.get(),
-                self.surface_height.get(),
-            )
-        });
+        let composer = ((conversation || self.commenting()) && self.draft.is_none())
+            .then(|| self.panes.composer(window, cx, self.surface_size(window)));
         let goal = conversation.then(|| self.goal_line(&view)).flatten();
         let body = div()
             .debug_selector(|| "session-body".into())

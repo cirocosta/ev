@@ -120,11 +120,7 @@ impl SessionView {
                 editing: comment.editing.is_some(),
                 message_saved: !self.editor.read(cx).text().is_empty()
                     || !self.attaching.pending.is_empty(),
-                height: f32::from(
-                    self.surface_height
-                        .get()
-                        .unwrap_or(window.viewport_size().height),
-                ),
+                height: f32::from(self.surface_size(window).height),
                 view,
             }
             .render(window, cx),

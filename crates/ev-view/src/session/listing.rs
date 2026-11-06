@@ -73,20 +73,44 @@ impl SessionView {
                     return;
                 }
                 // a short last turn is clamped to the end by the list.
-                let bottom = view
-                    .rows
-                    .len()
-                    .checked_sub(1)
-                    .and_then(|ix| view.list.bounds_for_item(ix));
-                if bottom.is_some_and(|bounds| {
-                    bounds.bottom() + px(super::TRANSCRIPT_BOTTOM_PADDING)
-                        <= view.list.viewport_bounds().bottom() + px(0.5)
-                }) {
+                if view.tail_in_view() {
                     view.at_tail.set(true);
                     view.panes.redraw_transcript(cx);
                 }
             });
         });
+    }
+
+    /// Whether the end of the last row, with the padding under it, shows.
+    fn tail_in_view(&self) -> bool {
+        let bottom = self
+            .rows
+            .len()
+            .checked_sub(1)
+            .and_then(|ix| self.list.bounds_for_item(ix));
+        bottom.is_some_and(|bounds| {
+            bounds.bottom() + px(super::TRANSCRIPT_BOTTOM_PADDING)
+                <= self.list.viewport_bounds().bottom() + px(0.5)
+        })
+    }
+
+    /// Notes a reader's action: anything waiting on the last one yields.
+    pub(super) fn bump_intent(&self) {
+        self.scroll_intent_generation
+            .set(self.scroll_intent_generation.get().wrapping_add(1));
+    }
+
+    /// The reader moved or pressed in the transcript: what the view would
+    /// have done to their place is off, and the latest hint is stale.
+    pub(super) fn reader_acted(&mut self, cx: &mut Context<Self>) {
+        self.bump_intent();
+        self.stream_anchor.set(None);
+        if let Some(state) = &mut self.feed_search {
+            state.pending_reveal = false;
+        }
+        if self.at_tail.replace(false) {
+            self.panes.redraw_transcript(cx);
+        }
     }
 
     /// New content makes the one-shot latest-position hint stale; never scroll.
@@ -99,8 +123,7 @@ impl SessionView {
     pub(super) fn jump_to_latest(&self) {
         self.stream_anchor.set(None);
         self.shift.borrow_mut().take();
-        self.scroll_intent_generation
-            .set(self.scroll_intent_generation.get().wrapping_add(1));
+        self.bump_intent();
         self.list.scroll_to(ListOffset {
             item_ix: self.rows.len(),
             offset_in_item: px(0.),
@@ -126,18 +149,7 @@ impl SessionView {
                     return;
                 }
                 let measuring = view.shift.borrow_mut().take().is_some();
-                let bottom = view
-                    .rows
-                    .len()
-                    .checked_sub(1)
-                    .and_then(|ix| view.list.bounds_for_item(ix));
-                if remaining == 4
-                    || measuring
-                    || bottom.is_none_or(|bounds| {
-                        bounds.bottom() + px(super::TRANSCRIPT_BOTTOM_PADDING)
-                            > view.list.viewport_bounds().bottom() + px(0.5)
-                    })
-                {
+                if remaining == 4 || measuring || !view.tail_in_view() {
                     // lazy height corrections need a few measured passes, not following.
                     if remaining > 1 {
                         view.latest_jump.set(Some((generation, remaining - 1)));

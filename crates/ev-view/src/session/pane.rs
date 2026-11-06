@@ -9,8 +9,8 @@ use std::rc::Rc;
 use ev_gui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
     GlobalElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Render,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder, px, relative,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder, px, relative,
 };
 
 use super::SessionView;
@@ -75,8 +75,7 @@ impl SessionView {
         };
         if self.presentation.external != external || self.presentation.focus != focus {
             if self.presentation.external != external {
-                self.surface_width.set(None);
-                self.surface_height.set(None);
+                self.surface.set(None);
             }
             self.presentation.external = external;
             self.presentation.focus = focus;
@@ -112,18 +111,20 @@ impl SessionView {
             .inspector(crate::layout::Panes::inspector_width(cx))
     }
 
+    /// The size this surface last measured, or else the window's.
+    pub(super) fn surface_size(&self, window: &Window) -> Size<Pixels> {
+        self.surface.get().unwrap_or(window.viewport_size())
+    }
+
     pub(crate) fn measured_surface(
         &self,
         child: AnyElement,
         session: WeakEntity<SessionView>,
     ) -> AnyElement {
         // measured geometry belongs to this surface, not to the window.
-        let (width, height) = (self.surface_width.clone(), self.surface_height.clone());
+        let surface = self.surface.clone();
         ev_view_ui::controls::on_prepaint(child, move |bounds, _, cx| {
-            let width_changed = width.replace(Some(bounds.size.width)) != Some(bounds.size.width);
-            let height_changed =
-                height.replace(Some(bounds.size.height)) != Some(bounds.size.height);
-            if width_changed || height_changed {
+            if surface.replace(Some(bounds.size)) != Some(bounds.size) {
                 let session = session.clone();
                 cx.defer(move |cx| {
                     let _ = session.update(cx, |_, cx| cx.notify());
@@ -198,32 +199,14 @@ fn draw_transcript(
             if delta.x == px(0.) && delta.y == px(0.) {
                 return;
             }
-            wheel.update(cx, |view, cx| {
-                view.scroll_intent_generation
-                    .set(view.scroll_intent_generation.get().wrapping_add(1));
-                view.stream_anchor.set(None);
-                if let Some(state) = &mut view.feed_search {
-                    state.pending_reveal = false;
-                }
-                // observe intent before nested scrolling or an unmeasured list
-                // can consume the wheel. any movement invalidates the latest hint.
-                if view.at_tail.replace(false) {
-                    view.panes.redraw_transcript(cx);
-                }
-            });
+            // observe intent before nested scrolling or an unmeasured list
+            // can consume the wheel.
+            wheel.update(cx, SessionView::reader_acted);
         })
         .on_mouse_down(ev_gui::MouseButton::Left, move |_, _, cx| {
             pause.update(cx, |view, cx| {
-                view.scroll_intent_generation
-                    .set(view.scroll_intent_generation.get().wrapping_add(1));
-                view.stream_anchor.set(None);
                 view.list.cancel_scroll_anchor();
-                if let Some(state) = &mut view.feed_search {
-                    state.pending_reveal = false;
-                }
-                if view.at_tail.replace(false) {
-                    view.panes.redraw_transcript(cx);
-                }
+                view.reader_acted(cx);
             });
         })
         .track_focus(&view.feed_focus)
@@ -316,11 +299,7 @@ impl Panes {
             })
         };
         let bar = pane(|view, _, window, cx| {
-            let width = f32::from(
-                view.surface_width
-                    .get()
-                    .unwrap_or(window.viewport_size().width),
-            );
+            let width = f32::from(view.surface_size(window).width);
             view.bar(view.title(), width, cx)
                 .w_full()
                 .into_any_element()
@@ -415,20 +394,14 @@ impl Panes {
 
     /// The box: cached at the height it last took while nothing it shows
     /// or its width changed, else drawn in place to take its new height.
-    pub(super) fn composer(
-        &self,
-        window: &Window,
-        cx: &App,
-        surface_width: Option<Pixels>,
-        surface_height: Option<Pixels>,
-    ) -> AnyElement {
+    pub(super) fn composer(&self, window: &Window, cx: &App, surface: Size<Pixels>) -> AnyElement {
         let size = &self.size;
         let widths = [
-            surface_width.unwrap_or(window.viewport_size().width),
+            surface.width,
             px(crate::layout::Panes::sidebar_width(cx)),
             px(crate::layout::Panes::inspector_width(cx)),
             window.viewport_size().height,
-            surface_height.unwrap_or(window.viewport_size().height),
+            surface.height,
         ];
         let moved = size.widths.replace(widths) != widths;
         let slot = size.height.get().filter(|_| !size.stale.get() && !moved);
@@ -870,7 +843,7 @@ mod tests {
             });
             cx.run_until_parked();
             view.read_with(cx, |view, _| {
-                assert_eq!(view.surface_height.get(), Some(px(height)));
+                assert_eq!(view.surface.get().map(|s| s.height), Some(px(height)));
                 assert_eq!(view.panes.size.widths.get()[4], px(height));
             });
             for selector in [

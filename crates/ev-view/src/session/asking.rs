@@ -48,11 +48,7 @@ impl SessionView {
         }
         let question = self.transcript.state.question.as_ref()?;
         let form = self.question_form(Key::top(0, 0), question)?;
-        let height = f32::from(
-            self.surface_height
-                .get()
-                .unwrap_or(window.viewport_size().height),
-        );
+        let height = f32::from(self.surface_size(window).height);
         Some(question::composer(
             question,
             &form,

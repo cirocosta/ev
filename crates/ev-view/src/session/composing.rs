@@ -40,11 +40,7 @@ impl SessionView {
     }
 
     pub(crate) fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(draft) = self
-            .draft
-            .as_ref()
-            .filter(|_| (!self.files.visible || self.presentation.managed) && !self.changing.open)
-        else {
+        let Some(draft) = self.draft.as_ref().filter(|_| self.conversation_in_front()) else {
             return false;
         };
         draft.close(cx);
@@ -983,11 +979,7 @@ impl SessionView {
         } else {
             self.voice_bar(view, cx)
         };
-        let surface_height = f32::from(
-            self.surface_height
-                .get()
-                .unwrap_or(window.viewport_size().height),
-        );
+        let surface_height = f32::from(self.surface_size(window).height);
         Composer {
             editor: &self.editor,
             mode: Mode::of(

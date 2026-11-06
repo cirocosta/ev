@@ -64,8 +64,7 @@ impl SessionView {
         self.forking.reveal = Some(seq);
         self.restore_anchor = None;
         self.opening = super::listing::Opening::Applied;
-        self.scroll_intent_generation
-            .set(self.scroll_intent_generation.get().wrapping_add(1));
+        self.bump_intent();
         self.apply_message_reveal(cx);
     }
 
