@@ -79,10 +79,10 @@ first click or key after idle is not a refresh late.
 
 1. Runs callbacks queued by `on_next_frame`.
 2. Builds `InputFrames` from window activity and input age (below).
-3. If the invalidator is dirty, or `force_render` is set: `Window::draw`,
-   then `present`, then clears the element arena.
-4. Otherwise presents the existing scene again if `require_presentation`,
-   `needs_present`, `InputFrames::present` or a glyph fade asks for it.
+3. If the invalidator is dirty: `Window::draw`, then `present`, then clears
+   the element arena.
+4. Otherwise presents the existing scene again if `needs_present`,
+   `InputFrames::present` or a glyph fade asks for it.
 5. Calls `complete_frame` and returns true (keep the clock) while dirty,
    callbacks wait, a present is pending, input is recent, the last draw
    was within `DRAW_GRACE`, or glyphs fade.

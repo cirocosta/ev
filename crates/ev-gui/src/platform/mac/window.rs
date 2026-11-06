@@ -1804,7 +1804,6 @@ unsafe extern "C" fn step(view: *mut c_void) {
         let more = callback(RequestFrameOptions {
             steady_refresh,
             reduced_power: reduced_power(),
-            ..Default::default()
         });
         window_state.lock().request_frame_callback = Some(callback);
         // an idle window stops its clock until the requester starts it.

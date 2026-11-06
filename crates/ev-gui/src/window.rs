@@ -1002,12 +1002,9 @@ impl Window {
                     crate::animation_clock() < fade_until.get(),
                     request_frame_options.reduced_power,
                 );
-                let present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || input.present
-                    || fading;
+                let present = needs_present.get() || input.present || fading;
 
-                if invalidator.is_dirty() || request_frame_options.force_render {
+                if invalidator.is_dirty() {
                     measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
@@ -1191,13 +1188,7 @@ impl Window {
     fn mark_view_dirty(&mut self, view_id: EntityId) {
         // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
         // should already be dirty.
-        for view_id in self
-            .rendered_frame
-            .dispatch_tree
-            .view_path(view_id)
-            .into_iter()
-            .rev()
-        {
+        for view_id in self.rendered_frame.dispatch_tree.view_path(view_id) {
             if !self.dirty_views.insert(view_id) {
                 break;
             }

@@ -97,9 +97,8 @@ registers its callbacks on it. A backend window provides:
 
 The frame contract is the important one. The callback given to
 `on_request_frame` runs when the display is ready for a frame. It
-receives `RequestFrameOptions` (`require_presentation`, `force_render`,
-`steady_refresh`) and returns whether it wants another frame. A backend
-may stop its clock when the answer is no; the closure returned by
+receives `RequestFrameOptions` (`steady_refresh`, `reduced_power`) and
+returns whether it wants another frame. A backend may stop its clock when the answer is no; the closure returned by
 `frame_requester` starts it again, and the window's invalidator (the
 `WindowInvalidator` that tracks dirty state; see
 [frames.md](frames.md#from-notify-to-a-dirty-window)) calls it when
