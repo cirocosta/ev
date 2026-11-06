@@ -925,4 +925,55 @@ mod tests {
             "the accepted maximum must fit the ceiling"
         );
     }
+
+    /// The docs contract keeps the description and the guide honest about
+    /// the recorder's scope, cap, and cadence; rewrap freely, keep the
+    /// collapsed word sequences.
+    #[test]
+    fn record_documentation_contract_carries_the_honesty_rules() {
+        let tools = RecordingTools::new("docs", std::env::temp_dir());
+        let spec = tools.specs().remove(0);
+        for phrase in [
+            "macOS only; Linux replies UNSUPPORTED",
+            "out-of-policy values are rejected, never clamped",
+            "the recording is never an attachment",
+            "unparsable fields are null with a metadata unparsed note",
+            "Encoded cadence is not compositor refresh; no smoothness claim",
+            "The region may include unrelated ambient content",
+            "capture can fail without Screen Recording permission",
+        ] {
+            assert!(
+                spec.description.contains(phrase),
+                "description missing: {phrase}"
+            );
+        }
+        assert_eq!(
+            spec.parameters["properties"]["duration"]["maximum"],
+            json!(ev_computer::record::MAX_DURATION_S)
+        );
+        assert_eq!(
+            spec.parameters["properties"]["duration"]["description"],
+            "recording length in seconds; 1..25; out-of-policy values are rejected, never clamped"
+        );
+        let guide = include_str!("../../../docs/computer.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for phrase in [
+            "Linux replies `UNSUPPORTED`",
+            "out-of-policy values are rejected, never clamped",
+            "`duration` is 1..25 s",
+            "the recording is never an attachment",
+            "`nominal_fps`, `encoded_frames`, and `codec`",
+            "\"metadata unparsed\" note",
+            CADENCE_NOTE,
+            "The region may include unrelated ambient content",
+            "capture can fail without Screen Recording permission",
+            "ignore status is not guaranteed",
+            "roughly 2.5 MB at 320x200 points and 40 MB at 1280x800",
+            ".agi.local/computer-recordings/<session>-<unix-ts>.mov",
+        ] {
+            assert!(guide.contains(phrase), "docs missing: {phrase}");
+        }
+    }
 }
