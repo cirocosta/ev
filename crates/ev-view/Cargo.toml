@@ -30,6 +30,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 tempfile = "3"
+# the labels parity test reads ev-computer's pinned action list directly.
+ev-computer = { path = "../ev-computer" }
 ev-view-document = { path = "../ev-view-document", features = ["test-support"] }
 ev-view-editor = { path = "../ev-view-editor", features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
