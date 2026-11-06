@@ -572,6 +572,47 @@ impl Computer {
         }
         Ok(())
     }
+    /// the ref form of wait: one total deadline spans every poll, and each
+    /// poll re-resolves the ref with normal identity validation, so no node
+    /// state is cached across polls and an identity change surfaces as
+    /// `STALE_REF` instead of a silent re-match.
+    fn wait_ref(&mut self, request: &Request, cx: &Context<'_>) -> Result<Value> {
+        let mut last: Option<Node> = None;
+        loop {
+            let node = match self.resolve(request.string("ref"), cx) {
+                Ok((node, _)) => node,
+                Err(mut error) => {
+                    if error.code == "TIMEOUT"
+                        && let Some(observed) = &last
+                    {
+                        describe_last_poll(&mut error, observed);
+                    }
+                    return Err(error);
+                }
+            };
+            if value_matches(
+                node.value.as_deref(),
+                request.string("value"),
+                request.string("match"),
+            ) && state_matches(&node, request.string("state"))
+            {
+                let mut data = serde_json::to_value(node)
+                    .map_err(|_| Failure::new("INTERNAL", "encode node"))?;
+                data.as_object_mut().map(|v| v.remove("id"));
+                read_delivery(&mut data);
+                break Ok(data);
+            }
+            last = Some(node);
+            if let Err(mut stopped) = cx.pause() {
+                if stopped.code == "TIMEOUT"
+                    && let Some(observed) = &last
+                {
+                    describe_last_poll(&mut stopped, observed);
+                }
+                return Err(stopped);
+            }
+        }
+    }
     fn run(&mut self, request: &Request, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
         cx.check()?;
         let action = request.action();
@@ -607,6 +648,7 @@ impl Computer {
                 cx.pause()?;
             },
             "snapshot" | "find" => self.observe(request, cx)?,
+            "wait" if request.fields.contains_key("ref") => self.wait_ref(request, cx)?,
             "wait" => loop {
                 match self.observe(request, cx) {
                     Ok(data) => break data,
@@ -704,6 +746,23 @@ fn matches_text(actual: &str, pattern: &str, mode: &str) -> bool {
         } else {
             actual == pattern
         }
+}
+/// an empty pattern is no predicate; a stated predicate never matches an
+/// omitted value, because protected and oversized values observe as None.
+fn value_matches(value: Option<&str>, pattern: &str, mode: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    value.is_some_and(|actual| matches_text(actual, pattern, mode))
+}
+/// the ref-wait timeout describes the last poll's observation, not the whole
+/// interval and not permanent absence; the observed value is what the caller
+/// would have to fetch with get otherwise.
+fn describe_last_poll(error: &mut Failure, node: &Node) {
+    error.message = format!(
+        "predicate did not hold at the last poll (value: {})",
+        node.value.as_deref().unwrap_or("omitted"),
+    );
 }
 fn state_matches(node: &Node, predicate: &str) -> bool {
     if predicate.is_empty() {
