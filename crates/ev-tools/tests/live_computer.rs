@@ -851,6 +851,94 @@ fn main_display_capture_reports_origin_and_retina_scale() {
     eprintln!("main display capture PASS {width}x{height} scale={sx}x{sy}; pixels not retained");
 }
 
+/// latest key-down count the fixture flushed into its state file; each sample
+/// waits for at least one timer tick so a landed key cannot stay invisible.
+fn settled_keydowns(root: &Path) -> i64 {
+    let end = Instant::now() + Duration::from_millis(800);
+    let mut value = 0;
+    while Instant::now() < end {
+        if let Ok(bytes) = fs::read(root.join("state.json"))
+            && let Ok(state) = serde_json::from_slice::<Value>(&bytes)
+        {
+            value = state["keyDowns"].as_i64().unwrap_or(0);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    value
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "moves real focus between two owned fixtures and posts key input; needs graphical session and OS permissions"]
+#[allow(clippy::too_many_lines)] // keep the two-window focus-guard scenario visible together.
+fn guarded_press_never_reaches_the_wrong_window() {
+    // two disposable fixtures share the desktop while one driver drives it; each
+    // fixture counts the key downs it receives, so a dispatch that lands anywhere
+    // wrong is observable in that fixture's own state file.
+    let temporary_a = temporary_fixture();
+    let root_a = temporary_a.path().to_path_buf();
+    let temporary_b = temporary_fixture();
+    let root_b = temporary_b.path().to_path_buf();
+    let _fixture_a = launch(&root_a, "macos", temporary_a);
+    let _fixture_b = launch(&root_b, "macos", temporary_b);
+    let tools =
+        ToolSet::new(root_a.clone(), BTreeMap::new()).with_extension(Arc::new(ComputerTools::new(
+            "focus-guard-live",
+            Arc::new(|_| panic!("no capture in focus guard probe")),
+        )));
+    let mut driver = Driver {
+        tools,
+        root: root_a.clone(),
+        sequence: 0,
+    };
+    let title = "ev accessible macOS fixture";
+    let first = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    let listed = first["windows"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "one fixture window first: {first}");
+    let handle_a = listed[0]["window"].clone();
+    let both = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    let listed = both["windows"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "second fixture window missing: {both}");
+    let handle_b = listed
+        .iter()
+        .map(|row| &row["window"])
+        .find(|handle| **handle != handle_a)
+        .unwrap()
+        .clone();
+
+    // B owns focus; the guard must refuse a chord whose named target is A.
+    driver.call(json!({"action":"focus_window","window":handle_b}));
+    let refused = driver.invoke(json!({"action":"press","key":"Cmd+A","window":handle_a}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "ACTION_FAILED", "{refused}");
+    assert_eq!(refused["error"]["delivery"], "not_delivered", "{refused}");
+    assert_eq!(refused["error"]["retry_safe"], true, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("foreground"),
+        "guard lost its reason: {refused}"
+    );
+    // the wrong-window key downs count must be zero in both fixtures.
+    assert_eq!(settled_keydowns(&root_a), 0, "keys reached fixture A");
+    assert_eq!(settled_keydowns(&root_b), 0, "keys reached fixture B");
+
+    // re-observation: focus moves to A, then the guarded retry succeeds.
+    driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    driver.call(json!({"action":"focus_window","window":handle_a}));
+    driver.call(json!({"action":"press","key":"Cmd+A","window":handle_a}));
+    let delivered = state(&root_a, |v| v["keyDowns"] == 1);
+    assert_eq!(delivered["keyDowns"], 1, "guarded chord did not reach A");
+    assert_eq!(settled_keydowns(&root_b), 0, "guarded chord reached B");
+    fs::write(
+        root_a.join("focus-guard-readback.json"),
+        json!({"refused":refused,"retry":"delivered"}).to_string(),
+    )
+    .unwrap();
+    driver.tools.close();
+}
+
 fn long_text_and_identity(
     driver: &mut Driver,
     window: &Value,
