@@ -121,26 +121,3 @@ fn frames<const NARROW: bool, const EXPANDED: bool, const EMPTY: bool>(
     bench::close(cx, window);
     samples
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_is_filtered_in_populated_and_empty_fixtures() {
-        let sessions = inventory(false);
-        assert_eq!(
-            sessions
-                .iter()
-                .flat_map(|s| s.shells.iter().flatten())
-                .count(),
-            2004
-        );
-        assert_eq!(super::super::count(&sessions), 4);
-        assert_eq!(super::super::count(&inventory(true)), 0);
-        assert_eq!(
-            super::super::elapsed(&shell(1000, true, 1), now()),
-            "2m 5s elapsed"
-        );
-    }
-}

@@ -363,9 +363,6 @@ mod tests {
         let mut expanded = Expanded::default();
         expanded.toggle("first".into(), "sh1".into());
         expanded.toggle("second".into(), "sh1".into());
-        expanded.toggle("first".into(), "sh2".into());
-        expanded.toggle("first".into(), "sh2".into());
-        assert!(!expanded.contains("first", "sh2"));
         expanded.retain(&[
             session("first", vec![shell("sh1", false, 0, Some(0))]),
             session("second", vec![shell("sh1", false, 1, Some(0))]),

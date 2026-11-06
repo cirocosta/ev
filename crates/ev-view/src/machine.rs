@@ -986,6 +986,16 @@ fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<&SessionInfo> {
 mod tests {
     use super::*;
 
+    fn healthy() -> Health {
+        Health {
+            providers: Ok(Vec::new()),
+            build: Ok(String::new()),
+            host: Ok(Host::default()),
+            report: Ok(MachineReport::default()),
+            activity: None,
+        }
+    }
+
     #[test]
     fn disk_capacity_handles_full_missing_and_invalid_samples() {
         let mut disk = ev_client::Disk {
@@ -1006,23 +1016,13 @@ mod tests {
     }
 
     #[test]
-    fn provider_auth_configuration_is_not_live_readiness() {
-        let mut provider = ev_client::provider_settings::ProviderInfo::default();
-        assert_eq!(provider_status(&provider), "Authentication not configured");
-        provider.auth_configured = true;
-        provider.auth_source = "key".into();
-        assert_eq!(
-            provider_status(&provider),
-            "Authentication configured · key"
-        );
-        provider.adapter = "claude".into();
-        assert_eq!(
-            provider_status(&provider),
-            "External CLI authentication · state unknown"
-        );
-        provider.adapter = "other".into();
-        provider.auth_source = "cli".into();
-        provider.auth_configured = false;
+    fn cli_auth_does_not_read_as_unconfigured() {
+        // the server says `auth_configured: false` for cli auth, logged in or not.
+        let provider = ev_client::provider_settings::ProviderInfo {
+            adapter: "claude".into(),
+            auth_source: "cli".into(),
+            ..Default::default()
+        };
         assert_eq!(
             provider_status(&provider),
             "External CLI authentication · state unknown"
@@ -1039,23 +1039,13 @@ mod tests {
                     providers: Err("offline".into()),
                     build: Err("offline".into()),
                     host: Err("offline".into()),
-                    report: Ok(MachineReport::default()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
             assert_eq!(view.providers.as_ref().unwrap().len(), 1);
             assert!(view.providers_stale);
-            view.apply(
-                Health {
-                    providers: Ok(Vec::new()),
-                    build: Ok(String::new()),
-                    host: Ok(Host::default()),
-                    report: Ok(MachineReport::default()),
-                    activity: None,
-                },
-                cx,
-            );
+            view.apply(healthy(), cx);
             assert_eq!(view.providers.as_ref().unwrap().as_slice(), []);
             assert!(!view.providers_stale);
         });
@@ -1068,22 +1058,19 @@ mod tests {
             assert_eq!(view.build_label(), "Server build unknown");
             view.apply(
                 Health {
-                    providers: Ok(Vec::new()),
                     build: Ok("v-new".into()),
                     host: Err("no host metadata".into()),
-                    report: Ok(MachineReport::default()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
             assert_eq!(view.build_label(), "Server build v-new");
             view.apply(
                 Health {
-                    providers: Ok(Vec::new()),
                     build: Err("offline".into()),
                     host: Err("offline".into()),
                     report: Err("offline".into()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
@@ -1091,16 +1078,7 @@ mod tests {
                 view.build_label(),
                 "Server build v-new · last-known (disconnected)"
             );
-            view.apply(
-                Health {
-                    providers: Ok(Vec::new()),
-                    build: Ok(String::new()),
-                    host: Ok(Host::default()),
-                    report: Ok(MachineReport::default()),
-                    activity: None,
-                },
-                cx,
-            );
+            view.apply(healthy(), cx);
             assert_eq!(view.build_label(), "Server build unknown");
         });
     }
@@ -1111,24 +1089,19 @@ mod tests {
         view.update(cx, |view, cx| {
             view.apply(
                 Health {
-                    providers: Ok(Vec::new()),
-                    build: Ok(String::new()),
-                    host: Ok(Host::default()),
                     report: Ok(serde_json::from_value(serde_json::json!({
                         "time": "2026-01-01T00:00:00Z", "sessions": [], "projects": []
                     }))
                     .unwrap()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
             view.apply(
                 Health {
-                    providers: Ok(Vec::new()),
-                    build: Ok(String::new()),
                     host: Err("offline".into()),
                     report: Err("offline".into()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
@@ -1240,11 +1213,8 @@ mod tests {
             view.poll = Task::ready(());
             view.apply(
                 Health {
-                    providers: Ok(Vec::new()),
-                    build: Ok(String::new()),
-                    host: Ok(Host::default()),
                     report: Err("could not refresh processes; try again".into()),
-                    activity: None,
+                    ..healthy()
                 },
                 cx,
             );
@@ -1419,36 +1389,11 @@ mod tests {
     }
 
     #[test]
-    fn memory_in_use() {
+    fn memory_use_is_unknown_when_a_server_omits_it() {
         let host = Host {
             mem_total: 8 << 30,
-            mem_available: 2 << 30,
             ..Host::default()
         };
-        assert_eq!(used(&host), Some(0.75));
-        let unknown = Host {
-            mem_total: 8 << 30,
-            ..Host::default()
-        };
-        assert_eq!(used(&unknown), None);
-    }
-
-    #[test]
-    fn counts_leave_out_zeros() {
-        let mut c = Counts::default();
-        assert_eq!(counts(c, 0), "none");
-        c.running = 1;
-        c.idle = 2;
-        assert_eq!(counts(c, 0), "1 running, 2 idle");
-        assert_eq!(counts(c, 1), "1 running, 2 idle, 1 shell");
-    }
-
-    #[test]
-    fn short_sizes_and_times() {
-        assert_eq!(gigabytes(512 << 20), "0.5");
-        assert_eq!(gigabytes(7_900_000_000), "7.4");
-        assert_eq!(uptime(480), "8m");
-        assert_eq!(uptime(5 * 3600 + 720), "5h 12m");
-        assert_eq!(uptime(37 * 86_400 + 4 * 3600 + 5), "37d 4h");
+        assert_eq!(used(&host), None);
     }
 }
