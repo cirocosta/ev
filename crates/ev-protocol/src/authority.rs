@@ -36,6 +36,10 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    /// Successful MCP selections in completion order, including nested calls.
+    /// These are restoration evidence, never additional model messages.
+    pub mcp_selections: Vec<McpSelection>,
+    pending_mcp: BTreeMap<String, Arc<model::ToolCall>>,
     pub approval: Option<Value>,
     pub question: Option<Value>,
     pub closed: bool,
@@ -106,6 +110,35 @@ enum Retained {
     /// of the memory of a decoded value.
     Line(Bytes),
 }
+/// One successful selection, retaining shared evidence rather than another schema.
+#[derive(Debug, Clone)]
+pub struct McpSelection {
+    pub call: Arc<model::ToolCall>,
+    result: Retained,
+}
+impl McpSelection {
+    /// Decode only when restoring tools, outside the session owner mutex.
+    pub fn text(&self) -> Cow<'_, str> {
+        match &self.result {
+            Retained::Message(payload) => Cow::Borrowed(text(payload, "text")),
+            Retained::Line(line) => {
+                let raw = line_value(line);
+                let key = if raw["type"] == "message" {
+                    "message"
+                } else {
+                    "codemode_result"
+                };
+                Cow::Owned(text(&raw[key], "text").into())
+            }
+        }
+    }
+}
+impl PartialEq for McpSelection {
+    fn eq(&self, other: &Self) -> bool {
+        self.call == other.call && self.text() == other.text()
+    }
+}
+
 /// The `message` of an event line, ignoring its other fields.
 #[derive(Deserialize)]
 struct LineMessage<T> {
@@ -1124,16 +1157,13 @@ impl AuthoritativeState {
                 self.remember_message(record, &message);
                 self.index_message(record, &message);
                 self.track_calls(&message);
-                self.message_records.push(line.map_or_else(
-                    || MessageRecord::from(record.clone()),
-                    |line| MessageRecord(Retained::Line(line.clone())),
-                ));
+                self.retain_message_record(record, line, &message);
                 if self.turn_open.is_empty() {
                     self.flush_file_notices();
                 }
             }
             "file.edit" => self.retain_file_edit(raw),
-            "codemode.call" | "codemode.result" => self.retain_codemode(raw, e),
+            "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
             "compact" => self.compact = raw["compact"].clone(),
             "turn.end" => {
                 self.flush_file_notices();
@@ -1182,7 +1212,41 @@ impl AuthoritativeState {
         }
     }
 
+    fn retain_message_record(
+        &mut self,
+        raw: &Value,
+        line: Option<&Bytes>,
+        fields: &MessageFields<'_>,
+    ) {
+        let record = line.map_or_else(
+            || MessageRecord::from(raw.clone()),
+            |line| MessageRecord(Retained::Line(line.clone())),
+        );
+        if fields
+            .tool_calls
+            .iter()
+            .any(|(_, name)| name == "mcp_select_tool")
+        {
+            for call in record.message().tool_calls {
+                if call.name == "mcp_select_tool" {
+                    self.pending_mcp.insert(call.id.clone(), Arc::new(call));
+                }
+            }
+        }
+        if let Some(call) = self.pending_mcp.remove(fields.tool_call_id.as_ref()) {
+            let payload = record.value();
+            if !fields.failed && !flag(&payload, "interrupted") && !flag(&payload, "skipped") {
+                self.mcp_selections.push(McpSelection {
+                    call,
+                    result: record.0.clone(),
+                });
+            }
+        }
+        self.message_records.push(record);
+    }
+
     fn start_turn(&mut self) {
+        self.pending_mcp.clear();
         self.turn_messages = self.message_records.len();
         self.nested_ids.clear();
         self.nested_recipes.clear();
@@ -1196,7 +1260,7 @@ impl AuthoritativeState {
         self.diagram_attempts = 0;
     }
 
-    fn retain_codemode(&mut self, raw: &Value, e: &Event) {
+    fn retain_codemode(&mut self, raw: &Value, line: Option<&Bytes>, e: &Event) {
         if let Some(c) = e.codemode_call.as_deref() {
             self.nested_ids.insert(c.call.id.clone());
             if let Some(read) = &c.deferred {
@@ -1206,9 +1270,26 @@ impl AuthoritativeState {
             self.nested.push(c.clone());
             return;
         }
-        if let Some(result) = e.codemode_result.as_deref() {
-            self.nested
-                .retain(|call| call.parent != result.parent || call.call.id != result.call);
+        if let Some(result) = e.codemode_result.as_deref()
+            && let Some(index) = self
+                .nested
+                .iter()
+                .position(|call| call.parent == result.parent && call.call.id == result.call)
+        {
+            let call = self.nested.remove(index).call;
+            if call.name == "mcp_select_tool" && !result.failed && !result.interrupted {
+                self.mcp_selections.push(McpSelection {
+                    call: Arc::new(model::ToolCall {
+                        id: call.id,
+                        name: call.name,
+                        arguments: call.arguments,
+                    }),
+                    result: line.map_or_else(
+                        || Retained::Message(Arc::new(raw["codemode_result"].clone())),
+                        |line| Retained::Line(line.clone()),
+                    ),
+                });
+            }
         }
         let edit = &raw["codemode_result"]["facts"]["edit"];
         if present(edit, "path") {

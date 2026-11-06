@@ -563,6 +563,94 @@ fn compaction_keeps_tools_and_instructions_and_breaks_history_once() {
 }
 
 #[test]
+fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
+    for outer_failure in [false, true] {
+        let mut scene = Scene::new();
+        mcp_server(&scene.root);
+        let select = r#"(call "mcp_select_tool" {"server":"local","tool":"zulu"})"#;
+        let source = if outer_failure {
+            format!("(do {select} (/ 1 0))")
+        } else {
+            select.into()
+        };
+        scene.turn(
+            input("select"),
+            vec![
+                calls(&[("codemode", json!({"source":source}))]),
+                reply("selected"),
+            ],
+        );
+        assert!(
+            scene
+                .requests()
+                .last()
+                .unwrap()
+                .tools
+                .iter()
+                .any(|tool| tool.name == "mcp__local__zulu")
+        );
+        scene = scene.reload();
+        scene.turn(
+            input("use after reload"),
+            vec![
+                calls(&[("mcp__local__zulu", json!({"q":"reload"}))]),
+                reply("used"),
+            ],
+        );
+        let requests = scene.requests();
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .tools
+                .iter()
+                .any(|tool| tool.name == "mcp__local__zulu")
+        );
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.role == "tool" && message.text.contains("found"))
+        );
+        let boundary = scene
+            .session
+            .events()
+            .iter()
+            .rfind(|event| text(event, "type") == "message")
+            .unwrap()["seq"]
+            .as_u64()
+            .unwrap();
+        let from = text(&scene.session.info(), "id").to_owned();
+        scene.session = scene.manager.fork(&from, &new_id(), boundary).unwrap();
+        scene.turns = scene
+            .session
+            .events()
+            .iter()
+            .filter(|event| text(event, "type") == "turn.end")
+            .count();
+        scene.turn(
+            input("use after fork"),
+            vec![
+                calls(&[("mcp__local__zulu", json!({"q":"fork"}))]),
+                reply("used"),
+            ],
+        );
+        assert!(
+            scene
+                .requests()
+                .last()
+                .unwrap()
+                .tools
+                .iter()
+                .any(|tool| tool.name == "mcp__local__zulu")
+        );
+        scene.end();
+    }
+}
+
+#[test]
 fn a_fork_repeats_its_source_under_the_source_key() {
     let mut scene = Scene::new();
     mcp_server(&scene.root);

@@ -1,7 +1,7 @@
 //! Adapters bind real integrations to the same tool admission boundary.
 use crate::{Result, ToolError, ToolExtension, ToolResult, spec};
 use cap_std::fs::OpenOptionsExt;
-use ev_protocol::authority::MessageRecord;
+use ev_protocol::authority::McpSelection;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use serde::Deserialize;
 use serde_json::json;
@@ -370,30 +370,20 @@ impl McpTools {
             manager: Mutex::new(ev_mcp::Manager::new(config, environment)),
         }
     }
-    /// Offer again what a session's log records, in log order, selected and
-    /// the servers still allow. Only a success replies with the selected
-    /// schema. With no server, `records` is not asked for.
-    pub fn restore(&self, records: impl FnOnce() -> Vec<MessageRecord>) {
+    /// Offer successful direct and nested selections in durable completion order.
+    /// With no server, `selections` is not asked for.
+    pub fn restore(&self, selections: impl FnOnce() -> Vec<McpSelection>) {
         let Ok(mut manager) = self.manager.lock() else {
             return;
         };
         if !manager.available() {
             return;
         }
-        let mut calls = BTreeMap::new();
-        for record in records() {
-            let message = record.message();
-            for call in &message.tool_calls {
-                if call.name == "mcp_select_tool"
-                    && let Ok(select) = crate::decode::<Select>(&call.arguments)
-                {
-                    calls.insert(call.id.clone(), select);
-                }
-            }
-            if let Some(select) = calls.remove(&message.tool_call_id)
-                && let Ok(spec) = serde_json::from_str(&message.text)
+        for selection in selections() {
+            if let Ok(select) = crate::decode::<Select>(&selection.call.arguments)
+                && let Ok(spec) = serde_json::from_str(&selection.text())
             {
-                // a refused selection is the model's to make again.
+                // current configuration, names and schema bounds still apply.
                 let _ = manager.restore(&select.server, &select.tool, spec);
             }
         }

@@ -189,12 +189,30 @@ fn mcp_restore_reads_successful_selections_in_log_order() {
         reply("5", schema("orphan")),
     ];
     let mcp = McpTools::new(config, std::env::vars().collect());
-    mcp.restore(|| {
-        messages
-            .iter()
-            .map(|message| serde_json::to_value(message).unwrap().into())
-            .collect()
-    });
+    let mut state = ev_protocol::authority::AuthoritativeState::default();
+    for (kind, payload) in [
+        (
+            "session",
+            json!({"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}),
+        ),
+        ("turn.start", json!({"id":"turn"})),
+    ] {
+        let key = if kind == "session" {
+            "session"
+        } else {
+            "turn_start"
+        };
+        let mut event = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":kind});
+        event[key] = payload;
+        state.apply(&event).unwrap();
+    }
+    for message in &messages[..messages.len() - 1] {
+        state.apply(&json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":"message","message":message})).unwrap();
+    }
+    let before = state.mcp_selections.clone();
+    state.apply(&json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":"message","message":messages.last().unwrap()})).unwrap();
+    assert_eq!(state.mcp_selections, before);
+    mcp.restore(|| state.mcp_selections);
     let tools =
         ToolSet::new(dir.path().into(), std::env::vars().collect()).with_extension(Arc::new(mcp));
     let added: Vec<_> = tools

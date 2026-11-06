@@ -1324,6 +1324,102 @@ mod admission_tests {
             json!({"parent":parent,"call":id,"text":"rows","facts":{"edit":{"path":"/w"}}}),
         )
     }
+    #[test]
+    fn mcp_selection_projection_keeps_success_order_without_model_messages() {
+        let mut state = codemode_turn();
+        let mut replay = state.clone();
+        let mut log = Vec::new();
+        let schema = |tool: &str| {
+            json!({"name":format!("mcp__local__{tool}"),"parameters":{"type":"object"}}).to_string()
+        };
+        let direct = |id: &str, tool: &str| json!({"role":"assistant","tool_calls":[{"id":id,"name":"mcp_select_tool","arguments":{"server":"local","tool":tool}}]});
+        let mut push = |kind: &str, key: &str, payload: Value| {
+            let raw = event(state.last_seq + 1, kind, key, payload);
+            state.apply(&raw).unwrap();
+            log.push(raw);
+        };
+        push("message", "message", direct("direct", "zulu"));
+        push(
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"direct","text":schema("zulu")}),
+        );
+        for (id, tool, failed, interrupted) in [
+            ("nested", "alpha", false, false),
+            ("failed", "refused", true, false),
+            ("interrupted", "interrupted", false, true),
+        ] {
+            push(
+                "codemode.call",
+                "codemode_call",
+                json!({"parent":"outer","call":{"id":id,"name":"mcp_select_tool","arguments":{"server":"local","tool":tool}}}),
+            );
+            push(
+                "codemode.result",
+                "codemode_result",
+                json!({"parent":"outer","call":id,"text":schema(tool),"failed":failed,"interrupted":interrupted}),
+            );
+        }
+        push("message", "message", direct("again", "zulu"));
+        push(
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"again","text":schema("zulu")}),
+        );
+        for flag in ["failed", "interrupted", "skipped"] {
+            let id = format!("direct-{flag}");
+            push("message", "message", direct(&id, flag));
+            let mut result = json!({"role":"tool","tool_call_id":id,"text":schema(flag)});
+            result[flag] = json!(true);
+            push("message", "message", result);
+        }
+        push(
+            "codemode.call",
+            "codemode_call",
+            json!({"parent":"outer","call":{"id":"open","name":"mcp_select_tool","arguments":{"server":"local","tool":"unanswered"}}}),
+        );
+        assert_eq!(
+            state
+                .mcp_selections
+                .iter()
+                .map(|selection| selection.call.arguments["tool"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["zulu", "alpha", "zulu"]
+        );
+        assert!(
+            !state
+                .messages()
+                .iter()
+                .any(|message| message.text.contains("mcp__local__alpha"))
+        );
+        let before = state.clone();
+        assert!(
+            state
+                .apply(&nested_result(state.last_seq + 1, "wrong-parent", "open"))
+                .is_err()
+        );
+        assert_eq!(state, before);
+        let mut text_replay = codemode_turn();
+        for raw in log {
+            let encoded = serde_json::to_string(&raw).unwrap();
+            let line = bytes::Bytes::from(encoded.clone());
+            let selections = text_replay.mcp_selections.len();
+            replay.apply_line(&raw, &line).unwrap();
+            text_replay.apply_text(&encoded, &line).unwrap();
+            if text_replay.mcp_selections.len() > selections {
+                let selection = text_replay.mcp_selections.last().unwrap();
+                let Retained::Line(retained) = &selection.result else {
+                    panic!("selection copied its payload")
+                };
+                assert_eq!(retained.as_ptr(), line.as_ptr());
+                let copied = selection.clone();
+                assert!(Arc::ptr_eq(&selection.call, &copied.call));
+            }
+        }
+        assert_eq!(state, replay);
+        assert_eq!(state, text_replay);
+    }
+
     fn marked(seq: u64, parent: &str, id: &str, recipe: u32, stage: u32) -> Value {
         let mut raw = nested(seq, parent, id, "read_file");
         raw["codemode_call"]["deferred"] = json!({
