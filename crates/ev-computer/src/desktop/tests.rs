@@ -1963,6 +1963,30 @@ fn a_malformed_probe_reply_fails_instead_of_reporting_a_clean_desktop() {
 }
 
 #[test]
+fn a_lost_re_probe_after_confirmed_releases_stays_uncertain_with_the_post_count() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = Vec::new();
+    // one canned reply only: the re-probe's reply is lost, like a helper that
+    // died between the release and the verification.
+    let error = recovery(
+        &cx,
+        &[json!({"modifiers":["cmd"],"buttons":[],"keys":[],"pointer":{"x":0.0,"y":0.0}})],
+        super::recovery::macos_probe,
+        &mut posts,
+    )
+    .unwrap_err();
+    // the release was confirmed; the lost verification is uncertain, and the
+    // envelope keeps the confirmed post count.
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(1));
+    assert_eq!(posts.len(), 1);
+}
+
+#[test]
 fn release_input_dispatches_without_a_target_and_reports_the_envelope() {
     let (mut computer, world) = setup();
     world.lock().unwrap().held_controls = 2;
