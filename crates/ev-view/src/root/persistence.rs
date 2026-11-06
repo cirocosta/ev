@@ -28,6 +28,9 @@ pub(super) struct Persistence {
     pending: BTreeMap<Key, (LocalState, String)>,
     conflicts: BTreeMap<Key, (LocalState, String)>,
     last: Option<(Snapshot, BTreeMap<String, String>)>,
+    /// Ticks that copied every surface, which an idle window takes none of.
+    #[cfg(test)]
+    captures: usize,
     quit: QuitState,
     generation: u64,
     pub(super) window: Option<ev_gui::AnyWindowHandle>,
@@ -244,16 +247,24 @@ impl Root {
             .and_then(|target| self.retained.get(target))
     }
 
+    /// Arms one save for a change that may have just happened, within the
+    /// 750 ms bound. The tick waits for an update after its own, so an idle
+    /// window has no timer.
     fn start_workbench_writer(&mut self, cx: &mut Context<Self>) {
         self.persistence.timer = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(750))
-                    .await;
-                if this.update(cx, super::Root::save_workbench).is_err() {
-                    break;
+            cx.background_executor()
+                .timer(Duration::from_millis(750))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if let Some(ticking) = root.persistence.timer.take() {
+                    ticking.detach();
                 }
-            }
+                root.save_workbench(cx);
+                let root = cx.weak_entity();
+                cx.on_next_update(move |cx| {
+                    let _ = root.update(cx, Self::start_workbench_writer);
+                });
+            });
         }));
     }
 
@@ -272,6 +283,10 @@ impl Root {
                 return;
             }
             None => (),
+        }
+        #[cfg(test)]
+        {
+            self.persistence.captures += 1;
         }
         let mut state = Snapshot {
             workbench: self.workbench.session_projection(),
@@ -302,7 +317,15 @@ impl Root {
         if let Err(error) = store.save(state, drafts) {
             self.persistence.status = Status::Unavailable;
             self.report("failed", "Workbench save failed", error.to_string(), cx);
+            return;
         }
+        // nothing else wakes the next tick to poll this write's result.
+        cx.spawn(async move |this, cx| {
+            let flush = cx.background_executor().spawn(async move { store.flush() });
+            let _ = flush.await;
+            let _ = this.update(cx, |_, _| ());
+        })
+        .detach();
     }
 
     fn refresh_recoveries(&mut self, cx: &mut Context<Self>) {
@@ -1094,6 +1117,152 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
         root.read_with(cx, |root, _| assert!(root.exit_prompt.is_none()));
+    }
+
+    /// A window with a long transcript in a store of its own, past the first
+    /// save and the ticks that follow it.
+    fn settled_window<'a>(
+        directory: &std::path::Path,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Root>,
+        Arc<Store<Snapshot>>,
+        Key,
+        &'a mut ev_gui::VisualTestContext,
+    ) {
+        let store = Arc::new(Store::<Snapshot>::open(directory.to_path_buf()).unwrap());
+        let key: Key = ("mac".into(), format!("{:032x}", 5));
+        let (events, feed) = async_channel::unbounded();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ev-protocol/tests/fixtures/multiturn.jsonl"
+        );
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let event = serde_json::from_str(line).unwrap();
+            let signal = ev_client::Signal::Event(Box::new(event));
+            events
+                .try_send(crate::feed::Followed::Signal(signal))
+                .unwrap();
+        }
+        let (loaded, opened) = (store.clone(), key.clone());
+        let (root, cx) = cx.add_window_view(move |_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.finish_workbench_load(Ok((loaded, None, Vec::new())), cx);
+            let view = cx.new(|cx| {
+                SessionView::with_feed(
+                    opened.0.clone(),
+                    opened.1.clone(),
+                    crate::bench_client(),
+                    root.clients.clone(),
+                    feed,
+                    cx,
+                )
+            });
+            root.workbench.ensure(&opened);
+            root.retained.insert(opened.clone(), view.clone());
+            root.selected = Some(opened);
+            root.session = Some(view);
+            root
+        });
+        drop(events);
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(260.)));
+        cx.run_until_parked();
+        for _ in 0..8 {
+            tick(cx);
+            store.flush().unwrap();
+        }
+        (root, store, key, cx)
+    }
+
+    fn tick(cx: &mut TestAppContext) {
+        cx.executor().advance_clock(Duration::from_millis(750));
+        cx.run_until_parked();
+    }
+
+    #[ev_gui::test]
+    fn an_idle_window_arms_no_tick_and_takes_no_capture(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, store, key, cx) = settled_window(directory.path(), cx);
+        let captures = |cx: &mut ev_gui::VisualTestContext| {
+            root.read_with(cx, |root, _| root.persistence.captures)
+        };
+        let settled = captures(cx);
+        assert!(settled > 0, "the first tick writes the record");
+        for _ in 0..40 {
+            tick(cx);
+        }
+        assert_eq!(captures(cx), settled, "idle ticks copied every surface");
+        root.read_with(cx, |root, _| {
+            assert!(
+                root.persistence.timer.is_none(),
+                "an idle window armed a tick"
+            );
+        });
+
+        // a wheel notifies neither the root nor the session view.
+        let before = store.load().unwrap().unwrap().state.surfaces[0].1.clone();
+        let center = ev_gui::point(ev_gui::px(600.), ev_gui::px(130.));
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
+            position: center,
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(ev_gui::px(0.), ev_gui::px(-120.))),
+            modifiers: ev_gui::Modifiers::default(),
+            touch_phase: ev_gui::TouchPhase::Moved,
+        });
+        cx.executor().advance_clock(Duration::from_millis(749));
+        cx.run_until_parked();
+        assert_eq!(captures(cx), settled, "the tick came before its bound");
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(captures(cx), settled + 1, "a scroll waited past the bound");
+        store.flush().unwrap();
+        let after = store.load().unwrap().unwrap().state.surfaces[0].1.clone();
+        assert_ne!(before, after, "the scroll was not saved");
+
+        // a draft saves through the tick a change arms, and a quit needs no tick.
+        let view = root.read_with(cx, |root, _| root.retained[&key].clone());
+        let saved_draft = || {
+            let mut drafts = store.load().unwrap().unwrap().drafts;
+            drafts.remove(&serde_json::to_string(&key).unwrap())
+        };
+        view.update(cx, |view, cx| view.recover_text("unsent", cx));
+        tick(cx);
+        store.flush().unwrap();
+        assert_eq!(saved_draft(), Some(Draft::Inline("unsent".into())));
+        view.update(cx, |view, cx| view.recover_text("at quit", cx));
+        root.update(cx, |root, cx| assert!(root.workbench_keep_open(false, cx)));
+        store.flush().unwrap();
+        let quit = Draft::Inline("unsent\nat quit".into());
+        assert_eq!(saved_draft(), Some(quit));
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert!(matches!(root.persistence.quit, QuitState::Ready));
+        });
+    }
+
+    #[ev_gui::test]
+    fn a_failed_write_is_reported_with_no_update_after_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, store, _, cx) = settled_window(directory.path(), cx);
+        // a result still unpolled would wake the ticks below on its own.
+        root.update(cx, |_, _| ());
+        tick(cx);
+        tick(cx);
+        let record = directory.path().join("workbench.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        // no view changes, so that nothing but the write can wake the next tick.
+        root.update(cx, |root, _| {
+            let offline = ("gone".into(), format!("{:032x}", 6));
+            let surface = (LocalState::default(), "offline".into());
+            root.persistence.pending.insert(offline, surface);
+        });
+        tick(cx);
+        let _ = store.flush();
+        cx.run_until_parked();
+        tick(cx);
+        root.read_with(cx, |root, _| {
+            assert!(matches!(root.persistence.status, Status::Unavailable));
+        });
     }
 
     #[test]

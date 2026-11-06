@@ -213,6 +213,8 @@ pub struct App {
     text_system: Arc<TextSystem>,
     flushing_effects: bool,
     pending_updates: usize,
+    finished_updates: u64,
+    next_update_callbacks: Vec<(u64, Box<dyn FnOnce(&mut App)>)>,
     pub(crate) active_drag: Option<AnyDrag>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
@@ -282,6 +284,8 @@ impl App {
                 text_system,
                 flushing_effects: false,
                 pending_updates: 0,
+                finished_updates: 0,
+                next_update_callbacks: Vec::new(),
                 active_drag: None,
                 background_executor: executor,
                 foreground_executor,
@@ -378,11 +382,29 @@ impl App {
 
     pub(crate) fn finish_update(&mut self) {
         if !self.flushing_effects && self.pending_updates == 1 {
+            // an update that queued effects may still change things in its flush.
+            let (finished, queued) = (self.finished_updates, !self.pending_effects.is_empty());
+            let due = self
+                .next_update_callbacks
+                .extract_if(.., |(at, _)| *at != finished || queued)
+                .collect::<Vec<_>>();
+            for (_, callback) in due {
+                self.defer(callback);
+            }
             self.flushing_effects = true;
             self.flush_effects();
             self.flushing_effects = false;
+            self.finished_updates += 1;
         }
         self.pending_updates -= 1;
+    }
+
+    /// Runs `callback` once, as the next outermost update after the current
+    /// one finishes. Every entity change happens in an update, so this is how
+    /// work can wait for a change without a timer. Call it during an update.
+    pub fn on_next_update(&mut self, callback: impl FnOnce(&mut App) + 'static) {
+        self.next_update_callbacks
+            .push((self.finished_updates, Box::new(callback)));
     }
 
     /// Arrange a callback to be invoked when the given entity calls `notify` on its respective context.
@@ -1481,6 +1503,38 @@ mod test {
     use std::{cell::RefCell, rc::Rc};
 
     use crate::{AppContext, TestAppContext};
+
+    #[test]
+    fn on_next_update_waits_for_an_update_after_the_current_one() {
+        let cx = TestAppContext::single();
+        let runs = Rc::new(RefCell::new(0));
+        let register = |cx: &TestAppContext| {
+            let counted = runs.clone();
+            cx.update(|cx| cx.on_next_update(move |_| *counted.borrow_mut() += 1));
+        };
+        register(&cx);
+        assert_eq!(*runs.borrow(), 0, "the registering update does not count");
+        cx.update(|cx| {
+            let entity = cx.new(|_| ());
+            entity.update(cx, |_, _| ());
+            assert_eq!(*runs.borrow(), 0, "not before the outermost update ends");
+        });
+        assert_eq!(*runs.borrow(), 1);
+        cx.update(|_| ());
+        assert_eq!(*runs.borrow(), 1, "once");
+
+        // what the registering update queued may change things after it.
+        cx.update(|cx| {
+            let counted = runs.clone();
+            cx.on_next_update(move |_| *counted.borrow_mut() += 1);
+        });
+        cx.update(|cx| {
+            let counted = runs.clone();
+            cx.on_next_update(move |_| *counted.borrow_mut() += 1);
+            cx.defer(|_| ());
+        });
+        assert_eq!(*runs.borrow(), 3);
+    }
 
     #[test]
     fn capture_includes_rereads_but_not_prior_only_entities() {
