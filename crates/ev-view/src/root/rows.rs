@@ -41,11 +41,9 @@ impl Root {
                     .when(matches!(self.page, Some(Page::Archive(_))), |row| {
                         row.bg(theme::selected())
                     })
-                    .on_drop(
-                        cx.listener(|root, drag: &super::project::Drag, _, cx| {
-                            root.begin_archive(&drag.0, cx);
-                        }),
-                    )
+                    .on_drop(cx.listener(|root, drag: &super::project::Drag, _, cx| {
+                        root.begin_archive(&drag.0, cx);
+                    }))
                     .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
                     .child("Archive"),
             )
