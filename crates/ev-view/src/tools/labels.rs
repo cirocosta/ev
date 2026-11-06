@@ -269,6 +269,11 @@ fn computer(action: &str) -> Words {
             "Requested pointer move",
         ),
         "drag" | "physical_drag" => ("request drag", "Requesting drag", "Requested drag"),
+        "release_input" => (
+            "release held input",
+            "Releasing held input",
+            "Released held input",
+        ),
         "bounds" => (
             "request window resize",
             "Requesting window resize",

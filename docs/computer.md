@@ -80,6 +80,7 @@ pages do not establish an immutable or exhaustive tree snapshot.
 | Focus | `focus_element` with `ref`; `focus_window` with `window` |
 | Lifecycle | `launch` with installed `app`; `close_app` with `window` |
 | Explicit fallback | `screenshot`; `physical_click`, `physical_drag`, `physical_scroll`, `physical_type`, `press` |
+| Recovery | `release_input` (no fields) |
 
 Native support depends on the control. Inspect its `actions`; unsupported operations return
 `UNSUPPORTED`. Semantic actions do not inject keys, move the pointer, overwrite the clipboard,
@@ -219,6 +220,12 @@ Infrastructure rejection before tool execution remains infrastructure-owned.
 Turn-end cleanup runs in-process before the tool result returns: held input is released inside
 the executing request, and no turn-end hook surface is added. Only whole-process death leaves
 held input stuck; `reset` and `held-state-uncertain` documentation is the boundary.
+`release_input` is the manual counterpart: run only after an uncertain/reset result named held
+state; it releases whatever the HID probe reports, including input a human is physically holding.
+It probes global held input, releases buttons, modifiers and reported keys on macOS (Linux:
+buttons and modifiers only, other keys reported as `unreleased`), re-probes once and reports
+`released` with `posts_delivered`. A clean probe returns `already_released:true` with
+`not_delivered`. Input still held after the pass is `uncertain` with `reset:true`.
 
 Refs are session-local and transient. Up to eight snapshot generations and 4000 entries are
 retained, oldest first. New observations report evictions; `get`, actions and window discovery

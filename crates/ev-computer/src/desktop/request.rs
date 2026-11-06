@@ -29,6 +29,7 @@ pub const ACTIONS: &[&str] = &[
     "physical_drag",
     "physical_scroll",
     "physical_type",
+    "release_input",
     "launch",
     "close_app",
     "focus_window",
@@ -54,7 +55,9 @@ impl Request {
             .ok_or_else(|| Failure::invalid("expected a JSON object"))?;
         let action = fields.get("action").and_then(Value::as_str).unwrap_or("");
         let (required, optional) = match action {
-            "diagnostics" | "windows" => ("", ""),
+            // release_input is strand recovery: it reads global held-input
+            // state and takes no fields.
+            "diagnostics" | "windows" | "release_input" => ("", ""),
             "wait_window" => ("", "app title match"),
             "snapshot" => (
                 "window",

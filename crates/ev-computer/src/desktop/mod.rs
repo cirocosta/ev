@@ -4,6 +4,7 @@ mod launcher;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod recovery;
 mod request;
 mod sequence;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -141,6 +142,14 @@ trait Backend: Send {
     fn read(&mut self, node: &Node, window: &Node, cx: &Context<'_>) -> Result<Node>;
     fn child(&mut self, node: &Node, index: usize, cx: &Context<'_>) -> Result<Node>;
     fn act(&mut self, request: &Request, target: Option<&Node>, cx: &Context<'_>) -> Result<Value>;
+    /// probe-based strand recovery; the desktop lock is held for the whole call.
+    /// A backend without a global held-state probe cannot recover a strand.
+    fn release_input(&mut self, _cx: &Context<'_>) -> Result<Value> {
+        Err(Failure::new(
+            "UNSUPPORTED",
+            "held-state recovery is unavailable on this backend",
+        ))
+    }
     fn screenshot(&mut self, window: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)>;
     fn retain(&mut self, _ids: &[String], _cx: &Context<'_>) -> Result<()> {
         Ok(())
@@ -567,7 +576,10 @@ impl Computer {
         cx.check()?;
         let action = request.action();
         let physical = action.starts_with("physical_")
-            || matches!(action, "press" | "focus_window" | "focus_element");
+            || matches!(
+                action,
+                "press" | "focus_window" | "focus_element" | "release_input"
+            );
         let _desktop = if physical {
             Some(loop {
                 cx.check()?;
@@ -621,6 +633,9 @@ impl Computer {
             "screenshot" => {
                 return self.capture(request, cx);
             }
+            // held-state recovery reads and clears global input state; it has
+            // no target and needs no verified bounds.
+            "release_input" => self.backend()?.release_input(cx)?,
             _ => {
                 let target = if !request.string("ref").is_empty() {
                     Some(self.resolve(request.string("ref"), cx)?.0)
