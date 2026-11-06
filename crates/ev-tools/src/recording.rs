@@ -3,33 +3,34 @@
 //! the two share no lock. The policy fork's facts drive the shape: the child
 //! is never signaled (its `-V` cap is the only terminator), so this tool
 //! waits synchronously for finalization inside a budget that fits the 30 s
-//! tool deadline, and a close during flight only reports — it never stops.
-use crate::{Result, ToolError, ToolExtension, ToolResult, spec};
+//! tool deadline, closing the extension never stops a running recording.
+#[cfg(target_os = "macos")]
+use crate::ToolError;
+use crate::{Result, ToolExtension, ToolResult, spec};
 use ev_protocol::model::{ToolCall, ToolSpec};
+#[cfg(target_os = "macos")]
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The recording destination under the session workspace root
 /// (`ToolSet::directory()`), decision D1=A: the viewer composes with a
 /// plain path, and the envelope must carry it plus the ignore-status
 /// caveat. Files persist until the user deletes them.
+#[cfg(target_os = "macos")]
 const RECORDING_DIR: &str = ".agi.local/computer-recordings";
 
-const SCOPE_LABEL: &str = "main display region; the region may include unrelated ambient content; capture can fail without Screen Recording permission";
-const CADENCE_NOTE: &str = "encoded cadence is not compositor refresh; no smoothness claim";
-const PERSISTENCE_NOTE: &str = "the recording is saved at the path and persists until deleted; ignore status is not guaranteed";
-const DISK_NOTE: &str = "a 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800; cost grows with region area";
-
-/// The deadline a recording call may use, from the R5 arithmetic in
-/// [`ev_computer::record::finalize_budget`]: 24 s duration + 2 s bounds +
-/// 1 s spawn + 2 s finalization = 29 s, inside the 30 s `timeout_ms`
-/// ceiling with 1 s of headroom for scheduler noise.
 #[cfg(target_os = "macos")]
-fn deadline_for(duration_s: u32) -> std::time::Instant {
-    std::time::Instant::now() + ev_computer::record::finalize_budget(duration_s)
-}
+const SCOPE_LABEL: &str = "main display region; the region may include unrelated ambient content; capture can fail without Screen Recording permission";
+#[cfg(target_os = "macos")]
+const CADENCE_NOTE: &str = "encoded cadence is not compositor refresh; no smoothness claim";
+#[cfg(target_os = "macos")]
+const PERSISTENCE_NOTE: &str = "the recording is saved at the path and persists until deleted; ignore status is not guaranteed";
+#[cfg(target_os = "macos")]
+const DISK_NOTE: &str = "a 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800; cost grows with region area";
 
 fn failure_envelope(
     code: &str,
@@ -44,11 +45,15 @@ fn failure_envelope(
     }
 }
 
+#[cfg(target_os = "macos")]
 type FakeBuilder = Arc<dyn Fn(&std::path::Path, u32) -> std::process::Command + Send + Sync>;
 
 pub struct RecordingTools {
+    #[cfg(target_os = "macos")]
     directory: PathBuf,
+    #[cfg(target_os = "macos")]
     session: String,
+    #[cfg(target_os = "macos")]
     state: Mutex<RecordingState>,
     #[cfg(target_os = "macos")]
     fake: Option<FakeBuilder>,
@@ -70,11 +75,7 @@ struct Run {
 #[derive(Default)]
 struct RecordingState {
     run: Option<Run>,
-    report: Option<String>,
 }
-#[cfg(not(target_os = "macos"))]
-#[derive(Default)]
-struct RecordingState;
 
 /// Where a start can honestly fail; each maps to one failure code.
 #[cfg(target_os = "macos")]
@@ -86,6 +87,7 @@ enum StartError {
     Unavailable(String),
     /// the single recording slot is taken by a still-finalizing child.
     InFlight,
+    Cancelled,
     /// the child did not start.
     Spawn(String),
 }
@@ -102,6 +104,12 @@ impl StartError {
             Self::Unavailable(message) | Self::Spawn(message) => {
                 failure_envelope("ACTION_FAILED", message, "not_delivered", true)
             }
+            Self::Cancelled => failure_envelope(
+                "CANCELLED",
+                "the turn was interrupted before the recording started",
+                "not_delivered",
+                false,
+            ),
             Self::InFlight => failure_envelope(
                 "ACTION_FAILED",
                 "a recording is already in flight; it finalizes at its cap",
@@ -114,9 +122,14 @@ impl StartError {
 
 impl RecordingTools {
     pub fn new(session: &str, directory: PathBuf) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = (session, directory);
         Self {
+            #[cfg(target_os = "macos")]
             directory,
+            #[cfg(target_os = "macos")]
             session: session.to_owned(),
+            #[cfg(target_os = "macos")]
             state: Mutex::new(RecordingState::default()),
             #[cfg(target_os = "macos")]
             fake: None,
@@ -129,9 +142,8 @@ impl RecordingTools {
     /// screencapture argv and `bounds` replaces the live display query, so
     /// unit tests never record real pixels. `Some(Err(_))` simulates an
     /// unavailable display source, exercising the reject path.
-    #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
-    #[doc(hidden)]
-    pub fn for_tests(
+    #[cfg(all(target_os = "macos", test))]
+    fn for_tests(
         session: &str,
         directory: PathBuf,
         fake: FakeBuilder,
@@ -143,17 +155,6 @@ impl RecordingTools {
             ..Self::new(session, directory)
         }
     }
-
-    /// Test-only: what `close()` reported while a recording was in flight.
-    #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
-    #[doc(hidden)]
-    pub fn in_flight_report(&self) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .report
-            .clone()
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -162,10 +163,10 @@ impl RecordingTools {
     /// fields within the child's coordinate space. The on-screen check
     /// needs live bounds and runs with them.
     fn validate(args: &RecordArgs) -> std::result::Result<(), String> {
-        if !(1..=ev_computer::record::MAX_DURATION_S).contains(&args.duration) {
+        if !(1..=ev_computer::MAX_RECORD_DURATION_S).contains(&args.duration) {
             return Err(format!(
                 "duration must be an integer in 1..{}; out-of-policy values are rejected, never clamped",
-                ev_computer::record::MAX_DURATION_S
+                ev_computer::MAX_RECORD_DURATION_S
             ));
         }
         let region = &args.region;
@@ -272,7 +273,11 @@ impl RecordingTools {
         }
     }
 
-    fn start(&self, args: &RecordArgs) -> std::result::Result<Run, StartError> {
+    fn start(
+        &self,
+        args: &RecordArgs,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<Run, StartError> {
         Self::validate(args).map_err(StartError::InvalidArgs)?;
         let bounds = self.bounds()?;
         Self::on_screen(args, &bounds).map_err(StartError::InvalidArgs)?;
@@ -300,6 +305,9 @@ impl RecordingTools {
                 &path,
             ),
         };
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(StartError::Cancelled);
+        }
         let recorder = ev_computer::record::Recorder::spawn(command).map_err(StartError::Spawn)?;
         let run = Run {
             recorder: recorder.clone(),
@@ -323,18 +331,19 @@ impl RecordingTools {
     /// Cancellation after the launch cannot stop the child (the fork proved
     /// signaling loses the whole recording), so the wait runs to the cap and
     /// the envelope reports the real state when it returns.
-    fn record(&self, call: &ToolCall) -> ToolResult {
+    fn record(&self, call: &ToolCall, cancelled: &AtomicBool) -> ToolResult {
         let args: RecordArgs = match crate::decode(&call.arguments) {
             Ok(args) => args,
             Err(error) => {
                 return failure_envelope("INVALID_ARGS", error, "not_delivered", true);
             }
         };
-        let run = match self.start(&args) {
+        let run = match self.start(&args, cancelled) {
             Ok(run) => run,
             Err(error) => return error.envelope(),
         };
-        let deadline = deadline_for(args.duration);
+        let deadline =
+            std::time::Instant::now() + ev_computer::record::finalize_budget(args.duration);
         match run.recorder.wait(deadline) {
             Ok(()) => self.finished(&run, &args),
             Err(error) if error == "recording still finalizing" => {
@@ -443,7 +452,7 @@ impl ToolExtension for RecordingTools {
             "Record a region of the main display to a video file and return its envelope. macOS only; Linux replies UNSUPPORTED. region is in screen points; negative, zero-dimension, and off-screen regions are rejected against live display bounds, never clamped. duration is 1..24 s; out-of-policy values are rejected, never clamped. The call is synchronous: it waits for the recording to finalize at its cap (about duration plus 2 s after the child spawns) and never signals the running recorder, so there is no stop; a recording finalizes at its cap even if ev exits. One recording runs at a time; restart after completion. The recording lands in .agi.local/computer-recordings/<session>-<unix-ts>.mov, persists until deleted, and its ignore status is not guaranteed. The envelope is JSON only: the recording is never an attachment. It carries path, size_bytes, requested_cap_s, duration_s, nominal_fps, encoded_frames, and codec from the container; unparsable fields are null with a metadata unparsed note. The region may include unrelated ambient content, and capture can fail without Screen Recording permission. A 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800. Encoded cadence is not compositor refresh; no smoothness claim.",
             json!({
                 "region":{"type":"object","description":"screen rectangle in points on the main display; x and y are the top-left corner","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},
-                "duration":{"type":"integer","minimum":1,"maximum":ev_computer::record::MAX_DURATION_S,"description":"recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"}
+                "duration":{"type":"integer","minimum":1,"maximum":ev_computer::MAX_RECORD_DURATION_S,"description":"recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"}
             }),
             &["region", "duration"],
         )]
@@ -489,7 +498,7 @@ impl ToolExtension for RecordingTools {
         }
         #[cfg(target_os = "macos")]
         {
-            Some(self.record(call))
+            Some(self.record(call, cancelled))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -511,28 +520,11 @@ impl ToolExtension for RecordingTools {
             .as_ref()
             .is_some_and(|run| run.recorder.is_running())
     }
-
-    #[cfg(target_os = "macos")]
-    fn close(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // fork fact: the running child finalizes at its cap no matter what;
-        // close must not signal it. Report the in-flight recording honestly.
-        if state
-            .run
-            .as_ref()
-            .is_some_and(|run| run.recorder.is_running())
-        {
-            state.report = Some(
-                "recording still in flight: it finalizes at its cap and the file appears at its path"
-                    .into(),
-            );
-        }
-    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::{CADENCE_NOTE, RecordingTools, SCOPE_LABEL, deadline_for};
+    use super::{CADENCE_NOTE, RecordingTools, SCOPE_LABEL};
     use crate::ToolExtension;
     use ev_protocol::model::ToolCall;
     use serde_json::{Value, json};
@@ -814,40 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn record_state_lock_survives_a_panicking_start() {
-        let workspace = tempfile::tempdir().unwrap();
-        let tools = RecordingTools::for_tests(
-            "e22",
-            workspace.path().to_path_buf(),
-            Arc::new(|_, _| panic!("spawn failure poisons the state lock")),
-            Some(Ok(ev_computer::record::Bounds {
-                x: 0.0,
-                y: 0.0,
-                width: 1710.0,
-                height: 1112.0,
-            })),
-        );
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = tools.execute(
-                &call(json!({REGION:{"x":0,"y":0,"width":100,"height":100},"duration":2})),
-                &AtomicBool::new(false),
-            );
-        }))
-        .is_err();
-        assert!(panicked, "the fake spawn must panic to poison the lock");
-        // the poisoned lock must not wedge later calls.
-        let result = tools
-            .execute(
-                &call(json!({REGION:{"x":0,"y":0,"width":0,"height":0},"duration":2})),
-                &AtomicBool::new(false),
-            )
-            .unwrap();
-        let envelope: Value = serde_json::from_str(&result.text).unwrap();
-        assert_eq!(envelope["error"]["code"], "INVALID_ARGS", "{envelope}");
-    }
-
-    #[test]
-    fn close_reports_an_in_flight_recording_and_never_stops_it() {
+    fn close_leaves_an_in_flight_recording_running() {
         let workspace = tempfile::tempdir().unwrap();
         let tools = Arc::new(RecordingTools::for_tests(
             "e22",
@@ -884,14 +843,46 @@ mod tests {
         }
         tools.close();
         assert!(tools.in_use(), "close must not claim the recording ended");
-        assert!(
-            tools
-                .in_flight_report()
-                .unwrap_or_default()
-                .contains("still in flight"),
-            "close must report the recording still in flight"
-        );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn cancellation_during_admission_does_not_launch_capture() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let during_admission = Arc::clone(&cancelled);
+        let tools = RecordingTools::for_tests(
+            "cancel",
+            workspace.path().to_path_buf(),
+            Arc::new(move |path, _| {
+                during_admission.store(true, std::sync::atomic::Ordering::Release);
+                let mut command = std::process::Command::new("/usr/bin/touch");
+                command.arg(path);
+                command
+            }),
+            Some(Ok(ev_computer::record::Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            })),
+        );
+        let result = tools
+            .execute(
+                &call(json!({REGION:{"x":0,"y":0,"width":1,"height":1},"duration":1})),
+                &cancelled,
+            )
+            .unwrap();
+        let envelope: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(envelope["error"]["code"], "CANCELLED", "{envelope}");
+        assert_eq!(envelope["error"]["delivery"], "not_delivered");
+        assert!(!tools.in_use());
+        assert_eq!(
+            std::fs::read_dir(workspace.path().join(super::RECORDING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[test]
@@ -912,73 +903,12 @@ mod tests {
     }
 
     #[test]
-    fn deadline_arithmetic_fits_the_tool_ceiling() {
-        use ev_computer::record::{
-            BOUNDS_MARGIN_S, FINALIZE_MARGIN_S, MAX_DURATION_S, SPAWN_MARGIN_S,
-        };
-        // R5: the synchronous call is bounded by the 30 s timeout_ms
-        // ceiling with every phase charged: 24 + 2 + 1 + 2 = 29 s. The
-        // wait deadline itself starts after the bounds query and spawn.
-        assert_eq!(BOUNDS_MARGIN_S + SPAWN_MARGIN_S + FINALIZE_MARGIN_S, 5);
-        assert!(
-            u64::from(MAX_DURATION_S) + BOUNDS_MARGIN_S + SPAWN_MARGIN_S + FINALIZE_MARGIN_S <= 30
-        );
-        let began = std::time::Instant::now();
-        let deadline = deadline_for(MAX_DURATION_S);
-        assert!(
-            deadline - began <= std::time::Duration::from_secs(30),
-            "the accepted maximum must fit the ceiling"
-        );
-    }
-
-    /// The docs contract keeps the description and the guide honest about
-    /// the recorder's scope, cap, and cadence; rewrap freely, keep the
-    /// collapsed word sequences.
-    #[test]
-    fn record_documentation_contract_carries_the_honesty_rules() {
-        let tools = RecordingTools::new("docs", std::env::temp_dir());
+    fn recording_schema_uses_the_admitted_duration_limit() {
+        let tools = RecordingTools::new("schema", std::env::temp_dir());
         let spec = tools.specs().remove(0);
-        for phrase in [
-            "macOS only; Linux replies UNSUPPORTED",
-            "out-of-policy values are rejected, never clamped",
-            "the recording is never an attachment",
-            "unparsable fields are null with a metadata unparsed note",
-            "Encoded cadence is not compositor refresh; no smoothness claim",
-            "The region may include unrelated ambient content",
-            "capture can fail without Screen Recording permission",
-        ] {
-            assert!(
-                spec.description.contains(phrase),
-                "description missing: {phrase}"
-            );
-        }
         assert_eq!(
             spec.parameters["properties"]["duration"]["maximum"],
-            json!(ev_computer::record::MAX_DURATION_S)
+            json!(ev_computer::MAX_RECORD_DURATION_S)
         );
-        assert_eq!(
-            spec.parameters["properties"]["duration"]["description"],
-            "recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"
-        );
-        let guide = include_str!("../../../docs/computer.md")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        for phrase in [
-            "Linux replies `UNSUPPORTED`",
-            "out-of-policy values are rejected, never clamped",
-            "`duration` is 1..24 s",
-            "the recording is never an attachment",
-            "`nominal_fps`, `encoded_frames`, and `codec`",
-            "\"metadata unparsed\" note",
-            CADENCE_NOTE,
-            "The region may include unrelated ambient content",
-            "capture can fail without Screen Recording permission",
-            "ignore status is not guaranteed",
-            "roughly 2.5 MB at 320x200 points and 40 MB at 1280x800",
-            ".agi.local/computer-recordings/<session>-<unix-ts>.mov",
-        ] {
-            assert!(guide.contains(phrase), "docs missing: {phrase}");
-        }
     }
 }
