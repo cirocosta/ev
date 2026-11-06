@@ -2,8 +2,6 @@
 //! that its list draws only while in view, in an order that background
 //! activity cannot change.
 
-use std::fmt;
-
 use ev_client::SessionInfo;
 use ev_gui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
@@ -492,29 +490,6 @@ pub(super) enum Side {
         hidden: Mark,
         parent_gone: bool,
     },
-}
-
-/// A project association target, optionally restricted to one machine.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Group {
-    pub(super) machine: Option<String>,
-    pub(super) key: String,
-}
-
-#[cfg(test)]
-impl Group {
-    pub(super) fn project(key: String) -> Self {
-        Self { machine: None, key }
-    }
-}
-
-impl fmt::Display for Group {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.machine {
-            None => write!(f, "p/{}", self.key),
-            Some(machine) => write!(f, "m/{machine}/{}", self.key),
-        }
-    }
 }
 
 /// A listed session by the index of its machine and its index there.

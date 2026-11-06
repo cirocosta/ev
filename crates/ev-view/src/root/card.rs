@@ -796,18 +796,7 @@ impl Root {
                     root.menu = None;
                     // a late response may have already reconciled the rendered retry.
                     if root.project_moves.get(&key) == Some(&request) {
-                        root.drop_project_session(
-                            &key,
-                            &super::sidebar::Group {
-                                machine: Some(key.0.clone()),
-                                key: format!(
-                                    "{}{}",
-                                    super::listing::PROJECT_PREFIX,
-                                    request.project_id
-                                ),
-                            },
-                            cx,
-                        );
+                        root.drop_project_session(&key, &request.project_id, cx);
                     }
                     cx.notify();
                 }))
@@ -875,14 +864,7 @@ impl Root {
                             .child(div().truncate().child(project.name.clone()))
                             .on_click(cx.listener(move |root, _, _, cx| {
                                 root.menu = None;
-                                root.drop_project_session(
-                                    &key,
-                                    &super::sidebar::Group {
-                                        machine: Some(key.0.clone()),
-                                        key: format!("{}{id}", super::listing::PROJECT_PREFIX),
-                                    },
-                                    cx,
-                                );
+                                root.drop_project_session(&key, &id, cx);
                                 cx.notify();
                             }))
                     })),

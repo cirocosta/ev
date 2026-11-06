@@ -59,17 +59,13 @@ impl Root {
     pub(super) fn drop_project_session(
         &mut self,
         key: &super::Key,
-        group: &super::sidebar::Group,
+        id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = group.key.strip_prefix(super::listing::PROJECT_PREFIX) else {
-            return;
-        };
         let Some(session) = self.listed(key) else {
             return;
         };
-        if group.machine.as_ref().is_some_and(|m| m != &key.0)
-            || !self.can_move_project(key)
+        if !self.can_move_project(key)
             || (self
                 .project_moves
                 .get(key)
@@ -407,15 +403,7 @@ mod tests {
                     root.move_project_targets(&key),
                     [] as [&ev_client::WorkProject; 0]
                 );
-                root.drop_project_session(
-                    &key,
-                    &super::super::sidebar::Group::project(format!(
-                        "{}{}",
-                        super::super::listing::PROJECT_PREFIX,
-                        "f".repeat(32)
-                    )),
-                    cx,
-                );
+                root.drop_project_session(&key, &"f".repeat(32), cx);
                 assert!(root.project_moves.is_empty());
             }
         });
@@ -458,12 +446,8 @@ mod tests {
         ]);
         let (root, cx) = drag_root(cx, Some(client), true);
         let key = ("mac".into(), format!("{:032x}", 5));
-        let group = super::super::sidebar::Group::project(format!(
-            "{}{}",
-            super::super::listing::PROJECT_PREFIX,
-            "f".repeat(32)
-        ));
-        root.update(cx, |root, cx| root.drop_project_session(&key, &group, cx));
+        let id = "f".repeat(32);
+        root.update(cx, |root, cx| root.drop_project_session(&key, &id, cx));
         draw_drag(cx);
         let request = root.read_with(cx, |root, _| root.project_moves[&key].clone());
         root.update(cx, |root, cx| {
@@ -478,15 +462,7 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .push(other);
-            root.drop_project_session(
-                &key,
-                &super::super::sidebar::Group::project(format!(
-                    "{}{}",
-                    super::super::listing::PROJECT_PREFIX,
-                    "a".repeat(32)
-                )),
-                cx,
-            );
+            root.drop_project_session(&key, &"a".repeat(32), cx);
             assert_eq!(root.project_moves[&key], request);
             root.listed_mut(&key).unwrap().project_id = Some("f".repeat(32));
             assert_eq!(
@@ -499,7 +475,7 @@ mod tests {
                 root.move_project_targets(&key),
                 [] as [&ev_client::WorkProject; 0]
             );
-            root.drop_project_session(&key, &group, cx);
+            root.drop_project_session(&key, &id, cx);
         });
         draw_drag(cx);
         let requests = requests.join().unwrap();
