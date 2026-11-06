@@ -1012,12 +1012,25 @@ mod tests {
         .unwrap();
         view.update(cx, |view, cx| view.apply(vec![followed(start)], cx));
         cx.run_until_parked();
+        let text = |offset: usize, delta: &str| {
+            followed(
+                serde_json::from_value(serde_json::json!({
+                    "time": "2026-10-19T00:00:02Z", "type": "text",
+                    "text": {"turn": "t2", "offset": offset, "delta": delta}}))
+                .unwrap(),
+            )
+        };
         let drawn = renders(&view, cx);
-        let text: ev_protocol::Event = serde_json::from_value(serde_json::json!({
-            "time": "2026-10-19T00:00:02Z", "type": "text",
-            "text": {"turn": "t2", "offset": 0, "delta": "Streaming"}}))
-        .unwrap();
-        view.update(cx, |view, cx| view.apply(vec![followed(text)], cx));
+        view.update(cx, |view, cx| view.apply(vec![text(0, "Stream")], cx));
+        cx.run_until_parked();
+        assert_eq!(renders(&view, cx), drawn, "text under a folded turn drew");
+        view.update(cx, |view, cx| {
+            let last = view.transcript.entries.len() - 1;
+            view.toggle_turn(last, cx);
+        });
+        cx.run_until_parked();
+        let drawn = renders(&view, cx);
+        view.update(cx, |view, cx| view.apply(vec![text(6, "ing")], cx));
         cx.run_until_parked();
         let [bar, transcript, inspector] = renders(&view, cx);
         assert_eq!(

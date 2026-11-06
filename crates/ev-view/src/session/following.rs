@@ -402,9 +402,19 @@ impl SessionView {
             Scope::Text => {
                 self.sync_search_sources(from, reset, cx);
                 if streamed {
+                    // text under a folded turn or a preview's fold changes
+                    // no row; only the first such frame shows the jump.
+                    let last_row = |view: &Self| {
+                        let mut rows = view.rows.iter().rev();
+                        rows.find(|(row, _)| matches!(row, Row::Stream(..)))
+                            .copied()
+                    };
+                    let before = (last_row(self), self.at_tail.get());
                     self.restream();
                     self.mark_latest_unseen();
-                    self.panes.redraw_transcript(cx);
+                    if (last_row(self), self.at_tail.get()) != before {
+                        self.panes.redraw_transcript(cx);
+                    }
                 }
             }
             Scope::Meta => {
