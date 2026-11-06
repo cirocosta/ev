@@ -613,8 +613,8 @@ impl SessionView {
                 self.pick_model(self.picked_provider().to_string(), value, cx);
             }
             (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
-            (Command::Fold, _) => self.fold_all(true, cx),
-            (Command::Unfold, _) => self.fold_all(false, cx),
+            (Command::Fold, _) => self.fold_command(true, cx),
+            (Command::Unfold, _) => self.fold_command(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Changes, _) => self.switch_changes(cx),
             (Command::Files, _) => self.show_files_tab(cx),

@@ -277,7 +277,6 @@ impl SessionView {
     }
 
     /// change group headers only, even in folded turns and loaded children.
-    /// notifies the session, not just the rows: the bar's menu closes on it.
     pub(super) fn fold_groups(
         &mut self,
         target: Option<usize>,
@@ -302,10 +301,9 @@ impl SessionView {
                 offset_in_item: px(0.),
             });
         }
-        cx.notify();
+        self.panes.redraw_transcript(cx);
     }
 
-    /// notifies the session, not just the rows: the bar's menu closes on it.
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
         if fold {
             self.folds.open.clear();
@@ -314,6 +312,12 @@ impl SessionView {
         }
         self.mark_latest_unseen();
         self.relayout(false);
+        self.panes.redraw_transcript(cx);
+    }
+
+    /// `/fold` and `/unfold` also cleared the box and its notice.
+    pub(super) fn fold_command(&mut self, fold: bool, cx: &mut Context<Self>) {
+        self.fold_all(fold, cx);
         cx.notify();
     }
 }

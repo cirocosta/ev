@@ -276,7 +276,11 @@ impl SessionView {
                         row.cursor_pointer()
                             .hover(|row| row.bg(theme::hover()))
                             .on_click(cx.listener(move |view, _, _, cx| {
+                                // the menu draws in the bar; folding redraws the rows.
                                 view.folding_menu = None;
+                                let bar = view.panes.bar_id();
+                                let app: &mut ev_gui::App = cx;
+                                app.notify(bar);
                                 if scope == "turns" {
                                     view.fold_all(collapse, cx);
                                 } else {
@@ -766,6 +770,29 @@ mod tests {
                 "label must remain single-line"
             );
         }
+    }
+
+    #[ev_gui::test]
+    fn folding_menu_closes_though_folding_draws_only_rows(cx: &mut ev_gui::TestAppContext) {
+        let batch = crate::session::batch(super::super::fixture::diff_session(2, 1));
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let mut view = crate::session::test_view("test", "test", cx);
+            view.apply(batch, cx);
+            view.folds.open.extend(view.turn_entries());
+            view.relayout(true);
+            view
+        });
+        cx.run_until_parked();
+        let folding = cx.debug_bounds("fold-all").unwrap().center();
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let collapse = cx.debug_bounds("turns-collapse-all").unwrap().center();
+        let drawn = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
+        cx.simulate_click(collapse, ev_gui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let (bar, inspector) = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
+        assert!(bar > drawn.0, "the menu stayed open");
+        assert_eq!(inspector, drawn.1, "a fold drew the inspector");
     }
 
     #[test]

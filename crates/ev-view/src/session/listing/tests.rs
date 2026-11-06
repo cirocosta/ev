@@ -52,7 +52,7 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
             )
         })
     };
-    let toggles: [(&str, Toggle); 11] = [
+    let toggles: [(&str, Toggle); 13] = [
         ("toggle", |v, cx| v.toggle(Key::top(0, 1), cx)),
         ("full", |v, cx| v.toggle_full(Key::top(0, 1), cx)),
         ("program", |v, cx| {
@@ -75,6 +75,8 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
         ("setup", |v, cx| v.toggle_setup(0, cx)),
         ("activity", |v, cx| v.toggle_activity(Key::top(0, 1), cx)),
         ("turn", |v, cx| v.toggle_turn(0, cx)),
+        ("fold all", |v, cx| v.fold_all(false, cx)),
+        ("fold groups", |v, cx| v.fold_groups(None, true, cx)),
     ];
     for (name, toggle) in toggles {
         let (chrome, boxed, rows) = drawn(&view, cx);
@@ -88,14 +90,6 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
         );
         assert!(after.2 > rows, "{name} did not draw the rows");
     }
-
-    let (chrome, ..) = drawn(&view, cx);
-    view.update(cx, |view, cx| view.fold_all(false, cx));
-    cx.run_until_parked();
-    assert!(
-        drawn(&view, cx).0.0 > chrome.0,
-        "the bar's menu stayed open"
-    );
 
     let events: Vec<ev_protocol::Event> =
         include_str!("../../../../ev-protocol/tests/fixtures/subagent.jsonl")
