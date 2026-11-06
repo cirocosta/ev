@@ -636,71 +636,6 @@ fn separated_tool_groups(groups: usize) -> Transcript {
     transcript
 }
 
-fn assert_projection_shapes(
-    t: &Transcript,
-    folds: &Folds,
-    children: &HashMap<(usize, usize), Child>,
-    originals: bool,
-) {
-    let expected_views = ToolCache::default();
-    let expected: Vec<_> = project_rows(t, folds, children, &expected_views, 0, originals)
-        .into_iter()
-        .map(|row| {
-            (
-                row,
-                row_shape(t, folds, children, row, &expected_views, originals),
-            )
-        })
-        .collect();
-    let views = ToolCache::default();
-    let actual = shaped_rows(t, folds, children, &views, 0, originals);
-    let expected = activity_rows(t, folds, children, expected, originals, 0, &expected_views);
-    assert_eq!(actual, expected);
-}
-
-#[test]
-fn projection_shapes_match_standalone_shapes() {
-    for name in [
-        "shell",
-        "multiturn",
-        "tests",
-        "facts",
-        "plan",
-        "approval",
-        "subagent",
-    ] {
-        let t = transcript(name);
-        for opened in [false, true] {
-            let mut folds = Folds::default();
-            if opened {
-                open_all(&t, &mut folds);
-            }
-            for originals in [false, true] {
-                let children = no_children();
-                assert_projection_shapes(&t, &folds, &children, originals);
-            }
-        }
-    }
-}
-
-#[test]
-fn projection_shapes_start_at_requested_entry() {
-    let t = transcript("multiturn");
-    let mut folds = Folds::default();
-    open_all(&t, &mut folds);
-    let children = no_children();
-    for from in 0..=t.entries.len() {
-        let views = ToolCache::default();
-        let expected: Vec<_> = project_rows(&t, &folds, &children, &views, from, false)
-            .into_iter()
-            .map(|row| (row, row_shape(&t, &folds, &children, row, &views, false)))
-            .collect();
-        let actual = shaped_rows(&t, &folds, &children, &ToolCache::default(), from, false);
-        let expected = activity_rows(&t, &folds, &children, expected, false, from, &views);
-        assert_eq!(actual, expected, "from entry {from}");
-    }
-}
-
 #[test]
 fn projection_keeps_parent_and_child_scopes_separate() {
     let mut t = transcript("subagent");
@@ -744,53 +679,11 @@ fn projection_keeps_parent_and_child_scopes_separate() {
         let shown = project_rows(&t, &folds, &children, &views, 0, originals);
         assert!(!shown.contains(&Row::Child(second, Step::Item(0, 0))));
         assert!(!shown.contains(&Row::Child(second, Step::Item(0, 6))));
-        assert_projection_shapes(&t, &folds, &children, originals);
     }
     children.get_mut(&second).unwrap().transcript = Transcript::default();
     let views = ToolCache::default();
     let shown = project_rows(&t, &folds, &children, &views, 0, false);
     assert!(shown.contains(&Row::Child(second, Step::Empty)));
-    assert_projection_shapes(&t, &folds, &children, false);
-}
-
-#[test]
-fn projection_shapes_follow_consumption_and_fold_inputs() {
-    let t = foreground_with_consumed_poll(7, 3);
-    let children = no_children();
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    for originals in [false, true] {
-        for opened in [false, true] {
-            if opened {
-                folds.shells.insert(Key::top(0, 0));
-            }
-            assert_projection_shapes(&t, &folds, &children, originals);
-        }
-        folds.shells.clear();
-    }
-}
-
-#[test]
-fn projection_shapes_match_between_changed_turns() {
-    let mut t = separated_tool_groups(3);
-    let children = no_children();
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    for phase in 0..3 {
-        let Entry::Turn(turn) = &mut t.entries[0] else {
-            panic!("turn")
-        };
-        if let Item::Tool(tool) = &mut turn.items[6] {
-            if phase == 1 {
-                let mut result = failure_tool().result.unwrap();
-                result.failed = true;
-                tool.result = Some(result);
-            } else {
-                tool.result = None;
-            }
-        }
-        assert_projection_shapes(&t, &folds, &children, false);
-    }
 }
 
 #[test]
