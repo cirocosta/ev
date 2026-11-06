@@ -5,7 +5,8 @@ use std::rc::Rc;
 use ev_gui::{AnyElement, Div, Entity, IntoElement, ParentElement, Stateful, div, prelude::*};
 
 use super::{
-    Shown, Tip, call_line, chevron, clickable, details, file_path, hashed, mark, tool_icon,
+    Shown, Tip, call_line, chevron, clickable, details, file_path, hashed, mark, tool_icon, verb,
+    verb_cell,
 };
 use crate::{
     diff::{self, Diff},
@@ -64,16 +65,9 @@ fn header(
                 .min_w_0()
                 .debug_selector(|| "activity-title".into())
                 .child(
-                    div()
-                        .flex_none()
-                        .max_w(ev_gui::relative(0.45))
-                        .min_w_0()
-                        .truncate()
+                    verb_cell(verb(tool), theme::muted(), "activity-action")
                         .mr_1()
-                        .debug_selector(|| "activity-action".into())
-                        .text_xs()
-                        .text_color(theme::muted())
-                        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+                        .text_xs(),
                 )
                 .children(tools::changed_file(tool).map(|(path, line)| {
                     open_button(key, path, line, view)

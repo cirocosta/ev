@@ -538,24 +538,33 @@ fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
         .child(PathText::new(hint).directory_color(colors::directory(theme::faint())))
 }
 
+/// What `tool` did, as its row words it. Most verbs are static, so
+/// drawing one copies nothing.
+fn verb(tool: &ToolCallItem) -> SharedString {
+    tools::call_verb(&tool.call, tool.result.as_ref()).into()
+}
+
+/// A call's verb, at most part of its row.
+fn verb_cell(verb: impl Into<SharedString>, color: ev_gui::Rgba, selector: &'static str) -> Div {
+    div()
+        .flex_none()
+        .max_w(relative(0.45))
+        .min_w_0()
+        .truncate()
+        .debug_selector(move || selector.into())
+        .text_color(color)
+        .child(verb.into())
+}
+
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
-fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
+fn call_text(name: &str, verb: impl Into<SharedString>, hint: String, color: ev_gui::Rgba) -> Div {
     let label = div()
         .flex()
         .items_center()
         .min_w_0()
         .text_color(color)
-        .child(
-            div()
-                .flex_none()
-                .max_w(relative(0.45))
-                .min_w_0()
-                .truncate()
-                .debug_selector(|| "activity-action".into())
-                .text_color(colors::action(color))
-                .child(verb.to_string()),
-        );
+        .child(verb_cell(verb, colors::action(color), "activity-action"));
     if hint.is_empty() {
         return label;
     }
@@ -592,12 +601,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             .items_center()
             .min_w_0()
             .text_color(color)
-            .child(
-                div()
-                    .flex_none()
-                    .mr_1()
-                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-            )
+            .child(div().flex_none().mr_1().child(verb(tool)))
             .child(
                 div()
                     .min_w_0()
@@ -622,16 +626,11 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             .items_center()
             .min_w_0()
             .text_color(color)
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.45))
-                    .min_w_0()
-                    .truncate()
-                    .text_color(colors::action(color))
-                    .debug_selector(|| "activity-shell-action".into())
-                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-            )
+            .child(verb_cell(
+                verb(tool),
+                colors::action(color),
+                "activity-shell-action",
+            ))
             .child(
                 div()
                     .ml_2()
@@ -660,7 +659,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     }
     call_text(
         &tool.call.name,
-        &tools::call_verb(&tool.call, tool.result.as_ref()),
+        verb(tool),
         tools::display_hint_in(tool, cwd),
         color,
     )
@@ -688,16 +687,7 @@ fn activity_label(
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.45))
-                    .min_w_0()
-                    .truncate()
-                    .text_color(color)
-                    .debug_selector(|| "activity-action".into())
-                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-            )
+            .child(verb_cell(verb(tool), color, "activity-action"))
             .child(
                 session_link(key, view, machine, child.session.clone(), task.to_string())
                     .max_w(relative(0.5))
@@ -1166,11 +1156,7 @@ fn skill_tool(
         .text_color(theme::muted())
         .pl(px(DISCLOSURE_WIDTH))
         .child(mark(status, Icon::Bookmark))
-        .child(
-            div()
-                .flex_none()
-                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-        )
+        .child(div().flex_none().child(verb(tool)))
         .child(name)
         .children(timing(tools::timing::completed(tool.result.as_ref())))
         .into_any_element()
@@ -2172,7 +2158,7 @@ pub fn peer_sent(
         .min_w_0()
         .truncate()
         .text_color(theme::muted())
-        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string());
+        .child(verb(tool));
     if let Some([recipient]) = recipients.map(Vec::as_slice)
         && let Some(link) = peer_recipient(key, recipient, machine, view)
     {

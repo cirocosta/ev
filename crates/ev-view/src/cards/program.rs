@@ -62,14 +62,12 @@ fn header(
                 .min_w_0()
                 .debug_selector(|| "activity-title".into())
                 .child(
-                    div()
-                        .flex_none()
-                        .max_w(ev_gui::relative(0.35))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(super::colors::action(theme::text()))
-                        .debug_selector(|| "activity-action".into())
-                        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+                    verb_cell(
+                        verb(tool),
+                        super::colors::action(theme::text()),
+                        "activity-action",
+                    )
+                    .max_w(ev_gui::relative(0.35)),
                 )
                 .child(
                     control(key, "program-open-source", view, true)
