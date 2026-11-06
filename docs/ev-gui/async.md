@@ -174,24 +174,24 @@ fn hide_later(key: Key, after: Duration, cx: &mut Context<Self>) -> Task<()> {
 }
 ```
 
-A periodic job is a loop that ends when its entity does. The workbench
-writer saves every 750 ms until `this.update` fails
+Work that waits for a change needs no timer running. The workbench writer arms
+one 750 ms tick from `App::on_next_update`, so an idle window has no timer
 ([root/persistence.rs](../../crates/ev-view/src/root/persistence.rs)):
 
 ```rust
-loop {
-    cx.background_executor().timer(Duration::from_millis(750)).await;
-    if this.update(cx, super::Root::save_workbench).is_err() {
-        break;
-    }
-}
+cx.background_executor().timer(Duration::from_millis(750)).await;
+let _ = this.update(cx, |root, cx| {
+    root.save_workbench(cx);
+    let root = cx.weak_entity();
+    cx.on_next_update(move |cx| {
+        let _ = root.update(cx, Self::start_workbench_writer);
+    });
+});
 ```
 
-ev-gui also re-exports `smol::Timer` as `ev_gui::Timer`.
-[connect_machine.rs](../../crates/ev-view/src/connect_machine.rs) uses
-`ev_gui::Timer::after`. That timer runs on smol's own clock, not on the
-dispatcher, so test clock controls such as `advance_clock` do not move
-it.
+ev-gui also re-exports `smol::Timer` as `ev_gui::Timer`. That timer runs on
+smol's own clock, not on the dispatcher, so test clock controls such as
+`advance_clock` do not move it.
 
 ## Priorities
 
