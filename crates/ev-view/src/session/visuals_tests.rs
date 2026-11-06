@@ -1573,6 +1573,25 @@ fn explicit_latest_reaches_real_bottom_of_cold_lazy_answer(cx: &mut TestAppConte
     });
 }
 
+// the position read at the cancellation holds through later frames.
+fn assert_correction_stayed_cancelled(
+    view: &Entity<SessionView>,
+    cx: &mut VisualTestContext,
+    before: ev_gui::ListOffset,
+) {
+    for _ in 0..4 {
+        cx.redraw();
+    }
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+        assert!(view.latest_jump.get().is_none());
+    });
+}
+
 #[ev_gui::test]
 fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
@@ -1584,16 +1603,7 @@ fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
         assert!(view.latest_jump.get().is_none());
         view.list.logical_scroll_top()
     });
-    for _ in 0..4 {
-        cx.redraw();
-    }
-    view.read_with(cx, |view, _| {
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
-    });
+    assert_correction_stayed_cancelled(&view, cx, before);
 }
 
 #[ev_gui::test]
@@ -1635,100 +1645,42 @@ fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
         assert!(view.latest_jump.get().is_none());
         view.list.logical_scroll_top()
     });
-    for _ in 0..4 {
-        cx.redraw();
-    }
-    view.read_with(cx, |view, _| {
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
-        assert!(view.latest_jump.get().is_none());
-    });
+    assert_correction_stayed_cancelled(&view, cx, before);
 }
 
 #[ev_gui::test]
-fn pending_latest_correction_yields_to_wheel(cx: &mut TestAppContext) {
-    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let mut before = None;
-    let events = [0., 40.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
-    cx.simulate_events_with(events, |index, _, cx| {
-        if index == 0 {
-            view.update(cx, |view, cx| {
-                view.jump_to_latest();
-                view.settle_latest_jump(cx);
-            });
-        } else {
-            before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
-        }
-    });
-    cx.run_until_parked();
-    for _ in 0..4 {
-        cx.redraw();
-    }
-    view.read_with(cx, |view, _| {
-        let before = before.unwrap();
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
-        assert!(view.latest_jump.get().is_none());
-        assert!(!view.at_tail.get());
-    });
-}
-
-#[ev_gui::test]
-fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext) {
-    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let mut before = None;
-    let events = [0., 40.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(delta), px(0.))),
-            ..Default::default()
-        })
-    });
-    cx.simulate_events_with(events, |index, _, cx| {
-        if index == 0 {
-            view.update(cx, |view, cx| {
-                view.jump_to_latest();
-                view.settle_latest_jump(cx);
-                // compare a measured reading position, not an unresolved past-end jump.
-                view.list.scroll_to(ev_gui::ListOffset {
-                    item_ix: 1,
-                    offset_in_item: px(80.),
+fn pending_latest_correction_yields_to_wheel_on_either_axis(cx: &mut TestAppContext) {
+    for delta in [point(px(0.), px(40.)), point(px(40.), px(0.))] {
+        let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+        let position = point(px(500.), px(250.));
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        let mut before = None;
+        let events = [point(px(0.), px(0.)), delta].map(|delta| {
+            ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
+                position,
+                delta: ev_gui::ScrollDelta::Pixels(delta),
+                ..Default::default()
+            })
+        });
+        cx.simulate_events_with(events, |index, _, cx| {
+            if index == 0 {
+                view.update(cx, |view, cx| {
+                    view.jump_to_latest();
+                    view.settle_latest_jump(cx);
+                    // compare a measured reading position, not an unresolved past-end jump.
+                    view.list.scroll_to(ev_gui::ListOffset {
+                        item_ix: 1,
+                        offset_in_item: px(80.),
+                    });
                 });
-            });
-        } else {
-            before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
-        }
-    });
-    cx.run_until_parked();
-    for _ in 0..4 {
-        cx.redraw();
+            } else {
+                before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
+            }
+        });
+        cx.run_until_parked();
+        assert_correction_stayed_cancelled(&view, cx, before.unwrap());
+        view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
     }
-    view.read_with(cx, |view, _| {
-        let before = before.unwrap();
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
-        assert!(view.latest_jump.get().is_none());
-        assert!(!view.at_tail.get());
-    });
 }
 
 #[ev_gui::test]

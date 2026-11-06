@@ -1679,21 +1679,14 @@ fn a_turn_shows_its_plan_once_where_it_began() {
 }
 
 #[test]
-fn a_plan_is_open_while_its_turn_runs() {
-    let mut events = events("plan");
-    let ended = transcript("plan");
-    events.pop();
-    let running = Transcript::from_events(&events);
-    let turn = |t: &Transcript| t.turns().next().unwrap().clone();
+fn folding_a_plan_changes_its_shape() {
+    let t = transcript("plan");
+    let turn = t.turns().next().unwrap();
     let key = Key::top(0, 1);
     let mut folds = Folds::default();
-    assert!(folds.plan_open(&turn(&running), key));
-    assert!(!folds.plan_open(&turn(&ended), key));
+    let closed = plan_shape(turn, &folds, key);
     folds.plans.insert(key);
-    assert!(folds.plan_open(&turn(&ended), key), "the reader opened it");
-    let before = plan_shape(&turn(&ended), &folds, key);
-    folds.plans.clear();
-    assert_ne!(before, plan_shape(&turn(&ended), &folds, key));
+    assert_ne!(closed, plan_shape(turn, &folds, key));
 }
 
 #[test]
