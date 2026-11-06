@@ -25,6 +25,13 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    fn read(&self) -> Result<FileContent, ev_client::Error> {
+        match &self.skill {
+            Some(skill) => self.client.skill_file(&self.session, skill, &self.path),
+            None => self.client.file(&self.session, &self.path),
+        }
+    }
+
     pub(crate) fn absolute_path(&self) -> Option<String> {
         if self.path.starts_with('/') {
             return Some(self.path.clone());
@@ -475,16 +482,7 @@ impl SessionView {
             let path = target.path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    match &target.skill {
-                        Some(skill) => {
-                            target
-                                .client
-                                .skill_file(&target.session, skill, &target.path)
-                        }
-                        None => target.client.file(&target.session, &target.path),
-                    }
-                })
+                .spawn(async move { target.read() })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.files.generation != generation {
@@ -554,16 +552,7 @@ impl SessionView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    match &target.skill {
-                        Some(skill) => {
-                            target
-                                .client
-                                .skill_file(&target.session, skill, &target.path)
-                        }
-                        None => target.client.file(&target.session, &target.path),
-                    }
-                })
+                .spawn(async move { target.read() })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view
