@@ -2156,6 +2156,7 @@ pub fn compacting() -> AnyElement {
 pub fn peer_sent(
     key: Key,
     tool: &ToolCallItem,
+    summary: &str,
     machine: &str,
     expanded: bool,
     view: &Entity<SessionView>,
@@ -2179,20 +2180,11 @@ pub fn peer_sent(
     } else {
         header = header.child(format!(" {} sessions", recipients.map_or(0, Vec::len)));
     }
-    let body = tool
-        .call
-        .arguments
-        .get("text")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let summary = tools::coordination_summary(&tool.call, tool.result.as_ref()).unwrap_or_default();
     let status = summary
         .rsplit("\n\n")
         .next()
-        .unwrap_or("Delivery outcome unknown.")
-        .to_owned();
-    let compact_status = peer_delivery_label(&status);
+        .unwrap_or("Delivery outcome unknown.");
+    let compact_status = peer_delivery_label(status);
     let toggle = view.clone();
     let line = call_line(hashed("peer-sent", key))
         .debug_selector(|| "peer-sent-row".into())
@@ -2235,9 +2227,16 @@ pub fn peer_sent(
                     .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
                     .text_sm()
                     .text_color(theme::muted())
-                    .child(status),
+                    .child(status.to_owned()),
             );
         }
+        let body = tool
+            .call
+            .arguments
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         card = card.child(
             div()
                 .debug_selector(|| "peer-sent-body".into())

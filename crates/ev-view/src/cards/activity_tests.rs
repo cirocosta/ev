@@ -195,9 +195,15 @@ impl Render for NoteNavigation {
         let mut note = call("session_send", "");
         note.call.arguments = self.arguments.clone();
         note.result.as_mut().unwrap().text = r#"{"receipts":[{"status":"accepted"}]}"#.into();
-        div()
-            .w(px(600.))
-            .child(peer_sent(key(0), &note, &self.machine, false, &self.view))
+        let summary = tools::coordination_summary(&note.call, note.result.as_ref());
+        div().w(px(600.)).child(peer_sent(
+            key(0),
+            &note,
+            summary.as_deref().unwrap_or_default(),
+            &self.machine,
+            false,
+            &self.view,
+        ))
     }
 }
 
@@ -294,9 +300,15 @@ impl Render for SentNote {
             "recipients": [{"session": "a".repeat(32)}],
             "text": "Please review the layout change. ".repeat(30),
         });
-        div()
-            .w(px(self.width))
-            .child(peer_sent(key(0), &tool, "local", self.expanded, &self.view))
+        let summary = tools::coordination_summary(&tool.call, tool.result.as_ref());
+        div().w(px(self.width)).child(peer_sent(
+            key(0),
+            &tool,
+            summary.as_deref().unwrap_or_default(),
+            "local",
+            self.expanded,
+            &self.view,
+        ))
     }
 }
 

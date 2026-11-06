@@ -318,7 +318,9 @@ impl SessionView {
                     .call
                     .and_then(|call| self.children.get(&call))
                     .map_or(&self.machine, |child| &child.machine);
-                let card = cards::peer_sent(key, tool, machine, details, view);
+                let shown = self.tool_view(key, tool);
+                let summary = shown.coordination.as_deref().unwrap_or_default();
+                let card = cards::peer_sent(key, tool, summary, machine, details, view);
                 if top {
                     self.anchored(ix, whole, card, view)
                 } else {
