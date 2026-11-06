@@ -25,6 +25,7 @@ nix = { version = "0.31", features = ["signal", "process", "poll", "fs"] }
 
 [dev-dependencies]
 tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
 [lints]
 workspace = true

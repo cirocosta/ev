@@ -251,7 +251,9 @@ impl Session {
                     },
                     blobs.clone(),
                 );
-                let computer = ev_tools::integrations::ComputerTools::new(&id, blobs);
+                let computer = ev_tools::integrations::ComputerTools::new(&id, blobs.clone());
+                let viewer =
+                    ev_tools::integrations::ArtifactViewer::new(cwd.clone(), blobs.clone());
                 let mcp = ev_tools::integrations::McpTools::new(
                     ev_mcp::Config {
                         profile_dir: self.config.config_directory.clone(),
@@ -269,6 +271,7 @@ impl Session {
                     .with_skills(skills)
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
+                    .with_extension(Arc::new(viewer))
                     .with_extension(Arc::new(mcp))
                     .with_extension(Arc::new(self.decision_tools()));
                 if let Some(factory) = &self.config.tool_extensions {

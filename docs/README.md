@@ -51,7 +51,8 @@ primitive comparison and decision.
 ## Native computer control
 
 [Computer control](computer.md) covers accessibility trees, snapshot refs,
-semantic actions, physical fallback, permissions and live desktop verification.
+semantic actions, physical fallback, artifact viewing, permissions and live
+desktop verification.
 
 ## ev-view: the desktop viewer
 
