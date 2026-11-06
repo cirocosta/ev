@@ -939,6 +939,74 @@ fn guarded_press_never_reaches_the_wrong_window() {
     driver.tools.close();
 }
 
+/// An interrupted chord's cleanup must leave the fixture with zero held
+/// modifiers and every key down matched by a key up, wherever the interrupt
+/// lands. the unit tests pin the ledger's fresh-cleanup-context semantics;
+/// this ignored test proves the same invariant against the real desktop.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "interrupts a live chord against an owned fixture and posts real input; needs graphical session and OS permissions"]
+fn interrupted_chord_releases_held_modifiers_in_the_fixture() {
+    let temporary = temporary_fixture();
+    let root = temporary.path().to_path_buf();
+    let _fixture = launch(&root, "macos", temporary);
+    let tools =
+        ToolSet::new(root.clone(), BTreeMap::new()).with_extension(Arc::new(ComputerTools::new(
+            "interrupt-chord-live",
+            Arc::new(|_| panic!("no capture in the interrupt probe")),
+        )));
+    let mut driver = Driver {
+        tools,
+        root: root.clone(),
+        sequence: 0,
+    };
+    let title = "ev accessible macOS fixture";
+    let listed =
+        driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}))["windows"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(listed.len(), 1, "one fixture window: {listed:?}");
+    let window = listed[0]["window"].clone();
+    driver.call(json!({"action":"focus_window","window":window}));
+    // the chord runs with its own cancel flag; the main thread interrupts it
+    // once the fixture observes the first key landing. the chord may already
+    // have finished by then (the fixture flushes every 20 ms), in which case
+    // the envelope is ok and the invariant holds trivially; when the cancel
+    // lands mid-chord the ledger's cleanup posts the releases instead.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let cancel = cancel.clone();
+        let Driver { tools, .. } = driver;
+        std::thread::spawn(move || {
+            let call = ToolCall {
+                id: "interrupt-chord".into(),
+                name: "computer".into(),
+                arguments: json!({"action":"press","key":"Cmd+Shift+Option+Control+A"}),
+            };
+            let result = tools.execute(&call, &cancel);
+            tools.close();
+            result
+        })
+    };
+    state(&root, |v| v["keyDowns"].as_i64().unwrap_or(0) >= 1);
+    cancel.store(true, Ordering::Release);
+    let result = handle.join().unwrap();
+    let envelope: Value = serde_json::from_str(&result.text).unwrap();
+    assert!(
+        envelope["ok"] == true || envelope["error"]["delivery"] == "uncertain",
+        "unexpected envelope: {envelope}"
+    );
+    state(&root, |v| {
+        v["heldModifiers"] == 0 && v["keyUps"] == v["keyDowns"]
+    });
+    fs::write(
+        root.join("interrupt-chord-readback.json"),
+        json!({"envelope":envelope,"held_modifiers_zero":true}).to_string(),
+    )
+    .unwrap();
+}
+
 fn long_text_and_identity(
     driver: &mut Driver,
     window: &Value,
