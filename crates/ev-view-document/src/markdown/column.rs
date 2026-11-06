@@ -1479,7 +1479,7 @@ mod tests {
     /// is measured; once it rests, the rest is.
     #[ev_gui::test]
     fn resizing_lays_out_the_blocks_in_view_exactly(cx: &mut ev_gui::TestAppContext) {
-        let (whole_list, whole_texts, whole) = guessed_window(cx, false);
+        let (_, whole_texts, whole) = guessed_window(cx, false);
         let (list, texts, guessed) = guessed_window(cx, true);
         draw(cx, whole);
         draw(cx, guessed);
@@ -1492,21 +1492,13 @@ mod tests {
                 cx.simulate_window_resize(window, ev_gui::size(width, px(400.)));
                 draw(cx, window);
             }
-            let sizes = |list: &ListState, texts: &Texts| {
-                in_view(list, texts)
-                    .into_iter()
-                    .map(|(b, at)| (b, at.size))
-                    .collect::<Vec<_>>()
-            };
-            let shown = sizes(&list, &texts);
+            let shown = in_view(&list, &texts);
             assert!(!shown.is_empty(), "blocks in view at step {step}");
             let exact = whole_texts.borrow();
-            for (b, size) in shown {
+            for (b, at) in shown {
                 let whole = exact[b].expect("the whole column draws every block");
-                assert_eq!(size, whole.size, "block {b} at step {step}");
+                assert_eq!(at.size, whole.size, "block {b} at step {step}");
             }
-            drop(exact);
-            let _ = sizes(&whole_list, &whole_texts);
         }
         let mut frames = 0;
         while super::asked() {

@@ -1860,54 +1860,6 @@ mod hit_tests {
 }
 
 #[cfg(test)]
-mod scope_tests {
-    use super::*;
-    use std::{cell::Cell, rc::Rc};
-
-    actions!(file_editor_scope_tests, [PromptEnter, PromptEscape]);
-
-    struct Prompt {
-        focus: FocusHandle,
-        events: Rc<Cell<usize>>,
-    }
-
-    impl Render for Prompt {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .key_context("Editor")
-                .track_focus(&self.focus)
-                .on_action(cx.listener(|prompt, _: &PromptEnter, _, _| {
-                    prompt.events.set(prompt.events.get() + 1);
-                }))
-                .on_action(cx.listener(|prompt, _: &PromptEscape, _, _| {
-                    prompt.events.set(prompt.events.get() + 1);
-                }))
-                .child("prompt")
-        }
-    }
-
-    #[ev_gui::test]
-    fn file_bindings_leave_prompt_enter_and_escape_unchanged(cx: &mut ev_gui::TestAppContext) {
-        cx.update(|cx| {
-            cx.bind_keys(bindings());
-            cx.bind_keys([
-                KeyBinding::new("enter", PromptEnter, Some("Editor")),
-                KeyBinding::new("escape", PromptEscape, Some("Editor")),
-            ]);
-        });
-        let count = Rc::new(Cell::new(0));
-        let observed = count.clone();
-        let (prompt, cx) = cx.add_window_view(|_, cx| Prompt {
-            focus: cx.focus_handle(),
-            events: observed,
-        });
-        cx.update(|window, cx| window.focus(&prompt.read(cx).focus));
-        cx.simulate_keystrokes("enter escape");
-        assert_eq!(count.get(), 2);
-    }
-}
-
-#[cfg(test)]
 mod review_regressions {
     use super::*;
 

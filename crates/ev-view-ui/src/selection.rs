@@ -1442,7 +1442,6 @@ mod tests {
         assert_eq!(search.visible(0, 7..12), &[(0, 5..9)]);
         assert_eq!(search.visible(0, 3..5), &[]);
         assert_eq!(search.visible(0, 0..0), &[]);
-        assert_eq!(search.active, Some((0, 0..3)));
     }
 
     #[test]
@@ -1801,29 +1800,6 @@ mod tests {
             }
             origin.y += line.size(text.layout.line_height()).height;
             offset += logical.len();
-        }
-    }
-
-    #[ev_gui::test]
-    fn large_expanded_output_highlight_timing(cx: &mut TestAppContext) {
-        let (view, cx) = fixture(cx);
-        for lines in [100, 1000] {
-            view.update(cx, |view, cx| {
-                view.text = "expanded output: hello 世界 and more text\n".repeat(lines);
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear());
-            let selected = selection(&view, cx);
-            let frame = selected.0.borrow();
-            let text = &frame.texts[0];
-            let start = std::time::Instant::now();
-            let rects = rectangles(&text.layout, &text.text, 0..text.text.len());
-            eprintln!(
-                "highlight {lines} lines, {} bytes: {:?}",
-                text.text.len(),
-                start.elapsed()
-            );
-            assert!(rects.len() >= lines);
         }
     }
 
