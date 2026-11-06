@@ -213,7 +213,7 @@ fn type_inspects_json_without_comparing_collections() {
         let mut host = Fake::default();
         let error = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
         assert!(error.message.contains("unresolved recipe"), "{error}");
-        assert!(host.calls.is_empty());
+        assert_eq!(host.calls, []);
     }
     let limits = Limits {
         bytes: 5,

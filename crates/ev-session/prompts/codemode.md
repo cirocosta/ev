@@ -50,8 +50,8 @@ A call returns {text,data}, not a guaranteed domain object. Text-derived data
 can be null or another JSON envelope; MCP tools have no universal payload path.
 Inspect an unfamiliar read reply directly before writing extraction. `=` accepts
 scalars only: arrays/objects, even compared to null, error. Use (type value)
-to guard unfamiliar JSON before extracting fields; type does not resolve recipes. `get-or` handles one
-key/index, not a null-safe path: present null stays null; missing keys or invalid
+to guard unfamiliar JSON before extracting fields; type does not resolve recipes.
+`get-or` handles one key/index, not a null-safe path: present null stays null; missing keys or invalid
 array indices use the default; null/wrongly typed containers still error.
 Prepare and inspect input before a write. If its reply shape is unproven, issue
 the write separately, then verify with a read. Preserve request identities where
