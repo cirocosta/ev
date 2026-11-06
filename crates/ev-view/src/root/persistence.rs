@@ -18,6 +18,7 @@ mod recovery_lifecycle_tests;
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Snapshot {
     workbench: Workbench,
+    #[cfg_attr(test, serde(serialize_with = "tests::stalling"))]
     surfaces: Vec<(Key, LocalState)>,
 }
 
@@ -31,6 +32,9 @@ pub(super) struct Persistence {
     /// Ticks that copied every surface, which an idle window takes none of.
     #[cfg(test)]
     captures: usize,
+    /// Threads that have waited on a flush for a save.
+    #[cfg(test)]
+    waiters: usize,
     quit: QuitState,
     generation: u64,
     pub(super) window: Option<ev_gui::AnyWindowHandle>,
@@ -41,6 +45,7 @@ pub(super) struct Persistence {
     recovery_generation: u64,
     discard_recovery: Option<std::path::PathBuf>,
     timer: Option<Task<()>>,
+    flushing: bool,
 }
 
 // an opening owns presentation, independently of list refreshes and recovered data.
@@ -319,11 +324,35 @@ impl Root {
             self.report("failed", "Workbench save failed", error.to_string(), cx);
             return;
         }
-        // nothing else wakes the next tick to poll this write's result.
+        self.wake_after_writes(store, cx);
+    }
+
+    /// Wakes the next tick to poll what the store made of the saves so far,
+    /// as nothing else does. The wait blocks a thread for as long as the disk
+    /// stalls, so saves meanwhile share it.
+    fn wake_after_writes(&mut self, store: Arc<Store<Snapshot>>, cx: &mut Context<Self>) {
+        if self.persistence.flushing {
+            return;
+        }
+        self.persistence.flushing = true;
+        #[cfg(test)]
+        {
+            self.persistence.waiters += 1;
+        }
+        let generation = self.persistence.generation;
         cx.spawn(async move |this, cx| {
-            let flush = cx.background_executor().spawn(async move { store.flush() });
+            let flushed = store.clone();
+            let flush = cx
+                .background_executor()
+                .spawn(async move { flushed.flush() });
             let _ = flush.await;
-            let _ = this.update(cx, |_, _| ());
+            let _ = this.update(cx, |root, cx| {
+                root.persistence.flushing = false;
+                // the worker may have taken this barrier before a later save.
+                if root.persistence.generation != generation {
+                    root.wake_after_writes(store, cx);
+                }
+            });
         })
         .detach();
     }
@@ -1257,6 +1286,78 @@ mod tests {
             root.persistence.pending.insert(offline, surface);
         });
         tick(cx);
+        let _ = store.flush();
+        cx.run_until_parked();
+        tick(cx);
+        root.read_with(cx, |root, _| {
+            assert!(matches!(root.persistence.status, Status::Unavailable));
+        });
+    }
+
+    /// The store's worker serializes each record, so a surface on this
+    /// machine holds it as a hung disk would.
+    const STALLED: &str = "stalled";
+
+    pub(super) fn stalling<S: serde::Serializer>(
+        surfaces: &[(Key, LocalState)],
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        if surfaces.iter().any(|(key, _)| key.0 == STALLED) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        surfaces.serialize(to)
+    }
+
+    /// Saves a change no view holds, so nothing but the write can wake a tick.
+    fn save_offline(root: &mut Root, machine: &str, n: u32, cx: &mut Context<Root>) {
+        let offline = (machine.into(), format!("{n:032x}"));
+        let surface = (LocalState::default(), "offline".into());
+        root.persistence.pending.insert(offline, surface);
+        root.save_workbench(cx);
+    }
+
+    #[ev_gui::test]
+    fn saves_during_a_flush_wait_on_one_thread(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, _store, _, cx) = settled_window(directory.path(), cx);
+        let settled = root.read_with(cx, |root, _| root.persistence.waiters);
+        root.update(cx, |root, cx| {
+            for n in 0..5 {
+                save_offline(root, "gone", n, cx);
+            }
+            assert_eq!(root.persistence.waiters, settled + 1);
+        });
+        // the first can't answer for the saves after it, so one more follows.
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.persistence.waiters, settled + 2);
+            assert!(!root.persistence.flushing);
+        });
+    }
+
+    #[ev_gui::test]
+    fn a_write_the_waiters_barrier_missed_is_still_reported(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, store, _, cx) = settled_window(directory.path(), cx);
+        // past every unpolled result, with one tick armed and nothing runnable.
+        root.update(cx, |_, _| ());
+        tick(cx);
+        tick(cx);
+        root.update(cx, |_, _| ());
+        cx.run_until_parked();
+        root.update(cx, |root, cx| save_offline(root, "gone", 0, cx));
+        // the waiter polls, then its flush returns; it hasn't woken yet.
+        assert!(cx.executor().tick());
+        assert!(cx.executor().tick());
+        let record = directory.path().join("workbench.json");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        // this write fails, behind a stall that outlasts the ticks below.
+        root.update(cx, |root, cx| save_offline(root, STALLED, 1, cx));
+        cx.run_until_parked();
+        tick(cx);
+        tick(cx);
+        // the last tick saw nothing new, and no later update comes.
         let _ = store.flush();
         cx.run_until_parked();
         tick(cx);
