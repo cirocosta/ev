@@ -34,6 +34,11 @@ pub const ACTIONS: &[&str] = &[
     "focus_window",
     "screenshot",
 ];
+
+// drag waypoints and coordinate bounds: one source for validation and schema.
+const MAX_COORDINATE: f64 = 100_000.0;
+const MIN_POINTS: usize = 2;
+const MAX_POINTS: usize = 16;
 #[derive(Clone, Debug)]
 pub struct Request {
     pub(crate) fields: serde_json::Map<String, Value>,
@@ -97,7 +102,7 @@ impl Request {
             if ["x", "y"].contains(&key.as_str()) {
                 if !value
                     .as_f64()
-                    .is_some_and(|n| n.is_finite() && n.abs() <= 100_000.0)
+                    .is_some_and(|n| n.is_finite() && n.abs() <= MAX_COORDINATE)
                 {
                     return Err(Failure::invalid(
                         "coordinates must be finite points within +/-100000",
@@ -109,15 +114,17 @@ impl Request {
                         "points must be an array of {x,y} waypoints",
                     ));
                 };
-                if !(2..=16).contains(&points.len()) {
-                    return Err(Failure::invalid("points must contain 2..=16 waypoints"));
+                if !(MIN_POINTS..=MAX_POINTS).contains(&points.len()) {
+                    return Err(Failure::invalid(format!(
+                        "points must contain {MIN_POINTS}..={MAX_POINTS} waypoints"
+                    )));
                 }
                 for point in points {
                     let valid = point.as_object().is_some_and(|object| {
                         object.len() == 2
                             && [object.get("x"), object.get("y")].into_iter().all(|v| {
                                 v.and_then(Value::as_f64)
-                                    .is_some_and(|n| n.is_finite() && n.abs() <= 100_000.0)
+                                    .is_some_and(|n| n.is_finite() && n.abs() <= MAX_COORDINATE)
                             })
                     });
                     if !valid {
@@ -312,6 +319,6 @@ impl Request {
         .then(|| format!("computer {} on the shared desktop", self.action()))
     }
     pub fn schema() -> Value {
-        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":2,"maxItems":16,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: consent to drop without the same-window guard, for cross-window gestures; macOS only; Linux rejects it"}})
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":MIN_POINTS,"maxItems":MAX_POINTS,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: consent to drop without the same-window guard, for cross-window gestures; macOS only; Linux rejects it"}})
     }
 }
