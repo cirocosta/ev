@@ -669,6 +669,26 @@ mod tests {
             .collect()
     }
 
+    /// A comment parses when placed: frames and relayouts keep the placement.
+    #[ev_gui::test]
+    fn frames_and_relayouts_keep_parsed_comments(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx, &answer(1));
+        let placement = view.update(cx, |view, _| {
+            view.reviewing.drafts = crate::review::Drafts::load_from(None);
+            view.toggle_draft("prompt:t0:0");
+            view.relayout(false);
+            assert_eq!(view.reviewing.placement.at.len(), 1);
+            view.reviewing.placement.clone()
+        });
+        for _ in 0..2 {
+            redraw(&view, cx);
+            view.update(cx, |view, _| view.relayout(false));
+        }
+        view.read_with(cx, |view, _| {
+            assert!(std::rc::Rc::ptr_eq(&view.reviewing.placement, &placement));
+        });
+    }
+
     /// Crossing an anchor draws the transcript again, and neither the bar
     /// nor the inspector, which do not show the comment button.
     #[ev_gui::test]

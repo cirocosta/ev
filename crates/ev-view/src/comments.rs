@@ -280,7 +280,7 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
                 .line_height(ev_gui::relative(1.5))
                 .text_color(if sent { theme::muted() } else { theme::text() })
                 .child(markdown::render(
-                    &markdown::parse(&c.comment),
+                    &placed.blocks,
                     &markdown::Diagrams::default(),
                 )),
         );

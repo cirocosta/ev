@@ -17,6 +17,8 @@ use ev_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::markdown::{self, Block};
+
 /// The part of an item an anchor is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
@@ -222,9 +224,10 @@ pub enum State {
 }
 
 /// A comment at its spot.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placed {
     pub comment: Comment,
+    /// The comment's Markdown, parsed here so that a card's draw does not.
+    pub blocks: Vec<Block>,
     pub state: State,
     /// The first line of a diff range.
     pub from: Option<usize>,
@@ -269,13 +272,16 @@ impl Placement {
             }
             placement.at.entry(spot).or_default().push(Placed {
                 comment: comment.clone(),
+                blocks: markdown::parse(&comment.comment),
                 state,
                 from,
             });
         }
         for (spot, placed) in &placement.at {
             let mut hasher = std::hash::DefaultHasher::new();
-            placed.hash(&mut hasher);
+            for p in placed {
+                (&p.comment, &p.state, p.from).hash(&mut hasher);
+            }
             spot.hash(&mut hasher);
             let slot = placement.rows.entry(spot.row()).or_default();
             *slot ^= hasher.finish();
