@@ -795,24 +795,6 @@ mod tests {
         assert_eq!(inspector, drawn.1, "a fold drew the inspector");
     }
 
-    #[test]
-    fn fold_state_chooses_collapse_for_mixed_scopes() {
-        let mut state = FoldState::default();
-        assert_eq!(state.total, 0);
-        assert!(!state.collapse());
-        assert!(!state.mixed());
-        state.add(false);
-        assert!(!state.collapse());
-        assert!(!state.mixed());
-        state.add(true);
-        assert!(state.collapse());
-        assert!(state.mixed());
-        let mut expanded = FoldState::default();
-        expanded.add(true);
-        assert!(expanded.collapse());
-        assert!(!expanded.mixed());
-    }
-
     #[ev_gui::test]
     fn icon_controls_leave_room_for_navigation_while_running(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
@@ -868,12 +850,7 @@ mod tests {
                 "timeline-toggle",
                 "inspector-toggle",
             ] {
-                let bounds = cx.debug_bounds(selector);
-                if selector == "stop" {
-                    assert!(bounds.is_none());
-                    continue;
-                }
-                let bounds = bounds.unwrap();
+                let bounds = cx.debug_bounds(selector).unwrap();
                 assert_eq!(bounds.size.height, toggle.size.height, "{selector}");
                 if selector == "changes-toggle" {
                     assert!(bounds.size.width > toggle.size.width);

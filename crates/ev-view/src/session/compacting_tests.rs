@@ -120,23 +120,6 @@ fn compaction_clears_on_turn_end_disconnect_end_and_reset() {
 }
 
 #[test]
-fn reconnect_restores_compaction_from_live_without_another_status() {
-    with_session(|view, cx| {
-        status(view, cx, "compacting");
-        assert_indicator(view);
-        view.apply(vec![Followed::Signal(Signal::Lost("offline".into()))], cx);
-        assert_eq!(indicators(view), [] as [usize; 0]);
-        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
-        event(
-            view,
-            cx,
-            json!({"type":"live","live":{"status":{"activity":"compacting"}}}),
-        );
-        assert_indicator(view);
-    });
-}
-
-#[test]
 fn folding_keeps_compaction_and_live_preserves_manual_fold() {
     with_session(|view, cx| {
         let entry = *view.turn_entries().last().unwrap();

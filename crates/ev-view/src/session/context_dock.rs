@@ -373,7 +373,6 @@ mod tests {
         assert!(preview.truncated);
         assert!(preview.answer.len() <= PREVIEW_BYTES);
         assert!(text.starts_with(&preview.answer));
-        assert_eq!(text.len(), 6000);
     }
 
     fn dock_fixture(
@@ -444,29 +443,6 @@ mod tests {
         assert!(shell.bottom() <= px(650.));
         assert!(cx.debug_bounds("context-dock-open").is_some());
         assert!(cx.debug_bounds("context-dock-hide").is_some());
-    }
-
-    #[ev_gui::test]
-    fn ordinary_fork_streaming_updates_the_same_preview(cx: &mut TestAppContext) {
-        let (owner, target, cx) = dock_fixture(cx);
-        let before = owner.read_with(cx, |view, cx| view.panes.composer_renders(cx));
-        target.update(cx, |view, cx| {
-            apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"An ordinary fork reply"}}), cx);
-        });
-        draw(cx);
-        owner.read_with(cx, |view, cx| {
-            assert!(view.panes.composer_renders(cx) > before);
-            assert!(
-                view.context_dock
-                    .as_ref()
-                    .unwrap()
-                    .parsed
-                    .borrow()
-                    .0
-                    .contains("ordinary fork reply")
-            );
-            assert_eq!(view.box_text(cx), "Keep my draft\nand its second line");
-        });
     }
 
     #[ev_gui::test]

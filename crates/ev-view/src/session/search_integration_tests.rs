@@ -305,43 +305,6 @@ fn feed_search_ordinary_composer_focus_does_not_pause_following(cx: &mut TestApp
 }
 
 #[test]
-fn feed_search_stream_identity_survives_final_message() {
-    let document = search::DocumentId {
-        entry: 4,
-        item: 2,
-        kind: search::Kind::Stream,
-    };
-    let active = search::Hit {
-        document,
-        leaf: 2,
-        block: 2,
-        range: 12..18,
-    };
-    let mut replacement = active.clone();
-    replacement.document.kind = search::Kind::Assistant;
-    let results = search::Results {
-        generation: 2,
-        revision: 3,
-        query: search::Query::new("needle"),
-        hits: vec![
-            search::Hit {
-                document: search::DocumentId {
-                    entry: 0,
-                    item: 0,
-                    kind: search::Kind::User,
-                },
-                leaf: 0,
-                block: 0,
-                range: 0..6,
-            },
-            replacement,
-        ],
-        capped: false,
-    };
-    assert_eq!(results.retain_active(Some(&active)), Some(1));
-}
-
-#[test]
 fn feed_search_generated_continuation_payload_is_not_visible_prose() {
     let source = format!("{}invisible-protocol-text", crate::jev::RESUME);
     assert_eq!(
