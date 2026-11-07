@@ -197,7 +197,7 @@ pub trait Host {
 }
 
 /// An inert run-local read request; identity is independent of its arguments.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DeferredCall {
     pub recipe: u32,
     pub name: String,
@@ -329,14 +329,10 @@ pub fn arguments(arguments: &serde_json::Value) -> Result<Arguments<'_>, String>
         .get("source")
         .and_then(serde_json::Value::as_str)
         .ok_or("invalid arguments: source must be a string")?;
-    let attachments = match fields.get("attachments") {
-        None => AttachmentPolicy::All,
-        Some(serde_json::Value::String(policy)) => match policy.as_str() {
-            "all" => AttachmentPolicy::All,
-            "last" => AttachmentPolicy::Last,
-            "none" => AttachmentPolicy::None,
-            _ => return Err("invalid arguments: attachments must be all, last or none".into()),
-        },
+    let attachments = match fields.get("attachments").map(serde_json::Value::as_str) {
+        None | Some(Some("all")) => AttachmentPolicy::All,
+        Some(Some("last")) => AttachmentPolicy::Last,
+        Some(Some("none")) => AttachmentPolicy::None,
         Some(_) => return Err("invalid arguments: attachments must be all, last or none".into()),
     };
     Ok(Arguments {

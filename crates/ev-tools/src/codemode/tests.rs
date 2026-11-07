@@ -802,7 +802,7 @@ fn parser_matches_serde_json_on_generated_documents() {
         let mut budget = Budget::unlimited();
         let parsed = json::parse(&text, &mut budget).unwrap_or_else(|e| panic!("{text}: {e}"));
         let mut ours = String::new();
-        value::encode(&parsed, &mut ours);
+        value::encode_within(&parsed, &mut ours, usize::MAX).unwrap();
         let expected = serde_json::to_string(&document).unwrap();
         assert_eq!(ours, expected);
     }

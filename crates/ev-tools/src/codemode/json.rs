@@ -145,7 +145,7 @@ impl Parser<'_, '_> {
             if self.bytes.get(self.at) != Some(&b'"') {
                 return Err(self.error("expected a string key"));
             }
-            let key = self.key()?;
+            let key = self.string()?;
             self.keys.push(key);
             self.space();
             if self.bytes.get(self.at) != Some(&b':') {
@@ -176,25 +176,23 @@ impl Parser<'_, '_> {
         let index = if let Some(index) = found {
             index
         } else {
-            {
-                let mut sorted: Vec<(Rc<str>, u32)> = keys
-                    .iter()
-                    .enumerate()
-                    .map(|(i, k)| (k.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
-                    .collect();
-                sorted.sort_by(|a, b| a.0.cmp(&b.0));
-                if let Some(w) = sorted.windows(2).find(|w| w[0].0 == w[1].0) {
-                    return Err(self.error(&format!("duplicate object key {:?}", &*w[0].0)));
-                }
-                if self.shapes.len() == SHAPES {
-                    self.shapes.remove(0);
-                }
-                self.shapes.push(Shape {
-                    keys: keys.to_vec(),
-                    sorted,
-                });
-                self.shapes.len() - 1
+            let mut sorted: Vec<(Rc<str>, u32)> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (k.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
+                .collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some(w) = sorted.windows(2).find(|w| w[0].0 == w[1].0) {
+                return Err(self.error(&format!("duplicate object key {:?}", &*w[0].0)));
             }
+            if self.shapes.len() == SHAPES {
+                self.shapes.remove(0);
+            }
+            self.shapes.push(Shape {
+                keys: keys.to_vec(),
+                sorted,
+            });
+            self.shapes.len() - 1
         };
         let values = &mut self.values[mark..];
         let entries = self.shapes[index]
@@ -205,9 +203,6 @@ impl Parser<'_, '_> {
         self.values.truncate(mark);
         self.keys.truncate(key_mark);
         Value::object_sorted(entries)
-    }
-    fn key(&mut self) -> Result<Rc<str>, String> {
-        self.string()
     }
     /// Shares short strings through a direct-mapped table.
     fn intern(&mut self, text: &str) -> Rc<str> {
@@ -414,11 +409,7 @@ pub fn number_value(token: &str) -> Result<Value, &'static str> {
 }
 
 /// Converts host data, counting each value and string byte.
-pub fn from_serde(value: &serde_json::Value, budget: &mut Budget) -> Result<Value, String> {
-    from_serde_at(value, budget, 0)
-}
-
-fn from_serde_at(
+pub fn from_serde(
     value: &serde_json::Value,
     budget: &mut Budget,
     depth: u32,
@@ -441,7 +432,7 @@ fn from_serde_at(
         serde_json::Value::Array(items) => Value::array(
             items
                 .iter()
-                .map(|v| from_serde_at(v, budget, depth + 1))
+                .map(|v| from_serde(v, budget, depth + 1))
                 .collect::<Result<_, _>>()?,
         )?,
         serde_json::Value::Object(fields) => Value::object(
@@ -449,7 +440,7 @@ fn from_serde_at(
                 .iter()
                 .map(|(k, v)| {
                     budget.bytes(k.len())?;
-                    Ok((Rc::from(k.as_str()), from_serde_at(v, budget, depth + 1)?))
+                    Ok((Rc::from(k.as_str()), from_serde(v, budget, depth + 1)?))
                 })
                 .collect::<Result<_, String>>()?,
         )?,

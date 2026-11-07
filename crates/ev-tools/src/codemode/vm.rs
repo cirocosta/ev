@@ -1021,7 +1021,7 @@ pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value
     budget.bytes(reply.text.len())?;
     let mut attempt = budget.clone();
     let decoded = match &reply.data {
-        super::Data::Value(data) => json::from_serde(data, &mut attempt),
+        super::Data::Value(data) => json::from_serde(data, &mut attempt, 0),
         super::Data::Json(text) => attempt
             .bytes(text.len())
             .and_then(|()| json::parse_counted(text, &mut attempt)),

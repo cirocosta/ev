@@ -82,11 +82,7 @@ impl Recipes {
             .iter()
             .zip(demanded)
             .filter(|(entry, demanded)| *demanded && entry.reply.is_none())
-            .map(|(entry, _)| DeferredCall {
-                recipe: entry.call.recipe,
-                name: entry.call.name.clone(),
-                arguments: entry.call.arguments.clone(),
-            })
+            .map(|(entry, _)| entry.call.clone())
             .collect();
         let count = u32::try_from(requests.len()).expect("bounded recipe count");
         if count > call_limit.saturating_sub(*calls) {

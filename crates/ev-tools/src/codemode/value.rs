@@ -130,12 +130,6 @@ impl Value {
     }
 }
 
-/// Appends compact JSON with sorted keys.
-#[cfg(test)]
-pub fn encode(value: &Value, out: &mut String) {
-    let _ = encode_within(value, out, usize::MAX);
-}
-
 /// Appends compact JSON, stopping once `out` exceeds `limit` bytes. Values
 /// share structure, so their encoding can be exponentially larger than
 /// their memory; the bound keeps a short program from exhausting memory.
