@@ -289,6 +289,11 @@ impl Host<'_> {
             ));
         }
         if !self.offered.iter().any(|tool| tool.name == name) {
+            if name.starts_with("mcp__") {
+                return Err(format!(
+                    "MCP tool {name:?} is not offered: select it with mcp_select_tool, then call it from a later response. A selection takes effect on the next model request, not in the program that made it"
+                ));
+            }
             return Err(format!(
                 "unknown or unavailable tool {name:?}; call only offered tools"
             ));

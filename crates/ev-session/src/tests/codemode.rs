@@ -224,6 +224,7 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
         ),
         program("sessions", r#"(call "session_list" (object))"#),
         program("unknown", r#"(call "launch" (object))"#),
+        program("unselected", r#"(call "mcp__local__zulu" (object))"#),
         program("syntax", "(let x"),
     ]);
     let (root, manager, session) = fixture(&script);
@@ -234,6 +235,7 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
         ("planned", "cannot call plan"),
         ("sessions", "call session_list directly instead"),
         ("unknown", "unknown or unavailable tool"),
+        ("unselected", "not in the program that made it"),
         ("syntax", "line 1, column 1"),
     ] {
         let result = outer(&session, id);
