@@ -326,6 +326,8 @@ impl Vm<'_> {
                 let found = match (&container, &key) {
                     (Value::Obj(o), Value::Str(k)) => o.get(k).is_some(),
                     (Value::Arr(a), Value::Num(i)) => index(*i, a.items.len()).is_some(),
+                    // an exact token lies beyond any index.
+                    (Value::Arr(_), Value::Big(_)) => false,
                     _ => {
                         return Err(format!(
                             "has needs an object and string key, or an array and index; got {} and {}",
@@ -554,6 +556,7 @@ impl Vm<'_> {
                     (Value::Arr(a), Value::Num(i)) => {
                         index(*i, a.items.len()).map(|i| a.items[i].clone())
                     }
+                    (Value::Arr(_), Value::Big(_)) => None,
                     _ => {
                         return Err(format!(
                             "get-or needs an object and string key, or an array and index; got {} and {}",
@@ -566,10 +569,16 @@ impl Vm<'_> {
             }
             Op::Round(n) => {
                 let decimals = if n == 2 { Some(pop(stack)) } else { None };
-                let Value::Num(x) = pop(stack) else {
-                    return Err("round needs a number".into());
+                let rounded = match pop(stack) {
+                    Value::Num(x) => Value::Num(round(x, decimals.as_ref())?),
+                    // an exact integer token is already whole.
+                    big @ Value::Big(_) => {
+                        round(0.0, decimals.as_ref())?;
+                        big
+                    }
+                    _ => return Err("round needs a number".into()),
                 };
-                stack.push(Value::Num(round(x, decimals.as_ref())?));
+                stack.push(rounded);
             }
             Op::Floor | Op::Ceil => {
                 let down = op == Op::Floor;
@@ -1088,7 +1097,7 @@ fn slice(
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<Value, String> {
-    let (Value::Num(s), Value::Num(e)) = (start, end) else {
+    let (Value::Num(_) | Value::Big(_), Value::Num(_) | Value::Big(_)) = (start, end) else {
         return Err("slice needs numeric start and end".into());
     };
     let len = match v {
@@ -1101,8 +1110,13 @@ fn slice(
         clippy::cast_sign_loss,
         reason = "checked integral and non-negative"
     )]
-    let bound = |n: f64| (n.fract() == 0.0 && n >= 0.0).then_some(n.min(count(len)) as usize);
-    let (Some(s), Some(e)) = (bound(*s), bound(*e)) else {
+    let bound = |n: &Value| match n {
+        Value::Num(n) if n.fract() == 0.0 && *n >= 0.0 => Some(n.min(count(len)) as usize),
+        // an exact token lies beyond any length.
+        Value::Big(token) if !token.starts_with('-') => Some(len),
+        _ => None,
+    };
+    let (Some(s), Some(e)) = (bound(start), bound(end)) else {
         return Err("slice bounds must be non-negative integers".into());
     };
     let e = e.max(s);

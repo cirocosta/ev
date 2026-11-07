@@ -1907,3 +1907,24 @@ fn str_charges_nested_values() {
         "32000"
     );
 }
+
+#[test]
+fn big_tokens_are_numbers_to_every_numeric_form() {
+    const BIG: &str = "9007199254740993";
+    for (source, want) in [
+        (format!("(round {BIG})"), BIG),
+        (format!("(round {BIG} 2)"), BIG),
+        (format!(r#"(get-or [1] {BIG} "f")"#), r#""f""#),
+        (format!(r#"(get-or [1] -{BIG} "f")"#), r#""f""#),
+        (format!("(has [1] {BIG})"), "false"),
+        (format!("(has [1] -{BIG})"), "false"),
+        (format!("(slice [1 2] 0 {BIG})"), "[1,2]"),
+        (format!("(slice [1 2] {BIG})"), "[]"),
+        (format!(r#"(slice "ab" 1 {BIG})"#), r#""b""#),
+    ] {
+        assert_eq!(ok(&source), want, "{source}");
+    }
+    assert!(err(&format!("(round {BIG} 99)")).contains("integer from 0 to 15"));
+    assert!(err(&format!("(slice [1] -{BIG})")).contains("non-negative"));
+    assert!(err(r#"(slice [1] "0")"#).contains("numeric start and end"));
+}
