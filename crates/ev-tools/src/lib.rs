@@ -437,16 +437,7 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return match runner.run(call, cancelled, Returns::Data) {
-                Ok((result, data)) => match running_step(call, &result) {
-                    // a worker started before steps failed answers with its
-                    // output consumed, so only this failure can carry it.
-                    Some(shell) => {
-                        let mut failure = still_running(shell, cancelled);
-                        failure.text = format!("{}\n{}", failure.text, result.text);
-                        (cap(failure), codemode::Data::FromText)
-                    }
-                    None => bounded(cap(result), data),
-                },
+                Ok((result, data)) => bounded(cap(result), data),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
@@ -675,12 +666,6 @@ fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
         }),
         ..ToolResult::failure(reason)
     }
-}
-
-/// The facts of a command this reply reports started and still running.
-fn running_step(call: &ToolCall, result: &ToolResult) -> Option<ShellFacts> {
-    let shell = result.facts.as_ref()?.shell.as_ref()?;
-    (!result.failed && shell.background && starts_command(call)).then(|| shell.clone())
 }
 
 /// Whether this call starts a command, rather than observing one.
