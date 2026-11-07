@@ -161,8 +161,8 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                     _ if *y == 0.0 => return Err(("division by zero".into(), Some(pc))),
                     _ => x / y,
                 };
-                if !result.is_finite() {
-                    return Err(("arithmetic result is not finite".into(), Some(pc)));
+                if result.abs() > value::MAX_SAFE {
+                    past_safe(*x, *y, result).map_err(|e| (e, Some(pc)))?;
                 }
                 release(pop(stack));
                 stack[n - 2] = Value::Num(result);
@@ -272,7 +272,13 @@ impl Vm<'_> {
                 frame.keys.push(v);
             }
             Iter::Sum => match v {
-                Value::Num(n) => frame.total += n,
+                Value::Num(n) => {
+                    let total = frame.total + n;
+                    if total.abs() > value::MAX_SAFE {
+                        past_safe(frame.total, n, total)?;
+                    }
+                    frame.total = total;
+                }
                 Value::Null => {
                     return Err("sum needs numbers, not null; handle null explicitly in the sum body if the task defines a default. get-or preserves present null".into());
                 }
@@ -705,9 +711,6 @@ impl Vm<'_> {
                     }
                     Iter::Map | Iter::Filter => Some(frame.out),
                     Iter::Sum => {
-                        if !frame.total.is_finite() {
-                            return Err("arithmetic result is not finite".into());
-                        }
                         stack.push(Value::Num(frame.total));
                         None
                     }
@@ -921,9 +924,25 @@ fn get<'a>(container: &'a Value, key: &Value, segment: usize) -> Result<&'a Valu
     Err(error.text)
 }
 
+const BIG_ARITHMETIC: &str = "integers beyond 2^53 keep exact tokens and do not support arithmetic";
+
+/// Checks a result beyond the safe integers. Floats there round, which is a
+/// wrong answer only when the operands were exact integers.
+#[cold]
+fn past_safe(x: f64, y: f64, result: f64) -> Result<(), String> {
+    let exact = |n: f64| n.fract() == 0.0 && n.abs() <= value::MAX_SAFE;
+    if !result.is_finite() {
+        Err("arithmetic result is not finite".into())
+    } else if exact(x) && exact(y) {
+        Err(BIG_ARITHMETIC.into())
+    } else {
+        Ok(())
+    }
+}
+
 fn arithmetic_error(a: &Value, b: &Value) -> String {
     if matches!(a, Value::Big(_)) || matches!(b, Value::Big(_)) {
-        return "integers beyond 2^53 keep exact tokens and do not support arithmetic".into();
+        return BIG_ARITHMETIC.into();
     }
     format!(
         "arithmetic needs numbers, got {} and {}",

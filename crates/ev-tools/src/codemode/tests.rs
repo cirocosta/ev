@@ -279,13 +279,36 @@ fn arithmetic_is_finite_float() {
 }
 
 #[test]
+fn integer_arithmetic_refuses_to_round_past_2_53() {
+    for source in [
+        "(* 94906267 94906267)",
+        "(+ 9007199254740991 2)",
+        "(- -9007199254740991 2)",
+        "(sum x [4503599627370497 4503599627370497 1] x)",
+        "(reduce a 9007199254740991 x [1] (+ a x))",
+    ] {
+        let error = err(source);
+        assert!(
+            error.contains("do not support arithmetic"),
+            "{source}: {error}"
+        );
+    }
+    assert_eq!(ok("(+ 9007199254740990 1)"), "9007199254740991");
+    assert_eq!(ok("(* 1e300 2)"), "2e+300");
+    assert_eq!(ok("(sum x [1e300 1] x)"), "1e+300");
+    assert_eq!(ok("(+ 0.5 9007199254740991)"), "9007199254740992.0");
+    assert_eq!(ok("(sum x [0.5 9007199254740991] x)"), "9007199254740992.0");
+    assert!(err("(sum x [1e308 1e308] x)").contains("not finite"));
+}
+
+#[test]
 fn large_integers_keep_exact_tokens() {
     let big = "123456789012345678901234567890";
     assert_eq!(ok(big), big);
     assert_eq!(ok(&format!("(json \"[{big}]\")")), format!("[{big}]"));
     assert_eq!(ok(&format!("(= {big} {big})")), "true");
     assert_eq!(ok("(= 9007199254740993 9007199254740992)"), "false");
-    assert_eq!(ok("(= 9007199254740992 (* 4503599627370496 2))"), "true");
+    assert_eq!(ok("(= 9007199254740992 9.007199254740992e15)"), "true");
     assert!(err(&format!("(+ {big} 1)")).contains("exact tokens"));
     assert!(err(&format!("(< {big} 1)")).contains("cannot be ordered"));
     assert_eq!(ok("9007199254740991"), "9007199254740991");
