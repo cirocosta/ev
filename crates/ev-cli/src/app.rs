@@ -655,7 +655,6 @@ fn run_turn(
     observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     let resume = resume_command(args, session);
-    let outage = Outage::new(LOST_SERVER_BOUND, &resume);
     let input = Input {
         id: ev_client::new_input_id(),
         text: prompt.to_owned(),
@@ -663,7 +662,7 @@ fn run_turn(
         ..Input::default()
     };
     stop_on_signal(client.clone(), session.to_owned(), resume.clone());
-    let result = follow_turn(client, session, &input, outage, observe);
+    let result = follow_turn(client, session, &input, &resume, LOST_SERVER_BOUND, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
@@ -959,176 +958,127 @@ fn stop_turn(
 /// restart to finish, short enough that a script learns the server is gone.
 const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
 
-/// A follow's loss of its server: said once, and given up on after a bound.
-struct Outage<'a> {
-    bound: Duration,
-    resume: &'a str,
-    since: Option<Instant>,
-    happened: bool,
-}
-
-impl<'a> Outage<'a> {
-    fn new(bound: Duration, resume: &'a str) -> Self {
-        Self {
-            bound,
-            resume,
-            since: None,
-            happened: false,
-        }
-    }
-
-    fn connected(&mut self) {
-        if self.since.take().is_some() {
-            say!("ev: reconnected");
-        }
-    }
-
-    fn lost(&mut self, reason: &str) -> Result<()> {
-        let since = *self.since.get_or_insert_with(|| {
-            say!(
-                "ev: lost the server: {reason}; retrying for up to {}s",
-                self.bound.as_secs()
-            );
-            self.happened = true;
-            Instant::now()
-        });
-        if since.elapsed() < self.bound {
-            return Ok(());
-        }
-        Err(Error::Message(format!(
-            "the server stayed unreachable for {}s: {reason}; {} reconnects to the session",
-            self.bound.as_secs(),
-            self.resume
-        )))
-    }
-
-    /// A rewound log: its replay would pass for this input's own events.
-    fn reset(&self) -> Error {
-        Error::Message(format!(
-            "the session's history was reset; {} continues the session",
-            self.resume
-        ))
-    }
-
-    /// A turn's failure, with the way back once the server was lost: the
-    /// person cannot tell what became of the session otherwise.
-    fn failure(&self, outcome: String) -> Error {
-        Error::Message(if self.happened {
-            format!("{outcome}; {} continues the session", self.resume)
-        } else {
-            outcome
-        })
-    }
-}
-
-/// Submits `prompt` as one input and returns once the turn and the
-/// delegations it started are done.
+/// Submits `input` once the history is read, and returns once the turn and
+/// the delegations it started are done, or `bound` after losing the server.
 fn follow_turn(
     client: &Client,
     session: &str,
     input: &Input,
-    mut outage: Outage<'_>,
+    resume: &str,
+    bound: Duration,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     client.claim(session)?;
     let mut submitted = false;
-    let mut delivery = Delivery::new(&input.id);
-    let mut completed = false;
+    let mut delivered = false;
+    let mut lost = None;
+    let mut outage = false;
     let mut state = ev_protocol::State::default();
-    let mut failed = None;
-    client.follow(session, 0, |signal| {
-        match &signal {
-            Signal::Connected => outage.connected(),
+    // whether the wait is over, as what ends it may be a failure.
+    let mut step = |signal| -> Result<bool> {
+        let event = match signal {
+            Signal::Connected => {
+                if lost.take().is_some() {
+                    say!("ev: reconnected");
+                }
+                return Ok(false);
+            }
             Signal::Lost(reason) => {
-                if let Err(error) = outage.lost(reason) {
-                    failed = Some(error);
-                    return ControlFlow::Break(());
+                outage = true;
+                return server_lost(&mut lost, &reason, bound, resume).map(|()| false);
+            }
+            // a rewound log: its replay would pass for this input's own events.
+            Signal::Reset => {
+                return Err(Error::Message(format!(
+                    "the session's history was reset; {resume} continues the session"
+                )));
+            }
+            Signal::Event(event) => event,
+            _ => return Ok(false),
+        };
+        if event.persisted() {
+            state
+                .apply(&event)
+                .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
+        }
+        let owned = delivered;
+        if delivers(&event, &input.id) {
+            delivered = true;
+            UNDELIVERED.store(false, Ordering::Release);
+        }
+        match event.kind.as_str() {
+            TYPE_LIVE if !submitted => {
+                submitted = true;
+                // the claim keeps other clients out, so work that got in
+                // before it shows here: fail closed, as ask's check would.
+                if occupied(&state) {
+                    return Err(Error::Message(format!(
+                        "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
+                    )));
+                }
+                submit_once(client, session, input)?;
+            }
+            ev_protocol::TYPE_CHILD_ACTIVITY => {
+                if let Some(activity) = &event.child_activity {
+                    say!("{}", crate::terminal::child_activity(activity));
                 }
             }
-            Signal::Reset => {
-                failed = Some(outage.reset());
-                return ControlFlow::Break(());
+            TYPE_MESSAGE | ev_protocol::TYPE_CODEMODE_CALL if owned => observe(&event)?,
+            TYPE_APPROVAL | TYPE_QUESTION if owned => unattended_response(client, session, &event)?,
+            TYPE_DISCARD
+                if event
+                    .discard
+                    .as_ref()
+                    .is_some_and(|discard| discard.input == input.id) =>
+            {
+                return Err(Error::Message("the input did not run".into()));
+            }
+            TYPE_TURN_END if owned => {
+                if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
+                    let mut outcome = terminal::turn_outcome(end);
+                    // the person cannot tell what became of the session otherwise.
+                    if outage {
+                        outcome = format!("{outcome}; {resume} continues the session");
+                    }
+                    return Err(Error::Message(outcome));
+                }
+                return Ok(!state.can_stop());
             }
             _ => {}
         }
-        if let Signal::Event(event) = signal {
-            if event.persisted()
-                && let Err(error) = state.apply(&event)
-            {
-                failed = Some(Error::Message(format!(
-                    "cannot fold session history: {error}"
-                )));
-                return ControlFlow::Break(());
-            }
-            let owned = delivery.owns(&event);
-            let result = match event.kind.as_str() {
-                TYPE_LIVE if !submitted => {
-                    submitted = true;
-                    // the claim keeps other clients out, so work that got in
-                    // before it shows here: fail closed, as ask's check would.
-                    if occupied(&state) {
-                        failed = Some(Error::Message(format!(
-                            "other work reached the session first; ev ask --id needs it idle; {} shows it",
-                            outage.resume
-                        )));
-                        return ControlFlow::Break(());
-                    }
-                    submit_once(client, session, input)
-                }
-                ev_protocol::TYPE_CHILD_ACTIVITY => {
-                    if let Some(activity) = event.child_activity {
-                        say!("{}", crate::terminal::child_activity(&activity));
-                    }
-                    Ok(())
-                }
-                TYPE_MESSAGE | ev_protocol::TYPE_CODEMODE_CALL if owned => {
-                    if let Err(error) = observe(&event) {
-                        failed = Some(error);
-                        return ControlFlow::Break(());
-                    }
-                    Ok(())
-                }
-                TYPE_APPROVAL | TYPE_QUESTION if owned => {
-                    unattended_response(client, session, &event)
-                }
-                TYPE_DISCARD
-                    if event
-                        .discard
-                        .as_ref()
-                        .is_some_and(|discard| discard.input == input.id) =>
-                {
-                    failed = Some(Error::Message("the input did not run".into()));
-                    return ControlFlow::Break(());
-                }
-                TYPE_TURN_END if owned => {
-                    if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
-                        failed = Some(outage.failure(terminal::turn_outcome(end)));
-                        return ControlFlow::Break(());
-                    }
-                    if !state.can_stop() {
-                        completed = true;
-                        return ControlFlow::Break(());
-                    }
-                    Ok(())
-                }
-                _ => Ok(()),
-            };
-            if let Err(error) = result {
-                failed = Some(error.into());
-                return ControlFlow::Break(());
-            }
+        Ok(false)
+    };
+    let mut ended = Err(Error::Message(
+        "session closed before the input completed".into(),
+    ));
+    client.follow(session, 0, |signal| match step(signal) {
+        Ok(false) => ControlFlow::Continue(()),
+        end => {
+            ended = end.map(drop);
+            ControlFlow::Break(())
         }
-        ControlFlow::Continue(())
     })?;
-    if let Some(error) = failed {
-        Err(error)
-    } else if !completed {
-        Err(Error::Message(
-            "session closed before the input completed".into(),
-        ))
-    } else {
-        Ok(())
+    ended
+}
+
+/// Says the first loss of the server, and fails once it has been gone for `bound`.
+fn server_lost(
+    since: &mut Option<Instant>,
+    reason: &str,
+    bound: Duration,
+    resume: &str,
+) -> Result<()> {
+    let seconds = bound.as_secs();
+    let since = *since.get_or_insert_with(|| {
+        say!("ev: lost the server: {reason}; retrying for up to {seconds}s");
+        Instant::now()
+    });
+    if since.elapsed() < bound {
+        return Ok(());
     }
+    Err(Error::Message(format!(
+        "the server stayed unreachable for {seconds}s: {reason}; {resume} reconnects to the session"
+    )))
 }
 
 /// Whether work is ahead of an input submitted now.
@@ -1139,36 +1089,14 @@ fn occupied(state: &ev_protocol::State) -> bool {
         || !state.queue().is_empty()
 }
 
-/// Which events belong to one input. The replay holds a continued session's
-/// earlier turns, so only what follows the message that delivered the input
-/// is its own.
-struct Delivery<'a> {
-    input: &'a str,
-    delivered: bool,
-}
-
-impl<'a> Delivery<'a> {
-    const fn new(input: &'a str) -> Self {
-        Self {
-            input,
-            delivered: false,
-        }
-    }
-
-    fn owns(&mut self, event: &ev_protocol::Event) -> bool {
-        if self.delivered {
-            return true;
-        }
-        self.delivered = event.kind == TYPE_MESSAGE
-            && event
-                .message
-                .as_ref()
-                .is_some_and(|message| message.role == "user" && message.input == self.input);
-        if self.delivered {
-            UNDELIVERED.store(false, Ordering::Release);
-        }
-        false
-    }
+/// Whether `event` is the message that delivers `input`. The replay holds a
+/// continued session's earlier turns, so only what follows it is the input's.
+fn delivers(event: &ev_protocol::Event, input: &str) -> bool {
+    event.kind == TYPE_MESSAGE
+        && event
+            .message
+            .as_ref()
+            .is_some_and(|message| message.role == "user" && message.input == input)
 }
 
 /// The prompt in the arguments, or else on stdin when it is no terminal.
@@ -1365,10 +1293,18 @@ mod turn_tests {
         )
     }
 
-    fn follow(client: &Client, outage: Outage<'_>) -> String {
-        follow_turn(client, "abc", &Input::default(), outage, |_| Ok(()))
-            .unwrap_err()
-            .to_string()
+    fn follow(client: &Client) -> String {
+        let bound = Duration::from_millis(300);
+        follow_turn(
+            client,
+            "abc",
+            &Input::default(),
+            "ev resume abc",
+            bound,
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .to_string()
     }
 
     /// A rewound log replays requests this client already saw as its own.
@@ -1383,8 +1319,7 @@ mod turn_tests {
                 r#"{"code":"cursor","error":"the log is shorter"}"#,
             ),
         ]);
-        let outage = Outage::new(Duration::from_millis(300), "ev resume abc");
-        let error = follow(&client, outage);
+        let error = follow(&client);
         assert!(error.contains("history was reset"), "{error}");
         assert!(error.contains("ev resume abc"), "{error}");
     }
@@ -1393,8 +1328,7 @@ mod turn_tests {
     fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
         // answers the claim, ends the stream, and then the port refuses.
         let (client, server) = scripted(vec![reply("200 OK", ""), reply("200 OK", "")]);
-        let outage = Outage::new(Duration::from_millis(300), "ev resume abc");
-        let error = follow(&client, outage);
+        let error = follow(&client);
         server.join().unwrap();
         assert!(error.contains("ev resume abc"), "{error}");
         assert!(error.contains("unreachable"), "{error}");
@@ -1402,7 +1336,6 @@ mod turn_tests {
 
     #[test]
     fn an_earlier_turn_is_not_the_inputs_own() {
-        let mut delivery = Delivery::new("mine");
         // a turn of a continued session, in its replay.
         for event in [
             event(TYPE_MESSAGE, &json!({"role": "user", "input": "earlier"})),
@@ -1413,12 +1346,10 @@ mod turn_tests {
             ),
             event(TYPE_MESSAGE, &json!({"role": "assistant", "text": "yes"})),
             event(TYPE_TURN_END, &Value::Null),
-            event(TYPE_MESSAGE, &json!({"role": "user", "input": "mine"})),
         ] {
-            assert!(!delivery.owns(&event), "{event:?}");
+            assert!(!delivers(&event, "mine"), "{event:?}");
         }
-        let reply = event(TYPE_MESSAGE, &json!({"role": "assistant", "text": "no"}));
-        assert!(delivery.owns(&reply));
-        assert!(delivery.owns(&event(TYPE_TURN_END, &Value::Null)));
+        let delivery = event(TYPE_MESSAGE, &json!({"role": "user", "input": "mine"}));
+        assert!(delivers(&delivery, "mine"));
     }
 }
