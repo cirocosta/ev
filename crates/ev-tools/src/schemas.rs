@@ -18,7 +18,7 @@ pub(crate) fn core() -> Vec<Tool> {
         ),
         spec(
             "read_file",
-            "Read numbered UTF-8 lines. start_line is one-based; line_count defaults to 200 and caps at 2000.",
+            "Read numbered UTF-8 lines. start_line is one-based; line_count defaults to 200 and caps at 2000. A line over 4 KiB shows only its start.",
             json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"line_count":{"type":"integer","minimum":1,"maximum":2000}}),
             &["path"],
         ),

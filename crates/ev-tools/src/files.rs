@@ -18,6 +18,9 @@ const PARALLEL_HASH: usize = 64 << 10;
 const PAGE_BYTES: usize = MAX_OUTPUT - 128;
 /// The most a line number and its separators add to a line.
 const LINE_HEADER: usize = 24;
+/// The most of one line a direct read shows. It spans a JSON record's shape
+/// or a long source line, and keeps a minified file from spending a page.
+const MAX_LINE: usize = 4 << 10;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
@@ -154,20 +157,30 @@ fn read_window_inner(
         let shown = count.min(2000);
         for (offset, line) in text[from..].split_terminator('\n').take(shown).enumerate() {
             let index = start + offset as u64;
-            if returns == Returns::Text && output.len() + line.len() + LINE_HEADER > PAGE_BYTES {
-                if offset > 0 {
-                    end = index - 1;
-                    break;
-                }
-                // a line larger than a page shows its start, then the page
-                // moves past it.
-                let kept = cut(line, PAGE_BYTES - LINE_HEADER);
-                let _ = writeln!(output, "{index}: {kept}");
-                let _ = writeln!(output, "[first {} of {} bytes]", kept.len(), line.len());
-                end = index;
+            // a program reads the exact window, not this text.
+            let kept = if returns == Returns::Text {
+                cut(line, MAX_LINE)
+            } else {
+                line
+            };
+            let note = if kept.len() < line.len() {
+                format!(
+                    "[line {index}: first {} of {} bytes. Windows are whole lines; read the rest with shell: jq, python3, head -c]\n",
+                    kept.len(),
+                    line.len()
+                )
+            } else {
+                String::new()
+            };
+            // the first line always fits, so a page always advances.
+            if returns == Returns::Text
+                && output.len() + kept.len() + LINE_HEADER + note.len() > PAGE_BYTES
+            {
+                end = index - 1;
                 break;
             }
-            let _ = writeln!(output, "{index}: {line}");
+            let _ = writeln!(output, "{index}: {kept}");
+            output.push_str(&note);
         }
         facts.end = end;
         if shown < count {
