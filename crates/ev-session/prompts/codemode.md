@@ -35,8 +35,9 @@ reply shape is unproven, issue the write separately, then read back. Keep return
 results small and preserve ordering for writes and other effects.
 
 Idioms. `reduce` over a literal array carries state between calls; guard the body
-so it stops early. To page, keep totals rather than rows and return the cursor, since a program
-holds at most 32 calls and the next one continues from it:
-`(reduce acc {"cursor":null "more":true "n":0} i [1 2 3 ... 30] (if (get acc "more") (let page (get (call TOOL {"cursor":(get acc "cursor")}) "data") {...}) acc))`
+so it stops early. To page, keep totals rather than rows and return the cursor,
+since a program holds at most 32 calls and the next one continues from it. The
+first call sends no cursor, and `...` stands for your own code:
+`(reduce acc {"cursor":null "more":true "n":0} i [1 2 3 ... 30] (if (get acc "more") (let c (get acc "cursor") page (get (call TOOL (if (= c null) {} {"cursor":c})) "data") {...}) acc))`
 A nonzero shell exit does not fail the call, so return it with what you parsed:
 `(let d (get (call "shell" {"command":"./x"}) "data") {"exit_code":(get d "exit_code") ...})`
