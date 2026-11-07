@@ -90,6 +90,10 @@ impl Ui<'_> {
 
     /// The line above the prompt: streamed text, or what the session is doing.
     pub(super) fn status(&self) -> String {
+        // what was running is unknown: recovery ends a turn the server lost.
+        if self.disconnected {
+            return "[disconnected] ".into();
+        }
         let mut preview = stream_preview(&self.streamed.text);
         if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
         {

@@ -223,6 +223,17 @@ fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
 }
 
 #[test]
+fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.turn = "turn".into();
+    ui.activity = "waiting for model".into();
+    assert_eq!(ui.status(), "[waiting for model] ");
+    ui.disconnected = true;
+    assert_eq!(ui.status(), "[disconnected] ");
+}
+
+#[test]
 fn a_closed_session_leaves_the_unsent_draft_in_scrollback() {
     let app = test_app();
     let mut ui = test_ui(&app);
