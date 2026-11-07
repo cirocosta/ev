@@ -379,6 +379,11 @@ def settings():
     mark = len(raw)
     os.write(master, b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
+    # a bare /plan toggles, so it has to say which way it went.
+    for state in ('on', 'off'):
+        mark = len(raw)
+        os.write(master, b'/plan\r')
+        wait(lambda: 'ev: plan mode ' + state in text(mark), 'plan mode ' + state)
     # a pasted pair: the model goes with the provider before it, not the session's so far.
     mark = len(raw)
     os.write(master, b'/provider other\r/model other-model\r')

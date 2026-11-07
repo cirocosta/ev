@@ -826,7 +826,7 @@ impl<'a> Ui<'a> {
             }
             "planning" => {
                 if let Some(planning) = event.planning {
-                    self.planning = planning.enabled;
+                    self.planning_changed(planning.enabled)?;
                 }
             }
             "goal" => {
@@ -847,6 +847,19 @@ impl<'a> Ui<'a> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A bare /plan toggles, and only this line says which way.
+    fn planning_changed(&mut self, enabled: bool) -> Result<()> {
+        self.planning = enabled;
+        if !self.live {
+            return Ok(());
+        }
+        self.print(if enabled {
+            "ev: plan mode on"
+        } else {
+            "ev: plan mode off"
+        })
     }
 
     fn pending_question(&mut self, question: Option<Question>) -> Result<()> {
