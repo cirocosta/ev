@@ -424,3 +424,444 @@ fn preventing_default_still_suppresses_automatic_focus(cx: &mut TestAppContext) 
     dispatch(cx, event);
     assert!(cx.update(|window, _| focus.is_focused(window)));
 }
+
+struct DragSource;
+
+impl Render for DragSource {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("drag-source")
+            .size_full()
+            .on_drag((), |_, _, _, cx| cx.new(|_| DragPreview))
+    }
+}
+
+struct DragPreview;
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size(px(10.))
+    }
+}
+
+#[derive(Default)]
+struct GrabProbe {
+    offset: Cell<Option<crate::Point<crate::Pixels>>>,
+    bounds: Cell<Option<crate::Bounds<crate::Pixels>>>,
+    clicks: Cell<usize>,
+    source_x: Cell<f32>,
+}
+
+struct GrabSource(Rc<GrabProbe>);
+
+impl Render for GrabSource {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let drag_probe = self.0.clone();
+        let click_probe = self.0.clone();
+        div().size_full().child(
+            div()
+                .id("grab-source")
+                .absolute()
+                .left(px(self.0.source_x.get()))
+                .top(px(30.))
+                .w(px(100.))
+                .h(px(30.))
+                .on_click(move |_, _, _| click_probe.clicks.set(click_probe.clicks.get() + 1))
+                .on_drag((), move |_, offset, _, cx| {
+                    drag_probe.offset.set(Some(offset));
+                    cx.new(|_| GrabPreview(drag_probe.clone()))
+                }),
+        )
+    }
+}
+
+struct GrabPreview(Rc<GrabProbe>);
+
+impl Render for GrabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let probe = self.0.clone();
+        canvas(
+            move |bounds, _, _| probe.bounds.set(Some(bounds)),
+            |_, _, _, _| (),
+        )
+        .w(px(100.))
+        .h(px(30.))
+    }
+}
+
+fn assert_drag_grab(cx: &mut TestAppContext, grab_x: f32, movement: f32, shift: f32) {
+    let probe = Rc::new(GrabProbe::default());
+    probe.source_x.set(40.);
+    let (view, cx) = cx.add_window_view(|_, _| GrabSource(probe.clone()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let down = point(px(40. + grab_x), px(45.));
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: down,
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    probe.source_x.set(40. + shift);
+    view.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let cursor = down + point(px(movement), px(0.));
+    dispatch(
+        cx,
+        MouseMoveEvent {
+            position: cursor,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let expected_offset = point(px(grab_x), px(15.));
+    assert_eq!(probe.offset.get(), Some(expected_offset));
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.active_drag.as_ref().unwrap().cursor_offset,
+            expected_offset
+        );
+    });
+    let bounds = probe.bounds.get().expect("preview was laid out");
+    assert_eq!(bounds.origin, cursor - expected_offset);
+    assert_eq!(bounds.size, crate::size(px(100.), px(30.)));
+    assert!(
+        bounds.contains(&cursor),
+        "the grab stays within the preview"
+    );
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: cursor,
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    assert_eq!(probe.clicks.get(), 0, "drag release must not click");
+    // a later release over the source must not resurrect its consumed press.
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: down + point(px(shift), px(0.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert_eq!(probe.clicks.get(), 0);
+}
+
+#[ev_gui::test]
+fn drag_grab_at_left_end_stays_under_cursor(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 2., -8., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_at_right_end_stays_under_cursor(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 8., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_fast_first_motion_left(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 2., -200., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_fast_first_motion_right(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 200., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_source_layout_shift(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 8., 50.);
+}
+
+struct DragSibling(Rc<Cell<usize>>);
+
+impl Render for DragSibling {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.set(self.0.get() + 1);
+        div().size_full()
+    }
+}
+
+struct DragRoot {
+    source: Entity<DragSource>,
+    sibling: Entity<DragSibling>,
+}
+
+impl Render for DragRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cached = || StyleRefinement::default().w(px(100.)).h(px(100.));
+        div()
+            .flex()
+            .size_full()
+            .child(AnyView::from(self.source.clone()).cached(cached()))
+            .child(AnyView::from(self.sibling.clone()).cached(cached()))
+    }
+}
+
+#[ev_gui::test]
+fn active_drag_movement_reuses_unrelated_cached_view(cx: &mut TestAppContext) {
+    let renders = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, cx| DragRoot {
+        source: cx.new(|_| DragSource),
+        sibling: cx.new(|_| DragSibling(renders.clone())),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: point(px(20.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| window.draw(cx).clear());
+    let before_start = renders.get();
+    dispatch(
+        cx,
+        MouseMoveEvent {
+            position: point(px(40.), px(20.)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let before = renders.get();
+    assert!(before > before_start, "drag start refreshes cached views");
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: point(px(50.), px(20.)),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(window.invalidator.is_dirty());
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(
+        renders.get(),
+        before,
+        "movement reuses the unrelated cached sibling"
+    );
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: point(px(50.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(renders.get() > before, "drag end refreshes cached views");
+}
+
+struct DropTarget {
+    renders: Rc<Cell<usize>>,
+    over: Rc<Cell<usize>>,
+    position: Rc<Cell<bool>>,
+    drops: Rc<Cell<usize>>,
+}
+
+impl Render for DropTarget {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        let over = self.over.clone();
+        let position = self.position.clone();
+        let drops = self.drops.clone();
+        div()
+            .size_full()
+            .drag_over::<()>(move |style, _, window, _| {
+                over.set(over.get() + 1);
+                let right = window.mouse_position().x > px(160.);
+                position.set(right);
+                if right {
+                    style.opacity(0.5)
+                } else {
+                    style.opacity(1.)
+                }
+            })
+            .on_drop(move |_: &(), _, _| drops.set(drops.get() + 1))
+    }
+}
+
+struct DropRoot {
+    source: Entity<DragSource>,
+    target: Entity<DropTarget>,
+}
+
+impl Render for DropRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cached = || StyleRefinement::default().w(px(100.)).h(px(100.));
+        div()
+            .flex()
+            .size_full()
+            .child(AnyView::from(self.source.clone()).cached(cached()))
+            .child(AnyView::from(self.target.clone()).cached(cached()))
+    }
+}
+
+#[ev_gui::test]
+fn drag_over_entry_exit_and_accepted_drop_update_cached_target(cx: &mut TestAppContext) {
+    let renders = Rc::new(Cell::new(0));
+    let over = Rc::new(Cell::new(0));
+    let position = Rc::new(Cell::new(false));
+    let drops = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, cx| DropRoot {
+        source: cx.new(|_| DragSource),
+        target: cx.new(|_| DropTarget {
+            renders: renders.clone(),
+            over: over.clone(),
+            position: position.clone(),
+            drops: drops.clone(),
+        }),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: point(px(20.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| window.draw(cx).clear());
+    let move_to = |cx: &mut VisualTestContext, x| {
+        dispatch(
+            cx,
+            MouseMoveEvent {
+                position: point(px(x), px(20.)),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            },
+        );
+        cx.update(|window, cx| window.draw(cx).clear());
+    };
+    move_to(cx, 40.);
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    let initial_renders = renders.get();
+    move_to(cx, 150.);
+    assert!(
+        renders.get() > initial_renders,
+        "entering repaints the target"
+    );
+    assert!(over.get() > 0, "entering applies drag-over style");
+    assert!(!position.get());
+    move_to(cx, 170.);
+    assert!(
+        position.get(),
+        "movement within the target updates position-dependent style"
+    );
+    let entered_over = over.get();
+    let entered_renders = renders.get();
+    move_to(cx, 50.);
+    assert!(
+        renders.get() > entered_renders,
+        "leaving repaints the target"
+    );
+    assert_eq!(over.get(), entered_over, "leaving removes drag-over style");
+    move_to(cx, 150.);
+    assert!(
+        over.get() > entered_over,
+        "re-entering reapplies drag-over style"
+    );
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: point(px(150.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert_eq!(drops.get(), 1);
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+}
+
+struct CancelDragRoot {
+    focus: FocusHandle,
+    keys: Rc<RefCell<Vec<String>>>,
+    drops: Rc<Cell<usize>>,
+    states: Rc<RefCell<Vec<bool>>>,
+}
+
+impl Render for CancelDragRoot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.states.borrow_mut().push(cx.has_active_drag());
+        let keys = self.keys.clone();
+        let drops = self.drops.clone();
+        div()
+            .id("cancel-drag")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(move |event, _, _| keys.borrow_mut().push(event.keystroke.key.clone()))
+            .on_drag((), |_, _, _, cx| cx.new(|_| DragPreview))
+            .on_drop(move |_: &(), _, _| drops.set(drops.get() + 1))
+    }
+}
+
+#[ev_gui::test]
+fn escape_cancels_drag_before_focused_keys_and_prevents_drop(cx: &mut TestAppContext) {
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let drops = Rc::new(Cell::new(0));
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| CancelDragRoot {
+        focus: cx.focus_handle(),
+        keys: keys.clone(),
+        drops: drops.clone(),
+        states: states.clone(),
+    });
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    cx.update(|window, cx| {
+        window.focus(&focus);
+        window.draw(cx).clear();
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(&*keys.borrow(), &["escape"]);
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: point(px(20.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    dispatch(
+        cx,
+        MouseMoveEvent {
+            position: point(px(40.), px(20.)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    cx.update(|_, cx| {
+        assert_eq!(cx.active_drag::<()>(), Some(&()));
+        assert!(cx.active_drag::<String>().is_none());
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(states.borrow().last(), Some(&true));
+    cx.simulate_keystrokes("a");
+    assert_eq!(&*keys.borrow(), &["escape", "a"]);
+    cx.simulate_keystrokes("escape");
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    assert_eq!(&*keys.borrow(), &["escape", "a"]);
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(states.borrow().last(), Some(&false));
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: point(px(40.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert_eq!(drops.get(), 0);
+}

@@ -106,6 +106,20 @@ pub const CASES: &[Case] = &[
     Case::new("workbench.focus", 16_667, workbench_focus),
     Case::new("workbench.resize", 16_667, workbench_resize),
     Case::new("workbench.companion", 16_667, companion_scroll),
+    // actual pointer movement after the drag threshold, over retained peers.
+    // refresh is a same-binary mechanism control, not a historical revision.
+    Case::new("workbench.tab_drag.dirty", 8_333, |cx| {
+        tab_drag(cx, false, false)
+    }),
+    Case::new("workbench.tab_drag.refresh", 8_333, |cx| {
+        tab_drag(cx, true, false)
+    }),
+    Case::new("workbench.tab_drag.crossing.dirty", 8_333, |cx| {
+        tab_drag(cx, false, true)
+    }),
+    Case::new("workbench.tab_drag.crossing.refresh", 8_333, |cx| {
+        tab_drag(cx, true, true)
+    }),
     // Cmd-K over 2000 sessions: the frame that opens the palette, and
     // then keys typed into its query, each filtering every item.
     Case::new("palette.open", 16_667, palette_open),
@@ -1040,6 +1054,205 @@ fn workbench_resize(cx: &mut App) -> Vec<Sample> {
         .collect();
     bench::close(cx, window);
     samples
+}
+
+/// Times movement only: setup, threshold crossing, warmup and drop stay outside
+/// samples. Both coordinates must start the expected real tab drag before use.
+fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
+    use super::workbench::Surface;
+    use super::workbench_ui::PaneTab;
+    use ev_gui::point;
+
+    let panes = crate::layout::Panes::of(cx);
+    cx.set_global(crate::layout::Panes::default());
+    let (window, keys) = workbench_window(cx, 2);
+    let target_column = window
+        .update(cx, |root, _, cx| {
+            side_by_side(root, &keys);
+            root.select_tab(&keys[0], cx);
+            root.workbench.columns[1].id
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    bench::draw(cx, window);
+
+    // the fixed 1672 px fixture leaves two 560 px peers between the default
+    // sidebar and inspector. identity checks below reject any layout drift.
+    let y = crate::theme::BAR + crate::theme::TABS / 2.;
+    let source = point(px(crate::layout::SIDEBAR + 60.), px(y));
+    let target = point(source.x + px(560.), source.y);
+    let expected = Surface::Session(keys[0].clone());
+    // verify the target too, then release in its own column (a no-op drop).
+    // this prevents a guessed target from silently timing an inactive gesture.
+    for (position, surface) in [
+        (target, Surface::Session(keys[1].clone())),
+        (source, expected.clone()),
+    ] {
+        tab_drag_move(cx, window, position, false, false);
+        tab_drag_down(cx, window, position);
+        tab_drag_move(
+            cx,
+            window,
+            point(position.x + px(20.), position.y),
+            true,
+            false,
+        );
+        assert_eq!(
+            cx.active_drag::<PaneTab>().map(|tab| &tab.0),
+            Some(&surface),
+            "verified tab coordinates must cross the drag threshold"
+        );
+        bench::draw(cx, window);
+        tab_drag_up(cx, window, position);
+    }
+
+    tab_drag_down(cx, window, source);
+    tab_drag_move(cx, window, point(source.x + px(20.), source.y), true, false);
+    assert_eq!(
+        cx.active_drag::<PaneTab>().map(|tab| &tab.0),
+        Some(&expected)
+    );
+    bench::draw(cx, window);
+    // pair within-target reuse with source/target crossings on the same fixture.
+    let within = [
+        point(target.x + px(40.), target.y + px(120.)),
+        point(target.x + px(200.), target.y + px(160.)),
+    ];
+    let positions = [
+        within[0],
+        within[1],
+        point(source.x + px(40.), source.y + px(120.)),
+        point(source.x + px(200.), source.y + px(160.)),
+    ];
+    let count = if crossing { 4 } else { 2 };
+    for i in 0..10 {
+        tab_drag_move(cx, window, positions[i % count], true, refresh);
+        bench::draw(cx, window);
+    }
+    let samples = (0..SCROLL_FRAMES)
+        .map(|i| {
+            assert_eq!(
+                cx.active_drag::<PaneTab>().map(|tab| &tab.0),
+                Some(&expected)
+            );
+            let start = Timer::start();
+            tab_drag_move(cx, window, positions[i % count], true, refresh);
+            bench::draw(cx, window);
+            let sample = start.stop();
+            window
+                .update(cx, |root, _, _| {
+                    assert_eq!(
+                        root.tab_destination,
+                        (i % count < 2).then_some(target_column)
+                    );
+                })
+                .unwrap();
+            assert_eq!(
+                cx.active_drag::<PaneTab>().map(|tab| &tab.0),
+                Some(&expected)
+            );
+            sample
+        })
+        .collect();
+    tab_drag_move(cx, window, target, true, false);
+    bench::draw(cx, window);
+    tab_drag_up(cx, window, target);
+    assert_tab_drag_drop(cx, window, target_column, &expected, &keys[1]);
+    bench::close(cx, window);
+    cx.set_global(panes);
+    samples
+}
+
+fn tab_drag_down(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    position: ev_gui::Point<ev_gui::Pixels>,
+) {
+    // event listeners update Root themselves; do not hold its entity lease.
+    ev_gui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::MouseDown(ev_gui::MouseDownEvent {
+                    button: ev_gui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+}
+
+fn tab_drag_up(cx: &mut App, window: WindowHandle<Root>, position: ev_gui::Point<ev_gui::Pixels>) {
+    ev_gui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::MouseUp(ev_gui::MouseUpEvent {
+                    button: ev_gui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    assert!(
+        cx.active_drag::<super::workbench_ui::PaneTab>().is_none(),
+        "mouse up ends drag"
+    );
+    bench::draw(cx, window);
+}
+
+fn assert_tab_drag_drop(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    target_column: u64,
+    expected: &super::workbench::Surface,
+    peer: &super::Key,
+) {
+    use super::workbench::Surface;
+    window
+        .update(cx, |root, _, _| {
+            assert_eq!(
+                root.workbench.columns.len(),
+                1,
+                "empty source column closes"
+            );
+            let column = &root.workbench.columns[0];
+            assert_eq!(column.id, target_column, "drop reaches the verified peer");
+            assert!(column.tabs.contains(expected));
+            assert!(column.tabs.contains(&Surface::Session(peer.clone())));
+            assert_eq!(column.active.as_ref(), Some(expected));
+            assert_eq!(root.workbench.focused.as_ref(), Some(expected));
+            assert_eq!(root.retained.len(), 2, "drop preserves retained owners");
+        })
+        .unwrap();
+}
+
+fn tab_drag_move(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    position: ev_gui::Point<ev_gui::Pixels>,
+    pressed: bool,
+    refresh: bool,
+) {
+    ev_gui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::MouseMove(ev_gui::MouseMoveEvent {
+                    position,
+                    pressed_button: pressed.then_some(ev_gui::MouseButton::Left),
+                    modifiers: ev_gui::Modifiers::default(),
+                }),
+                cx,
+            );
+            if refresh {
+                window.refresh();
+            }
+        })
+        .unwrap();
 }
 
 /// A right pane reuses the retained transcript without creating a conversation.

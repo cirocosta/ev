@@ -332,7 +332,15 @@ fn a_drag_move_reuses_cached_views(cx: &mut TestAppContext) {
             },
             cx,
         );
-        Root(vec![source, target, body(|_| div().size_full(), cx)])
+        let unrelated = body(
+            |_| {
+                div()
+                    .size_full()
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0x0000ff)))
+            },
+            cx,
+        );
+        Root(vec![source, target, unrelated])
     });
     let left = Some(MouseButton::Left);
     cx.simulate_mouse_down(
@@ -356,6 +364,14 @@ fn a_drag_move_reuses_cached_views(cx: &mut TestAppContext) {
     let after = counts(&root, cx);
     assert!(after[1] > before[1], "the drag-over style flips");
     assert_eq!(after[2], before[2], "the view beside it is reused");
+    for x in [250., 260.] {
+        cx.simulate_mouse_move(point(px(x), px(25.)), left, Default::default());
+        assert_eq!(
+            counts(&root, cx)[2],
+            before[2],
+            "unrelated drag types reuse the view"
+        );
+    }
     cx.simulate_mouse_up(
         point(px(150.), px(25.)),
         MouseButton::Left,

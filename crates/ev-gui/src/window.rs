@@ -1091,9 +1091,12 @@ impl Window {
     }
 }
 
+/// Whether a dispatched input event propagates and retains its default behavior.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DispatchEventResult {
+pub struct DispatchEventResult {
+    /// Whether the event should propagate beyond the window's handlers.
     pub propagate: bool,
+    /// Whether a handler prevented the event's default behavior.
     pub default_prevented: bool,
 }
 
@@ -3187,6 +3190,15 @@ impl Window {
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
+        if event
+            .downcast_ref::<KeyDownEvent>()
+            .is_some_and(|event| event.keystroke.key == "escape")
+            && cx.end_drag().is_some()
+        {
+            cx.stop_propagation();
+            self.prevent_default();
+            return;
+        }
         if self.invalidator.is_dirty() {
             self.draw(cx).clear();
         }

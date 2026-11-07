@@ -16,7 +16,7 @@ use super::{
     Key, Row, SessionView,
     search::{DocumentId, Hit, Kind},
 };
-use crate::{cards, markdown, selection, theme};
+use crate::{cards, markdown, selection, theme, tools};
 
 type LeafRanges = Rc<[(usize, Range<usize>)]>;
 type RangesByDocument = HashMap<DocumentId, LeafRanges>;
@@ -316,7 +316,11 @@ impl SessionView {
                     live: None,
                 },
             ),
-            (&self.machine, &self.transcript.state.session.cwd),
+            (
+                &self.machine,
+                &self.transcript.state.session.cwd,
+                tools::agent_delegation(tool, &self.shown_transcript(key).state.delegations),
+            ),
             view,
         );
         let text: ev_gui::SharedString = excerpt.text.to_string().into();

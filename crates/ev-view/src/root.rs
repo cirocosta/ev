@@ -158,6 +158,7 @@ pub struct Root {
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
+    tab_destination: Option<u64>,
     /// reveal after the mounted strip has established its viewport.
     tab_reveal: Option<workbench::Surface>,
     /// Open conversations, the one used last at the end.
@@ -473,6 +474,7 @@ impl Root {
             palette: palette::State::Closed,
             tab_view: None,
             peer_tab_views: HashMap::new(),
+            tab_destination: None,
             tab_reveal: None,
             tab_used: Vec::new(),
             page: None,
@@ -869,6 +871,7 @@ impl Root {
                 Rc::new(titles.collect())
             })
             .clone();
+        let agent_listings = crate::session::agent_tip::listings(machines);
         let all: Vec<Entry> = listing::all(machines).collect();
         let local = machines
             .iter()
@@ -886,6 +889,7 @@ impl Root {
                 *label = self.project_label(key);
             }
             view.update(cx, |view, cx| {
+                view.set_agent_listings(agent_listings.clone());
                 view.set_label(label, titles.clone(), cx);
                 view.set_trail(trail, cx);
                 view.set_verdict(verdict, cx);
