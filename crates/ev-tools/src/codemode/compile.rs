@@ -63,6 +63,7 @@ pub enum Op {
     Assoc,
     GetOr,
     Reverse,
+    Flatten,
     /// Rounds to an integer, or to the number of decimals below it.
     Round(u32),
     Floor,
@@ -407,7 +408,7 @@ impl Reader<'_> {
 fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
         "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" | "floor"
-        | "ceil" => 1,
+        | "ceil" | "flatten" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
         | "-" | "/" | "round" | "defer" | "num" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
@@ -766,6 +767,7 @@ impl Compiler {
             "slice" => (Op::Slice, Some((3, "value start [end]"))),
             "str" => (Op::Str, Some((1, "value"))),
             "reverse" => (Op::Reverse, Some((1, "array"))),
+            "flatten" => (Op::Flatten, Some((1, "array"))),
             "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
             "get-or" => (Op::GetOr, Some((3, "container key default"))),
             "round" => {

@@ -1613,3 +1613,55 @@ fn floor_and_ceil_round_toward_their_infinities() {
         assert!(err(&format!("({form} 1 2)")).contains(&format!("({form} number)")));
     }
 }
+
+#[test]
+fn flatten_removes_one_level_and_keeps_other_items() {
+    assert_eq!(
+        ok(r#"(flatten [[1 2] 3 [] [[4]] {"a":[5]} null "s"])"#),
+        r#"[1,2,3,[4],{"a":[5]},null,"s"]"#
+    );
+    assert_eq!(ok("(flatten [])"), "[]");
+    assert_eq!(ok("(flatten [[] []])"), "[]");
+    assert!(err("(flatten 1)").contains("flatten needs an array, not number"));
+    assert!(err(r#"(flatten {"a":[1]})"#).contains("flatten needs an array, not object"));
+    assert!(err("(flatten [] [])").contains("(flatten array)"));
+    // a recipe inside stays unresolved rather than escaping as concrete data.
+    let error = err(r#"(flatten [[(defer "read_file" {"path":"a"})]])"#);
+    assert!(error.contains("unresolved recipe"), "{error}");
+}
+
+#[test]
+fn flatten_is_linear_where_reduce_and_concat_exhaust_the_values() {
+    let rows = format!("(json \"[{}]\")", vec!["[1,2]"; 5000].join(","));
+    assert!(err(&format!("(reduce acc [] row {rows} (concat acc row))")).contains("values"));
+    assert_eq!(ok(&format!("(len (flatten {rows}))")), "10000");
+}
+
+fn steps_limited(source: &str, steps: u64) -> std::result::Result<String, Error> {
+    let limits = Limits {
+        steps,
+        ..Limits::default()
+    };
+    eval_with(source, &limits, &mut Fake::default())
+}
+
+#[test]
+fn flatten_charges_inner_items_to_the_budgets() {
+    // the outer array is short, so only the inner items can charge these.
+    let build = format!(r#"(split "{}" ",")"#, vec!["x"; 16_000].join(","));
+    let program = format!("(let a {build} (len (flatten [a a a a])))");
+    assert_eq!(
+        steps_limited(&format!("(let a {build} (len a))"), 3000).unwrap(),
+        "16000"
+    );
+    let error = steps_limited(&program, 3000).unwrap_err();
+    assert!(error.message.contains("steps"), "{error}");
+
+    let limits = Limits {
+        values: 40,
+        ..Limits::default()
+    };
+    let shared = "(let a [1 2 3 4 5 6 7 8] (flatten [a a a a a a a a]))";
+    let error = eval_with(shared, &limits, &mut Fake::default()).unwrap_err();
+    assert!(error.message.contains("values"), "{error}");
+}

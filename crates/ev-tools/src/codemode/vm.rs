@@ -250,6 +250,7 @@ impl Vm<'_> {
                 | Op::Slice
                 | Op::Assoc
                 | Op::Reverse
+                | Op::Flatten
                 | Op::Num(_)
                 | Op::Call
                 | Op::Defer
@@ -417,6 +418,31 @@ impl Vm<'_> {
                     Err(shared) => shared.items.clone(),
                 };
                 stack.push(Value::array(items.into_iter().rev().collect())?);
+            }
+            Op::Flatten => {
+                let array = match pop(stack) {
+                    Value::Arr(array) => array,
+                    other => return Err(format!("flatten needs an array, not {}", other.kind())),
+                };
+                let size = array
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        Value::Arr(inner) => inner.items.len(),
+                        _ => 1,
+                    })
+                    .sum();
+                // the operand charge above sees only the outer array.
+                self.work += cost(size);
+                budget.values(size + 1)?;
+                let mut out = Vec::with_capacity(size);
+                for item in &array.items {
+                    match item {
+                        Value::Arr(inner) => out.extend(inner.items.iter().cloned()),
+                        other => out.push(other.clone()),
+                    }
+                }
+                stack.push(Value::array(out)?);
             }
             Op::Assoc => {
                 let item = pop(stack);
