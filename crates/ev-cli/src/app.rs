@@ -303,8 +303,9 @@ impl App {
         };
         if args.continues() {
             // queued behind a turn, this input would take the control that
-            // turn's own approval needs, and both would wait for good.
-            if session.status != "idle" {
+            // turn's own approval needs, and both would wait for good. the
+            // claim refuses a closed session, which no resume brings back.
+            if !matches!(session.status.as_str(), "idle" | "closed") {
                 return Err(Error::Message(format!(
                     "the session's status is {}; ev ask --id needs it idle; {} shows it",
                     session.status,
