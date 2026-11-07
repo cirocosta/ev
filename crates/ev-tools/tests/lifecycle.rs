@@ -594,3 +594,25 @@ fn a_file_tools_error_starts_with_the_file() {
     assert!(read.failed);
     assert_eq!(read.text.matches("nested_dir").count(), 1, "{}", read.text);
 }
+
+#[test]
+fn an_interrupted_step_says_so_and_that_its_command_keeps_running() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let flag = AtomicBool::new(false);
+    let run = call("shell", json!({"command":"sleep 20"}));
+    let (result, _) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Release);
+        });
+        tools.execute_structured(&run, &flag)
+    });
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("interrupted"), "{}", result.text);
+    assert!(result.text.contains("sh1 keeps running"), "{}", result.text);
+    assert!(!result.text.contains("after"), "{}", result.text);
+    assert!(result.facts.unwrap().shell.unwrap().background);
+    let listed = tools.shells();
+    assert!(listed[0].running, "the interrupt must not end the command");
+}

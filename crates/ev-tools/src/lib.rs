@@ -441,7 +441,7 @@ impl ToolSet {
                     // a worker started before steps failed answers with its
                     // output consumed, so only this failure can carry it.
                     Some(shell) => {
-                        let mut failure = still_running(shell);
+                        let mut failure = still_running(shell, cancelled);
                         failure.text = format!("{}\n{}", failure.text, result.text);
                         (cap(failure), codemode::Data::FromText)
                     }
@@ -604,7 +604,7 @@ impl ToolSet {
         };
         let facts = observation.facts();
         if step && observation.running {
-            return Ok(still_running(facts));
+            return Ok(still_running(facts, cancelled));
         }
         let tests = if action == ShellAction::Run && !observation.running && !observation.truncated
         {
@@ -668,12 +668,20 @@ fn capped_json(name: &str, result: &ToolResult) -> bool {
 }
 
 /// A step that outlived its wait stops the program, naming the id that a
-/// poll or stop needs.
-fn still_running(facts: ShellFacts) -> ToolResult {
-    let reason = format!(
-        "{} is still running after {} ms, so the program stops before its later steps; poll it for its output, or stop it",
-        facts.id, facts.duration_ms
-    );
+/// poll or stop needs. An interrupt ended the wait early, and says nothing
+/// about how long the command takes.
+fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
+    let reason = if cancelled.load(Ordering::Acquire) {
+        format!(
+            "the turn was interrupted; {} keeps running, so poll it for its output, or stop it",
+            facts.id
+        )
+    } else {
+        format!(
+            "{} is still running after {} ms, so the program stops before its later steps; poll it for its output, or stop it",
+            facts.id, facts.duration_ms
+        )
+    };
     ToolResult {
         facts: Some(Facts {
             shell: Some(facts),

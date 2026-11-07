@@ -234,6 +234,30 @@ fn a_command_outliving_its_yield_stops_the_program_before_later_steps() {
 }
 
 #[test]
+fn interrupting_a_programs_step_is_not_reported_as_a_slow_command() {
+    let source = r#"(do (call "shell" (object "command" "sleep 20"))
+                        (call "shell" (object "command" "touch second")))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("run")).unwrap();
+    // an earlier interrupt would stop the command from starting at all.
+    wait(|| {
+        kinds(&session)
+            .iter()
+            .any(|k| k == ev_protocol::TYPE_SHELL_LIFECYCLE)
+    });
+    session.interrupt("client", "").unwrap();
+    done(&session);
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    assert!(message.contains("interrupted"), "{message}");
+    assert!(message.contains("sh1 keeps running"), "{message}");
+    assert!(!message.contains("is still running after"), "{message}");
+    assert!(!root.join("second").exists(), "{message}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn programs_cannot_reach_forbidden_or_unoffered_tools() {
     let script = Script::new(vec![
         program("nested", r#"(call "codemode" (object "source" "1"))"#),
