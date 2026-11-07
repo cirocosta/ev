@@ -52,7 +52,7 @@ impl Replay {
         let mut lines = Vec::new();
         if self.omitted > 0 {
             lines.push(Block::new(Kind::Context, format!(
-                "  [{} earlier transcript items not shown; ev view dump --live {session} shows the full history]",
+                "  [{} earlier transcript items not shown; ev view dump --full --live {session} shows the full visible history]",
                 self.omitted
             )));
         }
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(
             replay_rows,
             [
-                "\x1b[90m  [4 earlier transcript items not shown; ev view dump --live session shows the full history]\x1b[0m",
+                "\x1b[90m  [4 earlier transcript items not shown; ev view dump --full --live session shows the full visible history]\x1b[0m",
                 "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
                 "\n\x1b[90m· memory receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
@@ -155,7 +155,10 @@ mod tests {
         replay.push("see ev view dump --live SESSION".into());
         let lines = replay.take_text("abc");
         assert_eq!(lines.len(), 4);
-        assert!(lines[0].contains("dump --live abc shows"), "{lines:?}");
+        assert!(
+            lines[0].contains("dump --full --live abc shows"),
+            "{lines:?}"
+        );
         // transcript text keeps what it says.
         assert_eq!(
             &lines[1..],

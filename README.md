@@ -86,8 +86,8 @@ recorded tool facts. Nested code-mode results use the same rows, indented under 
 program row counts its calls and gives a failure's reason, never the source.
 Successful tool payloads stay in session history. Pass `ev --compact=false` or
 `ev resume --compact=false` for expanded tool previews and memory notes;
-`ev view dump --live ID` shows the full history. Approval and question prompts
-remain interactive.
+`ev view dump --full --live ID` shows the full visible history. Approval and
+question prompts remain interactive.
 
 Conversation blocks share a content margin and one blank line between them;
 tool and context rows stay grouped. Submissions have a neutral background when
