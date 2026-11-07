@@ -100,6 +100,7 @@ while IFS= read -r line; do
     case "$line" in
         *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
         *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"zulu","description":"Zulu lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}},{"name":"alpha","description":"Alpha lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}}\n' "$id" ;;
+        *'"method":"tools/call"'*'"structured"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"{\\"n\\":\\"marker\\"}"}],"structuredContent":{"n":"marker"}}}\n' "$id" ;;
         *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"found"}],"isError":false}}\n' "$id" ;;
     esac
 done
@@ -648,6 +649,23 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
         );
         scene.end();
     }
+}
+
+#[test]
+fn a_program_reads_structured_content_as_data() {
+    let mut scene = Scene::new();
+    mcp_server(&scene.root);
+    let source = r#"(get (call "mcp__local__zulu" {"q":"structured"}) "data" "n")"#;
+    scene.turn(
+        input("read"),
+        vec![
+            calls(&[("mcp_select_tool", json!({"server":"local","tool":"zulu"}))]),
+            calls(&[("codemode", json!({"source":source}))]),
+            reply("read"),
+        ],
+    );
+    assert!(mentions(scene.requests().last().unwrap(), "marker"));
+    scene.end();
 }
 
 #[test]

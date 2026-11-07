@@ -486,6 +486,7 @@ impl ToolExtension for McpTools {
                         Ok(ToolResult {
                             text: result.text,
                             failed: result.failed,
+                            data: result.data,
                             ..ToolResult::default()
                         })
                     }

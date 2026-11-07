@@ -79,6 +79,7 @@ impl Session {
             failed,
             facts,
             attachments,
+            data: _,
         } = self.program(tools, outer, offered, settings, cancel)?;
         self.record(json!({"role":"tool","tool_call_id":outer.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}))
     }
@@ -417,6 +418,7 @@ impl Host<'_> {
             failed,
             facts,
             attachments,
+            data: _,
         } = result;
         self.append(
             "codemode.result",

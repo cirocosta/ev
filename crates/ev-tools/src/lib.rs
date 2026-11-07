@@ -78,6 +78,9 @@ pub struct ToolResult {
     pub failed: bool,
     pub facts: Option<Facts>,
     pub attachments: Vec<Attachment>,
+    /// What a code-mode program reads as `data`, instead of parsing `text`.
+    /// Neither the model nor the log sees it.
+    pub data: Option<Value>,
 }
 impl ToolResult {
     pub fn text(text: impl Into<String>) -> Self {
@@ -433,11 +436,16 @@ impl ToolSet {
                 decode(&call.arguments)
                     .and_then(|a| search::grep(&self.directory, &a, cancelled, Returns::Data)),
             ),
-            _ => (
-                self.run(call, cancelled)
-                    .unwrap_or_else(ToolResult::failure),
-                codemode::Data::FromText,
-            ),
+            _ => {
+                let mut result = self
+                    .run(call, cancelled)
+                    .unwrap_or_else(ToolResult::failure);
+                let data = result.data.take();
+                (
+                    result,
+                    data.map_or(codemode::Data::FromText, codemode::Data::Value),
+                )
+            }
         };
         // the program reads a capped observation whole.
         if matches!(data, codemode::Data::FromText)

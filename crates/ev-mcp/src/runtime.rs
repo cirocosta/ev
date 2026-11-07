@@ -31,6 +31,8 @@ pub struct Health {
 pub struct ToolResult {
     pub text: String,
     pub failed: bool,
+    /// The server's `structuredContent`.
+    pub data: Option<Value>,
 }
 #[derive(Clone)]
 struct Selection {
@@ -469,26 +471,31 @@ fn project_result(value: &Value) -> Result<ToolResult> {
     if serde_json::to_vec(value)?.len() > MAX_MESSAGE {
         return Err(err("MCP result exceeds limit"));
     }
-    let content = value
-        .get("content")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err("MCP returned an empty result"))?;
+    let structured = value.get("structuredContent").filter(|s| !s.is_null());
+    let content = value.get("content").and_then(Value::as_array);
+    if content.is_none() && structured.is_none() {
+        return Err(err("MCP returned an empty result"));
+    }
     let mut parts = Vec::new();
-    for item in content {
+    let mut repeated = false;
+    for item in content.into_iter().flatten() {
         if item.get("type").and_then(Value::as_str) == Some("text") {
-            parts.push(
-                item.get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| err("MCP text content omitted text"))?
-                    .to_string(),
-            );
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| err("MCP text content omitted text"))?;
+            // the spec asks a server to repeat the structure as text, in any format.
+            repeated |= structured
+                .is_some_and(|s| serde_json::from_str::<Value>(text).is_ok_and(|t| t == *s));
+            parts.push(text.to_string());
         } else {
             parts.push(
                 "[unsupported MCP binary/resource content was not fetched or rendered]".into(),
             );
         }
     }
-    if let Some(structured) = value.get("structuredContent") {
+    // the model has only the text, so it holds the structure exactly once.
+    if let Some(structured) = structured.filter(|_| !repeated) {
         parts.push(serde_json::to_string(structured)?);
     }
     Ok(ToolResult {
@@ -497,6 +504,7 @@ fn project_result(value: &Value) -> Result<ToolResult> {
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        data: structured.cloned(),
     })
 }
 fn tool_name(server: &str, remote: &str) -> String {
@@ -660,6 +668,60 @@ done
             operation_timeout_ms: Some(1000),
             ..Default::default()
         }
+    }
+    #[test]
+    fn structured_content_is_data_and_reaches_the_model_once() {
+        let doc = json!({"result":{"page":1}});
+        let (compact, pretty) = (doc.to_string(), serde_json::to_string_pretty(&doc).unwrap());
+        let block = |text: &str| json!({"type":"text","text":text});
+        let summed = format!("1 page\n{compact}");
+        for (result, text, data) in [
+            // the copy the spec recommends, however the server formats it.
+            (
+                json!({"content":[block(&compact)],"structuredContent":doc}),
+                compact.as_str(),
+                Some(&doc),
+            ),
+            (
+                json!({"content":[block(&pretty)],"structuredContent":doc}),
+                pretty.as_str(),
+                Some(&doc),
+            ),
+            (
+                json!({"content":[block("1 page"),block(&compact)],"structuredContent":doc}),
+                summed.as_str(),
+                Some(&doc),
+            ),
+            // text that differs does not stand in for the structure.
+            (
+                json!({"content":[block("1 page")],"structuredContent":doc}),
+                summed.as_str(),
+                Some(&doc),
+            ),
+            // structure alone.
+            (
+                json!({"content":[],"structuredContent":doc}),
+                compact.as_str(),
+                Some(&doc),
+            ),
+            (
+                json!({"structuredContent":doc}),
+                compact.as_str(),
+                Some(&doc),
+            ),
+            // no structure: a program parses the text, as it always did.
+            (json!({"content":[block(&compact)]}), compact.as_str(), None),
+            (
+                json!({"content":[block(&compact)],"structuredContent":null}),
+                compact.as_str(),
+                None,
+            ),
+        ] {
+            let projected = project_result(&result).unwrap();
+            assert_eq!(projected.text, text, "{result}");
+            assert_eq!(projected.data.as_ref(), data, "{result}");
+        }
+        assert!(project_result(&json!({})).is_err());
     }
     #[test]
     fn stdio_selection_is_promoted_only_for_next_request_and_revalidated_before_effect() {
