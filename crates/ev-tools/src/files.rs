@@ -93,32 +93,29 @@ pub(crate) fn read_window(
     let path = resolve(directory, &a.path);
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     coordination::coordinate(&target, |key| {
-        let result = read_window_inner(directory, key, a, returns)?;
+        let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
         // a failed/oversized deferred delivery is not a fresh observation.
-        let has_content = result
-            .0
-            .facts
-            .as_ref()
-            .and_then(|facts| facts.read.as_ref())
-            .is_some_and(|read| read.end > 0 || read.total == 0);
-        if has_content
-            && (!deferred
-                || result.1.as_ref().is_none_or(|value| {
-                    crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
-                }))
+        let delivered = !deferred
+            || data.as_ref().is_none_or(|value| {
+                crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
+            });
+        if delivered
+            && let Some(read) = result.facts.as_ref().and_then(|facts| facts.read.as_ref())
+            && (read.end > 0 || read.total == 0)
         {
-            coordination::observed(observations, key);
+            coordination::observed_lines(observations, key, read.start, whole, read.total);
         }
-        Ok(result)
+        Ok((result, data))
     })?
 }
 
+/// Also returns the last line the read showed whole with all before it.
 fn read_window_inner(
     directory: &Path,
     target: &Path,
     a: ReadArgs,
     returns: Returns,
-) -> Result<(ToolResult, Option<serde_json::Value>)> {
+) -> Result<(ToolResult, Option<serde_json::Value>, u64)> {
     let path = resolve(directory, a.path);
     let text = read_text(target).map_err(|original| {
         if fs::metadata(target).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -146,6 +143,7 @@ fn read_window_inner(
     };
     let mut output = String::new();
     let mut window = "";
+    let mut first_cut = None;
     if start > total {
         output = format!("[the file has {total} lines]");
     } else {
@@ -170,6 +168,7 @@ fn read_window_inner(
                 line
             };
             let note = if kept.len() < line.len() {
+                first_cut.get_or_insert(index);
                 format!(
                     "[line {index}: first {} of {} bytes. Windows are whole lines; read the rest with shell: jq, python3, head -c]\n",
                     kept.len(),
@@ -210,6 +209,7 @@ fn read_window_inner(
             "truncated": start <= total && facts.end < total,
         })
     });
+    let whole = first_cut.map_or(facts.end, |line: u64| line - 1);
     Ok((
         ToolResult {
             text: output,
@@ -220,6 +220,7 @@ fn read_window_inner(
             ..ToolResult::default()
         },
         data,
+        whole,
     ))
 }
 
@@ -307,7 +308,7 @@ pub(crate) fn edit(
     let path = resolve(directory, &a.path);
     let target = fs::canonicalize(&path)?;
     coordination::coordinate(&target, |key| {
-        coordination::check(observations, key)?;
+        coordination::check_edit(observations, key)?;
         edit_inner(directory, key, a)
     })?
 }

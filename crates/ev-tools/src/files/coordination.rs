@@ -20,10 +20,18 @@ struct Registry {
 pub(crate) struct Observations {
     paths: BTreeSet<PathBuf>,
     require_reads: bool,
+    /// Stale targets read in part, with how many leading lines those reads
+    /// showed whole. An edit matches the saved bytes, so any read lets it
+    /// proceed; a write replaces every line, so it needs them all shown.
+    partial: BTreeMap<PathBuf, u64>,
 }
 
 impl Observations {
+    fn stale(&self, key: &Path) -> bool {
+        self.paths.contains(key) != self.require_reads
+    }
     fn invalidate(&mut self, key: &Path) {
+        self.partial.remove(key);
         if self.require_reads {
             self.paths.remove(key);
         } else if self.paths.len() < MAX_OBSERVATIONS {
@@ -150,8 +158,35 @@ pub fn human_saved(key: &Path) {
     });
 }
 
+/// Records a read that showed lines `start..=whole` whole, of `total`. It
+/// extends what earlier reads showed only if it continues them, as paging does.
+pub(crate) fn observed_lines(
+    context: &Mutex<Observations>,
+    key: &Path,
+    start: u64,
+    whole: u64,
+    total: u64,
+) {
+    let mut observations = lock(context);
+    let mut seen = observations.partial.get(key).copied().unwrap_or(0);
+    if start <= seen + 1 {
+        seen = seen.max(whole);
+    }
+    if seen >= total || !observations.stale(key) {
+        drop(observations);
+        observed(context, key);
+        return;
+    }
+    // forgetting a partial read is conservative: it only asks for another.
+    if observations.partial.len() == MAX_OBSERVATIONS {
+        observations.partial.clear();
+    }
+    observations.partial.insert(key.to_path_buf(), seen);
+}
+
 pub(crate) fn observed(context: &Mutex<Observations>, key: &Path) {
     let mut context = lock(context);
+    context.partial.remove(key);
     if context.require_reads {
         // forgetting a fresh observation is conservative, unlike forgetting a
         // stale target. This keeps even an overflowed context bounded.
@@ -166,10 +201,23 @@ pub(crate) fn observed(context: &Mutex<Observations>, key: &Path) {
 
 pub(crate) fn check(context: &Mutex<Observations>, key: &Path) -> Result<()> {
     let context = lock(context);
-    if context.paths.contains(key) != context.require_reads {
-        return Err(ToolError("file changed in the native human editor; read_file again and reconcile the saved content before writing".into()));
+    if !context.stale(key) {
+        return Ok(());
     }
-    Ok(())
+    Err(ToolError(match context.partial.get(key) {
+        Some(seen) => format!(
+            "file changed in the native human editor; reads since then showed only its first {seen} lines whole, and write_file replaces them all. read_file from line {}, where a program's read_file shows a long line whole, or use edit_file",
+            seen + 1
+        ),
+        None => "file changed in the native human editor; read_file again and reconcile the saved content before writing".into(),
+    }))
+}
+
+pub(crate) fn check_edit(context: &Mutex<Observations>, key: &Path) -> Result<()> {
+    if lock(context).partial.contains_key(key) {
+        return Ok(());
+    }
+    check(context, key)
 }
 
 #[cfg(test)]
@@ -477,6 +525,95 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_cut_a_line_lets_an_edit_but_not_a_write_replace_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        let saved = format!("{}HUMAN\nlast\n", "x".repeat(5000));
+        save(&path, &saved);
+        let read = run(&tools, "read_file", json!({"path":"file"}));
+        assert!(!read.failed);
+        assert!(!read.text.contains("HUMAN"), "the cap must hide the change");
+        let write = run(
+            &tools,
+            "write_file",
+            json!({"path":"file","content":"blind"}),
+        );
+        assert!(write.failed, "{}", write.text);
+        assert!(write.text.contains("native human editor"), "{}", write.text);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        // an edit matches the saved bytes, so it cannot replace what it missed.
+        let edit = json!({"path":"file","old_string":"last","new_string":"final"});
+        assert!(!run(&tools, "edit_file", edit).failed);
+        // a program reads the line whole.
+        let (read, _) = tools.execute_structured(
+            &call("read_file", json!({"path":"file"})),
+            &AtomicBool::new(false),
+        );
+        assert!(!read.failed);
+        assert!(
+            !run(
+                &tools,
+                "write_file",
+                json!({"path":"file","content":"seen"})
+            )
+            .failed
+        );
+    }
+
+    #[test]
+    fn a_write_needs_every_line_shown_while_an_edit_needs_any() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        let saved = (0..300)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        save(&path, &saved);
+        let blocked = |tools: &ToolSet| {
+            let write = run(
+                tools,
+                "write_file",
+                json!({"path":"file","content":"blind"}),
+            );
+            assert!(write.failed, "{}", write.text);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        };
+        blocked(&tools);
+        let window =
+            |start: u64, count: u64| json!({"path":"file","start_line":start,"line_count":count});
+        // a window away from the start shows nothing that later pages extend.
+        assert!(!run(&tools, "read_file", window(250, 51)).failed);
+        blocked(&tools);
+        assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
+        blocked(&tools);
+        assert!(!run(&tools, "read_file", window(201, 49)).failed);
+        blocked(&tools);
+        // the last page completes them, as the read's own hints lead.
+        assert!(!run(&tools, "read_file", window(250, 51)).failed);
+        assert!(
+            !run(
+                &tools,
+                "write_file",
+                json!({"path":"file","content":"seen"})
+            )
+            .failed
+        );
+        // another save starts over, whatever earlier reads showed.
+        save(&path, &saved);
+        assert!(!run(&tools, "read_file", window(1, 299)).failed);
+        save(&path, &saved);
+        assert!(!run(&tools, "read_file", window(300, 1)).failed);
+        blocked(&tools);
+        let edit = json!({"path":"file","old_string":"line 7\n","new_string":"seven\n"});
+        assert!(!run(&tools, "edit_file", edit).failed);
+    }
+
+    #[test]
     fn human_save_after_read_keeps_the_context_stale() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
@@ -512,7 +649,7 @@ mod tests {
             paths: (0..MAX_OBSERVATIONS)
                 .map(|i| PathBuf::from(format!("/file-{i}")))
                 .collect(),
-            require_reads: false,
+            ..Observations::default()
         });
         lock(&context).invalidate(Path::new("/overflow"));
         assert!(check(&context, Path::new("/file-0")).is_err());
