@@ -575,6 +575,21 @@ fn a_file_tools_error_starts_with_the_file() {
 }
 
 #[test]
+fn an_oversized_read_asks_for_less_and_claims_no_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let line = format!("{}\n", "x".repeat(100));
+    let lines = ev_tools::codemode::MAX_DATA / line.len();
+    std::fs::write(directory.path().join("big"), line.repeat(lines)).unwrap();
+    let grep = call("grep_files", json!({"query":"x","limit":1 << 20}));
+    let (result, _) = tools.execute_structured(&grep, &AtomicBool::new(false));
+    assert!(result.failed, "{}", &result.text[..100]);
+    let reason = result.text.lines().next().unwrap();
+    assert!(reason.contains("narrower search"), "{reason}");
+    assert!(!reason.contains("effects"), "{reason}");
+}
+
+#[test]
 fn an_interrupted_step_says_so_and_that_its_command_keeps_running() {
     let directory = tempfile::tempdir().unwrap();
     let tools = tools(directory.path());

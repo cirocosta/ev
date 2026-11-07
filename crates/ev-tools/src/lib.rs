@@ -437,7 +437,7 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return match runner.run(call, cancelled, Returns::Data) {
-                Ok((result, data)) => bounded(cap(result), data),
+                Ok((result, data)) => bounded(&call.name, cap(result), data),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
@@ -469,7 +469,7 @@ impl ToolSet {
                 (result, data)
             }
         };
-        bounded(cap(result), data)
+        bounded(&call.name, cap(result), data)
     }
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool, returns: Returns) -> Result<ToolResult> {
         if let Some(runner) = &self.runner
@@ -613,7 +613,11 @@ impl Drop for ToolSet {
 /// data would only fail the program's next `get`, and hide the reason. A shell
 /// observation is exempt: the shell's buffer bounds its output, its command
 /// acted, and failing would lose the exit code and invite a rerun.
-fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemode::Data) {
+fn bounded(
+    name: &str,
+    mut result: ToolResult,
+    data: codemode::Data,
+) -> (ToolResult, codemode::Data) {
     use codemode::{Data, MAX_DATA};
     let size = match &data {
         Data::FromText => 0,
@@ -628,9 +632,14 @@ fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemod
     if size <= MAX_DATA {
         return (result, data);
     }
+    let advice = if ev_protocol::READ_ONLY_TOOLS.contains(&name) {
+        "this read changed nothing, so request less: a narrower search or a lower limit"
+    } else {
+        "the call ran, so check its effects before repeating it"
+    };
     result.failed = true;
     result.text = format!(
-        "error: structured data is {size} bytes, over a program's {MAX_DATA} byte limit; the call ran, so check its effects before repeating it\n{}",
+        "error: structured data is {size} bytes, over a program's {MAX_DATA} byte limit; {advice}\n{}",
         result.text
     );
     (cap(result), Data::FromText)
