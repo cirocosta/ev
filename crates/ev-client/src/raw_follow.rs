@@ -441,6 +441,28 @@ mod tests {
         server.await.unwrap();
     }
     #[tokio::test]
+    async fn consumer_io_failure_is_fatal_and_is_not_retried_as_network_failure() {
+        let (client, _requests, server) =
+            scripted(vec![response("{\"seq\":1,\"type\":\"session\"}\n")]).await;
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.follow_raw("s", 0, CancellationToken::new(), |_| {
+                std::future::ready(Err(Error::Io(io::Error::other(
+                    "fixture consumer write failed",
+                ))))
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("fixture consumer write failed")
+        );
+        server.await.unwrap();
+    }
+    #[tokio::test]
     async fn rejected_cursor_is_fatal_and_never_resets_the_authoritative_consumer() {
         let body = r#"{"code":"cursor","error":"the log is shorter"}"#;
         let response = format!(
@@ -630,60 +652,6 @@ mod frame_tests {
             .await
             .unwrap();
         assert_eq!(seen, [(1, Some(MAX_REUSED_LINE)), (2, None), (3, None)]);
-        server.await.unwrap();
-    }
-}
-
-#[cfg(test)]
-mod admission_tests {
-    use super::*;
-    #[tokio::test]
-    async fn consumer_io_failure_is_fatal_and_is_not_retried_as_network_failure() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = Client::new(
-            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "observer",
-        );
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await.unwrap();
-                bytes.push(byte[0]);
-            }
-            let body = "{\"seq\":1,\"type\":\"session\"}\n";
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-        });
-        let result = tokio::time::timeout(
-            Duration::from_millis(500),
-            client.follow_raw("s", 0, CancellationToken::new(), |_| {
-                std::future::ready(Err(Error::Io(io::Error::other(
-                    "fixture consumer write failed",
-                ))))
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("fixture consumer write failed")
-        );
         server.await.unwrap();
     }
 }
