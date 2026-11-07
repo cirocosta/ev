@@ -906,6 +906,13 @@ fn get<'a>(container: &'a Value, key: &Value, segment: usize) -> Result<&'a Valu
                 let _ = error.write_str(", ...");
             }
         }
+        (Value::Arr(a), Value::Num(i)) if i.fract() != 0.0 => {
+            let _ = write!(
+                error,
+                "index is not a whole number, in an array of {}; use (floor ...)",
+                a.items.len()
+            );
+        }
         (Value::Arr(a), Value::Num(_) | Value::Big(_)) => {
             let _ = write!(error, "index is outside an array of {}", a.items.len());
         }

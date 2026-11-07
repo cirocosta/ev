@@ -182,7 +182,7 @@ fn data_builtins() {
     assert_eq!(ok(&format!("(get {row} \"a\" 1 \"b\")")), "\"deep\"");
     assert!(err(&format!("(get {row} \"z\")")).contains("missing key \"z\"; keys are \"a\""));
     assert!(err("(get (list 1) 1)").contains("outside an array of 1"));
-    assert!(err("(get (list 1) 0.5)").contains("outside"));
+    assert!(err("(get (list 1) 0.5)").contains("not a whole number, in an array of 1"));
     assert_eq!(
         ok(&format!(
             "(list (has {row} \"a\") (has {row} \"z\") (has (list 1) 0))"
@@ -1429,7 +1429,7 @@ fn lookup_diagnostics_identify_bounded_local_segments() {
         (r#"(get {"a":[]} "a" 0)"#, 2, "outside an array"),
         (r#"(get {} "missing")"#, 1, "missing key"),
         ("(get [] -1)", 1, "outside an array"),
-        ("(get [] 0.5)", 1, "outside an array"),
+        ("(get [] 0.5)", 1, "not a whole number"),
         (r#"(get [] "x")"#, 1, "got array and string"),
         (
             r#"(get {} {"secret":"VALUE-SENTINEL"})"#,
