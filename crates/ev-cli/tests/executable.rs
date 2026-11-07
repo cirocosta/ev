@@ -1494,6 +1494,35 @@ fn a_closed_stderr_changes_no_outcome() {
 }
 
 #[test]
+fn a_refused_provider_leaves_control_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "answer");
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+
+    let refused = command(root)
+        .args(["ask", "--id", &id, "--provider", "nope", "hi"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("unknown provider \"nope\""), "{stderr}");
+    assert_eq!(listed(&client, &id).controller, "human");
+
+    // an accepted change still takes control from the person.
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--id", &id, "--effort", "high", "test prompt"]);
+    checked(bounded(ask));
+    provider.join().unwrap();
+    assert!(journal(root, &id).contains(r#""effort":"high""#));
+}
+
+#[test]
 fn a_terminated_server_stops_cleanly_and_a_following_client_leaves_it_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

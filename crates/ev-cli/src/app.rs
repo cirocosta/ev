@@ -711,9 +711,17 @@ fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
         model: args.get("model").to_owned(),
         effort: args.get("effort").to_owned(),
     };
-    if change != Change::default() {
-        client.claim(session)?;
-        client.configure(session, &change)?;
+    if change == Change::default() {
+        return Ok(());
+    }
+    // a claim cannot be undone, and the server refuses a bad provider before
+    // it asks who controls the session; so claim only when that is the refusal.
+    match client.configure(session, &change) {
+        Err(error) if error.code() == Some("not_controller") => {
+            client.claim(session)?;
+            client.configure(session, &change)?;
+        }
+        result => result?,
     }
     Ok(())
 }
