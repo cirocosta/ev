@@ -158,7 +158,9 @@ impl Ui<'_> {
         let replying = !observing && self.question.is_some() && !text.starts_with('/');
         let held = replying || !observing && self.approval.is_some();
         let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
-        if words.first() == Some(&"/fork") && !replying || reads && !held {
+        // these claim only where they go, which leaves the driver in control here.
+        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
+        if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
             return self.command(&text);
         }
         if observing {

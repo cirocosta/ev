@@ -455,7 +455,6 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         "/close",
         "/quit extra",
         "/exit extra",
-        "/resume abc",
         "/voice mute",
     ] {
         let mut ui = test_ui(&app);
@@ -467,6 +466,23 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         assert_eq!(ui.history, Vec::<String>::new());
         assert_eq!(ui.controller, "other");
         assert!(!ui.done);
+    }
+}
+
+#[test]
+fn an_observer_leaves_for_another_session_without_seizing_this_one() {
+    let app = test_app();
+    for text in ["/new", "/resume abc"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.controller = "other".into();
+        // fails at once: a local resume would start a server.
+        ui.args.set_remote("vm:".into());
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, "", "{text}");
+        assert!(ui.transition, "{text}");
+        assert_eq!(ui.controller, "other", "{text}");
     }
 }
 
