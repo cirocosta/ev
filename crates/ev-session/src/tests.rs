@@ -244,6 +244,73 @@ fn reconnect_live_frame_restores_typed_activity_and_partial_text() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+/// Retries, then streams text, pausing after each until the test moves on.
+#[derive(Clone, Default)]
+struct RetriedReply(Arc<std::sync::atomic::AtomicUsize>);
+impl RetriedReply {
+    fn pause(&self, stage: usize) {
+        self.0.store(stage, Ordering::Release);
+        while self.0.load(Ordering::Acquire) == stage {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// The session's activity once the provider paused at `stage`.
+    fn activity_at(&self, session: &Session, stage: usize) -> String {
+        wait(|| self.0.load(Ordering::Acquire) == stage);
+        let activity = text(&session.info(), "activity").to_owned();
+        self.0.store(0, Ordering::Release);
+        activity
+    }
+}
+impl Provider for RetriedReply {
+    fn model(&self) -> &'static str {
+        "retried-model"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        progress(Progress::Retry {
+            attempt: 2,
+            delay: Duration::from_millis(1),
+            error: "stream ended".into(),
+        });
+        self.pause(1);
+        progress(Progress::Text("the answer".into()));
+        self.pause(2);
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "the answer".into(),
+                ..Message::default()
+            },
+            usage: Usage::default(),
+            stats: ev_provider::Stats::default(),
+        })
+    }
+}
+impl RuntimeFactory for RetriedReply {
+    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+#[test]
+fn a_retry_shows_until_the_next_attempt_answers() {
+    let provider = RetriedReply::default();
+    let (root, manager, session) = fixture_with(Arc::new(provider.clone()));
+    session.submit("client", input("hello")).unwrap();
+    let retrying = provider.activity_at(&session, 1);
+    assert!(retrying.starts_with("Retrying"), "{retrying}");
+    assert_eq!(
+        provider.activity_at(&session, 2),
+        "waiting for retried-model"
+    );
+    done(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
 #[test]
 fn tool_effect_requires_durable_approval_before_execution() {
     let script = Script::new(vec![

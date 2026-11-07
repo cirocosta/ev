@@ -588,8 +588,15 @@ impl Session {
             self.activity(&format!("waiting for {}", provider.model()));
             let started = crate::now();
             let start = Instant::now();
-            let response =
-                provider.complete(&request, cancel, &mut |progress| self.progress(progress));
+            // a retry's status lasts until the attempt after it answers.
+            let mut retrying = false;
+            let response = provider.complete(&request, cancel, &mut |progress| {
+                let retry = matches!(progress, Progress::Retry { .. });
+                if std::mem::replace(&mut retrying, retry) && !retry {
+                    self.activity(&format!("waiting for {}", provider.model()));
+                }
+                self.progress(progress);
+            });
             if let Err(error) =
                 self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
             {
