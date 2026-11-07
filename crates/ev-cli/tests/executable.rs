@@ -1,11 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Close, Endpoint};
@@ -1793,4 +1794,109 @@ fn a_following_client_does_not_replace_a_lost_server() {
             "{stderr}"
         );
     }
+}
+
+/// A forwarder from `listener` to `target` that, once `cut` is set, closes
+/// what it carries and whatever arrives, as a lost network looks to a client.
+fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool>) {
+    let carried = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+    let closer = carried.clone();
+    let watched = cut.clone();
+    std::thread::spawn(move || {
+        loop {
+            if watched.load(Ordering::Relaxed) {
+                for stream in closer.lock().unwrap().drain(..) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    std::thread::spawn(move || {
+        for client in listener.incoming().map(Result::unwrap) {
+            if cut.load(Ordering::Relaxed) {
+                continue;
+            }
+            let server = TcpStream::connect(target).unwrap();
+            let mut pipes = carried.lock().unwrap();
+            for (mut from, mut to) in [
+                (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                (server.try_clone().unwrap(), client.try_clone().unwrap()),
+            ] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(Shutdown::Write);
+                });
+            }
+            pipes.extend([client, server]);
+        }
+    });
+}
+
+/// A network cut says nothing of the server behind it, whose turn may finish
+/// meanwhile; giving up would lose the answer and fail the script.
+#[test]
+fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let (reach, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let provider = fixture_chat(root, 1, move |_| {
+        reach.send(()).unwrap();
+        released.recv().unwrap();
+        json!({"role":"assistant","content":"answer"})
+    });
+    let address = {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap()
+    };
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", &address.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the server to listen", || {
+        TcpStream::connect(address).is_ok()
+    });
+    let token = fs::read_to_string(root.join("state/server-token")).unwrap();
+    let cut = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    cuttable_proxy(listener, address, cut.clone());
+    let mut add = command(root)
+        .args(["remote", "add", "r1", "--url", &url, "--token-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .take()
+        .unwrap()
+        .write_all(token.as_bytes())
+        .unwrap();
+    checked(add.wait_with_output().unwrap());
+
+    let ask = command(root)
+        .args(["ask", "--remote", "r1", "test prompt"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    reached.recv_timeout(Duration::from_secs(15)).unwrap();
+    cut.store(true, Ordering::Relaxed);
+    release.send(()).unwrap();
+    provider.join().unwrap();
+    // past the 30 a local server gets, and the 5 between retries.
+    std::thread::sleep(Duration::from_secs(36));
+    cut.store(false, Ordering::Relaxed);
+    let output = checked(ask.wait_with_output().unwrap());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "answer\n");
+    server.0.shutdown().unwrap();
+    serve.wait().unwrap();
 }

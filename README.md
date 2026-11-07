@@ -122,8 +122,10 @@ is refused with its status and exit 1; `ev resume ID` attends to it.
 SIGINT or SIGTERM to `ev ask` interrupts its turn, then kills `ev` with that
 signal, so a script around it stops too; one that `ev` starts with ignored stays
 ignored, as in a shell's background job. A hangup ends only the client, so the
-turn outlives a logout, and `nohup` works as usual. A lost server ends it
-after 30 seconds with how to resume, and `ev resume ID` starts a local server again.
+turn outlives a logout, and `nohup` works as usual. A lost local server
+ends it after 30 seconds with how to resume, and `ev resume ID` starts the server
+again. With `--remote`, `ev ask` retries until the server answers: a network cut
+says nothing of the turn behind it.
 
 Run `ev --help` for a summary of commands and flags.
 

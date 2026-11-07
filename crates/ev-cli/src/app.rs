@@ -315,7 +315,7 @@ impl App {
             configure(&client, &session.id, &args)?;
         }
         say!("ev: session {}", session.id);
-        run_ask(&client, &args, &session.id, &prompt)
+        run_ask(self, &client, &args, &session.id, &prompt)
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
@@ -332,7 +332,7 @@ impl App {
         let session = self.create(&client, &args)?;
         say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(&client, &args, &session.id, &prompt, |event| {
+        run_turn(self, &client, &args, &session.id, &prompt, |event| {
             if let Some(text) = transcript.record(event) {
                 say!("{text}");
             }
@@ -563,7 +563,7 @@ impl App {
         };
         if !terminal_available() {
             say!("ev: session {}", session.id);
-            return run_ask(&client, &args, &session.id, &prompt);
+            return run_ask(self, &client, &args, &session.id, &prompt);
         }
         terminal::run(self, client, session, args, prompt)
     }
@@ -633,8 +633,8 @@ impl App {
     }
 }
 
-fn run_ask(client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
-    run_turn(client, args, session, prompt, |event| {
+fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
+    run_turn(app, client, args, session, prompt, |event| {
         if let Some(message) = event.message.as_ref()
             && message.role == "assistant"
             && message.tool_calls.is_empty()
@@ -653,6 +653,7 @@ fn run_ask(client: &Client, args: &Args, session: &str, prompt: &str) -> Result<
 /// Runs `prompt` as one input with no person attending, showing
 /// `observe` each message and code-mode call after it.
 fn run_turn(
+    app: &App,
     client: &Client,
     args: &Args,
     session: &str,
@@ -668,7 +669,8 @@ fn run_turn(
     };
     // with no handler the signal's default action still ends ev.
     let _ = stop_on_signal(client.clone(), session.to_owned(), resume.clone());
-    let result = follow_turn(client, session, &input, &resume, LOST_SERVER_BOUND, observe);
+    let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
+    let result = follow_turn(client, session, &input, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
@@ -956,18 +958,21 @@ fn stop_turn(client: &Client, session: &str, resume: &str) -> Result<String> {
     }
 }
 
-/// How long an unattended turn retries a server it lost: enough for a
-/// restart to finish, short enough that a script learns the server is gone.
+/// How long an unattended turn retries a local server it lost: enough for a
+/// restart to finish, short enough that a script learns the server is gone. A
+/// remote one may only be out of reach, with the turn finishing behind the cut,
+/// so that wait has no bound.
 const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
 
 /// Submits `input` once the history is read, and returns once the turn and
-/// the delegations it started are done, or `bound` after losing the server.
+/// the delegations it started are done, or `bound`, if any, after losing the
+/// server.
 fn follow_turn(
     client: &Client,
     session: &str,
     input: &Input,
     resume: &str,
-    bound: Duration,
+    bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     client.claim(session)?;
@@ -1082,20 +1087,23 @@ fn follow_turn(
 fn server_lost(
     since: &mut Option<Instant>,
     reason: &str,
-    bound: Duration,
+    bound: Option<Duration>,
     resume: &str,
 ) -> Result<()> {
-    let seconds = bound.as_secs();
     let since = *since.get_or_insert_with(|| {
-        say!("ev: lost the server: {reason}; retrying for up to {seconds}s");
+        let limit = bound.map_or(String::new(), |bound| {
+            format!(" for up to {}s", bound.as_secs())
+        });
+        say!("ev: lost the server: {reason}; retrying{limit}");
         Instant::now()
     });
-    if since.elapsed() < bound {
-        return Ok(());
+    match bound {
+        Some(bound) if since.elapsed() >= bound => Err(Error::Message(format!(
+            "the server stayed unreachable for {}s: {reason}; {resume} reconnects to the session",
+            bound.as_secs()
+        ))),
+        _ => Ok(()),
     }
-    Err(Error::Message(format!(
-        "the server stayed unreachable for {seconds}s: {reason}; {resume} reconnects to the session"
-    )))
 }
 
 /// Whether work is ahead of an input submitted now.
@@ -1309,7 +1317,7 @@ mod turn_tests {
     }
 
     fn follow(client: &Client) -> String {
-        let bound = Duration::from_millis(300);
+        let bound = Some(Duration::from_millis(300));
         follow_turn(
             client,
             "abc",
