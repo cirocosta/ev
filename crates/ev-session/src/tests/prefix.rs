@@ -99,12 +99,13 @@ while IFS= read -r line; do
     id=${line#*\"id\":}; id=${id%%,*}
     case "$line" in
         *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
-        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"zulu","description":"Zulu lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}},{"name":"alpha","description":"Alpha lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":' "$id"; cat "$0.tools"; printf '}}\n' ;;
         *'"method":"tools/call"'*'"structured"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"{\\"n\\":\\"marker\\"}"}],"structuredContent":{"n":"marker"}}}\n' "$id" ;;
         *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"found"}],"isError":false}}\n' "$id" ;;
     esac
 done
 "#).unwrap();
+    fs::write(root.join("mcp.sh.tools"), r#"[{"name":"zulu","description":"Zulu lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}},{"name":"alpha","description":"Alpha lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]"#).unwrap();
     ev_mcp::Config {
         profile_dir: root.join("home"),
         workspace: root.into(),
@@ -649,6 +650,44 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
         );
         scene.end();
     }
+}
+
+#[test]
+fn a_selection_is_refused_unless_a_restart_can_restore_it() {
+    let mut scene = Scene::new();
+    mcp_server(&scene.root);
+    let tool = |name: &str, reply: usize| {
+        let empty = json!({"name":format!("mcp__local__{name}"),"description":"","parameters":{"type":"object","pad":""}});
+        let pad = "x".repeat(reply - empty.to_string().len());
+        json!({"name":name,"inputSchema":{"type":"object","pad":pad}})
+    };
+    let limit = ev_tools::MAX_OUTPUT;
+    let catalog = json!([tool("fits", limit), tool("over", limit + 1)]);
+    fs::write(scene.root.join("mcp.sh.tools"), catalog.to_string()).unwrap();
+    let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
+    let offered = |scene: &Scene| -> Vec<String> {
+        let requests = scene.requests();
+        let tools = &requests.last().unwrap().tools;
+        let selected = tools.iter().filter(|t| t.name.starts_with("mcp__"));
+        selected.map(|t| t.name.clone()).collect()
+    };
+    scene.turn(
+        input("select"),
+        vec![calls(&[select("fits"), select("over")]), reply("selected")],
+    );
+    assert_eq!(offered(&scene), ["mcp__local__fits"]);
+    assert!(mentions(
+        scene.requests().last().unwrap(),
+        "cannot be selected"
+    ));
+    scene = scene.reload();
+    scene.turn(
+        input("use after restart"),
+        vec![calls(&[("mcp__local__fits", json!({}))]), reply("used")],
+    );
+    assert_eq!(offered(&scene), ["mcp__local__fits"]);
+    assert!(mentions(scene.requests().last().unwrap(), "found"));
+    scene.end();
 }
 
 #[test]
