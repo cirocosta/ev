@@ -10,7 +10,7 @@ pub fn select(
     reference: &str,
     cwd: Option<&str>,
 ) -> Result<Option<SessionInfo>> {
-    if reference.is_empty() || reference == "last" {
+    if reference == "last" {
         return Ok(sessions
             .into_iter()
             .filter(|session| {
@@ -168,15 +168,10 @@ mod tests {
             session("first", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
             session("second", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
         ];
-        for reference in ["", "last"] {
-            assert_eq!(
-                select(rows.clone(), reference, Some("/a"))
-                    .unwrap()
-                    .unwrap()
-                    .id,
-                "first"
-            );
-        }
+        assert_eq!(
+            select(rows, "last", Some("/a")).unwrap().unwrap().id,
+            "first"
+        );
     }
 
     #[test]

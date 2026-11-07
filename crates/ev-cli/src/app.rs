@@ -149,8 +149,14 @@ impl App {
     }
 
     pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
+        // an unset "$ID" in a script must not reach the newest session.
+        if reference.is_empty() {
+            return Err(Error::Usage(
+                "session ID is empty; give an ID, a unique prefix, or last".into(),
+            ));
+        }
         let client = self.connect(args.get("remote"))?;
-        let cwd = if reference.is_empty() || reference == "last" {
+        let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
             String::new()
@@ -159,7 +165,7 @@ impl App {
         if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
             return Ok((client, session, args.get("remote").to_owned()));
         }
-        if args.get("remote").is_empty() && !reference.is_empty() && reference != "last" {
+        if args.get("remote").is_empty() && reference != "last" {
             let servers: Vec<_> = ev_client::discover(&client)?
                 .into_iter()
                 .filter(|server| !server.local)

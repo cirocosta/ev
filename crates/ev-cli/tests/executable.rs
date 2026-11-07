@@ -219,6 +219,8 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["close", "x", "--keep-workspace", "--discard-workspace"],
             "at most one of --keep-workspace or --discard-workspace",
         ),
+        // an unset "$ID" must not reach the newest session.
+        (&["close", ""], "session ID is empty"),
         (&["sessions", "--cwd", "/tmp"], "unknown option --cwd"),
         (&["sessions", "--model", "m"], "unknown option --model"),
         (
