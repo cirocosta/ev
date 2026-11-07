@@ -183,6 +183,8 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     assert!(message.contains("declined"), "{message}");
     assert!(message.contains("started=1 completed=0"), "{message}");
     assert!(!message.contains("earlier effects"), "{message}");
+    // the decline says not to retry, so nothing may invite a rerun.
+    assert!(!message.contains("rerunning"), "{message}");
     assert!(message.contains("write_file"), "{message}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

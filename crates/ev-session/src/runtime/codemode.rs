@@ -206,6 +206,8 @@ struct Host<'a> {
     /// effect is too narrow: a shell poll consumes output, and a selection
     /// changes the next request's tools.
     effects: bool,
+    /// Whether the user declined a call, which stops the program.
+    declined: bool,
     /// One line per recorded nested result, in completion order.
     ledger: Vec<String>,
     /// A journal failure; the turn cannot continue.
@@ -222,6 +224,9 @@ impl Host<'_> {
             "no nested tools were started"
         } else if self.effects {
             "earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying."
+        } else if self.declined {
+            // the decline's own reason says not to retry.
+            "no started call could have had an effect"
         } else {
             "no started call could have had an effect, so there is nothing to check before rerunning"
         };
@@ -351,6 +356,7 @@ impl<'a> Host<'a> {
             started: 0,
             completed: 0,
             effects: false,
+            declined: false,
             ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
@@ -387,7 +393,6 @@ impl<'a> Host<'a> {
         let start = chrono::Utc::now();
         let clock = Instant::now();
         let mut publication = None;
-        let mut declined = false;
         let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
@@ -413,7 +418,7 @@ impl<'a> Host<'a> {
                     }
                     self.tools.execute_structured(&call, self.cancel)
                 } else {
-                    declined = true;
+                    self.declined = true;
                     (ToolResult::failure(super::DECLINED), Data::FromText)
                 }
             }
@@ -436,7 +441,7 @@ impl<'a> Host<'a> {
         if failed {
             let failure = ev_tools::cap_at(&text, 2048);
             // cancellation can be why the tool failed, so check after it ran.
-            if !tolerant || declined || self.cancel.load(Ordering::Acquire) {
+            if !tolerant || self.declined || self.cancel.load(Ordering::Acquire) {
                 return Err(format!("{name} failed: {failure}"));
             }
             return Ok(Err(failure));
