@@ -781,6 +781,18 @@ fn a_missing_parenthesis_with_two_readings_is_refused() {
         ("(let x 5 (list (+ x 1 (* x 2)", "(* ...)", "+", "list"),
         ("(- (+ 1 2 (* 3 4)", "(* ...)", "+", "-"),
         (r#"{"a" (list 1 2 "b" 3}"#, r#""b" 3"#, "list", "object"),
+        ("(round (* 100 (/ 3 12) 2)", "2", "*", "round"),
+        (r#"{"share":(round (* 100 (/ 3 12) 2)}"#, "2", "*", "round"),
+        (
+            "(list (round 1.5 (round 2.5))",
+            "(round ...)",
+            "round",
+            "list",
+        ),
+        ("(list (+ 1 2 (* 3 4) 5)", "5", "+", "list"),
+        ("(list (+ 1 2 3", "3", "+", "list"),
+        ("(- (* 2 3 4)", "4", "*", "-"),
+        (r#"(num (get {"a":"1"} "a" "0")"#, r#""0""#, "get", "num"),
     ] {
         let error = err(source);
         assert!(
@@ -790,13 +802,17 @@ fn a_missing_parenthesis_with_two_readings_is_refused() {
             "{source}: {error}"
         );
     }
-    // no other reading is worth writing, so the end of the source closes these.
+    // the other reading has no room, leaves a form too short, or is not one
+    // real programs write, so the end of the source closes these.
     for (source, want) in [
         (r#"(+ 1 (len "ab")"#, "3"),
         ("(sum x [1 2] (+ x 1 (* x 2)", "11"),
         ("(let x 5 (+ x (* x 2)", "15"),
         ("(list (+ 1 (* 2 3)", "[7]"),
-        ("(list (+ 1 2 3", "[6]"),
+        ("(round (+ 1 2 20)", "23"),
+        ("(list (round 2.5 1)", "[2.5]"),
+        ("(let a 1 (round (+ a 2 3))", "6"),
+        (r#"(- (get {"a":{"b":1}} "a" "b")"#, "-1"),
         (r#"{"a" (concat "x" "y"}"#, r#"{"a":"xy"}"#),
         (r#"{"a" (list 1 2}"#, r#"{"a":[1,2]}"#),
     ] {

@@ -452,12 +452,13 @@ fn overfull(node: &Spanned) -> Option<(String, u32)> {
     })
 }
 
-/// Finds a variadic form whose missing ) has two readings: its last arguments
-/// may instead follow it in the enclosing form. Nothing tells them apart, so
-/// the model must say. A closer is missing when the form or the enclosing form
-/// was closed implicitly. A single argument moves, or a key and value into an
-/// object; a bare atom counts only as such a value, and a form left too short
-/// to be worth writing is no reading at all.
+/// Finds a form whose missing ) has two readings: its last arguments may
+/// instead follow it in the enclosing form. Nothing tells them apart, so the
+/// model must say. A closer is missing when the form or the enclosing form was
+/// closed implicitly. A single argument moves, or a key and value into an
+/// object. A bare atom moves only where real programs write one: out of + or *
+/// into a variadic form, into - or num, or as round's whole-number decimals. A
+/// form left too short to be worth writing is no reading at all.
 fn ambiguous(node: &Spanned) -> Option<(String, u32)> {
     let Node::List(items) = &node.node else {
         return None;
@@ -475,7 +476,7 @@ fn ambiguous(node: &Spanned) -> Option<(String, u32)> {
     }
     let inner = form_name(args)?;
     let fewest = match inner {
-        "list" => 1,
+        "list" | "round" | "num" => 1,
         "do" | "+" | "*" | "concat" | "get" => 2,
         _ => return None,
     };
@@ -484,14 +485,18 @@ fn ambiguous(node: &Spanned) -> Option<(String, u32)> {
     if n < fewest + moved {
         return None;
     }
-    let fits = if outer == "object" {
-        matches!(args[n - 1].node, Node::Const(Const::Str(_)))
-    } else {
-        matches!(args[n].node, Node::List(_))
-            && match outer {
-                "list" | "do" | "+" | "*" | "concat" | "get" => true,
-                _ => most_arguments(outer).is_some_and(|most| items.len() - 1 < most),
-            }
+    let variadic = matches!(outer, "list" | "do" | "+" | "*" | "concat" | "get");
+    let room = most_arguments(outer).is_some_and(|most| items.len() - 1 < most);
+    let fits = match (&args[n].node, outer) {
+        _ if outer == "object" => matches!(args[n - 1].node, Node::Const(Const::Str(_))),
+        (Node::List(_), _) => variadic || room,
+        (Node::Const(Const::Num(d)), "round") => {
+            room && d.fract() == 0.0 && (0.0..=15.0).contains(d)
+        }
+        // a string cannot follow a number in -, so it has no second reading.
+        (Node::Const(Const::Str(_)), "-") => false,
+        (_, "-" | "num") => room,
+        _ => variadic && matches!(inner, "+" | "*"),
     };
     fits.then(|| {
         let moved: Vec<String> = args[n + 1 - moved..].iter().map(brief).collect();
