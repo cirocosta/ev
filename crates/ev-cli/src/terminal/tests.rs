@@ -176,17 +176,37 @@ fn live_turn_endings_do_not_enter_replay() {
 }
 
 #[test]
-fn bare_information_commands_stay_local_while_observing() {
+fn an_observer_reads_locally_whatever_is_pending() {
     let app = test_app();
-    for text in ["/model", "/provider", "/effort", "/help", " /model \t"] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.controller = "other".into();
-        ui.draft.set(text);
-        ui.send_line(text.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, "", "{text}");
-        assert_eq!(ui.history, vec![text], "{text}");
-        assert_eq!(ui.controller, "other");
+    for text in [
+        "/model",
+        "/provider",
+        "/effort",
+        "/help",
+        "/resume",
+        "/voice status",
+        "/quit",
+        "/exit",
+        " /model \t",
+    ] {
+        for pending in ["nothing", "approval", "question"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.controller = "other".into();
+            // answers from what it follows, without reaching for a server.
+            ui.voice_following = true;
+            if pending == "approval" {
+                ui.approval = Some(Approval::default());
+            }
+            if pending == "question" {
+                ui.question = Some(Question::default());
+            }
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert_eq!(&*ui.draft, "", "{text} at {pending}");
+            assert_eq!(ui.history, vec![text], "{text} at {pending}");
+            assert_eq!(ui.controller, "other");
+        }
     }
 }
 
@@ -213,6 +233,10 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
     for text in ["/model", "/provider", "/effort", "/help", "/quit", "/exit"] {
         for observing in [false, true] {
             for guard in ["replay", "transition", "approval", "question"] {
+                // only the controller answers a prompt.
+                if observing && matches!(guard, "approval" | "question") {
+                    continue;
+                }
                 let mut ui = test_ui(&app);
                 ui.live = guard != "replay";
                 ui.transition = guard == "transition";
@@ -269,6 +293,8 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         "/close",
         "/quit extra",
         "/exit extra",
+        "/resume abc",
+        "/voice mute",
     ] {
         let mut ui = test_ui(&app);
         ui.live = true;

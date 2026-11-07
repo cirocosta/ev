@@ -146,18 +146,19 @@ impl Ui<'_> {
         if !self.live {
             return self.print("ev: waiting for session replay; draft kept");
         }
-        let mut words = text.split_whitespace();
-        let command = words.next();
+        let words = text.split_whitespace().collect::<Vec<_>>();
         let local_command = matches!(
-            command,
-            Some("/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit")
-        ) && words.next().is_none();
-        if command == Some("/fork")
-            || local_command && self.approval.is_none() && self.question.is_none()
-        {
+            words.as_slice(),
+            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
+        );
+        let pending = self.approval.is_some() || self.question.is_some();
+        let observing = self.controller != self.client.id();
+        // an observer answers no prompt, so what only reads need not wait for one.
+        let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
+        if words.first() == Some(&"/fork") || local_command && !pending || reads && observing {
             return self.command(&text);
         }
-        if self.controller != self.client.id() {
+        if observing {
             if text.trim().is_empty() {
                 return self.print(super::OBSERVING);
             }
