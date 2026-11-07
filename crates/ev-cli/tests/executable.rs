@@ -56,6 +56,13 @@ fn bounded(mut command: Command) -> Output {
     child.wait_with_output().unwrap()
 }
 
+/// `ev ARGS` with no stdin, which must end in time.
+fn run(root: &Path, args: &[&str]) -> Output {
+    let mut ev = command(root);
+    ev.stdin(Stdio::null()).args(args);
+    bounded(ev)
+}
+
 fn private_json(path: &Path, value: &Value) {
     let mut file = OpenOptions::new()
         .write(true)
@@ -531,9 +538,7 @@ fn an_unreachable_remote_is_named_with_its_cause() {
     let mut child = add.spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"tok\n").unwrap();
     checked(child.wait_with_output().unwrap());
-    let mut sessions = command(dir.path());
-    sessions.args(["sessions", "--remote", "r1"]);
-    let output = bounded(sessions);
+    let output = run(dir.path(), &["sessions", "--remote", "r1"]);
     let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
@@ -674,11 +679,7 @@ fn absolute_paths_need_no_working_directory() {
     assert!(!gone.exists());
 }
 
-fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
-    fixture_provider_turns(root, answer, 1)
-}
-
-fn fixture_provider_turns(root: &Path, answer: &str, turns: usize) -> std::thread::JoinHandle<()> {
+fn fixture_provider(root: &Path, answer: &str, turns: usize) -> std::thread::JoinHandle<()> {
     let answer = answer.to_owned();
     fixture_chat(root, turns, move |body| {
         assert!(
@@ -735,10 +736,12 @@ fn silent_provider(root: &Path) -> mpsc::Receiver<()> {
 }
 
 impl RunningAsk {
-    fn start(root: &Path, requests: &mpsc::Receiver<()>) -> Self {
+    /// `ev ask ARGS`, once it has named its session.
+    fn spawn(root: &Path, args: &[&str]) -> Self {
         let server = guard(root);
         let mut child = command(root)
-            .args(["ask", "test prompt"])
+            .arg("ask")
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -748,7 +751,6 @@ impl RunningAsk {
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
         let session = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
-        requests.recv_timeout(Duration::from_secs(15)).unwrap();
         Self {
             child,
             stderr,
@@ -757,22 +759,22 @@ impl RunningAsk {
         }
     }
 
+    fn start(root: &Path, requests: &mpsc::Receiver<()>) -> Self {
+        let ask = Self::spawn(root, &["test prompt"]);
+        requests.recv_timeout(Duration::from_secs(15)).unwrap();
+        ask
+    }
+
     /// Its exit status and the rest of what it wrote to stderr.
+    #[track_caller]
     fn finish(&mut self) -> (ExitStatus, String) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while self.child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                self.child.kill().unwrap();
-                self.child.wait().unwrap();
-                let mut stderr = String::new();
-                self.stderr.read_to_string(&mut stderr).unwrap();
-                panic!("ev ask did not exit in time; stderr: {stderr}");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let status = bounded_exit(&mut self.child);
         let mut stderr = String::new();
         self.stderr.read_to_string(&mut stderr).unwrap();
-        (self.child.wait().unwrap(), stderr)
+        let Some(status) = status else {
+            panic!("ev ask did not exit in time; stderr: {stderr}");
+        };
+        (status, stderr)
     }
 }
 
@@ -1004,10 +1006,7 @@ fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let client = human(root);
     let _guard = ServerGuard(client.clone());
     let input = format!("code=dir:{}", source.display());
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--input", &input, "go"]);
-    checked(bounded(ask));
+    checked(run(root, &["ask", "--input", &input, "go"]));
     provider.join().unwrap();
     let id = client.list().unwrap()[0].id.clone();
     let closed = checked(
@@ -1044,16 +1043,9 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
         }
         json!({"role":"assistant","content":"answer"})
     });
-    let client = Client::new(
-        Endpoint::Socket(root.join("state/ev.sock")),
-        "test-inspector",
-    );
-    let _guard = ServerGuard(client.clone());
-    let ask = |args: &[&str]| {
-        let mut ask = command(root);
-        ask.stdin(Stdio::null()).arg("ask").args(args);
-        bounded(ask)
-    };
+    let server = guard(root);
+    let client = &server.0;
+    let ask = |args: &[&str]| run(root, &[&["ask"], args].concat());
     checked(ask(&["first"]));
     let sessions = client.list().unwrap();
     let id = sessions[0].id.clone();
@@ -1107,17 +1099,11 @@ fn words_near_no_command_or_escaped_are_prompts() {
             );
             json!({"role":"assistant","content":"answer"})
         });
-        let client = Client::new(
-            Endpoint::Socket(root.join("state/ev.sock")),
-            "test-inspector",
-        );
-        let _guard = ServerGuard(client.clone());
-        let mut ask = command(root);
-        ask.stdin(Stdio::null()).args(input);
-        let answer = checked(bounded(ask));
+        let server = guard(root);
+        let answer = checked(run(root, input));
         provider.join().unwrap();
         // the id is what lets a script come back to this session.
-        let sessions = client.list().unwrap();
+        let sessions = server.0.list().unwrap();
         assert!(
             String::from_utf8_lossy(&answer.stderr)
                 .contains(&format!("ev: session {}", sessions[0].id)),
@@ -1149,12 +1135,9 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         local_home(root);
-        let provider = fixture_provider(root, "fixture answer");
-        let client = Client::new(
-            Endpoint::Socket(root.join("state/ev.sock")),
-            "test-inspector",
-        );
-        let _guard = ServerGuard(client.clone());
+        let provider = fixture_provider(root, "fixture answer", 1);
+        let server = guard(root);
+        let client = &server.0;
         let mut ask = command(root);
         ask.env_remove("EV_PROVIDER")
             .env_remove("EV_MODEL")
@@ -1257,11 +1240,7 @@ fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
             json!({"role":"assistant","tool_calls":[{"index":0,"id":"call","type":"function",
                 "function":{"name":"decide","arguments":arguments.to_string()}}]})
         });
-        let client = Client::new(
-            Endpoint::Socket(root.join("state/ev.sock")),
-            "decide-inspector",
-        );
-        let _guard = ServerGuard(client.clone());
+        let _server = guard(root);
         let mut decide = command(root);
         decide
             .stdin(Stdio::null())
@@ -1291,7 +1270,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let provider = fixture_provider_turns(root, "fixture answer", 2);
+    let provider = fixture_provider(root, "fixture answer", 2);
     checked(bounded({
         let mut c = command(root);
         c.env("EV_ROUTINES", "off").args([
@@ -1408,18 +1387,9 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
     use ev_client::Create;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir(root.join("home")).unwrap();
-    fs::create_dir(root.join("codex")).unwrap();
+    local_home(root);
     fs::create_dir(root.join("work")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
-    checked(bounded({
-        let mut c = command(root);
-        c.arg("sessions");
-        c
-    }));
+    checked(run(root, &["sessions"]));
     let client = Client::new(
         Endpoint::Socket(root.join("state/ev.sock")),
         "desktop-inspector",
@@ -1693,21 +1663,26 @@ fn journal(root: &Path, session: &str) -> String {
     fs::read_to_string(root.join(format!("state/sessions/{session}.jsonl"))).unwrap()
 }
 
-/// The exit status of a signalled process, which must not keep it long.
-#[track_caller]
-fn exit_of_signalled(child: &mut Child) -> ExitStatus {
+/// The exit status of a process told to end, which must not keep it long, or
+/// none if it did and has been killed.
+fn bounded_exit(child: &mut Child) -> Option<ExitStatus> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            return status;
+            return Some(status);
         }
         if Instant::now() >= until {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("a signalled process did not exit");
+            return None;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[track_caller]
+fn exit_of_signalled(child: &mut Child) -> ExitStatus {
+    bounded_exit(child).expect("a signalled process did not exit")
 }
 
 fn tool_call(name: &str, arguments: &Value) -> Value {
@@ -1742,10 +1717,7 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
 
     // a request that waits on a person is not this client's to answer, and
     // the person keeps the control they need to answer it.
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--id", &id, "second"]);
-    let refused = bounded(ask);
+    let refused = run(root, &["ask", "--id", &id, "second"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("status is approval"), "{stderr}");
@@ -1770,10 +1742,7 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
 
     // the replay holds the approved request, and denying it now would fail;
     // the input's own request comes after its delivery and is denied.
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--id", &id, "second"]);
-    let answer = checked(bounded(ask));
+    let answer = checked(run(root, &["ask", "--id", &id, "second"]));
     assert_eq!(String::from_utf8_lossy(&answer.stdout).trim(), "answer");
     provider.join().unwrap();
     assert_eq!(
@@ -1802,10 +1771,7 @@ fn ask_says_what_it_refused_with_no_one_attending() {
     .into_iter();
     let provider = fixture_chat(root, 3, move |_| calls.next().unwrap());
     let _guard = guard(root);
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--permissions", "ask", "go"]);
-    let output = checked(bounded(ask));
+    let output = checked(run(root, &["ask", "--permissions", "ask", "go"]));
     provider.join().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1828,10 +1794,10 @@ fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     submit(&client, &id, "first");
     requests.recv_timeout(Duration::from_secs(15)).unwrap();
 
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--id", &id, "--effort", "high", "refused-prompt"]);
-    let refused = bounded(ask);
+    let refused = run(
+        root,
+        &["ask", "--id", &id, "--effort", "high", "refused-prompt"],
+    );
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("status is running"), "{stderr}");
@@ -1903,9 +1869,8 @@ fn a_closed_stderr_changes_no_outcome() {
     provider.join().unwrap();
 }
 
-/// `ev ask` waiting on a subagent with its own turn over: the ask, the rest
-/// of its stderr, the session, and the server's guard.
-fn ask_waiting_on_a_subagent(root: &Path) -> (Child, BufReader<ChildStderr>, String, ServerGuard) {
+/// `ev ask` waiting on a subagent with its own turn over.
+fn ask_waiting_on_a_subagent(root: &Path) -> RunningAsk {
     local_home(root);
     fixture_chat(root, 4, |body| {
         let last = last_message(body);
@@ -1920,41 +1885,29 @@ fn ask_waiting_on_a_subagent(root: &Path) -> (Child, BufReader<ChildStderr>, Str
             tool_call("subagent", &json!({"task":"CHILD task"}))
         }
     });
-    let server = guard(root);
-    let mut ask = command(root)
-        .args(["ask", "--permissions", "full-access", "delegate"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = BufReader::new(ask.stderr.take().unwrap());
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
-    let id = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
+    let ask = RunningAsk::spawn(root, &["--permissions", "full-access", "delegate"]);
     wait_until("the parent turn to end with its child running", || {
-        let sessions = server.0.list().unwrap();
+        let sessions = ask.server.0.list().unwrap();
         sessions.len() == 2
             && sessions
                 .iter()
-                .all(|listed| (listed.id == id) == listed.turn.is_empty())
+                .all(|listed| (listed.id == ask.session) == listed.turn.is_empty())
     });
-    (ask, stderr, id, server)
+    ask
 }
 
 #[test]
 fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut ask, mut stderr, id, _server) = ask_waiting_on_a_subagent(dir.path());
-    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
-    assert_eq!(
-        exit_of_signalled(&mut ask).signal(),
-        Some(Signal::TERM.as_raw())
-    );
-    let mut said = String::new();
-    stderr.read_to_string(&mut said).unwrap();
+    let mut ask = ask_waiting_on_a_subagent(dir.path());
+    rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
+    let (status, said) = ask.finish();
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
     assert!(said.contains("subagents still running: 1"), "{said}");
-    assert!(said.contains(&format!("ev resume {id}")), "{said}");
+    assert!(
+        said.contains(&format!("ev resume {}", ask.session)),
+        "{said}"
+    );
 }
 
 /// A hint without the ask's --remote finds no such session.
@@ -1966,26 +1919,23 @@ fn a_signal_says_how_to_close_the_session_where_it_is() {
     fixture_chat(root, 1, |_| {
         tool_call("shell", &json!({"command":"sleep 20"}))
     });
-    let server = guard(root);
-    let mut ask = command(root)
-        .args(["ask", "--permissions", "full-access", "--remote", "local"])
-        .arg("test prompt")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = BufReader::new(ask.stderr.take().unwrap());
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
-    let id = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
-    wait_until("the shell to run", || listed(&server.0, &id).shells == 1);
-    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
-    exit_of_signalled(&mut ask);
-    let mut said = String::new();
-    stderr.read_to_string(&mut said).unwrap();
+    let mut ask = RunningAsk::spawn(
+        root,
+        &[
+            "--permissions",
+            "full-access",
+            "--remote",
+            "local",
+            "test prompt",
+        ],
+    );
+    wait_until("the shell to run", || {
+        listed(&ask.server.0, &ask.session).shells == 1
+    });
+    rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
+    let (_, said) = ask.finish();
     assert!(
-        said.contains(&format!("ev close --remote local {id} ends")),
+        said.contains(&format!("ev close --remote local {} ends", ask.session)),
         "{said}"
     );
 }
@@ -1995,17 +1945,20 @@ fn a_signal_says_how_to_close_the_session_where_it_is() {
 fn another_clients_input_ends_the_ask_it_interrupts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let (mut ask, mut stderr, id, _server) = ask_waiting_on_a_subagent(root);
+    let mut ask = ask_waiting_on_a_subagent(root);
     let client = human(root);
-    client.claim(&id).unwrap();
-    submit(&client, &id, "from a person");
-    assert_eq!(exit_of_signalled(&mut ask).code(), Some(1));
-    let mut said = String::new();
-    stderr.read_to_string(&mut said).unwrap();
+    client.claim(&ask.session).unwrap();
+    submit(&client, &ask.session, "from a person");
+    let (status, said) = ask.finish();
+    assert_eq!(status.code(), Some(1));
     assert!(said.contains("another input"), "{said}");
-    assert!(said.contains(&format!("ev resume {id}")), "{said}");
+    assert!(
+        said.contains(&format!("ev resume {}", ask.session)),
+        "{said}"
+    );
     let mut answer = String::new();
-    ask.stdout
+    ask.child
+        .stdout
         .take()
         .unwrap()
         .read_to_string(&mut answer)
@@ -2018,7 +1971,7 @@ fn a_refused_provider_leaves_control_where_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let provider = fixture_provider(root, "answer");
+    let provider = fixture_provider(root, "answer", 1);
     let id = human_session(root);
     let client = human(root);
     let _guard = ServerGuard(client.clone());
@@ -2034,10 +1987,10 @@ fn a_refused_provider_leaves_control_where_it_was() {
     assert_eq!(listed(&client, &id).controller, "human");
 
     // an accepted change still takes control from the person.
-    let mut ask = command(root);
-    ask.stdin(Stdio::null())
-        .args(["ask", "--id", &id, "--effort", "high", "test prompt"]);
-    checked(bounded(ask));
+    checked(run(
+        root,
+        &["ask", "--id", &id, "--effort", "high", "test prompt"],
+    ));
     provider.join().unwrap();
     assert!(journal(root, &id).contains(r#""effort":"high""#));
 }
