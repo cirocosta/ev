@@ -718,6 +718,11 @@ mod tests {
             "anthropic/claude-opus-5.5"
         ));
         assert!(crate::caches_by_breakpoint("router", "claude-sonnet-5"));
+        assert!(crate::caches_by_breakpoint("router", "Heavy"));
+        for tier in ["Smart", "Fast"] {
+            assert!(!crate::caches_by_breakpoint("router", tier));
+        }
+        assert!(!crate::caches_by_breakpoint("openrouter", "Heavy"));
         assert!(!crate::caches_by_breakpoint(
             "openrouter",
             "openai/gpt-6.1-sol"
@@ -920,6 +925,43 @@ mod tests {
             ..Request::default()
         };
         assert!(provider.body(&invalid).is_err());
+    }
+
+    #[test]
+    fn router_tier_output_defaults_match_the_factory_policy() {
+        for (adapter, model, expected) in [
+            ("router", "Heavy", Some(128_000)),
+            ("router", "Smart", Some(131_072)),
+            ("router", "Fast", Some(131_072)),
+            ("router", "claude-opus-5-5", None),
+            ("router", "custom", None),
+            ("openrouter", "Heavy", None),
+            ("chat", "Smart", None),
+        ] {
+            let mut config = Config::new(
+                adapter.into(),
+                model.into(),
+                "https://example.com/v1/chat/completions".into(),
+                Arc::new(|| Ok(String::new())),
+            );
+            config.default_output_tokens = crate::default_output_tokens(adapter, model);
+            assert_eq!(config.default_output_tokens, expected, "{adapter}/{model}");
+            let provider = Chat::new(config).unwrap();
+            let body = provider.body(&Request::default()).unwrap();
+            assert_eq!(
+                body.get("max_completion_tokens").and_then(Value::as_u64),
+                expected.map(u64::from),
+                "{adapter}/{model}"
+            );
+            let capped = Request {
+                max_output_tokens: Some(4096),
+                ..Request::default()
+            };
+            assert_eq!(
+                provider.body(&capped).unwrap()["max_completion_tokens"],
+                4096
+            );
+        }
     }
 
     #[test]
