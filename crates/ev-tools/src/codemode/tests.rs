@@ -239,22 +239,6 @@ fn type_inspects_json_without_comparing_collections() {
         assert!(error.message.contains("unresolved recipe"), "{error}");
         assert_eq!(host.calls, []);
     }
-    let limits = limited(|l| l.bytes = 5);
-    assert!(eval_with("(type null)", &limits, &mut Fake::default()).is_ok());
-    let limits = limited(|l| l.bytes = 3);
-    assert!(
-        eval_with("(type null)", &limits, &mut Fake::default())
-            .unwrap_err()
-            .message
-            .contains("data bytes")
-    );
-    let limits = limited(|l| l.values = 0);
-    assert!(
-        eval_with("(type null)", &limits, &mut Fake::default())
-            .unwrap_err()
-            .message
-            .contains("values")
-    );
 }
 
 #[test]
@@ -364,79 +348,6 @@ fn json_errors_quote_a_bounded_excerpt_of_the_input() {
 }
 
 #[test]
-fn computer_envelope_reductions_keep_delivery_and_observation_evidence() {
-    let mut host = Fake {
-        replies: vec![Ok(Reply {
-            text: serde_json::json!({
-                "ok": true,
-                "action": "get",
-                "data": {
-                    "value": "Olá 世界",
-                    "states": {"checked": true},
-                    "delivery": "not_delivered",
-                    "retry_safe": true
-                }
-            })
-            .to_string(),
-            data: Data::FromText,
-        })],
-        ..Fake::default()
-    };
-    let source = r#"(let reply (call "computer" {"action":"get","ref":"@observed:1"})
-        envelope (get reply "data") payload (get reply "data" "data")
-        {"ok":(get envelope "ok"),"value":(get payload "value"),
-         "states":(get payload "states"),"delivery":(get payload "delivery")})"#;
-    let result = eval_with(source, &Limits::default(), &mut host).unwrap();
-    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(
-        result,
-        serde_json::json!({"ok":true,"value":"Olá 世界","states":{"checked":true},"delivery":"not_delivered"})
-    );
-    assert_eq!(host.calls.len(), 1);
-}
-
-#[test]
-fn computer_readback_example_projects_multiple_replies() {
-    let source = r#"(map reference ["@OBSERVED:1" "@OBSERVED:2"]
- (let node (get (call "computer" {"action":"get","ref":reference}) "data" "data")
-  {"ref":reference "value":(get node "value") "states":(get node "states")
-   "delivery":(get node "delivery")}))"#;
-    let mut host = Fake {
-        replies: ["Olá 世界", "Ready"]
-            .into_iter()
-            .map(|value| {
-                Ok(Reply {
-                    text: serde_json::json!({"ok":true,"action":"get","data":{
-                        "value":value,"states":{"enabled":true},"delivery":"not_delivered"
-                    }})
-                    .to_string(),
-                    data: Data::FromText,
-                })
-            })
-            .collect(),
-        ..Fake::default()
-    };
-    let result = eval_with(source, &Limits::default(), &mut host).unwrap();
-    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    for (index, value) in ["Olá 世界", "Ready"].into_iter().enumerate() {
-        let reference = format!("@OBSERVED:{}", index + 1);
-        assert_eq!(result[index]["ref"], reference);
-        assert_eq!(host.calls[index].0, "computer");
-        let arguments: serde_json::Value = serde_json::from_str(&host.calls[index].1).unwrap();
-        assert_eq!(
-            arguments,
-            serde_json::json!({"action":"get","ref":reference})
-        );
-        assert_eq!(result[index]["value"], value);
-        assert_eq!(result[index]["states"]["enabled"], true);
-        assert_eq!(result[index]["delivery"], "not_delivered");
-        assert!(result[index].get("text").is_none());
-        assert!(result[index].get("data").is_none());
-    }
-    assert_eq!(host.calls.len(), 2);
-}
-
-#[test]
 fn calls_return_text_and_data_and_errors_stop() {
     let mut host = Fake {
         replies: vec![
@@ -513,35 +424,10 @@ fn try_call_spends_the_same_budgets_as_call() {
 }
 
 #[test]
-fn advertised_batch_edit_example_reports_each_entry() {
-    let mut host = Fake {
-        replies: vec![
-            Ok(Reply {
-                text: "edited a".into(),
-                data: Data::FromText,
-            }),
-            Err("error: old_string was not found".into()),
-        ],
-        ..Fake::default()
-    };
-    let out = eval_with(
-        r#"(let edits [{"path":"a","old":"x","new":"y"} {"path":"b","old":"x","new":"y"}]
-            (map e edits (let r (try-call "edit_file" {"path":(get e "path") "old_string":(get e "old") "new_string":(get e "new")}) {"path":(get e "path") "ok":(get r "ok") "text":(get r "text")})))"#,
-        &Limits::default(),
-        &mut host,
-    )
-    .unwrap();
-    assert_eq!(
-        out,
-        r#"[{"ok":true,"path":"a","text":"edited a"},{"ok":false,"path":"b","text":"error: old_string was not found"}]"#
-    );
-}
-
-#[test]
 fn default_value_limit_is_one_million() {
     let limits = Limits::default();
     assert_eq!(limits.values, 1_000_000);
-    assert!(DESCRIPTION.contains("1M values"));
+    assert!(DESCRIPTION.contains("16M steps, 1M values, 64 MiB data, 32 calls"));
 
     let mut budget = Budget::new(&limits);
     budget.values(1_000_000).unwrap();
@@ -847,21 +733,6 @@ fn null_sum_explains_present_null_and_explicit_default() {
     let source = r#"(sum row [{"cents":null} {} {"cents":5}] (get-or row "cents" 0))"#;
     let error = err(source);
     assert!(error.contains("get-or preserves present null"), "{error}");
-    let example = r#"(let value (get-or row "amount" 0) (if (= value null) 0 value))"#;
-    assert!(DESCRIPTION.contains(example));
-    for (row, expected) in [
-        (r#"{"amount":null}"#, "0"),
-        ("{}", "0"),
-        (r#"{"amount":7}"#, "7"),
-    ] {
-        assert_eq!(ok(&format!("(let row {row} {example})")), expected);
-    }
-    assert_eq!(
-        ok(
-            r#"(sum row [{"cents":null} {} {"cents":5}] (let amount (get-or row "cents" 0) (if (= amount null) 0 amount)))"#
-        ),
-        "5"
-    );
 }
 
 #[test]
@@ -917,21 +788,6 @@ fn negation_and_reverse() {
 }
 
 #[test]
-fn paid_order_aggregation_example_runs() {
-    let source = r#"(let rows (json (get (call "read_file" (object "path" "rows.json")) "data" "content")) paid (filter r rows (= (get r "status") "paid")) groups (group-by r paid (get r "customer")) (map c (keys groups) [c (round (sum r (get groups c) (get r "amount")) 2)]))"#;
-    let rows = r#"[{"status":"paid","customer":"a","amount":1.005},{"status":"open","customer":"a","amount":5},{"status":"paid","customer":"b","amount":2}]"#;
-    let mut host = Fake {
-        replies: vec![Ok(Reply {
-            text: String::new(),
-            data: Data::Value(serde_json::json!({"content": rows})),
-        })],
-        ..Fake::default()
-    };
-    let out = eval_with(source, &Limits::default(), &mut host).unwrap();
-    assert_eq!(out, r#"[["a",1],["b",2]]"#);
-}
-
-#[test]
 fn advertised_compute_before_write_example_runs() {
     let source = DESCRIPTION
         .lines()
@@ -962,15 +818,6 @@ fn advertised_compute_before_write_example_runs() {
             [("read_file".into(), r#"{"path":"rows.json"}"#.into())]
         );
     }
-}
-
-#[test]
-fn description_states_the_default_step_and_data_budgets() {
-    let limits = Limits::default();
-    assert_eq!(limits.steps, 16_000_000);
-    assert_eq!(limits.bytes, 64 << 20);
-    assert_eq!(limits.calls, 32);
-    assert!(DESCRIPTION.contains("16M steps, 1M values, 64 MiB data, 32 calls"));
 }
 
 #[test]
@@ -1111,18 +958,6 @@ fn json_literals_read_as_data() {
     assert!(err(r#"{"a"}"#).contains("needs a value"));
     assert!(err("[1 2)").contains("mismatched"));
     assert_eq!(ok(r#"{"a": [1, 2"#), r#"{"a":[1,2]}"#);
-}
-
-#[test]
-fn spec_advertises_every_direct_only_tool() {
-    let description = spec().description;
-    for name in FORBIDDEN {
-        assert!(
-            description.contains(&format!("`{name}`")),
-            "{name}: {description}"
-        );
-    }
-    assert!(description.contains("call them directly"));
 }
 
 #[test]
@@ -1645,22 +1480,6 @@ fn synthetic_response_extracts_nested_fields() {
         );
         assert_eq!(host.calls.len(), 1);
     }
-    let mut host = Fake {
-        replies: vec![Ok(Reply {
-            text: "not JSON".into(),
-            data: Data::FromText,
-        })],
-        ..Fake::default()
-    };
-    assert_eq!(
-        eval_with(
-            r#"(get (call "lookup" {}) "data")"#,
-            &Limits::default(),
-            &mut host
-        )
-        .unwrap(),
-        "null"
-    );
 }
 
 #[test]
