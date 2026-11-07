@@ -31,7 +31,7 @@ pub fn run(input: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("help" | "--help" | "-h")
-            if alone || input.len() == 2 && COMMANDS.contains(&input[1].as_str()) =>
+            if alone || input.len() >= 2 && COMMANDS.contains(&input[1].as_str()) =>
         {
             return Err(Error::Help);
         }
