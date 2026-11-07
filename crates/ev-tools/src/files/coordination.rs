@@ -455,6 +455,28 @@ mod tests {
     }
 
     #[test]
+    fn a_programs_read_of_an_escape_heavy_file_clears_the_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        // fits a program's limit raw, but not once encoded.
+        save(&path, &"\"".repeat(crate::codemode::MAX_DATA / 2 + 1));
+        let (read, data) = tools.execute_structured(
+            &call("read_file", json!({"path":"file"})),
+            &AtomicBool::new(false),
+        );
+        assert!(!read.failed, "{}", read.text);
+        assert!(matches!(data, crate::codemode::Data::Value(_)));
+        let write = run(
+            &tools,
+            "write_file",
+            json!({"path":"file","content":"seen"}),
+        );
+        assert!(!write.failed, "{}", write.text);
+    }
+
+    #[test]
     fn human_save_after_read_keeps_the_context_stale() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");

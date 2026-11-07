@@ -74,6 +74,7 @@ impl PreparedRead {
                 &self.directory,
                 args,
                 crate::Returns::Data,
+                true,
                 &self.observations,
             ),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),

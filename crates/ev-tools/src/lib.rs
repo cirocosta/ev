@@ -452,7 +452,7 @@ impl ToolSet {
         }
         let (mut result, data) = match call.name.as_str() {
             "read_file" => with_data(decode(&call.arguments).and_then(|a| {
-                files::read_window(&self.directory, a, Returns::Data, &self.observations)
+                files::read_window(&self.directory, a, Returns::Data, false, &self.observations)
             })),
             "glob_files" => with_data(
                 decode(&call.arguments)

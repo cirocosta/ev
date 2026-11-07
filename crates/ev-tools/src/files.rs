@@ -78,14 +78,16 @@ pub(crate) fn read(
     a: ReadArgs,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
-    read_window(directory, a, Returns::Text, observations).map(|(result, _)| result)
+    read_window(directory, a, Returns::Text, false, observations).map(|(result, _)| result)
 }
 
 /// Also returns the exact, unnumbered window for code mode, when structured.
+/// A deferred reply is retained encoded, so escaping can overflow its delivery.
 pub(crate) fn read_window(
     directory: &Path,
     a: ReadArgs,
     returns: Returns,
+    deferred: bool,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, &a.path);
@@ -100,9 +102,10 @@ pub(crate) fn read_window(
             .and_then(|facts| facts.read.as_ref())
             .is_some_and(|read| read.end > 0 || read.total == 0);
         if has_content
-            && result.1.as_ref().is_none_or(|value| {
-                crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
-            })
+            && (!deferred
+                || result.1.as_ref().is_none_or(|value| {
+                    crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
+                }))
         {
             coordination::observed(observations, key);
         }
