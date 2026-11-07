@@ -420,7 +420,7 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return match runner.run(call, cancelled, Returns::Data) {
-                Ok((result, data)) => (cap(result), data.bounded()),
+                Ok((result, data)) => bounded(cap(result), data),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
@@ -455,9 +455,9 @@ impl ToolSet {
         {
             let full = std::mem::take(&mut result.text);
             cap_text(&mut result, &full);
-            return (result, codemode::Data::Json(full).bounded());
+            return bounded(result, codemode::Data::Json(full));
         }
-        (cap(result), data.bounded())
+        bounded(cap(result), data)
     }
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
         if let Some(runner) = &self.runner
@@ -586,6 +586,17 @@ impl Drop for ToolSet {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Data a program cannot hold fails its call: anything standing in for the
+/// data would only fail the program's next `get`, and hide the reason.
+fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemode::Data) {
+    let Some(reason) = data.oversized() else {
+        return (result, data);
+    };
+    result.failed = true;
+    result.text = format!("error: {reason}\n{}", result.text);
+    (cap(result), codemode::Data::FromText)
 }
 
 fn with_data(found: Result<(ToolResult, Option<Value>)>) -> (ToolResult, codemode::Data) {

@@ -81,9 +81,7 @@ impl PreparedRead {
         };
         match result {
             Ok((result, data)) => {
-                // this is known native structured data, before bounded() can
-                // replace it with a diagnostic object. Arbitrary error-shaped
-                // payloads are never interpreted as failed tool results.
+                // a deferred reply is retained encoded, so escaping counts here.
                 if let Some(data) = &data
                     && let Err(error) = encoded_size(data, codemode::MAX_DATA)
                 {
@@ -113,7 +111,7 @@ pub(crate) fn encoded_size(
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if bytes.len() > self.limit.saturating_sub(self.bytes) {
                 return Err(std::io::Error::other(
-                    "deferred structured data exceeds the byte limit; request a smaller window or search",
+                    "deferred structured data exceeds the byte limit; select fewer lines or matches, or use shell for one long line",
                 ));
             }
             self.bytes += bytes.len();
@@ -233,60 +231,64 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn oversized_canonical_read_and_search_return_success_with_diagnostic_data() {
+    fn data_over_the_limit_fails_the_call_with_a_way_forward() {
         let root =
             std::env::temp_dir().join(format!("ev-prepared-oversized-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("large"), "x".repeat(codemode::MAX_DATA + 1)).unwrap();
-        let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
-        for request in [
-            call("read_file", json!({"path":"large"})),
-            call("grep_files", json!({"query":"x","path":"large"})),
-        ] {
-            let (result, data) = tools.execute_structured(&request, &AtomicBool::new(false));
-            assert!(
-                !result.failed,
-                "canonical oversized data is a diagnostic, not a tool failure"
-            );
-            assert!(result.text.len() <= crate::MAX_OUTPUT);
-            let codemode::Data::Value(data) = data else {
-                panic!("expected structured diagnostic")
-            };
-            assert_eq!(data["truncated"], true);
-            assert!(data["error"].as_str().unwrap().contains("byte limit"));
-            assert!(data.get("content").is_none());
-            assert!(data.get("matches").is_none());
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn prepared_native_read_and_search_overflow_are_explicit_failures() {
-        let root = std::env::temp_dir().join(format!(
-            "ev-prepared-overflow-failure-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("large"), "x".repeat(codemode::MAX_DATA + 1)).unwrap();
+        std::fs::write(root.join("line"), "x".repeat(codemode::MAX_DATA + 1)).unwrap();
+        std::fs::write(
+            root.join("lines"),
+            format!("{}\n", "x".repeat(1023)).repeat(3000),
+        )
+        .unwrap();
         std::fs::write(
             root.join("escaped"),
             "\"".repeat(codemode::MAX_DATA / 2 + 1),
         )
         .unwrap();
         let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
-        for request in [
-            call("read_file", json!({"path":"large"})),
-            call("read_file", json!({"path":"escaped"})),
-            call("grep_files", json!({"query":"x","path":"large"})),
+        let off = AtomicBool::new(false);
+        for (request, deferred_only, says, avoids) in [
+            (json!({"path":"line"}), false, "shell", "start_line"),
+            (json!({"path":"lines"}), false, "start_line", "shell"),
+            (json!({"path":"escaped"}), true, "byte limit", "window"),
         ] {
-            let (result, data) = tools
-                .prepare_read(&request)
-                .unwrap()
-                .execute(&AtomicBool::new(false));
-            assert!(
-                result.failed,
-                "prepared native overflow must fail explicitly"
-            );
-            assert!(result.text.contains("structured data exceeds"));
+            let request = call("read_file", request);
+            let deferred = tools.prepare_read(&request).unwrap().execute(&off);
+            let eager = tools.execute_structured(&request, &off);
+            let outcomes = if deferred_only {
+                vec![deferred]
+            } else {
+                vec![deferred, eager]
+            };
+            for (result, data) in outcomes {
+                assert!(result.failed, "{}", result.text);
+                assert!(result.text.contains("byte limit"), "{}", result.text);
+                assert!(result.text.contains(says), "{}", result.text);
+                assert!(!result.text.contains(avoids), "{}", result.text);
+                assert!(matches!(data, codemode::Data::FromText));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn search_data_over_the_limit_fails_the_call() {
+        let root = std::env::temp_dir().join(format!(
+            "ev-prepared-oversized-search-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("large"), "x".repeat(codemode::MAX_DATA + 1)).unwrap();
+        let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
+        let off = AtomicBool::new(false);
+        let request = call("grep_files", json!({"query":"x","path":"large"}));
+        let deferred = tools.prepare_read(&request).unwrap().execute(&off);
+        let eager = tools.execute_structured(&request, &off);
+        for (result, data) in [deferred, eager] {
+            assert!(result.failed, "{}", result.text);
+            assert!(result.text.contains("byte limit"), "{}", result.text);
+            assert!(!result.text.contains("window"), "{}", result.text);
             assert!(matches!(data, codemode::Data::FromText));
         }
         std::fs::remove_dir_all(root).unwrap();

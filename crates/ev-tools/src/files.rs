@@ -152,6 +152,9 @@ fn read_window_inner(
         let from = skip_lines(&text, 0, skip);
         if returns == Returns::Data {
             window = &text[from..skip_lines(&text, from, count)];
+            if window.len() > crate::codemode::MAX_DATA {
+                return Err(ToolError(oversized(&path, start, end, total, window.len())));
+            }
         }
         // presentation keeps the ordinary page size even when data does not.
         let shown = count.min(2000);
@@ -215,6 +218,20 @@ fn read_window_inner(
         },
         data,
     ))
+}
+
+/// Why a program cannot read this window, and what it can read instead.
+fn oversized(path: &Path, start: u64, end: u64, total: u64, size: usize) -> String {
+    let limit = crate::codemode::MAX_DATA;
+    let remedy = if start == end {
+        "windows are whole lines, so use shell: jq, python3, head -c"
+    } else {
+        "select fewer lines with start_line and line_count"
+    };
+    format!(
+        "{}: lines {start}-{end} of {total} are {size} bytes, over a program's {limit} byte limit; {remedy}",
+        path.display()
+    )
 }
 
 /// The lines `split_terminator('\n')` yields, counted without visiting each.

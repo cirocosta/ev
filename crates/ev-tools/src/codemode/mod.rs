@@ -218,7 +218,7 @@ pub const MAX_RECIPE_ARGUMENTS: usize = 64 << 10;
 /// A batch cannot retain more reply payload than this, before VM decoding.
 pub const MAX_RESOLVED_BYTES: usize = 8 << 20;
 
-/// Structured data larger than this is replaced with an explicit error object.
+/// A call whose structured data is larger than this fails.
 pub const MAX_DATA: usize = 2 << 20;
 
 /// What a program reads as a nested result's `data`.
@@ -233,10 +233,9 @@ pub enum Data {
     Value(serde_json::Value),
 }
 impl Data {
-    /// Replaces oversized data, never cutting it into invalid JSON.
-    #[must_use]
-    pub fn bounded(self) -> Self {
-        let size = match &self {
+    /// Why a program cannot hold this data, if it cannot.
+    pub(crate) fn oversized(&self) -> Option<String> {
+        let size = match self {
             Data::FromText => 0,
             Data::Json(text) => text.len(),
             // a file window's content dominates it; search data is measured whole.
@@ -245,13 +244,11 @@ impl Data {
                 .and_then(serde_json::Value::as_str)
                 .map_or_else(|| serde_json::to_string(v).map_or(0, |s| s.len()), str::len),
         };
-        if size <= MAX_DATA {
-            return self;
-        }
-        Data::Value(json!({
-            "error": format!("structured data is {size} bytes, over the {MAX_DATA} byte limit; request a smaller window"),
-            "truncated": true,
-        }))
+        (size > MAX_DATA).then(|| {
+            format!(
+                "structured data is {size} bytes, over a program's {MAX_DATA} byte limit; narrow the search, or send command output to a file and filter it"
+            )
+        })
     }
 }
 
@@ -416,7 +413,7 @@ Builtins: (list v...) (object "k" v ...) (get container key-or-index...) (get-or
 = supports scalars only: comparing arrays/objects, even to null, errors. Array contains first rejects unresolved operands, then uses the same scalar comparisons in order, stopping on a match or an unsupported comparison. type returns "null", "boolean", "number", "string", "array", or "object" without traversing the value; unresolved recipes still error. Guard unfamiliar JSON with (if (= (type value) "object") (get-or value "name" null) null), not (= value null).
 get-or handles one key/index, not null-safe path traversal: missing object keys and invalid/out-of-range array indices use the fallback; present null stays null, and null or wrongly typed containers error. For known numeric amounts where the task defines missing/null as zero, rows [{} {"amount":null} {"amount":-2} {"amount":5}] give 3 with: (sum row rows (let value (get-or row "amount" 0) (if (= value null) 0 value))).
 call is eager and serial; it returns {"text":..., "data":...}. For read_file specifically, use (get reply "data" "content") for nested lookup; (get-or object "key" default) supplies a default, NOT (get object "key" default). (concat "line " (str 42)) builds strings; str converts ONE value. No get-in, lambda, def, or user-defined functions.
-read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; in a program it reads the whole file by default (up to 2 MiB); start_line and line_count select a window. Only a direct read cuts a line over 4 KiB. shell data: the observation {id, running, exit_code, output, ...}. glob_files data: {matches: [path...], limited}; grep_files data: {matches: [{path, line, text}...], limited}; paths are relative to the search path, as in the text. Other tools: data may be explicit structured data or JSON-parsed text, or null for non-JSON text. Parsed data may itself be an envelope; there is no universal MCP payload path. Inspect an unfamiliar read reply directly before extracting fields; never repeat a mutation to learn its reply shape. A failed or denied call stops the program, and its error lists each nested call that completed or failed; effects are never rolled back, so do not blindly rerun a program with effects.
+read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; in a program it reads the whole file by default (up to 2 MiB); start_line and line_count select a window, and a larger window fails the call, naming the file's line count. Only a direct read cuts a line over 4 KiB. shell data: the observation {id, running, exit_code, output, ...}. glob_files data: {matches: [path...], limited}; grep_files data: {matches: [{path, line, text}...], limited}; paths are relative to the search path, as in the text. Other tools: data may be explicit structured data or JSON-parsed text, or null for non-JSON text. Parsed data may itself be an envelope; there is no universal MCP payload path. Inspect an unfamiliar read reply directly before extracting fields; never repeat a mutation to learn its reply shape. A failed or denied call stops the program, and its error lists each nested call that completed or failed; effects are never rolled back, so do not blindly rerun a program with effects.
 try-call is call for a batch that should survive a failed local edit_file, write_file, read_file, glob_files or grep_files: it adds "ok", and that tool's failure gives {"ok":false,"text":error,"data":null} and continues. Denial, cancellation and limits still stop the program, failed tries count against the 32 calls, and nothing rolls back. Other tools and runner-backed sessions reject it, because their failures can leave effects unknown. Batch edit that reports what to fix: (map e edits (let r (try-call "edit_file" {"path":(get e "path") "old_string":(get e "old") "new_string":(get e "new")}) {"path":(get e "path") "ok":(get r "ok") "text":(get r "text")})).
 Known nested-document example (no tool call): (let doc {"rows":[{"n":2},{"n":5}]} rows (get doc "rows") (map row rows (get row "n"))) returns [2,5]. Select the document's array field before iterating; map binds each element value, not its index.
 Example: (let reply (call "read_file" {"path":"rows.json"}) values (json (get reply "data" "content")) {"count":(len values) "sum":(sum value values value)})
