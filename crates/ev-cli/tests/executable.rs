@@ -1806,54 +1806,6 @@ fn a_refused_provider_leaves_control_where_it_was() {
     assert!(journal(root, &id).contains(r#""effort":"high""#));
 }
 
-/// A signalled server shuts down gracefully, holding the lock with its socket
-/// gone, so the next command's server first loses the race for it.
-#[test]
-fn a_command_waits_out_a_server_still_holding_the_lock() {
-    use rustix::fs::{FlockOperation, flock};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    fs::create_dir(root.join("state")).unwrap();
-    let lock = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(root.join("state/server.lock"))
-        .unwrap();
-    flock(&lock, FlockOperation::LockExclusive).unwrap();
-    let _server = guard(root);
-    let exiting = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
-        drop(lock);
-    });
-    let mut sessions = command(root);
-    sessions.arg("sessions");
-    checked(bounded(sessions));
-    exiting.join().unwrap();
-}
-
-/// A local server that fails for any other reason is reported at once, not
-/// after the wait for a lock.
-#[test]
-fn a_server_that_cannot_start_fails_at_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    fs::write(root.join("home/settings.json"), "not json").unwrap();
-    let started = Instant::now();
-    let mut sessions = command(root);
-    sessions.arg("sessions");
-    let output = bounded(sessions);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("server exited"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
 /// A replacement would drop the flags of the server it replaces and lock out
 /// whatever supervises that server.
 #[test]

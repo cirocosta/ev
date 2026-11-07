@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -102,21 +102,18 @@ impl Paths {
             .mode(0o600)
             .open(&log_path)
             .map_err(|error| Error::at(log_path.display(), error))?;
-        let spawn = || -> io::Result<DetachedChild> {
-            Command::new(std::env::current_exe()?)
-                .arg("serve")
-                .env("EV_STATE", &self.state)
-                .env("EV_HOME", &self.config)
-                .env("CODEX_HOME", &self.codex)
-                .stdin(Stdio::null())
-                .stdout(log.try_clone()?)
-                .stderr(log.try_clone()?)
-                .process_group(0)
-                .spawn()
-                .map(|child| DetachedChild(Some(child)))
-        };
-        let mut logged = log.metadata()?.len();
-        let mut detached = spawn()?;
+        let child = Command::new(std::env::current_exe()?)
+            .arg("serve")
+            .env("EV_STATE", &self.state)
+            .env("EV_HOME", &self.config)
+            .env("CODEX_HOME", &self.codex)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .spawn()?;
+        let mut detached = DetachedChild(Some(child));
+        let child = detached.0.as_mut().expect("owned detached child");
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             if let Ok(info) = client.info() {
@@ -128,23 +125,15 @@ impl Paths {
                     info.api
                 )));
             }
-            let child = detached.0.as_mut().expect("owned detached child");
             if let Some(status) = child.try_wait()? {
                 // a concurrent launcher may have acquired the daemon lock first.
                 if client.info().is_ok() {
                     return Ok(());
                 }
-                if !lost_lock(&log_path, logged)? {
-                    return Err(Error::Message(format!(
-                        "server exited with {status}; inspect {}",
-                        log_path.display()
-                    )));
-                }
-                // or a signalled server, its socket gone, is still shutting down.
-                if self.daemon_released()? {
-                    logged = log.metadata()?.len();
-                    detached = spawn()?;
-                }
+                return Err(Error::Message(format!(
+                    "server exited with {status}; inspect {}",
+                    log_path.display()
+                )));
             }
             if Instant::now() >= until {
                 return Err(Error::Message(format!(
@@ -205,15 +194,6 @@ impl Paths {
             Err(error) => Err(std::io::Error::from(error).into()),
         }
     }
-}
-
-/// Whether the server logged after `from` that the daemon lock was taken.
-fn lost_lock(log: &Path, from: u64) -> io::Result<bool> {
-    let mut file = fs::File::open(log)?;
-    file.seek(io::SeekFrom::Start(from))?;
-    let mut logged = Vec::new();
-    file.read_to_end(&mut logged)?;
-    Ok(String::from_utf8_lossy(&logged).contains("another ev server owns"))
 }
 
 /// Whether a request failed as a server that is exiting or gone makes it.
