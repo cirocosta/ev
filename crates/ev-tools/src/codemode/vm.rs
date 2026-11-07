@@ -289,7 +289,7 @@ impl Vm<'_> {
     fn cold(&mut self, op: Op) -> Result<(), String> {
         // these scan or build data; charge their operands, not what lies beneath.
         let operands = match op {
-            Op::Keys | Op::Json | Op::Reverse | Op::Trim | Op::Flatten | Op::Has => 1,
+            Op::Keys | Op::Json | Op::Reverse | Op::Flatten | Op::Has => 1,
             Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
             Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
@@ -443,16 +443,6 @@ impl Vm<'_> {
                 budget.bytes(size)?;
                 budget.values(1)?;
                 stack.push(Value::Str(Rc::from(parts.join(&**sep))));
-            }
-            Op::Trim => {
-                let v = pop(stack);
-                let Value::Str(text) = &v else {
-                    return Err(format!("trim needs a string, not {}", v.kind()));
-                };
-                let part = text.trim();
-                budget.bytes(part.len())?;
-                budget.values(1)?;
-                stack.push(Value::str(part));
             }
             Op::Contains => {
                 let needle = pop(stack);

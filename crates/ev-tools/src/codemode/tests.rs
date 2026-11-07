@@ -1705,37 +1705,14 @@ fn join_is_linear_and_charges_what_it_builds() {
 }
 
 #[test]
-fn trim_removes_surrounding_whitespace() {
-    for (source, want) in [
-        (r#"(trim "  a b \n")"#, r#""a b""#),
-        (r#"(trim "\tx")"#, r#""x""#),
-        (r#"(trim "x")"#, r#""x""#),
-        (r#"(trim "   ")"#, r#""""#),
-        (r#"(trim "")"#, r#""""#),
-    ] {
-        assert_eq!(ok(source), want, "{source}");
-    }
-    assert!(err("(trim 1)").contains("trim needs a string, not number"));
-    assert!(err("(trim null)").contains("trim needs a string, not null"));
-    assert!(err(r#"(trim "a" "b")"#).contains("(trim string)"));
-
-    let tight = limited(|l| l.bytes = 1);
-    let error = eval_with(r#"(trim " ab ")"#, &tight, &mut Fake::default()).unwrap_err();
-    assert!(error.message.contains("data bytes"), "{error}");
-}
-
-#[test]
 fn variables_may_share_a_new_form_name() {
     assert_eq!(
-        ok(
-            r"(let num 1 floor 2 ceil 3 flatten 4 join 5 trim 6 (+ num floor ceil flatten join trim))"
-        ),
-        "21"
+        ok(r"(let num 1 floor 2 ceil 3 flatten 4 join 5 (+ num floor ceil flatten join))"),
+        "15"
     );
     assert_eq!(ok("(map num [1 2] (* num 2))"), "[2,4]");
     // heads always name forms, so the variable does not hide the form.
     assert_eq!(ok(r#"(let num "4" (num num))"#), "4");
-    assert_eq!(ok(r#"(let trim " x " (trim trim))"#), r#""x""#);
     // a missing ) names the real mistake, as for other fixed-arity forms.
     let error = err("(let rows [[1]] (flatten rows (len rows)");
     assert!(error.contains("(flatten ...) has 2 arguments"), "{error}");
