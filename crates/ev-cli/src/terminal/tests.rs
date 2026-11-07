@@ -402,6 +402,39 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
+    let app = test_app();
+    // live, sent here, controlling, what the draft held, what it holds after.
+    for (live, sent, controlling, held, expected) in [
+        (true, true, true, "", "words"),
+        (true, true, true, "newer", "newer"),
+        // replay finds discards from long ago.
+        (false, true, true, "", ""),
+        (true, false, true, "", ""),
+        // a controller elsewhere withdrew it on purpose.
+        (true, true, false, "", ""),
+    ] {
+        let mut ui = test_ui(&app);
+        ui.live = live;
+        if sent {
+            ui.remember("words");
+        }
+        if !controlling {
+            ui.controller = "other".into();
+        }
+        accepted_input(&mut ui, "words");
+        ui.draft.set(held);
+        ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
+        assert_eq!(&*ui.draft, expected, "{live} {sent} {controlling} {held}");
+        if !live {
+            assert_eq!(
+                ui.replay.take_text("abc"),
+                vec!["  ev: discarded \"words\": the server restarted before this input ran"]
+            );
+        }
+    }
+}
+#[test]
 fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
     let app = test_app();
     let mut ui = test_ui(&app);

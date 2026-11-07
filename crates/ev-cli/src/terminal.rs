@@ -664,6 +664,15 @@ impl<'a> Ui<'a> {
     }
 
     fn apply_history(&mut self, event: &Event) -> Result<()> {
+        // the fold forgets a discarded input, and the feed never showed it.
+        let discarded = event
+            .discard
+            .as_ref()
+            .and_then(|discard| {
+                let mut queue = self.state.queue().iter();
+                queue.find(|input| input.id == discard.input)
+            })
+            .map(|input| input.text.clone());
         if event.persisted() {
             self.state
                 .apply(event)
@@ -708,6 +717,9 @@ impl<'a> Ui<'a> {
             self.draft.clear();
         }
         self.streamed.apply(event);
+        if let (Some(discard), Some(text)) = (&event.discard, discarded) {
+            self.input_discarded(&text, &discard.reason)?;
+        }
         Ok(())
     }
 
@@ -838,6 +850,23 @@ impl<'a> Ui<'a> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Says what will not run. Replay finds discards from long ago, and only
+    /// the controller's own line is its to send again.
+    fn input_discarded(&mut self, text: &str, reason: &str) -> Result<()> {
+        if self.live
+            && self.draft.is_empty()
+            && self.controller == self.client.id()
+            && self.history.iter().any(|sent| sent == text)
+        {
+            self.draft.set(text);
+        }
+        let text = replay::clip(text, 16 << 10);
+        self.emit(feed::block(
+            " ",
+            &format!("ev: discarded {text:?}: {reason}"),
+        ))
     }
 
     /// A bare /plan toggles, and only this line says which way.
