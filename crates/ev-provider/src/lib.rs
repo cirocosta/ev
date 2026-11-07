@@ -41,7 +41,7 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     pub blobs: Option<Arc<dyn BlobReader>>,
     pub single_attempt: bool,
-    /// Includes reasoning tokens. None preserves the provider's normal limit.
+    /// Includes reasoning tokens. None uses the transport's default limit.
     pub max_output_tokens: Option<u32>,
 }
 impl Request {
@@ -332,6 +332,14 @@ impl Factory {
             Arc::new(move || Ok(key.clone())),
         );
         cfg.version.clone_from(&self.version);
+        if captured.adapter == "router" {
+            // LiteLLM otherwise defaults Claude to 4096, including thinking.
+            cfg.default_output_tokens = match selected {
+                "Heavy" => Some(128_000),
+                "Smart" | "Fast" => Some(131_072),
+                _ => None,
+            };
+        }
         cfg.cache_control = caches_by_breakpoint(&captured.adapter, selected);
         let metadata = catalog::describe_remote(
             &self.home,
