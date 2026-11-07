@@ -559,6 +559,115 @@ mod tests {
         assert_eq!(fit(&format!("{arabic}x"), 1), arabic);
     }
 
+    // left and right step by scalar, so a cursor does land inside a sequence.
+    #[test]
+    fn cursor_local_windows_match_forward_segmentation() {
+        fn check(text: &str, cursor: usize, cells: usize) {
+            fn bounds(text: &str, value: (&str, usize)) -> (usize, usize, usize) {
+                let start = value.0.as_ptr() as usize - text.as_ptr() as usize;
+                (start, start + value.0.len(), value.1)
+            }
+            assert_eq!(
+                bounds(text, render_window(text, cursor, cells)),
+                bounds(text, forward_window(text, cursor, cells)),
+                "cursor={cursor} cells={cells} text={text:?}"
+            );
+        }
+        let pieces = [
+            "a",
+            "界",
+            "e\u{301}",
+            "👩‍💻",
+            "🇦🇧🇨",
+            "क्‍क",
+            "\r\n",
+            "\t",
+            "ل\u{061c}ا",
+        ];
+        let mut random = 31_u64;
+        let mut next = |bound: u64| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            usize::try_from(random % bound).unwrap()
+        };
+        for _ in 0..24 {
+            let text: String = (0..next(32))
+                .map(|_| pieces[next(pieces.len() as u64)])
+                .collect();
+            for cursor in text
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(text.len()))
+            {
+                for cells in [0, 2, 80] {
+                    check(&text, cursor, cells);
+                }
+            }
+        }
+        // the limits themselves: sequence count, byte size, and flag parity.
+        for text in [
+            "x".repeat(128),
+            "x".repeat(129),
+            "界".repeat(171),
+            format!("prefix a{}distinct suffix", "\u{301}".repeat(600)),
+            format!("🇦{}tail", "🇧".repeat(201)),
+            format!("🇦{}tail", "🇧".repeat(202)),
+        ] {
+            let offsets: Vec<_> = text
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(text.len()))
+                .collect();
+            for index in [0, 1, 2, offsets.len() / 2, offsets.len() - 1] {
+                for cells in [2, 80] {
+                    check(&text, offsets[index], cells);
+                }
+            }
+        }
+    }
+
+    // the original forward traversal is an independent differential oracle.
+    fn forward_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+        let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
+        let mut before = std::collections::VecDeque::new();
+        let mut start = cursor;
+        let mut end = cursor;
+        let mut anchor = cursor;
+        let mut after_count = 0;
+        for (at, grapheme) in text.grapheme_indices(true) {
+            let next = at + grapheme.len();
+            if next <= cursor {
+                before.push_back((at, next));
+                while before.len() > WINDOW_SIDE_SEQUENCES
+                    || before
+                        .front()
+                        .is_some_and(|&(first, _)| next - first > limit)
+                {
+                    before.pop_front();
+                }
+                start = before.front().map_or(next, |&(first, _)| first);
+                end = next;
+            } else {
+                // an interior scalar cursor is displayed at the grapheme's start.
+                if at <= cursor {
+                    anchor = at;
+                    end = at;
+                    if before.is_empty() {
+                        start = at;
+                    }
+                }
+                if next - anchor > limit || after_count == WINDOW_SIDE_SEQUENCES {
+                    break;
+                }
+                after_count += 1;
+                end = next;
+            }
+        }
+        // a single oversized grapheme is omitted rather than split or escaped.
+        (&text[start..end], anchor - start)
+    }
+
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
     }
