@@ -141,7 +141,7 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
         Value::Bool(false) => out.push_str("false"),
         Value::Num(n) => number(*n, out),
         Value::Big(token) => out.push_str(token),
-        Value::Str(s) => string(s, out),
+        Value::Str(s) => string(s, out, limit)?,
         Value::Arr(a) => {
             out.push('[');
             for (i, item) in a.items.iter().enumerate() {
@@ -158,7 +158,7 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
                 if i > 0 {
                     out.push(',');
                 }
-                string(key, out);
+                string(key, out, limit)?;
                 out.push(':');
                 encode_within(item, out, limit)?;
             }
@@ -179,7 +179,8 @@ pub fn number(n: f64, out: &mut String) {
     }
 }
 
-pub fn string(s: &str, out: &mut String) {
+/// Stops once `out` exceeds `limit`: escapes grow a string up to sixfold.
+fn string(s: &str, out: &mut String, limit: usize) -> Result<(), ()> {
     out.push('"');
     let bytes = s.as_bytes();
     let mut start = 0;
@@ -199,10 +200,14 @@ pub fn string(s: &str, out: &mut String) {
         } else {
             out.push_str(escape);
         }
+        if out.len() > limit {
+            return Err(());
+        }
         start = i + 1;
     }
     out.push_str(&s[start..]);
     out.push('"');
+    Ok(())
 }
 
 /// Scalar equality; numbers compare exactly, including preserved tokens.

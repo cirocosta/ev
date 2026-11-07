@@ -1982,6 +1982,21 @@ fn a_backslash_before_a_raw_line_break_is_rejected() {
 }
 
 #[test]
+fn encoding_stops_inside_a_string_at_the_limit() {
+    // each byte encodes to six, so a whole string overshoots far past the limit.
+    let text = "\u{1}".repeat(1 << 20);
+    let key: std::rc::Rc<str> = std::rc::Rc::from(text.as_str());
+    for encoded in [
+        value::Value::str(&text),
+        value::Value::object(vec![(key, value::Value::Null)]).unwrap(),
+    ] {
+        let mut out = String::new();
+        assert!(value::encode_within(&encoded, &mut out, 1024).is_err());
+        assert!(out.len() < 2048, "{}", out.len());
+    }
+}
+
+#[test]
 fn reply_text_too_deep_for_the_envelope_has_no_data() {
     let data = |depth: usize| {
         let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
