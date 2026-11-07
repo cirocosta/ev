@@ -30,7 +30,11 @@ fn limited(set: impl FnOnce(&mut Limits)) -> Limits {
     limits
 }
 
-fn eval_with(source: &str, limits: &Limits, host: &mut Fake) -> std::result::Result<String, Error> {
+fn eval_with(
+    source: &str,
+    limits: &Limits,
+    host: &mut dyn Host,
+) -> std::result::Result<String, Error> {
     Program::compile(source, limits)?.run(host, &AtomicBool::new(false))
 }
 fn eval(source: &str) -> std::result::Result<String, Error> {
@@ -577,9 +581,7 @@ fn budget_errors_name_their_scope_and_way_forward() {
         ("(str 12345)", |l| l.bytes = 1, "1 cumulative data bytes"),
         (r#"(call "read_file" {})"#, |l| l.calls = 0, "0 tool calls"),
     ] {
-        let mut limits = Limits::default();
-        set(&mut limits);
-        let failure = eval_with(source, &limits, &mut Fake::default()).unwrap_err();
+        let failure = eval_with(source, &limited(set), &mut Fake::default()).unwrap_err();
         for part in [
             budget,
             "a budget per program",
@@ -594,32 +596,27 @@ fn budget_errors_name_their_scope_and_way_forward() {
 
 #[test]
 fn limits_bound_work() {
-    let tight = |f: fn(&mut Limits)| {
-        let mut limits = Limits::default();
-        f(&mut limits);
-        limits
-    };
     let run = |source: &str, limits: Limits| {
         eval_with(source, &limits, &mut Fake::default())
             .unwrap_err()
             .to_string()
     };
-    assert!(run("(list 1 2)", tight(|l| l.source = 4)).contains("source exceeds"));
-    assert!(run("(not (not true))", tight(|l| l.depth = 1)).contains("depth 1"));
-    assert!(run("(list 1 2 3)", tight(|l| l.instructions = 2)).contains("instructions"));
+    assert!(run("(list 1 2)", limited(|l| l.source = 4)).contains("source exceeds"));
+    assert!(run("(not (not true))", limited(|l| l.depth = 1)).contains("depth 1"));
+    assert!(run("(list 1 2 3)", limited(|l| l.instructions = 2)).contains("instructions"));
     let spin = "(map a (list 1 2 3 4 5 6 7 8 9 10) (map b (list 1 2 3 4 5 6 7 8 9 10) (map c (list 1 2 3 4 5 6 7 8 9 10) (+ a (+ b c)))))";
-    assert!(run(spin, tight(|l| l.steps = 5000)).contains("steps"));
-    assert!(run(spin, tight(|l| l.values = 500)).contains("values"));
+    assert!(run(spin, limited(|l| l.steps = 5000)).contains("steps"));
+    assert!(run(spin, limited(|l| l.values = 500)).contains("values"));
     let blowup = r#"(reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24) (concat s s))"#;
     assert!(run(blowup, Limits::default()).contains("data bytes"));
     let calls = r#"(map i (list 1 2 3) (call "t" (object)))"#;
-    assert!(run(calls, tight(|l| l.calls = 2)).contains("2 tool calls"));
+    assert!(run(calls, limited(|l| l.calls = 2)).contains("2 tool calls"));
     let deep = format!(
         "(reduce v (list) i (json \"[{}]\") (list v))",
         vec!["0"; 200].join(",")
     );
     assert!(run(&deep, Limits::default()).contains("nest deeper"));
-    assert!(run(r#"(concat "a" "b")"#, tight(|l| l.output = 3)).contains("smaller summary"));
+    assert!(run(r#"(concat "a" "b")"#, limited(|l| l.output = 3)).contains("smaller summary"));
 }
 
 #[test]
@@ -1231,9 +1228,6 @@ impl Host for DeferredFake {
             .collect())
     }
 }
-fn deferred_eval(source: &str, limits: &Limits, host: &mut DeferredFake) -> Result<String, Error> {
-    Program::compile(source, limits)?.run(host, &AtomicBool::new(false))
-}
 
 #[test]
 fn keyed_read_example_preserves_catalog_identity() {
@@ -1283,7 +1277,7 @@ fn recipe_identity_survives_reuse_and_reversed_completion() {
         again (resolve a)
         [(map r (get replies "z") (get r "data" "id")) (get again "data" "id")])"#;
     assert_eq!(
-        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        eval_with(source, &Limits::default(), &mut host).unwrap(),
         "[[1,0,0],0]"
     );
     assert_eq!(host.batches, [vec![0, 1]]);
@@ -1299,7 +1293,7 @@ fn staged_fanout_uses_only_resolved_concrete_paths() {
         replies (resolve reads)
         (map reply replies (get reply "data" "id")))"#;
     assert_eq!(
-        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        eval_with(source, &Limits::default(), &mut host).unwrap(),
         "[1,2]"
     );
     assert_eq!(host.batches, [vec![0], vec![1, 2]]);
@@ -1322,7 +1316,7 @@ fn resolver_must_return_the_exact_identity_set() {
             response_ids: Some(ids.clone()),
             ..DeferredFake::default()
         };
-        let failure = deferred_eval(source, &Limits::default(), &mut host).unwrap_err();
+        let failure = eval_with(source, &Limits::default(), &mut host).unwrap_err();
         assert!(
             failure.to_string().contains("resolver returned"),
             "{ids:?}: {failure}"
@@ -1337,7 +1331,7 @@ fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
         .map(|_| r#"(defer "read_file" {})"#)
         .collect::<Vec<_>>()
         .join(" ");
-    let failure = deferred_eval(
+    let failure = eval_with(
         &format!("(do {constructions} 1)"),
         &Limits::default(),
         &mut host,
@@ -1347,7 +1341,7 @@ fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
     assert_eq!(host.calls.len(), 0);
 
     let oversized = r#"(let text (reduce s "x" i [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16] (concat s s)) (defer "read_file" {"path":text}))"#;
-    let failure = deferred_eval(oversized, &Limits::default(), &mut host).unwrap_err();
+    let failure = eval_with(oversized, &Limits::default(), &mut host).unwrap_err();
     assert!(
         failure.to_string().contains("recipe arguments exceed"),
         "{failure}"
@@ -1357,7 +1351,7 @@ fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
     let limits = limited(|l| l.calls = 2);
     let source =
         r#"(do (call "read_file" {}) (resolve [(defer "read_file" {}) (defer "read_file" {})]))"#;
-    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("2 tool calls"));
     assert_eq!(host.eager, 1);
     assert_eq!(host.calls.len(), 0);
@@ -1369,7 +1363,7 @@ fn successful_recipe_reuse_does_not_spend_another_call() {
     let limits = limited(|l| l.calls = 1);
     let source =
         r#"(let a (defer "read_file" {}) first (resolve a) (get (resolve a) "data" "id"))"#;
-    assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "0");
+    assert_eq!(eval_with(source, &limits, &mut host).unwrap(), "0");
     assert_eq!(host.batches, [vec![0]]);
 }
 
@@ -1397,7 +1391,7 @@ fn recipe_containers_allow_structural_selection_without_demand() {
     let mut host = DeferredFake::default();
     let source = r#"(let a (defer "read_file" {}) (get (resolve (get {"a":a} "a")) "data" "id"))"#;
     assert_eq!(
-        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        eval_with(source, &Limits::default(), &mut host).unwrap(),
         "0"
     );
 }
@@ -1426,8 +1420,7 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
         reply_text: "x".repeat(1024),
         ..DeferredFake::default()
     };
-    let failure =
-        deferred_eval(r#"(resolve (defer "read_file" {}))"#, &limits, &mut host).unwrap_err();
+    let failure = eval_with(r#"(resolve (defer "read_file" {}))"#, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("byte limit"), "{failure}");
     assert!(
         failure.to_string().contains("separate programs"),
@@ -1437,7 +1430,7 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
     let mut host = DeferredFake::default();
     let limits = limited(|l| l.values = 70);
     let source = r#"(let a (defer "read_file" {}) b (resolve a) (resolve [a a a a a a a a]))"#;
-    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("values"), "{failure}");
     assert_eq!(host.batches.len(), 1);
 }
@@ -1463,7 +1456,7 @@ fn resolve_spends_the_data_budget_like_serial_calls() {
     };
     let source = r#"(let a (defer "read_file" {}) b (defer "read_file" {})
         (do (resolve [a b]) (resolve [a b]) 1))"#;
-    assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "1");
+    assert_eq!(eval_with(source, &limits, &mut host).unwrap(), "1");
 
     // earlier stages still leave less room for later ones.
     let limits = limited(|l| l.bytes = 5000);
@@ -1473,7 +1466,7 @@ fn resolve_spends_the_data_budget_like_serial_calls() {
     };
     let source = r#"(let a (defer "read_file" {}) b (defer "read_file" {})
         (do (resolve a) (resolve b) 1))"#;
-    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("byte limit"), "{failure}");
 }
 
@@ -1482,7 +1475,7 @@ fn resolve_traversal_is_bounded_before_requesting_work() {
     let mut host = DeferredFake::default();
     let limits = limited(|l| l.steps = 5);
     let source = r#"(let a (defer "read_file" {}) (resolve [a a a a a a a a]))"#;
-    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    let failure = eval_with(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("steps"), "{failure}");
     assert_eq!(host.calls.len(), 0);
 }
@@ -1505,7 +1498,7 @@ fn exponentially_shared_demands_fail_before_host_work() {
     }
     source.push_str(" (resolve x24))");
     let mut host = DeferredFake::default();
-    let failure = deferred_eval(&source, &Limits::default(), &mut host).unwrap_err();
+    let failure = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
     assert!(failure.to_string().contains("values"), "{failure}");
     assert_eq!(host.calls.len(), 0);
 }
@@ -1821,11 +1814,7 @@ fn flatten_is_linear_where_reduce_and_concat_exhaust_the_values() {
 }
 
 fn steps_limited(source: &str, steps: u64) -> std::result::Result<String, Error> {
-    let limits = Limits {
-        steps,
-        ..Limits::default()
-    };
-    eval_with(source, &limits, &mut Fake::default())
+    eval_with(source, &limited(|l| l.steps = steps), &mut Fake::default())
 }
 
 #[test]

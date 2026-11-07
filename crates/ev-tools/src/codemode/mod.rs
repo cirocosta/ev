@@ -14,8 +14,6 @@ mod vm;
 #[cfg(test)]
 mod tests;
 
-pub use value::Value;
-
 use compile::{Const, Op};
 use ev_protocol::model::ToolSpec;
 use serde_json::json;
