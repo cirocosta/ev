@@ -153,12 +153,12 @@ impl Ui<'_> {
         );
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
-        // which takes the whole line, but not for a question unless a leading
-        // space says the line is its reply.
-        let held = !observing
-            && (self.approval.is_some() || self.question.is_some() && !text.starts_with('/'));
+        // which takes the whole line. at a question, a leading space says the
+        // line is its reply.
+        let replying = !observing && self.question.is_some() && !text.starts_with('/');
+        let held = replying || !observing && self.approval.is_some();
         let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
-        if words.first() == Some(&"/fork") || reads && !held {
+        if words.first() == Some(&"/fork") && !replying || reads && !held {
             return self.command(&text);
         }
         if observing {

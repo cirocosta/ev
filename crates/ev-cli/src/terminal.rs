@@ -707,12 +707,17 @@ impl<'a> Ui<'a> {
                         .draft,
                 )
             }),
-            // a reason means the question was withdrawn and the reply never landed.
+            // a reason means the question was withdrawn and the reply never landed,
+            // so keep it, unless option numbers would go out as a prompt.
             "answer" => event.answer.as_ref().and_then(|answer| {
                 let retry = self
                     .retry_reply
                     .take_if(|retry| retry.target == answer.question)?;
-                answer.reason.is_empty().then_some(retry.draft)
+                let options = retry
+                    .draft
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace());
+                (answer.reason.is_empty() || options).then_some(retry.draft)
             }),
             _ => None,
         };

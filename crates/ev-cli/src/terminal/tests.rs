@@ -561,6 +561,44 @@ fn a_question_the_turn_withdrew_leaves_the_failed_reply_in_the_draft_and_history
     assert!(ui.retry_reply.is_none());
 }
 #[test]
+fn a_withdrawn_option_number_leaves_nothing_to_send_as_a_prompt() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default()],
+        ..Question::default()
+    });
+    ui.draft.set("1, 2");
+    ui.failed(
+        &Error::Message("Connection refused".into()),
+        Failure::Reply(RetryDraft {
+            target: "question".into(),
+            draft: "1, 2".into(),
+        }),
+    )
+    .unwrap();
+    let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","reason":"the turn ended before an answer"}})).unwrap();
+    ui.apply_history(&event).unwrap();
+    assert_eq!(&*ui.draft, "");
+}
+
+#[test]
+fn a_leading_space_keeps_a_fork_from_running_at_a_question() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default()],
+        ..Question::default()
+    });
+    ui.send_line(" /fork the answer".into(), "queue").unwrap();
+    assert_eq!(ui.replies.len(), 1, "the line must answer, not fork");
+    assert_eq!(ui.replies[0].text, " /fork the answer");
+}
+
+#[test]
 fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
     let app = test_app();
     let mut ui = test_ui(&app);

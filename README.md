@@ -97,8 +97,9 @@ bodies. Committed output stays in scrollback; only the active bottom rows update
 At the `>` prompt, `/model`, `/provider`, and `/effort` show current values. Add
 arguments to change them. `/help` lists commands and editing keys. A pending
 approval or question takes the line first: `approve [y/N]>` takes y or n, and
-`answer [blank skips]>` refuses a line opening with a command, which a leading
-space sends as text. A path is an answer.
+`answer [blank skips]>` runs what only reads, such as `/help`, and refuses any
+other line opening with a command. A leading space sends a line as text, and a
+path is an answer.
 
 One client controls a session at a time. `ev resume` takes control, and a
 terminal that loses it shows `observing` in its status line. Whatever is
