@@ -269,6 +269,13 @@ impl Scene {
         append_event(&self.session, kind, kind, value);
     }
     /// Every request so far; every reply was used.
+    /// The MCP tools the latest model request offered.
+    fn offered(&self) -> Vec<String> {
+        let requests = self.requests();
+        let tools = &requests.last().unwrap().tools;
+        let selected = tools.iter().filter(|t| t.name.starts_with("mcp__"));
+        selected.map(|t| t.name.clone()).collect()
+    }
     fn requests(&self) -> Vec<Request> {
         assert!(
             lock(&self.recording.replies).is_empty(),
@@ -582,15 +589,7 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
                 reply("selected"),
             ],
         );
-        assert!(
-            scene
-                .requests()
-                .last()
-                .unwrap()
-                .tools
-                .iter()
-                .any(|tool| tool.name == "mcp__local__zulu")
-        );
+        assert_eq!(scene.offered(), ["mcp__local__zulu"]);
         scene = scene.reload();
         scene.turn(
             input("use after reload"),
@@ -639,15 +638,7 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
                 reply("used"),
             ],
         );
-        assert!(
-            scene
-                .requests()
-                .last()
-                .unwrap()
-                .tools
-                .iter()
-                .any(|tool| tool.name == "mcp__local__zulu")
-        );
+        assert_eq!(scene.offered(), ["mcp__local__zulu"]);
         scene.end();
     }
 }
@@ -665,17 +656,11 @@ fn a_selection_is_refused_unless_a_restart_can_restore_it() {
     let catalog = json!([tool("fits", limit), tool("over", limit + 1)]);
     fs::write(scene.root.join("mcp.sh.tools"), catalog.to_string()).unwrap();
     let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
-    let offered = |scene: &Scene| -> Vec<String> {
-        let requests = scene.requests();
-        let tools = &requests.last().unwrap().tools;
-        let selected = tools.iter().filter(|t| t.name.starts_with("mcp__"));
-        selected.map(|t| t.name.clone()).collect()
-    };
     scene.turn(
         input("select"),
         vec![calls(&[select("fits"), select("over")]), reply("selected")],
     );
-    assert_eq!(offered(&scene), ["mcp__local__fits"]);
+    assert_eq!(scene.offered(), ["mcp__local__fits"]);
     assert!(mentions(
         scene.requests().last().unwrap(),
         "cannot be selected"
@@ -685,7 +670,7 @@ fn a_selection_is_refused_unless_a_restart_can_restore_it() {
         input("use after restart"),
         vec![calls(&[("mcp__local__fits", json!({}))]), reply("used")],
     );
-    assert_eq!(offered(&scene), ["mcp__local__fits"]);
+    assert_eq!(scene.offered(), ["mcp__local__fits"]);
     assert!(mentions(scene.requests().last().unwrap(), "found"));
     scene.end();
 }

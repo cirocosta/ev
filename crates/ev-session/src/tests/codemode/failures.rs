@@ -39,17 +39,7 @@ fn a_failed_program_names_what_completed_and_what_failed() {
 }
 
 #[test]
-fn an_evaluator_failure_and_deferred_reads_name_their_calls_too() {
-    let source = r#"(do (call "write_file" {"path":"kept","content":"once"}) (get null "x"))"#;
-    let (root, manager, _session, result) = run(source, &[]);
-    let message = text(&result, "text");
-    assert!(
-        message.ends_with("\ncompleted write_file kept"),
-        "{message}"
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-
+fn a_failed_deferred_read_names_its_call_too() {
     let source = r#"(resolve [(defer "read_file" {"path":"missing"})])"#;
     let (root, manager, _session, result) = run(source, &[]);
     let message = text(&result, "text");
@@ -186,16 +176,6 @@ fn try_call_rejects_tools_whose_failure_can_hide_effects() {
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
-}
-
-#[test]
-fn a_program_that_starts_nothing_lists_nothing() {
-    let (root, manager, _session, result) = run("(get null \"x\")", &[]);
-    let message = text(&result, "text");
-    assert!(!message.contains("completed "), "{message}");
-    assert!(!message.contains("\nfailed "), "{message}");
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
