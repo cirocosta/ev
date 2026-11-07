@@ -35,6 +35,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_OUTPUT: usize = 64 << 10;
+/// Below this, a program's wait can lose to a command that does nothing.
+const MIN_STEP_YIELD_MS: u64 = 100;
 
 #[derive(Debug)]
 pub struct ToolError(pub String);
@@ -417,6 +419,20 @@ impl ToolSet {
                 codemode::Data::FromText,
             );
         }
+        // a step that outlives its wait fails with its effects done, so a
+        // wait too short for any command must fail before those effects.
+        if starts_command(call)
+            && call.arguments["yield_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms < MIN_STEP_YIELD_MS)
+        {
+            return (
+                ToolResult::failure(format!(
+                    "the command did not start: a program waits for each command, so yield_ms must be at least {MIN_STEP_YIELD_MS}; omit it, or end the command with & to leave it running"
+                )),
+                codemode::Data::FromText,
+            );
+        }
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
@@ -650,6 +666,14 @@ fn capped_json(name: &str, result: &ToolResult) -> bool {
             Some(b'{' | b'[')
         )
         && serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok()
+}
+
+/// Whether this call starts a command, rather than observing one.
+fn starts_command(call: &ToolCall) -> bool {
+    match call.name.as_str() {
+        "shell" => shell_args(&call.arguments).is_ok_and(|a| a.action == "run"),
+        name => name == "experiment",
+    }
 }
 
 fn with_data(found: Result<(ToolResult, Option<Value>)>) -> (ToolResult, codemode::Data) {

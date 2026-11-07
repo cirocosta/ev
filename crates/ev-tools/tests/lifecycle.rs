@@ -480,3 +480,31 @@ fn polling_a_finished_command_never_fails_for_its_encoded_size() {
     assert!(!result.failed, "{:.200}", result.text);
     assert_eq!(program_reads(data).1["exit_code"], 3);
 }
+
+#[test]
+fn a_program_step_with_no_real_wait_never_starts() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let ran = directory.path().join("ran");
+    for yield_ms in [0, 99] {
+        for (tool, arguments) in [
+            ("shell", json!({"command":"touch ran","yield_ms":yield_ms})),
+            (
+                "experiment",
+                json!({"hypothesis":"h","expected":"e","command":"touch ran","yield_ms":yield_ms}),
+            ),
+        ] {
+            let (result, _) = tools.execute_structured(&call(tool, arguments), &off);
+            assert!(result.failed, "{tool} {yield_ms}: {}", result.text);
+            assert!(result.text.contains("did not start"), "{}", result.text);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!ran.exists());
+    // nothing waits on the answer to a poll, so zero stays a plain check.
+    let run = call("shell", json!({"command":"exit 4","yield_ms":100}));
+    assert!(!tools.execute_structured(&run, &off).0.failed);
+    let poll = call("shell", json!({"action":"poll","id":"sh1","yield_ms":0}));
+    assert!(!tools.execute_structured(&poll, &off).0.failed);
+}
