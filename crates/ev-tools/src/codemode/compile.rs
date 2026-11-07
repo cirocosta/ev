@@ -361,7 +361,16 @@ impl Reader<'_> {
         loop {
             match self.bytes.get(self.at) {
                 None => return Err(("unterminated string".into(), at)),
-                Some(b'\\') => self.at += 2,
+                Some(b'\\') => {
+                    // no such escape, and the rewrite below would turn it into another.
+                    if let Some(b'\n' | b'\r' | b'\t') = self.bytes.get(self.at + 1) {
+                        return Err((
+                            "a backslash cannot come before a raw line break or tab; write \\\\ for a backslash".into(),
+                            at,
+                        ));
+                    }
+                    self.at += 2;
+                }
                 Some(b'"') => {
                     self.at += 1;
                     break;

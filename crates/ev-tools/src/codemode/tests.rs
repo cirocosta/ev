@@ -1972,3 +1972,14 @@ fn round_keeps_digits_a_scaled_float_loses() {
         assert_eq!(ok(source), want, "{source}");
     }
 }
+
+#[test]
+fn a_backslash_before_a_raw_line_break_is_rejected() {
+    for raw in ["\n", "\r", "\t"] {
+        let error = err(&format!("(len \"a\\{raw}b\")"));
+        assert!(error.contains("backslash"), "{error}");
+    }
+    // an escaped backslash is complete, so what follows means itself.
+    assert_eq!(ok("(len \"a\\\\\nb\")"), "4");
+    assert_eq!(ok(r#"(len "a\nb")"#), "3");
+}
