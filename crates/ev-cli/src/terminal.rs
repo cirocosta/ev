@@ -595,10 +595,11 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
-                if !std::mem::replace(&mut self.disconnected, true) {
+                let first = !std::mem::replace(&mut self.disconnected, true);
+                if first {
                     self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
-                    self.revive_server();
                 }
+                self.revive_server(first);
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
                 self.state.skip(seq);
@@ -612,12 +613,17 @@ impl<'a> Ui<'a> {
         Ok(Paint::Soon)
     }
 
-    /// Restarts a local server that died, as any other ev command would.
-    fn revive_server(&self) {
+    /// Restarts a local server that died, as any other ev command would. A
+    /// killed server can hold its lock past the first loss, so each loss tries
+    /// again; only the first reports a refusal, so an outage stays one line.
+    fn revive_server(&self, report: bool) {
         if self.app.local_client(&self.client) {
             let paths = self.app.paths.clone();
             self.action(Lane::Normal, move |client, _| {
-                paths.revive(&client)?;
+                let revived = paths.revive(&client);
+                if report {
+                    revived?;
+                }
                 Ok(None)
             });
         }

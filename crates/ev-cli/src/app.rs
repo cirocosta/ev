@@ -1030,6 +1030,7 @@ struct Outage<'a> {
     bound: Duration,
     resume: &'a str,
     restart: &'a dyn Fn() -> Result<()>,
+    restartable: bool,
     since: Option<Instant>,
     happened: bool,
 }
@@ -1040,6 +1041,7 @@ impl<'a> Outage<'a> {
             bound,
             resume,
             restart,
+            restartable: true,
             since: None,
             happened: false,
         }
@@ -1057,12 +1059,17 @@ impl<'a> Outage<'a> {
                 "ev: lost the server: {reason}; retrying for up to {}s",
                 self.bound.as_secs()
             );
-            if let Err(error) = (self.restart)() {
-                say!("ev: cannot restart the server: {error}");
-            }
             self.happened = true;
             Instant::now()
         });
+        // a killed server can hold its lock past the first loss, when a restart
+        // does nothing, so keep trying until one is refused.
+        if self.restartable
+            && let Err(error) = (self.restart)()
+        {
+            self.restartable = false;
+            say!("ev: cannot restart the server: {error}");
+        }
         if since.elapsed() < self.bound {
             return Ok(());
         }
@@ -1463,7 +1470,22 @@ mod turn_tests {
         server.join().unwrap();
         assert!(error.contains("ev resume abc"), "{error}");
         assert!(error.contains("unreachable"), "{error}");
-        assert_eq!(restarts.get(), 1, "one attempt per outage");
+        assert_eq!(restarts.get(), 1, "a refused restart is not repeated");
+    }
+
+    /// A killed server can hold its lock past the first loss, when a restart
+    /// does nothing: the next loss must try again.
+    #[test]
+    fn a_restart_is_retried_until_it_can_run() {
+        let attempts = std::cell::Cell::new(0);
+        let restart = || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        };
+        let mut outage = Outage::new(Duration::from_secs(60), "ev resume abc", &restart);
+        outage.lost("gone").unwrap();
+        outage.lost("gone").unwrap();
+        assert_eq!(attempts.get(), 2);
     }
 
     #[test]
