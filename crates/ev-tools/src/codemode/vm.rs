@@ -229,6 +229,7 @@ impl Vm<'_> {
                 Value::Null => {
                     return Err("sum needs numbers, not null; handle null explicitly in the sum body if the task defines a default. get-or preserves present null".into());
                 }
+                big @ Value::Big(_) => return Err(arithmetic_error(&big, &Value::Null)),
                 other => return Err(format!("sum needs numbers, not {}", other.kind())),
             },
             Iter::Reduce => unreachable!("reduce stores its accumulator"),
@@ -895,8 +896,9 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
     }
 }
 
-/// Reads an optional sign, digits, and an optional decimal point. Data often
-/// holds "+1", "05" and ".5", which JSON rejects, so this rewrites them first.
+/// Reads an optional sign, digits, an optional decimal point, and an optional
+/// exponent. Data often holds "+1", "05" and ".5", which JSON rejects, so this
+/// rewrites them first. A real number never falls through to a default.
 fn numeric(text: &str) -> Option<Value> {
     let text = text.trim();
     let (sign, unsigned) = match text.as_bytes().first()? {
@@ -904,7 +906,17 @@ fn numeric(text: &str) -> Option<Value> {
         b'+' => ("", &text[1..]),
         _ => ("", text),
     };
-    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => {
+            let power = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if power.is_empty() || !power.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (mantissa, format!("e{exponent}"))
+        }
+        None => (unsigned, String::new()),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
     if (whole.is_empty() && fraction.is_empty()) || !digits(whole) || !digits(fraction) {
         return None;
@@ -914,9 +926,9 @@ fn numeric(text: &str) -> Option<Value> {
         significant => significant,
     };
     let token = if fraction.is_empty() {
-        format!("{sign}{whole}")
+        format!("{sign}{whole}{exponent}")
     } else {
-        format!("{sign}{whole}.{fraction}")
+        format!("{sign}{whole}.{fraction}{exponent}")
     };
     json::number_value(&token).ok()
 }

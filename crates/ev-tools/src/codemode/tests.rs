@@ -1514,6 +1514,9 @@ fn num_reads_numeric_text() {
         ("-.5", "-0.5"),
         ("5.", "5"),
         ("-0", "0"),
+        ("1e3", "1000"),
+        ("1.5E-1", "0.15"),
+        ("-2e+2", "-200"),
     ] {
         assert_eq!(ok(&format!("(num {text:?})")), want, "{text:?}");
         assert_eq!(ok(&format!("(num {text:?} 99)")), want, "{text:?}");
@@ -1526,10 +1529,16 @@ fn num_reads_numeric_text() {
 }
 
 #[test]
+fn sum_names_the_big_integer_limit() {
+    let error = err(r#"(sum x ["9007199254740993"] (num x))"#);
+    assert!(error.contains("beyond 2^53"), "{error}");
+}
+
+#[test]
 fn num_rejects_what_it_cannot_read_unless_given_a_default() {
     for text in [
-        "", " ", "n/a", "--", "-", "+", ".", "+.", "1.2.3", "1e5", "0x10", "1,000", "1 2", "+-1",
-        "NaN", "inf", "Infinity", "١٢",
+        "", " ", "n/a", "--", "-", "+", ".", "+.", "1.2.3", "e5", "1e", "1e+", "1e5.5", "1e999",
+        "0x10", "1,000", "1 2", "+-1", "NaN", "inf", "Infinity", "١٢",
     ] {
         let error = err(&format!("(num {text:?})"));
         assert!(error.contains(&format!("{text:?}")), "{error}");
