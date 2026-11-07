@@ -465,7 +465,9 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     let volume = header(&session).handle;
     assert!(cwd(&session).is_dir());
     let error = fixture.manager.destroy_volume(&volume).unwrap_err();
-    assert!(error.to_string().contains("delete session"), "{error}");
+    // the words must not read as a command: ev delete X is a prompt.
+    assert!(!error.to_string().contains("delete session"), "{error}");
+    assert!(error.to_string().contains("the viewer"), "{error}");
     fixture.close(&session);
     drop(session);
     fixture.manager.delete(&id).unwrap();
