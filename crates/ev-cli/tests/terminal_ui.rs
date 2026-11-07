@@ -250,6 +250,16 @@ def ended(process, label):
     assert process.returncode == 0, (label, process.returncode)
     pump(0.1)
 
+def enter(line, expected):
+    # enter waits for session replay and keeps the draft until then.
+    mark = len(raw)
+    os.write(master, line)
+    deadline = time.monotonic() + 15
+    while expected not in text(mark):
+        assert time.monotonic() < deadline, (expected, text(mark))
+        os.write(master, b'\r')
+        pump(0.2)
+
 def detach():
     # a running turn: the notice must say it goes on, and how to reach it.
     start = len(raw)
@@ -277,7 +287,7 @@ def detach():
     start = len(raw)
     process = client()
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
-    time.sleep(0.2)
+    enter(b'/effort', 'ev: effort:')
     os.write(master, b'/close\r')
     ended(process, 'close')
     assert 'detached' not in text(start) and 'ev resume' not in text(start), text(start)
@@ -317,7 +327,7 @@ def outage():
     process = client()
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
-    time.sleep(0.2)
+    enter(b'/effort', 'ev: effort:')
     # a crash leaves its socket behind and is restarted, which the client recovers from.
     server.kill()
     server.wait()
@@ -365,19 +375,12 @@ def resume():
     process = client()
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
-    time.sleep(0.2)
+    enter(b'/effort', 'ev: effort:')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
     process = client('resume', '--model', 'other-model', '--effort', 'high', id)
-    for line, expected in ((b'/model', 'ev: model: other-model'), (b'/effort', 'ev: effort: high')):
-        # enter waits for session replay and keeps the draft until then.
-        mark = len(raw)
-        os.write(master, line)
-        deadline = time.monotonic() + 15
-        while expected not in text(mark):
-            assert time.monotonic() < deadline, (expected, text(mark))
-            os.write(master, b'\r')
-            pump(0.2)
+    enter(b'/model', 'ev: model: other-model')
+    enter(b'/effort', 'ev: effort: high')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
