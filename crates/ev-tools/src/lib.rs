@@ -441,11 +441,14 @@ impl ToolSet {
                 let mut result = self
                     .run(call, cancelled, Returns::Data)
                     .unwrap_or_else(ToolResult::failure);
-                let data = result.data.take();
-                (
-                    result,
-                    data.map_or(codemode::Data::FromText, codemode::Data::Value),
-                )
+                let data = match result.data.take() {
+                    Some(data) => codemode::Data::Value(data),
+                    None if capped_json(&call.name, &result) => {
+                        codemode::Data::Json(result.text.clone())
+                    }
+                    None => codemode::Data::FromText,
+                };
+                (result, data)
             }
         };
         // the program reads a capped observation whole.
@@ -624,6 +627,19 @@ fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemod
     result.failed = true;
     result.text = format!("error: {reason}\n{}", result.text);
     (cap(result), codemode::Data::FromText)
+}
+
+/// Whether the text cap alone would stop a program reading this JSON text as
+/// data, with no error to say so. A shell's observation is kept whole later.
+fn capped_json(name: &str, result: &ToolResult) -> bool {
+    !result.failed
+        && result.text.len() > MAX_OUTPUT
+        && !matches!(name, "shell" | "experiment")
+        && matches!(
+            result.text.trim_start().as_bytes().first(),
+            Some(b'{' | b'[')
+        )
+        && serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok()
 }
 
 fn with_data(found: Result<(ToolResult, Option<Value>)>) -> (ToolResult, codemode::Data) {

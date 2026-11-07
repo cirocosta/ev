@@ -266,6 +266,30 @@ fn program_reading(reply: ev_tools::ToolResult, source: &str) -> Result<String, 
 }
 
 #[test]
+fn a_program_reads_long_json_text_whole_or_fails_with_the_reason() {
+    use ev_tools::ToolResult;
+    let long = |size: usize| json!({"n":7,"pad":"x".repeat(size)}).to_string();
+    let read = r#"(let r (call "stub" {}) [(get r "data" "n") (<= (len (get r "text")) 65536)])"#;
+    assert_eq!(
+        program_reading(ToolResult::text(long(100_000)), read).unwrap(),
+        "[7,true]"
+    );
+    let over =
+        program_reading(ToolResult::text(long(ev_tools::codemode::MAX_DATA)), read).unwrap_err();
+    assert!(over.contains("structured data is"), "{over}");
+    // long text that only looks like JSON is still text.
+    let bracketed = format!("[info] {}", "x".repeat(ev_tools::codemode::MAX_DATA));
+    assert_eq!(
+        program_reading(
+            ToolResult::text(bracketed),
+            r#"(get (call "stub" {}) "data")"#
+        )
+        .unwrap(),
+        "null"
+    );
+}
+
+#[test]
 fn data_a_program_cannot_represent_reads_as_null_on_every_path() {
     use ev_tools::ToolResult;
     let short = r#"{"n":1e999}"#.to_string();
