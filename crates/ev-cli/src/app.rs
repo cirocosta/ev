@@ -4,6 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
@@ -588,11 +589,24 @@ impl App {
             }
         };
         let outage = Outage::new(LOST_SERVER_BOUND, &resume, &restart);
-        interrupt_on_signal(client.clone(), session.to_owned(), resume.clone());
-        let result = follow_turn(client, session, prompt, outage, observe);
-        // the signal's watcher is reporting the stop and owns the exit.
-        while STOPPING.load(Ordering::Acquire) {
-            std::thread::park();
+        let input = Input {
+            id: ev_client::new_input_id(),
+            text: prompt.to_owned(),
+            mode: "queue".into(),
+            ..Input::default()
+        };
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        interrupt_on_signal(
+            client.clone(),
+            session.to_owned(),
+            input.id.clone(),
+            progress.clone(),
+            resume.clone(),
+        );
+        let result = follow_turn(client, session, &input, &progress, outage, observe);
+        // the signal's watcher owns the exit; this bound outlives only its death.
+        if STOPPING.load(Ordering::Acquire) {
+            std::thread::sleep(2 * STOP_WAIT);
         }
         result
     }
@@ -815,13 +829,70 @@ pub(crate) fn shells_left(shells: u32, close: &str) -> Option<String> {
 /// sent the signal is waiting.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
+/// How long the report gets to reach a stderr that may be full.
+const REPORT_WAIT: Duration = Duration::from_millis(100);
+
 /// Set once a signal told this process to stop, when no more is submitted.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+/// What the follow learned that a signal's watcher acts on.
+#[derive(Default)]
+struct Progress {
+    stage: Stage,
+    /// The session's running subagents, which a stop leaves running.
+    children: usize,
+}
+
+impl Progress {
+    fn observe(&mut self, state: &ev_protocol::State, delivered: bool) {
+        self.children = state
+            .delegations
+            .iter()
+            .filter(|delegation| !delegation.paused && !delegation.terminal())
+            .count();
+        if delivered {
+            self.stage = Stage::Delivered;
+        }
+    }
+}
+
+/// How far the input got. Before delivery, a running turn is not its own.
+#[derive(Clone, Copy, Default)]
+enum Stage {
+    #[default]
+    Unsent,
+    Queued,
+    Delivered,
+    Withdrawn,
+}
+
+/// Submits the input, unless a signal came first. The lock spans the request,
+/// so that a signal finds the input sent or not, never on its way.
+fn submit_unless_stopping(
+    client: &Client,
+    session: &str,
+    input: &Input,
+    progress: &Mutex<Progress>,
+) -> std::result::Result<(), ev_client::Error> {
+    let mut progress = progress.lock().unwrap();
+    if STOPPING.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    progress.stage = Stage::Queued;
+    client.submit(session, input)
+}
+
 /// Stopping `ev ask` means stopping its work: a script's Ctrl-C or a
 /// supervisor's SIGTERM should not leave a turn spending tokens unseen. A
-/// second signal exits without waiting for the server.
-fn interrupt_on_signal(client: Client, session: String, resume: String) {
+/// second signal exits without waiting for the server. This thread never
+/// writes to stderr itself, so a blocked stderr cannot keep ev alive.
+fn interrupt_on_signal(
+    client: Client,
+    session: String,
+    input: String,
+    progress: Arc<Mutex<Progress>>,
+    resume: String,
+) {
     use tokio::signal::unix::{SignalKind, signal};
     std::thread::spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -843,50 +914,100 @@ fn interrupt_on_signal(client: Client, session: String, resume: String) {
                 _ = terminate.recv() => 143,
             };
             STOPPING.store(true, Ordering::Release);
-            let fallback = format!("ev: the turn may still be running; {resume} shows it");
+            let fallback =
+                format!("ev: the input may still be queued or running; {resume} shows it");
             let (report, stopped) = tokio::sync::oneshot::channel();
             std::thread::spawn(move || {
-                let _ = report.send(stop_turn(&client, &session, &resume));
+                let _ = report.send(stop_turn(&client, &session, &input, &progress, &resume));
             });
-            let report = tokio::select! {
+            let line = tokio::select! {
                 report = stopped => report.ok(),
                 _ = interrupt.recv() => None,
                 _ = terminate.recv() => None,
                 () = tokio::time::sleep(STOP_WAIT) => None,
-            };
-            say!("{}", report.unwrap_or(fallback));
+            }
+            .unwrap_or(fallback);
+            let (wrote, written) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                say!("{line}");
+                let _ = wrote.send(());
+            });
+            let _ = tokio::time::timeout(REPORT_WAIT, written).await;
             std::process::exit(code);
         });
     });
 }
 
-/// Interrupts the session's turn until it has ended, and reports the result.
-fn stop_turn(client: &Client, session: &str, resume: &str) -> String {
-    let failed = |error: ev_client::Error| {
-        format!(
-            "ev: cannot interrupt the turn: {error}; it may still be running; {resume} shows it"
-        )
+/// Withdraws the input or, once delivered, interrupts until no turn runs,
+/// and reports the result. The watcher bounds how long this takes.
+fn stop_turn(
+    client: &Client,
+    session: &str,
+    input: &str,
+    progress: &Mutex<Progress>,
+    resume: &str,
+) -> String {
+    let failed = |action: &str, error: ev_client::Error| {
+        let error = Error::Client(error);
+        format!("ev: cannot {action}: {error}; it may still run; {resume} shows it")
     };
-    loop {
-        if let Err(error) = client.interrupt(session, "") {
-            return failed(error);
+    // the lock waits out a submit in flight.
+    match progress.lock().unwrap().stage {
+        Stage::Unsent => {
+            return format!("ev: the input was not sent; {resume} continues the session");
         }
+        Stage::Queued => {
+            if let Err(error) = client.discard(session, input) {
+                return failed("withdraw the input", error);
+            }
+        }
+        Stage::Delivered | Stage::Withdrawn => {}
+    }
+    // the server accepts a discard of input delivered first, so the follow
+    // says which of the two happened.
+    loop {
+        match progress.lock().unwrap().stage {
+            Stage::Withdrawn => {
+                return format!(
+                    "ev: withdrew the queued input, which will not run; {resume} continues the session"
+                );
+            }
+            Stage::Delivered => break,
+            Stage::Unsent | Stage::Queued => {}
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut interrupted = false;
+    loop {
         let sessions = match client.list() {
             Ok(sessions) => sessions,
-            Err(error) => return failed(error),
+            Err(error) => return failed("interrupt the turn", error),
         };
-        // an input accepted just now may not have opened its turn yet.
-        match sessions.iter().find(|listed| listed.id == session) {
-            Some(listed) if listed.turn.is_empty() => {
-                let stopped = format!("ev: interrupted the turn; {resume} continues the session");
-                return match shells_left(listed.shells, &format!("ev close {session}")) {
-                    Some(shells) => format!("{stopped}\n{shells}"),
-                    None => stopped,
-                };
+        let Some(listed) = sessions.iter().find(|listed| listed.id == session) else {
+            return format!("ev: the turn may still be running; {resume} shows it");
+        };
+        if listed.turn.is_empty() {
+            let mut report = if interrupted {
+                format!("ev: interrupted the turn; {resume} continues the session")
+            } else {
+                format!("ev: no turn was running; {resume} continues the session")
+            };
+            if let Some(shells) = shells_left(listed.shells, &format!("ev close {session}")) {
+                report = format!("{report}\n{shells}");
             }
-            Some(_) => std::thread::sleep(Duration::from_millis(50)),
-            None => return format!("ev: the turn may still be running; {resume} shows it"),
+            let children = progress.lock().unwrap().children;
+            if children > 0 {
+                report = format!(
+                    "{report}\nev: subagents still running: {children}; each result starts another turn; {resume} shows them"
+                );
+            }
+            return report;
         }
+        if let Err(error) = client.interrupt(session, "") {
+            return failed("interrupt the turn", error);
+        }
+        interrupted = true;
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -967,17 +1088,12 @@ impl<'a> Outage<'a> {
 fn follow_turn(
     client: &Client,
     session: &str,
-    prompt: &str,
+    input: &Input,
+    progress: &Mutex<Progress>,
     mut outage: Outage<'_>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     client.claim(session)?;
-    let input = Input {
-        id: ev_client::new_input_id(),
-        text: prompt.to_owned(),
-        mode: "queue".into(),
-        ..Input::default()
-    };
     let mut submitted = false;
     let mut delivery = Delivery::new(&input.id);
     let mut completed = false;
@@ -1008,10 +1124,11 @@ fn follow_turn(
                 return ControlFlow::Break(());
             }
             let owned = delivery.owns(&event);
+            progress.lock().unwrap().observe(&state, delivery.delivered);
             let result = match event.kind.as_str() {
-                TYPE_LIVE if !submitted && !STOPPING.load(Ordering::Acquire) => {
+                TYPE_LIVE if !submitted => {
                     submitted = true;
-                    client.submit(session, &input)
+                    submit_unless_stopping(client, session, input, progress)
                 }
                 ev_protocol::TYPE_CHILD_ACTIVITY => {
                     if let Some(activity) = event.child_activity {
@@ -1035,6 +1152,7 @@ fn follow_turn(
                         .as_ref()
                         .is_some_and(|discard| discard.input == input.id) =>
                 {
+                    progress.lock().unwrap().stage = Stage::Withdrawn;
                     failed = Some(Error::Message("the input did not run".into()));
                     return ControlFlow::Break(());
                 }
@@ -1265,6 +1383,15 @@ mod turn_tests {
         )
     }
 
+    fn follow(client: &Client, outage: Outage<'_>) -> String {
+        let progress = Mutex::default();
+        follow_turn(client, "abc", &Input::default(), &progress, outage, |_| {
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string()
+    }
+
     /// A rewound log replays requests this client already saw as its own.
     #[test]
     fn a_reset_history_ends_the_turn_instead_of_replaying_it() {
@@ -1279,8 +1406,7 @@ mod turn_tests {
         ]);
         let restart = || Ok(());
         let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
-        let error = follow_turn(&client, "abc", "prompt", outage, |_| Ok(())).unwrap_err();
-        let error = error.to_string();
+        let error = follow(&client, outage);
         assert!(error.contains("history was reset"), "{error}");
         assert!(error.contains("ev resume abc"), "{error}");
     }
@@ -1295,9 +1421,8 @@ mod turn_tests {
             Err(Error::Message("no way to restart".into()))
         };
         let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
-        let error = follow_turn(&client, "abc", "prompt", outage, |_| Ok(())).unwrap_err();
+        let error = follow(&client, outage);
         server.join().unwrap();
-        let error = error.to_string();
         assert!(error.contains("ev resume abc"), "{error}");
         assert!(error.contains("unreachable"), "{error}");
         assert_eq!(restarts.get(), 1, "one attempt per outage");

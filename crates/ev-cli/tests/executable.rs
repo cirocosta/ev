@@ -1467,6 +1467,77 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
 }
 
 #[test]
+fn a_signalled_ask_behind_another_turn_withdraws_only_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    submit(&client, &id, "first");
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    let turn = listed(&client, &id).turn;
+    assert_ne!(turn, "");
+
+    let mut ask = command(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .args(["ask", "--id", &id, "queued-prompt"])
+        .spawn()
+        .unwrap();
+    wait_until("the input to be accepted", || {
+        journal(root, &id).contains("queued-prompt")
+    });
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+    let exit = exit_of_signalled(&mut ask);
+    let mut stderr = String::new();
+    ask.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(exit, Some(143), "{stderr}");
+    assert!(stderr.contains("withdrew"), "{stderr}");
+    assert!(!stderr.contains("interrupted"), "{stderr}");
+    assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
+    // the other client's turn runs on, and the input will never follow it.
+    assert_eq!(listed(&client, &id).turn, turn, "{stderr}");
+    assert!(journal(root, &id).contains(r#""type":"discard""#));
+}
+
+#[test]
+fn a_signal_ends_an_ask_whatever_became_of_stderr() {
+    for full in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let requests = silent_provider(root);
+        let _guard = guard(root);
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut ask = command(root)
+            .args(["ask", "test prompt"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(writer.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        requests.recv_timeout(Duration::from_secs(15)).unwrap();
+        let mut held = None;
+        if full {
+            held = Some(reader);
+            // ends with the reader, once the write blocked for good.
+            std::thread::spawn(move || while writer.write_all(&[0; 4096]).is_ok() {});
+            std::thread::sleep(Duration::from_millis(200));
+        } else {
+            drop((reader, writer));
+        }
+        rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+        assert_eq!(exit_of_signalled(&mut ask), Some(143), "full: {full}");
+        drop(held);
+    }
+}
+
+#[test]
 fn a_closed_stderr_changes_no_outcome() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1491,6 +1562,49 @@ fn a_closed_stderr_changes_no_outcome() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), answer, "{input:?}");
     }
     provider.join().unwrap();
+}
+
+#[test]
+fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _provider = fixture_chat(root, 3, |body| {
+        let last = last_message(body);
+        if last["role"] != "user" {
+            json!({"role":"assistant","content":"parent answer"})
+        } else if last["content"].as_str().unwrap().contains("CHILD") {
+            tool_call("shell", &json!({"command":"sleep 30"}))
+        } else {
+            tool_call("subagent", &json!({"task":"CHILD task"}))
+        }
+    });
+    let server = guard(root);
+    let mut ask = command(root)
+        .args(["ask", "--permissions", "full-access", "delegate"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(ask.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let id = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
+    wait_until("the parent turn to end with its child running", || {
+        let sessions = server.0.list().unwrap();
+        sessions.len() == 2
+            && sessions
+                .iter()
+                .all(|listed| (listed.id == id) == listed.turn.is_empty())
+    });
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+    assert_eq!(exit_of_signalled(&mut ask), Some(143));
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert!(!said.contains("interrupted"), "{said}");
+    assert!(said.contains("subagents still running: 1"), "{said}");
+    assert!(said.contains(&format!("ev resume {id}")), "{said}");
 }
 
 #[test]
