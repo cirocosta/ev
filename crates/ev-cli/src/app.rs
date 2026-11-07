@@ -261,12 +261,27 @@ impl App {
 
     fn ask(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
+        if args.continues() {
+            keeps_permissions(&args)?;
+            if args.has("cwd") {
+                return Err(Error::Usage(
+                    "--id continues a session in its own directory; it excludes --cwd".into(),
+                ));
+            }
+        }
         let prompt = words_or_stdin(&args)?;
         if prompt.is_empty() {
             return Err(Error::Usage("ask requires a prompt".into()));
         }
-        let client = self.connect(args.get("remote"))?;
-        let session = self.create(&client, &args)?;
+        let (client, session) = if args.continues() {
+            let (client, session, _) = self.locate(&args, args.get("id"))?;
+            configure(&client, &session.id, &args)?;
+            (client, session)
+        } else {
+            let client = self.connect(args.get("remote"))?;
+            let session = self.create(&client, &args)?;
+            (client, session)
+        };
         eprintln!("ev: session {}", session.id);
         run_ask(&client, &session.id, &prompt)
     }
@@ -274,6 +289,7 @@ impl App {
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
     fn judge(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
+        args.check_retry()?;
         let question = words_or_stdin(&args)?;
         if question.is_empty() {
             return Err(Error::Usage("decide requires a question".into()));
@@ -487,6 +503,7 @@ impl App {
             args.set_remote(machine);
             (client, session, String::new())
         } else {
+            args.check_retry()?;
             // a misspelled command must not start a paid turn; ev ask and
             // -- say the word is meant.
             if let [word] = args.words.as_slice()

@@ -229,6 +229,17 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["resume", "--permissions", "ask", "x"],
             "--permissions applies when a session starts",
         ),
+        (&["ask", "--id", "", "hi"], "session ID is empty"),
+        (
+            &["ask", "--id", "x", "--cwd", "/tmp", "hi"],
+            "it excludes --cwd",
+        ),
+        (
+            &["ask", "--id", "x", "--permissions", "ask", "hi"],
+            "--permissions applies when a session starts",
+        ),
+        (&["decide", "--id", "x", "q"], "--id retries a session"),
+        (&["--id", "x", "hi"], "--id retries a session"),
         (&["sessions", "--cwd", "/tmp"], "unknown option --cwd"),
         (&["sessions", "--model", "m"], "unknown option --model"),
         (
@@ -472,6 +483,76 @@ fn fixture_chat(
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
         }
     })
+}
+
+#[test]
+fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let provider = fixture_chat(root, 4, move |body| {
+        let said: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        // a continued session's model call carries its earlier turn.
+        if said.contains(&"second") {
+            assert!(said.contains(&"first"), "{said:?}");
+        }
+        json!({"role":"assistant","content":"answer"})
+    });
+    let client = Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "test-inspector",
+    );
+    let _guard = ServerGuard(client.clone());
+    let ask = |args: &[&str]| {
+        let mut ask = command(root);
+        ask.stdin(Stdio::null()).arg("ask").args(args);
+        bounded(ask)
+    };
+    checked(ask(&["first"]));
+    let sessions = client.list().unwrap();
+    let id = sessions[0].id.clone();
+
+    let answer = checked(ask(&["--id", &id[..8], "--effort", "high", "second"]));
+    assert_eq!(String::from_utf8_lossy(&answer.stdout).trim(), "answer");
+    assert!(
+        String::from_utf8_lossy(&answer.stderr).contains(&format!("ev: session {id}")),
+        "the line names the whole id, whatever prefix was given"
+    );
+    assert_eq!(client.list().unwrap().len(), 1, "no second session");
+    let journal = fs::read_to_string(root.join(format!("state/sessions/{id}.jsonl"))).unwrap();
+    assert!(journal.contains(r#""effort":"high""#), "{journal}");
+
+    let missing = ask(&["--id", "0000", "third"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no session \"0000\""));
+
+    // with --input, --id still names the session to create or retry.
+    let retried = "0123456789abcdef0123456789abcdef";
+    let input = format!("work=dir:{}", root.join("src").display());
+    for prompt in ["third", "fourth"] {
+        checked(ask(&["--id", retried, "--input", &input, prompt]));
+    }
+    provider.join().unwrap();
+    assert_eq!(client.list().unwrap().len(), 2);
+    assert!(
+        client
+            .list()
+            .unwrap()
+            .iter()
+            .any(|session| session.id == retried)
+    );
 }
 
 #[test]

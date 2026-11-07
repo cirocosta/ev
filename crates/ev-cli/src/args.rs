@@ -147,9 +147,21 @@ impl Args {
                 "--image chooses the image of a --pod or --on session".into(),
             ));
         }
-        if parsed.has("id") && !parsed.has("input") && !parsed.pod() {
+        Ok(())
+    }
+
+    /// Whether `--id` names a session to continue, not one to create or retry.
+    pub fn continues(&self) -> bool {
+        self.has("id") && !self.has("input") && !self.pod()
+    }
+
+    /// For commands that only start sessions: `--id` without an input or a
+    /// pod has nothing to create.
+    pub fn check_retry(&self) -> Result<()> {
+        if self.continues() {
             return Err(Error::Usage(
-                "--id retries a session with --input, --pod, or --on".into(),
+                "--id retries a session with --input, --pod, or --on; ev ask --id ID PROMPT continues one"
+                    .into(),
             ));
         }
         Ok(())
@@ -267,7 +279,7 @@ mod tests {
             ["api=git:/srv/app#main", "web=git:/srv/site#main"]
         );
         assert!(parse(&["--input", "api=git:/srv/app#main", "--cwd", "/tmp"]).is_err());
-        assert!(parse(&["--id", "abc"]).is_err());
+        assert!(parse(&["--id", "abc"]).unwrap().continues());
         assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--image", "rust:1"]).is_err());
         assert!(parse(&["--pod", "kind-ev", "--image", "rust:1", "--id", "x"]).is_ok());
@@ -321,10 +333,6 @@ mod tests {
             (
                 vec!["--image", "rust:1"],
                 "--image chooses the image of a --pod or --on session",
-            ),
-            (
-                vec!["--id", "x"],
-                "--id retries a session with --input, --pod, or --on",
             ),
         ] {
             let Err(Error::Usage(error)) = parse(&bad) else {
