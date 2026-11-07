@@ -156,6 +156,11 @@ fn model_and_effort_changes_are_acknowledged_and_checked_against_the_catalog() {
 }
 
 #[test]
+fn streamed_text_does_not_hide_that_this_client_observes() {
+    client_notice_case("streaming");
+}
+
+#[test]
 fn a_closed_stderr_does_not_fail_a_finished_close() {
     client_notice_case("close_stderr");
 }
@@ -192,6 +197,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
         elif 'HANG' in text:
+            time.sleep(60)
+        elif 'PARTIAL' in text:
+            chunk = {'choices':[{'index':0,'delta':{'role':'assistant','content':'partial-text'},'finish_reason':None}]}
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+            self.wfile.flush()
             time.sleep(60)
         else:
             self.stream({'content':'fixture-answer'}, 'stop')
@@ -408,6 +418,15 @@ def resume():
     process = client('resume', '--model', 'other-model', '--effort', 'high', id)
     enter(b'/model', 'ev: model: other-model')
     enter(b'/effort', 'ev: effort: high')
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+
+def streaming():
+    start = len(raw)
+    process = client('PARTIAL')
+    wait(lambda: '[partial-text]' in text(start), 'streamed text')
+    request('POST', '/v1/sessions/'+session_id(start)+'/claim')
+    wait(lambda: '[observing; partial-text]' in text(start), 'observing over streamed text', 5)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 

@@ -103,9 +103,10 @@ impl Ui<'_> {
         {
             preview = stream_preview(&self.voice.partial);
         }
+        let observing = self.controller != self.client.id();
         if preview.is_empty() {
             let mut parts = Vec::new();
-            if self.controller != self.client.id() {
+            if observing {
                 parts.push("observing".to_owned());
             }
             if !self.activity.is_empty() && !self.turn.is_empty() {
@@ -152,6 +153,9 @@ impl Ui<'_> {
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             }
+        } else if observing {
+            // inside the bracket, ahead of what the width may clip.
+            preview.insert_str(1, "observing; ");
         }
         if !self.tty {
             return Ok(());
