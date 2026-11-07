@@ -147,9 +147,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 let n = stack.len();
                 stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
                 stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
-                if let Value::Str(s) = &stack[n - 1] {
-                    vm.work += cost(s.len());
-                }
+                vm.work += cost(&stack[n - 1]);
                 let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
                     (
                         format!("= compares scalars; arrays and objects are not comparable; got {} and {}. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe", stack[n - 2].kind(), stack[n - 1].kind()),
@@ -240,34 +238,21 @@ impl Vm<'_> {
     #[inline(never)]
     #[expect(clippy::too_many_lines, reason = "one match maps every rare op")]
     fn cold(&mut self, op: Op) -> Result<(), String> {
-        if matches!(
-            op,
-            Op::Keys
-                | Op::Json
-                | Op::Str
-                | Op::Concat(_)
-                | Op::Split
-                | Op::Join
-                | Op::Trim
-                | Op::Contains
-                | Op::Slice
-                | Op::Assoc
-                | Op::Reverse
-                | Op::Flatten
-                | Op::Num(_)
-                | Op::Call
-                | Op::TryCall
-                | Op::Defer
-        ) {
-            // these scan or build data; charge their operands.
-            self.work += self
-                .stack
-                .iter()
-                .rev()
-                .take(3)
-                .map(|v| cost(size(v)))
-                .sum::<u64>();
-        }
+        // these scan or build data; charge their operands, not what lies beneath.
+        let operands = match op {
+            Op::Keys | Op::Json | Op::Str | Op::Reverse | Op::Trim | Op::Flatten => 1,
+            Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
+            Op::Slice | Op::Assoc => 3,
+            Op::Concat(n) | Op::Num(n) => n as usize,
+            _ => 0,
+        };
+        self.work += self
+            .stack
+            .iter()
+            .rev()
+            .take(operands)
+            .map(cost)
+            .sum::<u64>();
         let stack = &mut self.stack;
         let budget = &mut self.budget;
         match op {
@@ -405,7 +390,7 @@ impl Vm<'_> {
                 let size = parts.iter().map(|part| part.len()).sum::<usize>()
                     + sep.len() * parts.len().saturating_sub(1);
                 // the operand charge above sees only the item count.
-                self.work += cost(size);
+                self.work += (size / 16) as u64;
                 budget.bytes(size)?;
                 budget.values(1)?;
                 stack.push(Value::Str(Rc::from(parts.join(&**sep))));
@@ -469,7 +454,7 @@ impl Vm<'_> {
                     Value::Arr(array) => array,
                     other => return Err(format!("flatten needs an array, not {}", other.kind())),
                 };
-                let size = array
+                let size: usize = array
                     .items
                     .iter()
                     .map(|item| match item {
@@ -478,7 +463,7 @@ impl Vm<'_> {
                     })
                     .sum();
                 // the operand charge above sees only the outer array.
-                self.work += cost(size);
+                self.work += size as u64;
                 budget.values(size + 1)?;
                 let mut out = Vec::with_capacity(size);
                 for item in &array.items {
@@ -669,17 +654,14 @@ impl Vm<'_> {
     }
 }
 
-/// One step per 16 bytes or items of data an op scans or builds.
-fn cost(size: usize) -> u64 {
-    (size / 16) as u64
-}
-
-/// The bytes or items an op over this value touches.
-fn size(value: &Value) -> usize {
+/// Steps an op owes for scanning or building this value: one per 16 bytes,
+/// and one per item, since copying or comparing an item costs what a dispatch
+/// does while 16 bytes of memchr cost far less.
+fn cost(value: &Value) -> u64 {
     match value {
-        Value::Str(s) | Value::Big(s) => s.len(),
-        Value::Arr(a) => a.items.len(),
-        Value::Obj(o) => o.entries.len(),
+        Value::Str(s) | Value::Big(s) => (s.len() / 16) as u64,
+        Value::Arr(a) => a.items.len() as u64,
+        Value::Obj(o) => o.entries.len() as u64,
         _ => 0,
     }
 }

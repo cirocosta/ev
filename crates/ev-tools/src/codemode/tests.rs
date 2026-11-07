@@ -1023,6 +1023,33 @@ fn shared_values_cannot_encode_past_the_limits() {
 }
 
 #[test]
+fn copied_items_count_as_steps() {
+    // 2000 keys copy about 2M entries, each dearer than the bytes a step scans.
+    let keys: Vec<String> = (0..2000).map(|i| format!("\"k{i}\"")).collect();
+    let source = format!("(len (reduce a {{}} k [{}] (assoc a k 1)))", keys.join(" "));
+    let limits = Limits {
+        steps: 1_000_000,
+        ..Limits::default()
+    };
+    let failure = eval_with(&source, &limits, &mut Fake::default()).unwrap_err();
+    assert!(failure.message.contains("steps"), "{failure}");
+    // an array waiting beneath a per-line op owes nothing until it is an operand.
+    let source = format!(
+        r#"(len (concat (split "{}" ",") (map i (slice (split "{}" ",") 0 100) (len (split "a b" " ")))))"#,
+        ",".repeat(20_000),
+        ",".repeat(200)
+    );
+    let limits = Limits {
+        steps: 100_000,
+        ..Limits::default()
+    };
+    assert_eq!(
+        eval_with(&source, &limits, &mut Fake::default()).unwrap(),
+        "20101"
+    );
+}
+
+#[test]
 fn scans_count_as_steps() {
     // a 1 MiB string scanned in a short loop must hit the step limit.
     let source = r#"(let s (reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16) (concat s s))
