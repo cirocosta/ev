@@ -194,9 +194,10 @@ impl Summary {
             .into(),
             reason: String::new(),
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
-            attention: result.failed || result.interrupted || result.skipped,
+            // a skip is what steering does, whatever failure it records.
+            attention: !result.skipped && (result.failed || result.interrupted),
             suppressed: false,
-            failed: result.failed,
+            failed: result.failed && !result.skipped,
         }
     }
 
@@ -228,8 +229,12 @@ impl Summary {
             || value
                 .as_ref()
                 .is_some_and(|value| value["truncated"] == true);
+        // a stop's own signal is the outcome it asked for.
+        let stopped = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
         if !result.skipped && !result.interrupted {
-            if let Some(exit) = exit {
+            if stopped {
+                self.status = "stopped".into();
+            } else if let Some(exit) = exit {
                 if exit != 0 || result.failed {
                     self.status = format!("exit {exit}");
                     self.attention = true;
@@ -271,7 +276,7 @@ impl Summary {
         {
             self.duration = Some(shell.duration_ms);
         }
-        if self.reason.is_empty() && (result.failed || exit.is_some_and(|exit| exit != 0)) {
+        if self.reason.is_empty() && (result.failed || !stopped && exit.is_some_and(|e| e != 0)) {
             self.reason = first_line(
                 value
                     .as_ref()

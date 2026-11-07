@@ -105,7 +105,9 @@ fn exceptional_outcomes_and_errors_survive_payload_suppression() {
             },
             80,
         );
-        assert!(row.starts_with('!') && row.contains(expected), "{row}");
+        // a skip is what steering does, not something gone wrong.
+        assert_eq!(row.starts_with('!'), !skipped, "{row}");
+        assert!(row.contains(expected), "{row}");
         if failed {
             assert!(row.contains("permission denied"), "{row}");
         }
@@ -387,6 +389,21 @@ fn structured_shell_failure_survives_evicted_provenance() {
 }
 
 #[test]
+fn a_stops_own_signal_is_no_failure() {
+    for (exit, marker, status) in [(-15, '·', "stopped"), (7, '!', "exit 7")] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":"stop","id":"sh1"})),
+            80,
+        );
+        let text = json!({"id":"sh1","running":false,"exit_code":exit,"output":""}).to_string();
+        let row = tools.finish("", outcome(&text), 80);
+        assert!(row.starts_with(marker) && row.contains(status), "{row}");
+    }
+}
+
+#[test]
 fn shell_actions_retain_their_meaning() {
     for (action, text, expected) in [
         ("list", "[]", "0 processes"),
@@ -532,7 +549,8 @@ fn starting_child_does_not_clear_exceptional_outcomes() {
             },
             120,
         );
-        assert!(row.starts_with("! ") && row.contains(label), "{row}");
+        assert_eq!(row.starts_with("! "), !skipped, "{row}");
+        assert!(row.contains(label), "{row}");
     }
 }
 
@@ -845,10 +863,9 @@ fn plan_exceptional_outcomes_keep_title_reason_and_status_without_progress() {
                 } else {
                     "failed"
                 };
+                assert_eq!(row.starts_with('!'), !skipped, "{row}");
                 assert!(
-                    row.starts_with('!')
-                        && row.contains("Plan title")
-                        && row.ends_with(&format!("[{status}]")),
+                    row.contains("Plan title") && row.ends_with(&format!("[{status}]")),
                     "{row}"
                 );
                 assert!(
