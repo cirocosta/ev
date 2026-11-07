@@ -155,6 +155,11 @@ fn model_and_effort_changes_are_acknowledged_and_checked_against_the_catalog() {
     client_notice_case("settings");
 }
 
+#[test]
+fn a_closed_stderr_does_not_fail_a_finished_close() {
+    client_notice_case("close_stderr");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -405,6 +410,14 @@ def resume():
     enter(b'/effort', 'ev: effort: high')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def close_stderr():
+    asked = subprocess.run([binary, 'ask', 'plain question'], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    read, write = os.pipe()
+    os.close(read)
+    closed = subprocess.run([binary, 'close', asked.stderr.split()[-1]], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write)
+    os.close(write)
+    assert closed.returncode == 0, closed.returncode
 
 server = serve()
 try:
