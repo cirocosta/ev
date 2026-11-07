@@ -68,7 +68,7 @@ pub fn run(input: &[String]) -> Result<()> {
         // its exit status 1 means no, so failures take another, and only
         // a yes exits 0, help included.
         "decide" => app.judge(rest).map_err(|error| match error {
-            Error::Help => Error::Usage("decide answers a question; help follows".into()),
+            Error::Help => Error::Usage("decide answers a question, not --help".into()),
             Error::Usage(_) | Error::Child(_) | Error::Failed(_) => error,
             error => Error::Failed(error.to_string()),
         }),

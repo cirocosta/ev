@@ -247,6 +247,10 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        // a screenful of usage would scroll the message off the terminal.
+        assert_eq!(stderr.lines().count(), 2, "{args:?}: {stderr}");
+        assert!(stderr.starts_with("ev: "), "{args:?}: {stderr}");
+        assert!(stderr.contains("ev --help"), "{args:?}: {stderr}");
     }
 }
 
@@ -586,7 +590,7 @@ fn decide_questions_are_checked_before_any_server() {
         // help is no yes.
         (
             &["decide", "--help"],
-            "decide answers a question; help follows",
+            "decide answers a question, not --help",
         ),
     ] {
         let output = command(dir.path()).args(args).output().unwrap();

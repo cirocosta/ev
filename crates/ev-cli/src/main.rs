@@ -94,7 +94,7 @@ fn main() {
         // std ignores SIGPIPE, so a closed stdout surfaces here instead.
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(Error::Usage(message)) => {
-            eprintln!("ev: {message}\n\n{USAGE}");
+            eprintln!("ev: {message}\nrun ev --help for usage");
             2
         }
         Err(Error::Child(code)) => code,
