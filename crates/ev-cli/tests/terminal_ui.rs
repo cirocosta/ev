@@ -147,6 +147,41 @@ os.write(master, b'\x04')
 os.waitpid(pid, 0)
 ";
 
+/// Starting ev with a terminal on only some of its streams must fail at
+/// once: reading a prompt from the terminal looks like a hang.
+#[test]
+fn a_partial_terminal_fails_rather_than_waiting_on_it() {
+    let root = tempfile::tempdir().unwrap();
+    let output = Command::new("python3")
+        .args(["-c", PARTIAL_TERMINAL, env!("CARGO_BIN_EXE_ev")])
+        .arg(root.path())
+        .output()
+        .expect("terminal integration tests require python3");
+    assert!(
+        output.status.success(),
+        "PTY test failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const PARTIAL_TERMINAL: &str = r"
+import os, pty, subprocess, sys
+binary, root = sys.argv[1:]
+master, slave = pty.openpty()
+env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex', TERM='xterm-256color')
+for name, stdout, term in (('pipe', subprocess.PIPE, 'xterm-256color'), ('dumb', slave, 'dumb')):
+    process = subprocess.Popen([binary], cwd=root, env=dict(env, TERM=term), stdin=slave, stdout=stdout, stderr=subprocess.PIPE)
+    try:
+        process.wait(timeout=5)
+    finally:
+        process.kill()
+    assert process.returncode == 1, (name, process.returncode)
+    message = process.stderr.read().decode()
+    assert 'ev ask' in message and 'terminal' in message, (name, message)
+assert not os.path.exists(root+'/state'), 'no server is needed to refuse'
+";
+
 const PTY_TEST: &str = r#"
 import codecs, errno, fcntl, http.client, http.server, json, os, pty, re, select, struct
 import signal, socket, subprocess, sys, termios, threading, time

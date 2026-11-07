@@ -192,7 +192,7 @@ fn missing_terminal_is_a_plain_error() {
         (&["resume", "x"][..], "ev: resume needs a terminal\n"),
         (
             &[],
-            "ev: a terminal or a prompt is required; use ev ask in scripts\n",
+            "ev: the interactive client needs a terminal on stdin and stdout and a TERM other than dumb; pass a prompt, or use ev ask in scripts\n",
         ),
     ] {
         let output = command(dir.path())

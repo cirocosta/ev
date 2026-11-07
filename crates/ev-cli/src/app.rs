@@ -516,13 +516,10 @@ impl App {
                     "{word:?} is not a command; did you mean ev {command}? ev -- {word} sends it as a prompt"
                 )));
             }
-            let mut prompt = args.words.join(" ");
+            let prompt = words_or_stdin(&args)?;
             if !terminal_available() && prompt.is_empty() {
-                prompt = prompt_from(std::io::stdin())?;
-            }
-            if !terminal_available() && prompt.trim().is_empty() {
                 return Err(Error::Message(
-                    "a terminal or a prompt is required; use ev ask in scripts".into(),
+                    "the interactive client needs a terminal on stdin and stdout and a TERM other than dumb; pass a prompt, or use ev ask in scripts".into(),
                 ));
             }
             let client = self.connect(args.get("remote"))?;
@@ -530,11 +527,6 @@ impl App {
             (client, session, prompt)
         };
         if !terminal_available() {
-            if prompt.trim().is_empty() {
-                return Err(Error::Message(
-                    "interactive sessions require a terminal or a prompt".into(),
-                ));
-            }
             eprintln!("ev: session {}", session.id);
             return self.run_ask(&client, &args, &session.id, &prompt);
         }
