@@ -8,8 +8,8 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use ev_gui::{Context, Focusable as _, IntoElement, ParentElement, Styled, div, prelude::*, px};
-use ev_view_terminal::Terminal as PaneTerminal;
 use ev_view_terminal::Metrics;
+use ev_view_terminal::Terminal as PaneTerminal;
 use ev_view_terminal::screen::Size;
 
 use super::{Key, Root, workbench::Surface};
