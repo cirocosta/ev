@@ -1516,3 +1516,32 @@ fn claude_rejects_implicit_model_or_effort_before_spawning() {
         assert!(!error.contains("install claude"), "{error}");
     }
 }
+
+#[test]
+fn instructions_too_long_for_a_command_do_not_read_as_a_missing_claude() {
+    let start = |executable: &str, instructions: String| {
+        let provider = claude::Claude {
+            executable: executable.into(),
+            model: "claude-sonnet-5-5".into(),
+            effort: "low".into(),
+        };
+        provider
+            .run(
+                &Request {
+                    instructions,
+                    ..Request::default()
+                },
+                std::path::Path::new("/"),
+                &BTreeMap::new(),
+                &AtomicBool::new(false),
+                &mut ClaudeHost::default(),
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    let error = start("/bin/sh", "x".repeat(4 << 20));
+    assert!(error.contains("too long"), "{error}");
+    assert!(!error.contains("install claude"), "{error}");
+    let error = start("/not/a/claude/executable", String::new());
+    assert!(error.contains("install claude"), "{error}");
+}

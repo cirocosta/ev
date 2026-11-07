@@ -143,7 +143,16 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let child=command.spawn().map_err(|_|Error::Protocol("start Claude Code: install claude, run claude auth login, and check the session directory".into()))?;
+        let child = command.spawn().map_err(|error| {
+            Error::Protocol(
+                if error.kind() == std::io::ErrorKind::ArgumentListTooLong {
+                    "start Claude Code: session instructions or environment are too long for one command; shorten the instruction files"
+                } else {
+                    "start Claude Code: install claude, run claude auth login, and check the session directory"
+                }
+                .into(),
+            )
+        })?;
         Ok(Process { child })
     }
     pub fn run(
