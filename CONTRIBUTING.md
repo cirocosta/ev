@@ -102,9 +102,9 @@ In another terminal, use the same state and settings variables to connect. Isola
 provider access ([first session](README.md#first-session)) only for deliberate
 live model checks.
 
-To compare code-mode prompts without a rebuild, set `EV_PROMPT_LAB` to a
-directory when starting the server. `codemode.md` there replaces the system
-prompt section, and `codemode-tool.md` replaces the tool description.
+To compare prompts without a rebuild, set `EV_PROMPT_LAB` to a directory when
+starting the server. `system.md` and `codemode.md` there replace those system
+prompt sections, and `codemode-tool.md` replaces the tool description.
 
 ## Checks
 

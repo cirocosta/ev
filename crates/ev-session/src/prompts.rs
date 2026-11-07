@@ -11,7 +11,9 @@ const CODEMODE: &str = include_str!("../prompts/codemode.md");
 const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
 pub(crate) fn compose(session: &Value) -> String {
-    let mut result = SYSTEM.trim_end().to_owned();
+    let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
+        .trim_end()
+        .to_owned();
     section(&mut result, NATIVE);
     // a pod session's tools work in the pod's workspace.
     let cwd = crate::pods::pod_workspace(session);
