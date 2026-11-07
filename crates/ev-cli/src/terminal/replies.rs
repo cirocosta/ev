@@ -24,6 +24,29 @@ pub(super) fn approval(text: &str) -> Option<bool> {
     }
 }
 
+/// One part of a question as the person reads it.
+pub(super) fn prompt(query: &Query) -> String {
+    let mut lines = vec![query.question.clone()];
+    if !query.hint.trim().is_empty() {
+        lines.push(query.hint.trim().to_owned());
+    }
+    for (index, option) in query.options.iter().enumerate() {
+        let mut line = format!("{}. {}", index + 1, option.title);
+        if option.recommended {
+            line.push_str(" (recommended)");
+        }
+        if !option.description.trim().is_empty() {
+            line.push_str(": ");
+            line.push_str(option.description.trim());
+        }
+        lines.push(line);
+    }
+    if query.multiple {
+        lines.push("Enter option numbers separated by commas, or answer in your own words.".into());
+    }
+    lines.join("\n")
+}
+
 pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
     // a command typed here must not reach the model as the answer; a path may.
     if let Some(word) = text
@@ -105,6 +128,31 @@ mod tests {
         for text in ["/tmp/notes", "/modelx", "/plan.md", " /model next"] {
             assert_eq!(parse(&query(false), text).unwrap().text, text);
         }
+    }
+
+    #[test]
+    fn a_question_shows_the_tradeoffs_the_model_wrote_and_nothing_for_blank_ones() {
+        let query: Query = serde_json::from_value(serde_json::json!({
+            "question": "Which scope?",
+            "hint": "  it matters\nsecond line ",
+            "multiple": true,
+            "options": [
+                {"title": "small", "recommended": true, "description": " bounded "},
+                {"title": "large", "description": " \n"},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            prompt(&query),
+            "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large\n\
+             Enter option numbers separated by commas, or answer in your own words."
+        );
+        let blank = Query {
+            question: "Why?".into(),
+            hint: " \n".into(),
+            ..Query::default()
+        };
+        assert_eq!(prompt(&blank), "Why?");
     }
 
     #[test]

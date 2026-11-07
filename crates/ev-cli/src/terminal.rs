@@ -1119,24 +1119,7 @@ impl<'a> Ui<'a> {
             .as_ref()
             .and_then(|question| question.questions.get(self.replies.len()))
         {
-            self.print(&question.question)?;
-            for (index, option) in question.options.iter().enumerate() {
-                self.print(&format!(
-                    "{}. {}{}",
-                    index + 1,
-                    option.title,
-                    if option.recommended {
-                        " (recommended)"
-                    } else {
-                        ""
-                    }
-                ))?;
-            }
-            if question.multiple {
-                self.print(
-                    "Enter option numbers separated by commas, or answer in your own words.",
-                )?;
-            }
+            self.print(&replies::prompt(question))?;
         }
         Ok(())
     }
