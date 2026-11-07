@@ -2019,6 +2019,9 @@ async fn network_callers_see_no_mcp_fingerprints_or_diagnostics() {
     let listed = value(remote_request(remote.clone(), "GET", &path).await).await;
     assert_eq!(listed["servers"][0]["name"], "local");
     assert_eq!(listed["servers"][0]["fingerprint"], "");
+    // ev mcp --remote sends an empty cwd: the server's own workspace.
+    let listed = value(remote_request(remote.clone(), "GET", "/v1/mcp-servers?cwd=").await).await;
+    assert_eq!(listed["servers"][0]["name"], "local");
     let probe = format!("/v1/mcp-servers/probe?cwd={cwd}");
     let probe = remote_request(remote.clone(), "POST", &probe).await;
     assert_eq!(probe.status(), StatusCode::FORBIDDEN);

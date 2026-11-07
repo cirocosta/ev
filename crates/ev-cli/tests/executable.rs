@@ -309,6 +309,80 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
 }
 
 #[test]
+fn mcp_remote_local_works_in_the_callers_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    let _guard = guard(dir.path());
+    // the server starts here, and the caller works elsewhere.
+    checked(command(dir.path()).arg("sessions").output().unwrap());
+    let work = dir.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let server = json!({"transport":"stdio","command":"/bin/cat"});
+    fs::write(work.join("tool.json"), server.to_string()).unwrap();
+    fs::write(
+        work.join(".mcp.json"),
+        json!({"servers":{"named":server}}).to_string(),
+    )
+    .unwrap();
+    let mcp = |args: &[&str]| {
+        let mut command = command(dir.path());
+        command.current_dir(&work).arg("mcp").args(args);
+        checked(command.output().unwrap())
+    };
+    let listed = mcp(&["list", "--remote", "local"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("named"), "{listed}");
+    // the file is relative to the workspace; the server's holds no such file.
+    mcp(&["add", "--remote", "local", "added", "tool.json"]);
+    let shown = mcp(&["show", "added", "--remote", "local"]);
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("/bin/cat"), "{shown}");
+}
+
+#[test]
+fn mcp_remote_naming_this_machine_works_in_the_callers_directory() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let version = checked(command(dir.path()).arg("version").output().unwrap());
+    let build = String::from_utf8(version.stdout).unwrap();
+    let build = build.trim().strip_prefix("ev ").unwrap().to_owned();
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let listener = UnixListener::bind(dir.path().join("state/ev.sock")).unwrap();
+    // a server lists itself only on a tailnet, so this stands in for one.
+    let fixture = std::thread::spawn(move || {
+        let answers = [
+            json!({"api":ev_protocol::API,"build":build}),
+            json!([{"name":"myhost","self":true}]),
+            json!({"servers":[]}),
+        ];
+        answers.map(|body| {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let head = (&mut reader)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            let body = body.to_string();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            head[0].clone()
+        })
+    });
+    let work = dir.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let mut mcp = command(dir.path());
+    mcp.current_dir(&work)
+        .args(["mcp", "list", "--remote", "myhost"]);
+    checked(mcp.output().unwrap());
+    let [.., listed] = fixture.join().unwrap();
+    assert!(listed.contains("%2Fwork "), "{listed}");
+}
+
+#[test]
 fn prompt_text_is_never_answered_with_help() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("state"), "").unwrap();

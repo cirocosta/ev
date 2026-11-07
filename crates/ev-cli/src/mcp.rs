@@ -25,18 +25,25 @@ impl App {
         if args.flag("connect") && action != "list" {
             return Err(Error::Usage("--connect requires mcp list".into()));
         }
-        let cwd = if args.get("cwd").is_empty() && args.get("remote").is_empty() {
-            std::env::current_dir()?.to_string_lossy().into_owned()
-        } else {
-            args.get("cwd").to_owned()
+        let here = || -> Result<String> {
+            Ok(match args.get("cwd") {
+                "" => std::env::current_dir()?.to_string_lossy().into_owned(),
+                cwd => cwd.to_owned(),
+            })
         };
         if let [action @ ("auth" | "logout"), name] = words.as_slice() {
             if !args.get("remote").is_empty() {
                 return Err(Error::Usage("MCP auth and logout require a terminal on the execution host; do not use --remote".into()));
             }
-            return self.mcp_auth(action, name, &cwd);
+            return self.mcp_auth(action, name, &here()?);
         }
         let client = self.connect(args.get("remote"))?;
+        // this directory means nothing to another machine, which uses its own.
+        let cwd = if self.local_client(&client) {
+            here()?
+        } else {
+            args.get("cwd").to_owned()
+        };
         match words.as_slice() {
             ["list"] => writeln!(
                 std::io::stdout(),

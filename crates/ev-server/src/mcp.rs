@@ -17,6 +17,7 @@ fn config(call: &Call) -> ev_mcp::Config {
         workspace: call
             .query
             .get("cwd")
+            .filter(|cwd| !cwd.is_empty())
             .map_or_else(|| call.app.config.cwd.clone(), std::path::PathBuf::from),
     }
 }
