@@ -95,10 +95,13 @@ impl Draft {
                 self.cursor = self.text.len();
             }
             KeyCode::Backspace if alt => self.erase(self.word_left(), self.cursor),
-            KeyCode::Backspace => self.erase(self.previous(), self.cursor),
+            KeyCode::Backspace | KeyCode::Char('h') if ctrl || key.code == KeyCode::Backspace => {
+                self.erase(self.previous(), self.cursor);
+            }
             KeyCode::Delete | KeyCode::Char('d') if ctrl || key.code == KeyCode::Delete => {
                 self.erase(self.cursor, self.next());
             }
+            KeyCode::Char('d') if alt => self.erase(self.cursor, self.word_right()),
             KeyCode::Char('w') if ctrl => self.erase(self.word_left(), self.cursor),
             KeyCode::Char('u') if ctrl => self.erase(0, self.cursor),
             KeyCode::Char('k') if ctrl => self.erase(self.cursor, self.text.len()),
@@ -106,7 +109,7 @@ impl Draft {
             KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.insert("\n");
             }
-            KeyCode::Char(character) if !ctrl => self.insert(&character.to_string()),
+            KeyCode::Char(character) if !ctrl && !alt => self.insert(&character.to_string()),
             _ => return false,
         }
         true
@@ -356,6 +359,23 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ctrl_h_erases_alt_d_deletes_a_word_and_other_alt_letters_insert_nothing() {
+        let ctrl = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        let alt = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::ALT);
+        let mut draft = Draft::default();
+        draft.set("one two");
+        draft.edit(ctrl('h'));
+        assert_eq!(&*draft, "one tw");
+        draft.edit(alt('x'));
+        assert_eq!(&*draft, "one tw");
+        draft.edit(alt('b'));
+        draft.edit(alt('d'));
+        assert_eq!(&*draft, "one ");
+        draft.edit(KeyCode::Char('é').into());
+        assert_eq!(&*draft, "one é");
+    }
+
     #[test]
     fn activity_has_blank_lines_above_and_below_but_idle_stays_compact() {
         let draft = Draft::default();
