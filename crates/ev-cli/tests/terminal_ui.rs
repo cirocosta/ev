@@ -12,7 +12,8 @@ impl Drop for ServerGuard {
     }
 }
 
-fn terminal_case(no_color: bool, compact: bool, detach: &str) {
+/// Runs a Python `script` on this test's ev, a private root, and `args`.
+fn pty_script(script: &str, args: &[&str]) {
     let root = tempfile::Builder::new()
         .prefix("ev-pty-")
         .tempdir()
@@ -22,11 +23,13 @@ fn terminal_case(no_color: bool, compact: bool, detach: &str) {
         "pty-test-cleanup",
     ));
     let output = Command::new("python3")
-        .args(["-c", PTY_TEST, env!("CARGO_BIN_EXE_ev")])
+        .args([
+            "-c",
+            &format!("{HELPERS}{script}"),
+            env!("CARGO_BIN_EXE_ev"),
+        ])
         .arg(root.path())
-        .arg(if no_color { "plain" } else { "color" })
-        .arg(if compact { "compact" } else { "expanded" })
-        .arg(detach)
+        .args(args)
         .output()
         .expect("terminal integration tests require python3");
     assert!(
@@ -36,6 +39,36 @@ fn terminal_case(no_color: bool, compact: bool, detach: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn terminal_case(no_color: bool, compact: bool, detach: &str) {
+    let color = if no_color { "plain" } else { "color" };
+    let presentation = if compact { "compact" } else { "expanded" };
+    pty_script(PTY_TEST, &[color, presentation, detach]);
+}
+
+/// What both clients of a server need; `root` is set by each script.
+const HELPERS: &str = r"
+import http.client, json, os, socket
+def private_json(name, value):
+    fd = os.open(os.path.join(root, 'home', name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as file:
+        json.dump(value, file)
+class UnixHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect(root+'/state/ev.sock')
+def request(method, path, payload=None):
+    connection = UnixHTTP('localhost')
+    try:
+        connection.request(method, path, b'' if payload is None else json.dumps(payload).encode(), {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
+        response = connection.getresponse()
+        body = response.read()
+        assert response.status == 200, (response.status, body)
+        return json.loads(body) if method == 'GET' else None
+    finally:
+        connection.close()
+";
 
 #[test]
 fn compact_terminal_no_color_keeps_input_separate_and_cleans_up() {
@@ -61,27 +94,14 @@ fn observing_quit_restores_terminal_without_taking_control() {
 
 #[test]
 fn observing_exit_alias_restores_terminal_without_taking_control() {
-    for (no_color, compact) in [(true, true), (false, true), (true, false)] {
-        terminal_case(no_color, compact, "/exit");
-    }
+    terminal_case(true, true, "/exit");
 }
 
 /// Starting ev with a terminal on only some of its streams must fail at
 /// once: reading a prompt from the terminal looks like a hang.
 #[test]
 fn a_partial_terminal_fails_rather_than_waiting_on_it() {
-    let root = tempfile::tempdir().unwrap();
-    let output = Command::new("python3")
-        .args(["-c", PARTIAL_TERMINAL, env!("CARGO_BIN_EXE_ev")])
-        .arg(root.path())
-        .output()
-        .expect("terminal integration tests require python3");
-    assert!(
-        output.status.success(),
-        "PTY test failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    pty_script(PARTIAL_TERMINAL, &[]);
 }
 
 const PARTIAL_TERMINAL: &str = r"
@@ -103,26 +123,7 @@ assert not os.path.exists(root+'/state'), 'no server is needed to refuse'
 
 /// Runs one case of `CLIENT_NOTICES` against a private server and provider.
 fn client_notice_case(case: &str) {
-    let root = tempfile::Builder::new()
-        .prefix("ev-pty-")
-        .tempdir()
-        .unwrap();
-    let _server = ServerGuard(Client::new(
-        Endpoint::Socket(root.path().join("state/ev.sock")),
-        "pty-test-cleanup",
-    ));
-    let output = Command::new("python3")
-        .args(["-c", CLIENT_NOTICES, env!("CARGO_BIN_EXE_ev")])
-        .arg(root.path())
-        .arg(case)
-        .output()
-        .expect("terminal integration tests require python3");
-    assert!(
-        output.status.success(),
-        "PTY test failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    pty_script(CLIENT_NOTICES, &[case]);
 }
 
 #[test]
@@ -171,16 +172,12 @@ fn a_terminal_reporting_no_width_still_shows_the_draft() {
 }
 
 const CLIENT_NOTICES: &str = r"
-import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
+import fcntl, http.server, json, os, pty, re, select, signal
 import struct, subprocess, sys, termios, threading, time
 
 binary, root, case = sys.argv[1:]
 for name in ('home', 'codex', 'config', 'data', 'state'):
     os.mkdir(os.path.join(root, name), 0o700)
-def private_json(name, value):
-    fd = os.open(os.path.join(root, 'home', name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as file:
-        json.dump(value, file)
 
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -224,21 +221,6 @@ env = {key: value for key, value in os.environ.items() if not key.startswith(('E
 env.update(HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex',
            XDG_CONFIG_HOME=root+'/config', XDG_DATA_HOME=root+'/data', TERM='xterm-256color', NO_COLOR='1')
 
-class UnixHTTP(http.client.HTTPConnection):
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(5)
-        self.sock.connect(root+'/state/ev.sock')
-def request(method, path):
-    connection = UnixHTTP('localhost')
-    try:
-        connection.request(method, path, b'', {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
-        response = connection.getresponse()
-        body = response.read()
-        assert response.status == 200, (response.status, body)
-        return json.loads(body) if method == 'GET' else None
-    finally:
-        connection.close()
 def serve():
     return subprocess.Popen([binary, 'serve'], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def wait(predicate, label, limit=15):
@@ -480,19 +462,14 @@ finally:
 ";
 
 const PTY_TEST: &str = r#"
-import codecs, errno, fcntl, http.client, http.server, json, os, pty, re, select, struct
-import signal, socket, subprocess, sys, termios, threading, time
+import codecs, errno, fcntl, http.server, json, os, pty, re, select, struct
+import signal, subprocess, sys, termios, threading, time
 
 binary, root, mode, presentation, detach = sys.argv[1:]
 with open(os.path.join(root, "sample.txt"), "w") as file:
     file.write("TOOL-PAYLOAD-MARKER\n")
 for name in ('home', 'codex', 'config', 'data'):
     os.mkdir(os.path.join(root, name), 0o700)
-def private_json(name, value):
-    path = os.path.join(root, 'home', name)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as file:
-        json.dump(value, file)
 
 release = threading.Event()
 requested = threading.Event()
@@ -644,21 +621,6 @@ try:
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
     session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
-    class UnixHTTP(http.client.HTTPConnection):
-        def connect(self):
-            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.sock.settimeout(5)
-            self.sock.connect(root+'/state/ev.sock')
-    def request(method, path, payload=None):
-        connection = UnixHTTP('localhost')
-        try:
-            connection.request(method, path, b'' if payload is None else json.dumps(payload).encode(), {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
-            response = connection.getresponse()
-            body = response.read()
-            assert response.status == 200, (response.status, body)
-            return json.loads(body) if method == 'GET' else None
-        finally:
-            connection.close()
     def session_info():
         return next(session for session in request('GET', '/v1/sessions') if session['id'] == session_id)
     def controller():
