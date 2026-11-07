@@ -526,10 +526,16 @@ fn row(
         String::new()
     };
     let detail = fit(detail, available);
-    let line = format!(
-        "{heading}{prefix}{}{detail}{suffix}{continuation}",
-        if detail.is_empty() { "" } else { "  " }
-    );
+    // a long name's second row exists only to carry what follows it.
+    let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
+    let line = if !heading.is_empty() && bare {
+        heading.trim_end().to_owned()
+    } else {
+        format!(
+            "{heading}{prefix}{}{detail}{suffix}{continuation}",
+            if detail.is_empty() { "" } else { "  " }
+        )
+    };
     // narrow terminals wrap identity and exceptional status instead of discarding them.
     let mut wrapped = String::new();
     let mut used = 0;

@@ -21,6 +21,28 @@ fn outcome(text: &str) -> Outcome<'_> {
 }
 
 #[test]
+fn a_long_name_with_nothing_to_report_is_one_row() {
+    assert_eq!(
+        row("present_plan", None, "", "", false, 80),
+        "· present_plan"
+    );
+    // narrow terminals still wrap the name.
+    assert_eq!(
+        row("present_plan", None, "", "", false, 6),
+        "· pre\nsent_\nplan"
+    );
+    // anything to say keeps the second row.
+    assert_eq!(
+        row("present_plan", None, "presented", "failed", true, 80),
+        "! present_plan\n! tool             presented [failed]"
+    );
+    assert_eq!(
+        row("present_plan", Some(5), "", "", false, 80),
+        "· present_plan\n· tool        5ms"
+    );
+}
+
+#[test]
 fn successful_reads_hide_payloads_and_use_recorded_timing() {
     let mut tools = Tools::new(true);
     assert_eq!(
