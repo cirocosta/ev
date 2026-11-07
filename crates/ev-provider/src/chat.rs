@@ -20,6 +20,8 @@ pub struct Config {
     pub vision: Option<bool>,
     pub context_tokens: usize,
     pub auto_compact_tokens: usize,
+    /// Used only when a request has no explicit output limit.
+    pub default_output_tokens: Option<u32>,
     pub headers: BTreeMap<String, String>,
     /// Mark prompt cache breakpoints with `cache_control`, which chat
     /// endpoints pass to Anthropic models. Other models do not cache by
@@ -37,6 +39,7 @@ impl Config {
             vision: None,
             context_tokens: 128_000,
             auto_compact_tokens: 0,
+            default_output_tokens: None,
             headers: BTreeMap::new(),
             cache_control: false,
         }
@@ -73,7 +76,9 @@ impl Chat {
         self.config.cache_control && !lock_refused().contains(&self.config.url)
     }
     fn body_marked(&self, request: &Request, breakpoints: bool) -> Result<Value, Error> {
-        let output_limit = request.output_limit()?;
+        let output_limit = request
+            .output_limit()?
+            .or(self.config.default_output_tokens);
         // a breakpoint goes on a text part, so text is always sent as
         // parts, and a request keeps the bytes of the one before it.
         let text = |text: &str| {
@@ -555,13 +560,20 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn validate(&self) -> Result<(), Error> {
-        if self.finish == "stop" && !self.calls.is_empty()
-            || self.finish == "tool_calls" && self.calls.is_empty()
-            || !["stop", "tool_calls"].contains(&self.finish.as_str())
-        {
-            return Err(Error::Protocol(
-                "chat completion has no usable finish reason or unfinished calls".into(),
-            ));
+        let invalid = match self.finish.as_str() {
+            "stop" if !self.calls.is_empty() => {
+                Some("chat completion stopped with unfinished tool calls")
+            }
+            "tool_calls" if self.calls.is_empty() => {
+                Some("chat completion finished tool calls without any calls")
+            }
+            "stop" | "tool_calls" => None,
+            "length" => Some("chat completion reached its output token limit"),
+            "content_filter" => Some("chat completion was blocked by a content filter"),
+            _ => Some("chat completion has no usable finish reason"),
+        };
+        if let Some(message) = invalid {
+            return Err(Error::Protocol(message.into()));
         }
         let mut ids = HashSet::new();
         for call in self.calls.values() {
@@ -873,6 +885,88 @@ mod tests {
         callback(Progress::Text("reused".into()));
         assert_eq!(progress, vec![Progress::Text("reused".into())]);
     }
+    #[test]
+    fn configured_output_default_leaves_room_for_reasoning_and_explicit_caps_win() {
+        let mut config = Config::new(
+            "ai-model-router".into(),
+            "Heavy".into(),
+            "https://example.com/v1/chat/completions".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        let plain = Chat::new(config.clone()).unwrap();
+        assert!(
+            plain
+                .body(&Request::default())
+                .unwrap()
+                .get("max_completion_tokens")
+                .is_none()
+        );
+        config.default_output_tokens = Some(128_000);
+        let provider = Chat::new(config).unwrap();
+        assert_eq!(
+            provider.body(&Request::default()).unwrap()["max_completion_tokens"],
+            128_000
+        );
+        let request = Request {
+            max_output_tokens: Some(4096),
+            ..Request::default()
+        };
+        assert_eq!(
+            provider.body(&request).unwrap()["max_completion_tokens"],
+            4096
+        );
+        let invalid = Request {
+            max_output_tokens: Some(0),
+            ..Request::default()
+        };
+        assert!(provider.body(&invalid).is_err());
+    }
+
+    #[test]
+    fn terminal_errors_distinguish_output_limit_and_incomplete_calls() {
+        for (finish, calls, expected) in [
+            (
+                "length",
+                false,
+                "chat completion reached its output token limit",
+            ),
+            (
+                "stop",
+                true,
+                "chat completion stopped with unfinished tool calls",
+            ),
+            (
+                "tool_calls",
+                false,
+                "chat completion finished tool calls without any calls",
+            ),
+            (
+                "content_filter",
+                false,
+                "chat completion was blocked by a content filter",
+            ),
+            ("", false, "chat completion has no usable finish reason"),
+            (
+                "secret-fixture",
+                false,
+                "chat completion has no usable finish reason",
+            ),
+        ] {
+            let mut callback = |_| {};
+            let mut stream = Stream::new("p", "m", &mut callback, Instant::now());
+            let delta = if calls {
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"{}"}}]})
+            } else {
+                json!({})
+            };
+            stream
+                .consume(&serde_json::to_vec(&chunk(delta, json!(finish))).unwrap())
+                .unwrap();
+            let error = stream.consume(b"[DONE]").unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
     #[test]
     fn malformed_terminal_contracts_are_rejected() {
         for events in [
