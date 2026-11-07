@@ -361,6 +361,17 @@ fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult
 /// Replace the directory entry, preserving the existing target's mode.
 /// Edits canonicalize symlinks before calling this function; writes replace the link.
 pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
+    // a rename needs only the directory's permission, so it would replace a
+    // file that a shell's write to it would be refused. Nothing has happened yet.
+    if let Ok(metadata) = fs::metadata(path)
+        && nix::unistd::access(path, nix::unistd::AccessFlags::W_OK).is_err()
+    {
+        return Err(ToolError(format!(
+            "{} is read-only (mode {:04o})",
+            path.display(),
+            metadata.permissions().mode() & 0o7777
+        )));
+    }
     let parent = path
         .parent()
         .ok_or_else(|| ToolError("file has no parent directory".into()))?;

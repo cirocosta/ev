@@ -508,3 +508,49 @@ fn a_program_step_with_no_real_wait_never_starts() {
     let poll = call("shell", json!({"action":"poll","id":"sh1","yield_ms":0}));
     assert!(!tools.execute_structured(&poll, &off).0.failed);
 }
+
+#[test]
+fn file_tools_refuse_a_read_only_file_before_any_effect() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("kite.py");
+    std::fs::write(&path, "RATE = 19\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // root writes through any mode, and so would its shell.
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        return;
+    }
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    for run in [
+        call(
+            "edit_file",
+            json!({"path":"kite.py","old_string":"RATE","new_string":"TAX_RATE"}),
+        ),
+        call("write_file", json!({"path":"kite.py","content":"gone\n"})),
+    ] {
+        for result in [
+            tools.execute(&run, &off),
+            tools.execute_structured(&run, &off).0,
+        ] {
+            assert!(result.failed, "{}: {}", run.name, result.text);
+            assert!(result.text.contains("read-only"), "{}", result.text);
+            assert!(result.text.contains("kite.py"), "{}", result.text);
+            assert!(result.facts.is_none());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "RATE = 19\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444);
+        // no temporary file stays behind, so the failure has no effect at all.
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+    // a link to it reaches the same file, for an edit and a write.
+    std::os::unix::fs::symlink("kite.py", directory.path().join("alias")).unwrap();
+    let write = call("write_file", json!({"path":"alias","content":"gone\n"}));
+    assert!(tools.execute(&write, &off).failed);
+    // a writable file and a new one are unaffected.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!tools.execute(&write, &off).failed);
+    let new = call("write_file", json!({"path":"sub/new.py","content":"x"}));
+    assert!(!tools.execute(&new, &off).failed);
+}
