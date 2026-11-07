@@ -1492,3 +1492,91 @@ fn synthetic_response_extracts_nested_fields() {
         "null"
     );
 }
+
+#[test]
+fn num_reads_numeric_text() {
+    for (text, want) in [
+        ("05", "5"),
+        ("0031", "31"),
+        ("000", "0"),
+        ("-12.50", "-12.5"),
+        ("+12.50", "12.5"),
+        (" 7 ", "7"),
+        ("\t7\n", "7"),
+        (".75", "0.75"),
+        ("-.5", "-0.5"),
+        ("5.", "5"),
+        ("-0", "0"),
+    ] {
+        assert_eq!(ok(&format!("(num {text:?})")), want, "{text:?}");
+        assert_eq!(ok(&format!("(num {text:?} 99)")), want, "{text:?}");
+    }
+    assert_eq!(ok("(num -1.5)"), "-1.5");
+    assert_eq!(
+        ok(r#"(sum x [1 "2" " 3 " null "n/a" ".5" "+1.5" {"a":1}] (num x 0))"#),
+        "8"
+    );
+}
+
+#[test]
+fn num_rejects_what_it_cannot_read_unless_given_a_default() {
+    for text in [
+        "", " ", "n/a", "--", "-", "+", ".", "+.", "1.2.3", "1e5", "0x10", "1,000", "1 2", "+-1",
+        "NaN", "inf", "Infinity", "١٢",
+    ] {
+        let error = err(&format!("(num {text:?})"));
+        assert!(error.contains(&format!("{text:?}")), "{error}");
+        assert_eq!(ok(&format!("(num {text:?} 0)")), "0", "{text:?}");
+    }
+    for (value, kind) in [
+        ("null", "null"),
+        ("true", "boolean"),
+        ("[1]", "array"),
+        (r#"{"a":1}"#, "object"),
+    ] {
+        let error = err(&format!("(num {value})"));
+        assert!(error.contains(kind), "{error}");
+        assert_eq!(ok(&format!("(num {value} -1)")), "-1", "{value}");
+    }
+    assert_eq!(ok(r#"(num "x" null)"#), "null");
+
+    // the diagnostic quotes an excerpt, not the whole input.
+    let long = err(&format!("(num {:?})", "x".repeat(10_000)));
+    assert!(long.contains("[truncated]") && long.len() < 1024, "{long}");
+    let beyond_range = format!("{:?}", "1".repeat(400));
+    assert!(err(&format!("(num {beyond_range})")).contains("111"));
+    assert_eq!(ok(&format!("(num {beyond_range} 0)")), "0");
+
+    assert!(err("(num)").contains("(num value [default])"));
+    assert!(err("(num 1 2 3)").contains("(num value [default])"));
+}
+
+#[test]
+fn num_keeps_integers_beyond_two_to_the_53_exact() {
+    for (source, want) in [
+        (r#"(num "9007199254740993")"#, "9007199254740993"),
+        (r#"(num "+0009007199254740993")"#, "9007199254740993"),
+        (r#"(num " -9007199254740993 ")"#, "-9007199254740993"),
+        (r#"(num "9007199254740991")"#, "9007199254740991"),
+        ("(num 9007199254740993)", "9007199254740993"),
+        ("(num 9007199254740993 0)", "9007199254740993"),
+        (r#"(= (num "9007199254740993") 9007199254740993)"#, "true"),
+        (r#"(= (num "9007199254740993") 9007199254740992)"#, "false"),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+    assert!(err(r#"(+ (num "9007199254740993") 1)"#).contains("exact tokens"));
+}
+
+#[test]
+fn num_default_covers_bad_input_only() {
+    // exhausting a budget still stops, and a recipe is not bad input.
+    let limits = Limits {
+        bytes: 3,
+        ..Limits::default()
+    };
+    let error = eval_with(r#"(num "12345" 0)"#, &limits, &mut Fake::default()).unwrap_err();
+    assert!(error.message.contains("data bytes"), "{error}");
+    let error = err(r#"(num (defer "read_file" {"path":"a"}) 0)"#);
+    assert!(error.contains("unresolved recipe"), "{error}");
+}

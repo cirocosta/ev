@@ -65,6 +65,8 @@ pub enum Op {
     Reverse,
     /// Rounds to an integer, or to the number of decimals below it.
     Round(u32),
+    /// Reads a number from a value, with a default below it when given two.
+    Num(u32),
     /// Pops an array and opens an iteration frame.
     Start(Iter),
     /// Binds the next item to a slot, or jumps once the array is exhausted.
@@ -404,7 +406,7 @@ fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
         "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
-        | "-" | "/" | "round" | "defer" => 2,
+        | "-" | "/" | "round" | "defer" | "num" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
             3
         }
@@ -766,6 +768,10 @@ impl Compiler {
             "round" => {
                 self.arity(name, n == 1 || n == 2, "number [decimals]", at)?;
                 (Op::Round(to_u32(n)), None)
+            }
+            "num" => {
+                self.arity(name, n == 1 || n == 2, "value [default]", at)?;
+                (Op::Num(to_u32(n)), None)
             }
             _ if self.scope.iter().any(|(n, _)| n == name) => {
                 return Err((

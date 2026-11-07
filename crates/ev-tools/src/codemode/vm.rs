@@ -250,6 +250,7 @@ impl Vm<'_> {
                 | Op::Slice
                 | Op::Assoc
                 | Op::Reverse
+                | Op::Num(_)
                 | Op::Call
                 | Op::Defer
         ) {
@@ -456,6 +457,25 @@ impl Vm<'_> {
                     return Err("round needs a number".into());
                 };
                 stack.push(Value::Num(round(x, decimals.as_ref())?));
+            }
+            Op::Num(n) => {
+                let fallback = (n == 2).then(|| pop(stack));
+                let v = pop(stack);
+                v.concrete()?;
+                let parsed = match &v {
+                    Value::Num(_) | Value::Big(_) => Some(v.clone()),
+                    Value::Str(text) => {
+                        budget.bytes(text.len())?;
+                        budget.values(1)?;
+                        numeric(text)
+                    }
+                    _ => None,
+                };
+                stack.push(match (parsed, fallback) {
+                    (Some(number), _) => number,
+                    (None, Some(fallback)) => fallback,
+                    (None, None) => return Err(not_numeric(&v)),
+                });
             }
             Op::Defer => {
                 let arguments = pop(stack);
@@ -791,6 +811,42 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
     } else {
         Err("arithmetic result is not finite".into())
     }
+}
+
+/// Reads an optional sign, digits, and an optional decimal point. Data often
+/// holds "+1", "05" and ".5", which JSON rejects, so this rewrites them first.
+fn numeric(text: &str) -> Option<Value> {
+    let text = text.trim();
+    let (sign, unsigned) = match text.as_bytes().first()? {
+        b'-' => ("-", &text[1..]),
+        b'+' => ("", &text[1..]),
+        _ => ("", text),
+    };
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty()) || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let whole = match whole.trim_start_matches('0') {
+        "" => "0",
+        significant => significant,
+    };
+    let token = if fraction.is_empty() {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    };
+    json::number_value(&token).ok()
+}
+
+fn not_numeric(got: &Value) -> String {
+    let mut error = LookupDiagnostic {
+        text: "num needs a number or numeric string, got ".into(),
+        truncated: false,
+    };
+    error.key(got);
+    let _ = error.write_str("; (num v default) supplies a default");
+    error.text
 }
 
 fn concat(parts: Vec<Value>, budget: &mut Budget) -> Result<Value, String> {
