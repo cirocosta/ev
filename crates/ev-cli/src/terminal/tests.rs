@@ -784,6 +784,50 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     assert_eq!(&*ui.draft, "n");
 }
 #[test]
+fn a_failed_submit_says_where_its_text_went_only_when_the_draft_does_not_show_it() {
+    let app = test_app();
+    // what the draft held, and whether a notice names the text.
+    for (held, notice) in [("", false), ("sent", false), ("next line", true)] {
+        let mut ui = test_ui(&app);
+        ui.draft.set(held);
+        ui.failed(
+            &Error::Message("Connection refused".into()),
+            Failure::Input(Box::new(Input {
+                id: "stable".into(),
+                text: "sent".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        let expected: &[&str] = if notice {
+            &["  ev: not confirmed, and Up recalls it: \"sent\""]
+        } else {
+            &[]
+        };
+        assert_eq!(ui.replay.take_text("abc"), expected, "{held}");
+    }
+    // a long paste shows only its start, and claims nothing about the session.
+    let text = format!("x{}", "é".repeat(10_000));
+    let mut ui = test_ui(&app);
+    ui.draft.set("next line");
+    ui.failed(
+        &Error::Message("Connection refused".into()),
+        Failure::Input(Box::new(Input {
+            id: "stable".into(),
+            text: text.clone(),
+            ..Input::default()
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        ui.replay.take_text("abc"),
+        [format!(
+            "  ev: not confirmed, and Up recalls it: {:?}...",
+            &text[..239]
+        )]
+    );
+}
+#[test]
 fn failed_submit_restores_draft_and_keeps_the_same_retry_identity() {
     let app = test_app();
     let mut ui = test_ui(&app);

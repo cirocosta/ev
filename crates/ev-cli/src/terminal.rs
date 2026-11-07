@@ -498,6 +498,16 @@ impl<'a> Ui<'a> {
             Failure::Input(input) if !self.state.seen(&input.id) => {
                 if self.draft.is_empty() {
                     self.draft.set(&input.text);
+                } else if *self.draft != *input.text {
+                    // a full queue leaves the text in the draft and out of history.
+                    // no clip: its notice would say the session holds this text.
+                    let end = input.text.floor_char_boundary(240);
+                    let more = if end < input.text.len() { "..." } else { "" };
+                    let text = &input.text[..end];
+                    self.emit(feed::block(
+                        " ",
+                        &format!("ev: not confirmed, and Up recalls it: {text:?}{more}"),
+                    ))?;
                 }
                 self.retry_input = Some(*input);
             }
