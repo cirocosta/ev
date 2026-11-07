@@ -332,14 +332,7 @@ impl Factory {
             Arc::new(move || Ok(key.clone())),
         );
         cfg.version.clone_from(&self.version);
-        if captured.adapter == "router" {
-            // LiteLLM otherwise defaults Claude to 4096, including thinking.
-            cfg.default_output_tokens = match selected {
-                "Heavy" => Some(128_000),
-                "Smart" | "Fast" => Some(131_072),
-                _ => None,
-            };
-        }
+        cfg.default_output_tokens = default_output_tokens(&captured.adapter, selected);
         cfg.cache_control = caches_by_breakpoint(&captured.adapter, selected);
         let metadata = catalog::describe_remote(
             &self.home,
@@ -368,13 +361,22 @@ impl Factory {
     }
 }
 
+fn default_output_tokens(adapter: &str, model: &str) -> Option<u32> {
+    // LiteLLM otherwise defaults Claude to 4096, including thinking.
+    match (adapter, model) {
+        ("router", "Heavy") => Some(128_000),
+        ("router", "Smart" | "Fast") => Some(131_072),
+        _ => None,
+    }
+}
+
 /// Whether `model` on a chat connection of `adapter` is an Anthropic
 /// model, which caches a prompt only where the request marks it: named
-/// `anthropic/...` on `openrouter` and `claude-...` on `router`.
+/// `anthropic/...` on `openrouter`, and `Heavy` or `claude-...` on `router`.
 fn caches_by_breakpoint(adapter: &str, model: &str) -> bool {
     match adapter {
         "openrouter" => model.starts_with("anthropic/"),
-        "router" => model.starts_with("claude-"),
+        "router" => model == "Heavy" || model.starts_with("claude-"),
         _ => false,
     }
 }
