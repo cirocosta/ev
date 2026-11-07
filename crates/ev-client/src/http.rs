@@ -285,7 +285,7 @@ fn connect_socket(path: &Path) -> io::Result<UnixStream> {
         io::Error::new(
             error.kind(),
             format!(
-                "{}: {error}; set EV_STATE to a shorter directory",
+                "{}: too long for a Unix socket; set EV_STATE to a shorter directory",
                 path.display()
             ),
         )
