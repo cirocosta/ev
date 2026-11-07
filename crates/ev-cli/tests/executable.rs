@@ -64,7 +64,23 @@ fn private_json(path: &Path, value: &Value) {
     serde_json::to_writer(&mut file, value).unwrap();
 }
 
+/// A state under `root` whose server stays off the tailnet.
+fn local_home(root: &Path) {
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+}
+
 struct ServerGuard(Client);
+fn guard(root: &Path) -> ServerGuard {
+    ServerGuard(Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "test-inspector",
+    ))
+}
 impl Drop for ServerGuard {
     fn drop(&mut self) {
         if std::thread::panicking()
@@ -371,15 +387,8 @@ fn non_utf8_arguments_are_usage_errors() {
 fn failures_name_the_path_and_no_http_status() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir(root.join("home")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
-    let _server = ServerGuard(Client::new(
-        Endpoint::Socket(root.join("state/ev.sock")),
-        "test-cleanup",
-    ));
+    local_home(root);
+    let _server = guard(root);
     let file = root.join("plain-file");
     fs::write(&file, "").unwrap();
     let file = file.to_str().unwrap();
@@ -421,15 +430,8 @@ fn a_removed_working_directory_is_named_as_the_problem() {
     let dir = tempfile::tempdir().unwrap();
     let gone = dir.path().join("gone");
     fs::create_dir(&gone).unwrap();
-    fs::create_dir(dir.path().join("home")).unwrap();
-    private_json(
-        &dir.path().join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
-    let _server = ServerGuard(Client::new(
-        Endpoint::Socket(dir.path().join("state/ev.sock")),
-        "test-cleanup",
-    ));
+    local_home(dir.path());
+    let _server = guard(dir.path());
     // a running server: one started from here would inherit the same problem.
     checked(command(dir.path()).arg("sessions").output().unwrap());
     let output = Command::new("/bin/sh")
@@ -512,12 +514,7 @@ struct RunningAsk {
 /// Sets up the state under `root` with a provider that never answers,
 /// and reports each request that reaches it.
 fn silent_provider(root: &Path) -> mpsc::Receiver<()> {
-    fs::create_dir(root.join("home")).unwrap();
-    fs::create_dir(root.join("codex")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
+    local_home(root);
     let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
     fixture_connection(root, &fixture);
     let (requested, requests) = mpsc::channel();
@@ -534,10 +531,7 @@ fn silent_provider(root: &Path) -> mpsc::Receiver<()> {
 
 impl RunningAsk {
     fn start(root: &Path, requests: &mpsc::Receiver<()>) -> Self {
-        let server = ServerGuard(Client::new(
-            Endpoint::Socket(root.join("state/ev.sock")),
-            "test-inspector",
-        ));
+        let server = guard(root);
         let mut child = command(root)
             .args(["ask", "test prompt"])
             .stdin(Stdio::null())
@@ -723,13 +717,8 @@ fn fixture_chat(
 fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir(root.join("home")).unwrap();
-    fs::create_dir(root.join("codex")).unwrap();
+    local_home(root);
     fs::create_dir(root.join("src")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
     let provider = fixture_chat(root, 4, move |body| {
         let said: Vec<_> = body["messages"]
             .as_array()
@@ -799,12 +788,7 @@ fn words_near_no_command_or_escaped_are_prompts() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir(root.join("home")).unwrap();
-        fs::create_dir(root.join("codex")).unwrap();
-        private_json(
-            &root.join("home/settings.json"),
-            &json!({"tailscale":false}),
-        );
+        local_home(root);
         let provider = fixture_chat(root, 1, move |body| {
             assert_eq!(
                 body["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -853,12 +837,7 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir(root.join("home")).unwrap();
-        fs::create_dir(root.join("codex")).unwrap();
-        private_json(
-            &root.join("home/settings.json"),
-            &json!({"tailscale":false}),
-        );
+        local_home(root);
         let provider = fixture_provider(root, "fixture answer");
         let client = Client::new(
             Endpoint::Socket(root.join("state/ev.sock")),
@@ -934,12 +913,7 @@ fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir(root.join("home")).unwrap();
-        fs::create_dir(root.join("codex")).unwrap();
-        private_json(
-            &root.join("home/settings.json"),
-            &json!({"tailscale":false}),
-        );
+        local_home(root);
         let mut turn = 0;
         let provider = fixture_chat(root, if calls { 2 } else { 1 }, move |body| {
             turn += 1;
@@ -998,12 +972,7 @@ fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
 fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir(root.join("home")).unwrap();
-    fs::create_dir(root.join("codex")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
+    local_home(root);
     let provider = fixture_provider_turns(root, "fixture answer", 2);
     checked(bounded({
         let mut c = command(root);

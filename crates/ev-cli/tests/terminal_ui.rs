@@ -66,87 +66,6 @@ fn observing_exit_alias_restores_terminal_without_taking_control() {
     }
 }
 
-#[test]
-fn resume_applies_the_model_and_effort_it_is_given() {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let root = tempfile::Builder::new()
-        .prefix("ev-pty-")
-        .tempdir()
-        .unwrap();
-    let root = root.path();
-    let home = root.join("home");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&home)
-        .unwrap();
-    std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(home.join("settings.json"))
-            .unwrap(),
-        br#"{"tailscale":false}"#,
-    )
-    .unwrap();
-    let run = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
-            .current_dir(root)
-            .env("HOME", root)
-            .env("EV_STATE", root.join("state"))
-            .env("EV_HOME", &home)
-            .env("CODEX_HOME", root.join("codex"))
-            .env("TERM", "xterm-256color")
-            .output()
-            .unwrap()
-    };
-    let ev = env!("CARGO_BIN_EXE_ev");
-    // any local command starts the server.
-    assert!(run(ev, &["sessions"]).status.success());
-    let client = Client::new(Endpoint::Socket(root.join("state/ev.sock")), "pty-test");
-    let _server = ServerGuard(client.clone());
-    let session = client
-        .create(&ev_client::Create {
-            id: ev_client::new_input_id(),
-            cwd: root.canonicalize().unwrap().to_string_lossy().into_owned(),
-            ..ev_client::Create::default()
-        })
-        .unwrap();
-    let output = run("python3", &["-c", RESUME_TEST, ev, &session.id]);
-    assert!(
-        output.status.success(),
-        "PTY test failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-const RESUME_TEST: &str = r"
-import fcntl, os, pty, select, struct, sys, termios, time
-
-binary, session = sys.argv[1:]
-pid, master = pty.fork()
-if pid == 0:
-    os.execv(binary, [binary, 'resume', '--model', 'other-model', '--effort', 'high', session])
-fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 100, 0, 0))
-seen = b''
-def command(line, expected):
-    global seen
-    # enter waits for session replay and keeps the draft until then.
-    os.write(master, line)
-    deadline = time.monotonic() + 15
-    while expected not in seen:
-        assert time.monotonic() < deadline, (expected, seen)
-        os.write(master, b'\r')
-        if select.select([master], [], [], 0.2)[0]:
-            seen += os.read(master, 65536)
-command(b'/model', b'ev: model: other-model')
-command(b'/effort', b'ev: effort: high')
-os.write(master, b'\x04')
-os.waitpid(pid, 0)
-";
-
 /// Starting ev with a terminal on only some of its streams must fail at
 /// once: reading a prompt from the terminal looks like a hang.
 #[test]
@@ -224,6 +143,11 @@ fn enter_on_an_empty_draft_takes_control_as_the_hint_says() {
 #[test]
 fn a_lost_server_is_one_line_per_outage_and_a_crash_is_restarted() {
     client_notice_case("outage");
+}
+
+#[test]
+fn resume_applies_the_model_and_effort_it_is_given() {
+    client_notice_case("resume");
 }
 
 #[test]
@@ -433,6 +357,27 @@ def settings():
     mark = len(raw)
     os.write(master, b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+
+def resume():
+    start = len(raw)
+    process = client()
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    id = session_id(start)
+    time.sleep(0.2)
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+    process = client('resume', '--model', 'other-model', '--effort', 'high', id)
+    for line, expected in ((b'/model', 'ev: model: other-model'), (b'/effort', 'ev: effort: high')):
+        # enter waits for session replay and keeps the draft until then.
+        mark = len(raw)
+        os.write(master, line)
+        deadline = time.monotonic() + 15
+        while expected not in text(mark):
+            assert time.monotonic() < deadline, (expected, text(mark))
+            os.write(master, b'\r')
+            pump(0.2)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
