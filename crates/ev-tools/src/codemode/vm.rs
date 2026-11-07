@@ -903,8 +903,8 @@ fn get<'a>(container: &'a Value, key: &Value, segment: usize) -> Result<&'a Valu
                 let _ = error.write_str(", ...");
             }
         }
-        (Value::Arr(a), Value::Num(i)) => {
-            let _ = write!(error, "index {i} is outside an array of {}", a.items.len());
+        (Value::Arr(a), Value::Num(_) | Value::Big(_)) => {
+            let _ = write!(error, "index is outside an array of {}", a.items.len());
         }
         _ => {
             let _ = write!(
@@ -950,7 +950,10 @@ fn compare(a: &Value, b: &Value) -> Result<Order, String> {
 fn sort(items: Vec<Value>, keys: &[Value]) -> Result<Vec<Value>, String> {
     let numbers = keys.iter().all(|k| matches!(k, Value::Num(_)));
     if !numbers && !keys.iter().all(|k| matches!(k, Value::Str(_))) {
-        return Err("sort-by keys must be all numbers or all strings".into());
+        return Err(
+            "sort-by keys must be all numbers or all strings; integers beyond 2^53 cannot be ordered"
+                .into(),
+        );
     }
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&i, &j| compare(&keys[i], &keys[j]).expect("uniform keys"));
@@ -995,7 +998,7 @@ fn group(
 
 fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
     let rounded = match decimals {
-        None => x.round(),
+        None | Some(Value::Num(0.0)) => x.round(),
         Some(Value::Num(d)) if d.fract() == 0.0 && (0.0..=15.0).contains(d) => {
             #[expect(
                 clippy::cast_possible_truncation,

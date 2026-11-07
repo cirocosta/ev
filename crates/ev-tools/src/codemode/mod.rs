@@ -23,7 +23,8 @@ use std::path::Path;
 
 pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
 
-/// Steps bound CPU: a step costs 5 to 35 ns whatever the op, and every charge
+/// Steps bound CPU: a step costs 5 to 35 ns for most ops and up to about 130 for
+/// `has` in a big object, so the default limit can take about 2.3 s; every charge
 /// can stop the run. Data and values bound memory, at about data + 75 MiB, since
 /// a loop holds its results uncharged until it ends, which only steps bound.
 #[derive(Debug, Clone)]

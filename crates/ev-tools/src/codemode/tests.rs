@@ -1904,6 +1904,8 @@ fn big_tokens_are_numbers_to_every_numeric_form() {
     assert!(err(&format!("(round {BIG} 99)")).contains("integer from 0 to 15"));
     assert!(err(&format!("(slice [1] -{BIG})")).contains("non-negative"));
     assert!(err(r#"(slice [1] "0")"#).contains("numeric start and end"));
+    assert!(err(&format!("(get [1] {BIG})")).contains("outside an array"));
+    assert!(err(&format!("(sort-by x [{BIG} 1] x)")).contains("beyond 2^53"));
 }
 
 #[test]
@@ -1943,6 +1945,7 @@ fn round_keeps_digits_a_scaled_float_loses() {
         ("(round 36.52 14)", "36.52"),
         ("(round 6404999311561.564 2)", "6404999311561.56"),
         ("(round 2.5 0)", "3"),
+        ("(round 17592186044416.5 0)", "17592186044417"),
         ("(round 0.125 2)", "0.13"),
         ("(round -0.125 2)", "-0.13"),
     ] {
