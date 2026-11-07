@@ -36,7 +36,7 @@ impl Recipes {
         arguments.concrete()?;
         let recipe = u32::try_from(self.entries.len()).expect("bounded recipe count");
         if recipe >= CODEMODE_MAX_RECIPES {
-            return Err(format!("program exceeds {CODEMODE_MAX_RECIPES} recipes"));
+            return Err(super::calls_exceeded(CODEMODE_MAX_RECIPES, "recipes"));
         }
         let limit = budget.room().min(MAX_RECIPE_ARGUMENTS);
         let mut encoded = String::new();
@@ -90,7 +90,7 @@ impl Recipes {
             .collect();
         let count = u32::try_from(requests.len()).expect("bounded recipe count");
         if count > call_limit.saturating_sub(*calls) {
-            return Err(format!("program exceeds {call_limit} tool calls"));
+            return Err(super::calls_exceeded(call_limit, "tool calls"));
         }
         if !requests.is_empty() {
             if cancel.load(Ordering::Acquire) {
@@ -140,7 +140,7 @@ fn charge(
     }
     *work = work.saturating_add(1);
     if *work > step_limit {
-        return Err(format!("program exceeds {step_limit} steps"));
+        return Err(super::steps_exceeded(step_limit));
     }
     budget.values(1)
 }

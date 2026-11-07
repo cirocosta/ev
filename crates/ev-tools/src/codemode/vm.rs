@@ -90,7 +90,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 if steps >= poll {
                     poll = steps + CANCEL_INTERVAL;
                     if steps > limits.steps {
-                        return Err((format!("program exceeds {} steps", limits.steps), Some(pc)));
+                        return Err((super::steps_exceeded(limits.steps), Some(pc)));
                     }
                     if cancel.load(Ordering::Acquire) {
                         return Err(("cancelled".into(), Some(pc)));
@@ -191,7 +191,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         pc += 1;
     }
     if steps + vm.work > limits.steps {
-        return Err((format!("program exceeds {} steps", limits.steps), None));
+        return Err((super::steps_exceeded(limits.steps), None));
     }
     let result = pop(&mut vm.stack);
     result.concrete().map_err(|e| (e, None))?;
@@ -591,7 +591,7 @@ impl Vm<'_> {
                 arguments.concrete()?;
                 let limit = self.program.limits.calls;
                 if self.calls >= limit {
-                    return Err(format!("program exceeds {limit} tool calls"));
+                    return Err(super::calls_exceeded(limit, "tool calls"));
                 }
                 if self.cancel.load(Ordering::Acquire) {
                     return Err("cancelled".into());

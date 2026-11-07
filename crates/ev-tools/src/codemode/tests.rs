@@ -487,9 +487,10 @@ fn default_value_limit_is_one_million() {
 
     let mut budget = Budget::new(&limits);
     budget.values(1_000_000).unwrap();
-    assert_eq!(
-        budget.values(1).unwrap_err(),
-        "program exceeds 1000000 values"
+    let failure = budget.values(1).unwrap_err();
+    assert!(
+        failure.starts_with("program exceeds 1000000 values"),
+        "{failure}"
     );
 
     let mut host = Fake {
@@ -508,6 +509,33 @@ fn default_value_limit_is_one_million() {
         .unwrap(),
         "100001"
     );
+}
+
+#[test]
+fn budget_errors_name_their_scope_and_way_forward() {
+    for (source, set, budget) in [
+        (
+            "(map x [1 2 3] x)",
+            (|l| l.steps = 1) as fn(&mut Limits),
+            "1 steps",
+        ),
+        ("[1 2 3]", |l| l.values = 1, "1 values"),
+        ("(str 12345)", |l| l.bytes = 1, "1 cumulative data bytes"),
+        (r#"(call "read_file" {})"#, |l| l.calls = 0, "0 tool calls"),
+    ] {
+        let mut limits = Limits::default();
+        set(&mut limits);
+        let failure = eval_with(source, &limits, &mut Fake::default()).unwrap_err();
+        for part in [
+            budget,
+            "a budget per program",
+            "narrow ",
+            "separate programs",
+            "shell/Python",
+        ] {
+            assert!(failure.message.contains(part), "{part}: {failure}");
+        }
+    }
 }
 
 #[test]
@@ -1313,6 +1341,10 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
     let failure =
         deferred_eval(r#"(resolve (defer "read_file" {}))"#, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("byte limit"), "{failure}");
+    assert!(
+        failure.to_string().contains("separate programs"),
+        "{failure}"
+    );
 
     let mut host = DeferredFake::default();
     let limits = Limits {

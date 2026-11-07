@@ -51,6 +51,27 @@ impl Default for Limits {
     }
 }
 
+/// Models retry windowed reads inside one program, which cannot help, so a
+/// budget error names its scope and the ways forward.
+const WAY_FORWARD: &str =
+    "split the work into separate programs, or use shell/Python for that much work";
+
+fn exceeded(limit: impl fmt::Display, what: &str, narrow: &str) -> String {
+    format!("program exceeds {limit} {what}, a budget per program; narrow {narrow}, {WAY_FORWARD}")
+}
+
+fn steps_exceeded(limit: u64) -> String {
+    exceeded(limit, "steps", "the data before splitting or looping")
+}
+
+fn calls_exceeded(limit: u32, what: &str) -> String {
+    exceeded(
+        limit,
+        what,
+        "to fewer calls with one grep_files or glob_files",
+    )
+}
+
 /// Logical work spent by one run.
 #[derive(Clone)]
 pub(crate) struct Budget {
@@ -79,7 +100,7 @@ impl Budget {
     fn values(&mut self, n: usize) -> Result<(), String> {
         self.values = self.values.saturating_add(n as u64);
         if self.values > self.max_values {
-            return Err(format!("program exceeds {} values", self.max_values));
+            return Err(self.exhaustion());
         }
         Ok(())
     }
@@ -88,22 +109,30 @@ impl Budget {
         usize::try_from(self.max_bytes.saturating_sub(self.bytes)).unwrap_or(usize::MAX)
     }
     fn overflow(&self) -> String {
-        format!("program exceeds {} data bytes", self.max_bytes)
+        exceeded(
+            self.max_bytes,
+            "cumulative data bytes",
+            "the data before splitting or concatenating",
+        )
     }
     fn exhausted(&self) -> bool {
         self.values > self.max_values || self.bytes > self.max_bytes
     }
     fn exhaustion(&self) -> String {
         if self.values > self.max_values {
-            format!("program exceeds {} values", self.max_values)
+            exceeded(
+                self.max_values,
+                "values",
+                "the data before building collections",
+            )
         } else {
-            format!("program exceeds {} data bytes", self.max_bytes)
+            self.overflow()
         }
     }
     fn bytes(&mut self, n: usize) -> Result<(), String> {
         self.bytes = self.bytes.saturating_add(n as u64);
         if self.bytes > self.max_bytes {
-            return Err(format!("program exceeds {} data bytes", self.max_bytes));
+            return Err(self.overflow());
         }
         Ok(())
     }
@@ -236,9 +265,9 @@ impl Reply {
         impl std::io::Write for Count {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 if bytes.len() > self.limit.saturating_sub(self.bytes) {
-                    return Err(std::io::Error::other(
-                        "resolved replies exceed the byte limit",
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "resolved replies exceed the byte limit for this resolve; read less, {WAY_FORWARD}"
+                    )));
                 }
                 self.bytes += bytes.len();
                 Ok(bytes.len())
