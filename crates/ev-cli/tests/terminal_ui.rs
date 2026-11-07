@@ -334,6 +334,11 @@ def outage():
     wait(lambda: 'reconnected' in text(start), 'restarted after a crash')
     assert session(id)['status'] == 'idle'
     assert text(start).count('ev: disconnected') == 1, text(start)
+    # the restarted server has no controller, so the next prompt goes straight out.
+    mark = len(raw)
+    enter(b'after the crash', 'fixture-answer')
+    assert 'taking control' not in text(mark), text(mark)
+    wait(lambda: session(id)['status'] == 'idle', 'idle after the crash')
     # a server told to stop stays stopped, however long the client retries.
     start = len(raw)
     subprocess.run([binary, 'stop'], cwd=root, env=env, check=True)

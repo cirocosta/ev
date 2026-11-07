@@ -712,7 +712,12 @@ impl<'a> Ui<'a> {
 
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
         if let Some(live) = live {
-            self.controller.clone_from(&live.controller);
+            // a restarted server has no controller and takes anyone's action.
+            if live.controller.is_empty() {
+                self.client.id().clone_into(&mut self.controller);
+            } else {
+                self.controller.clone_from(&live.controller);
+            }
             self.activity.clone_from(&live.status.activity);
         }
         // a stream sends a live frame after each replay; the first one

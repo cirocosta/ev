@@ -283,6 +283,22 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
 }
 
 #[test]
+fn a_restarted_server_with_no_controller_takes_the_first_prompt() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let live = |controller: &str| ev_protocol::Live {
+        controller: controller.into(),
+        ..ev_protocol::Live::default()
+    };
+    ui.go_live(Some(&live(""))).unwrap();
+    ui.draft.set("first");
+    ui.send_line("first".into(), "queue").unwrap();
+    assert_eq!(&*ui.draft, "", "sent, not held for a claim");
+    ui.go_live(Some(&live("other"))).unwrap();
+    assert_eq!(ui.controller, "other");
+}
+
+#[test]
 fn exit_commands_with_extra_arguments_keep_controller_validation() {
     let app = test_app();
     for text in ["/quit extra", "/exit extra"] {
