@@ -93,7 +93,7 @@ impl Ui<'_> {
         let prompt = if self.approval.is_some() {
             "approve [y/N]> "
         } else if self.question.is_some() {
-            "answer> "
+            "answer [blank skips]> "
         } else {
             "> "
         };

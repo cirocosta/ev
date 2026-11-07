@@ -464,7 +464,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.set("hello 界 world\nnext");
         for columns in [0, 1, 2, 10, 14, 80] {
-            for prompt in ["> ", "answer> ", "approve [y/N]> "] {
+            for prompt in ["> ", "answer [blank skips]> ", "approve [y/N]> "] {
                 let layout = Layout::new(&draft, prompt, "long status 界", columns);
                 assert!(layout.status.width() <= columns.saturating_sub(1));
                 assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));

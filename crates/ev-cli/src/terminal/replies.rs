@@ -9,6 +9,10 @@ pub(super) fn approval(text: &str) -> Option<bool> {
 }
 
 pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
+    // a command typed here must not reach the model as the answer; a path may.
+    if text.starts_with('/') {
+        return Err("a line starting with / is no reply; start it with a space to send it".into());
+    }
     if text.chars().take(4001).count() > 4000 {
         return Err("reply text must contain at most 4000 characters".into());
     }
@@ -69,6 +73,17 @@ mod tests {
         }
         assert!(parse(&query(false), "1 2").is_err());
         assert!(parse(&query(false), &"é".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn a_slash_line_is_no_reply_unless_a_space_says_it_is_text() {
+        for text in ["/help", "/quit", "/model next", "/tmp/notes"] {
+            assert!(parse(&query(false), text).is_err(), "{text}");
+        }
+        assert_eq!(
+            parse(&query(false), " /tmp/notes").unwrap().text,
+            " /tmp/notes"
+        );
     }
 
     #[test]

@@ -261,9 +261,9 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
 }
 
 #[test]
-fn local_command_text_can_still_answer_a_question() {
+fn a_command_at_a_question_is_refused_and_kept() {
     let app = test_app();
-    for text in ["/model", "/quit", "/exit"] {
+    for text in ["/model", "/quit", "/help", "/unknown"] {
         let mut ui = test_ui(&app);
         ui.live = true;
         ui.question = Some(Question {
@@ -273,10 +273,8 @@ fn local_command_text_can_still_answer_a_question() {
         });
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, Vec::<String>::new());
-        assert_eq!(ui.replies.len(), 1);
-        assert_eq!(ui.replies[0].text, text);
+        assert_eq!(&*ui.draft, text);
+        assert_eq!(ui.replies, Vec::<Reply>::new());
         assert!(!ui.done);
     }
 }
