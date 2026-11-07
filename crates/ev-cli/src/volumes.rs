@@ -33,7 +33,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
                 && !std::path::Path::new(path).is_absolute()
             {
                 return Err(Error::Usage(format!(
-                    "--input {spec} names a directory on the server; give an absolute path"
+                    "--input {spec} is relative; a server takes dir: only as an absolute path over its own socket (vm:, ssh:); otherwise use git: or volume:"
                 )));
             }
         }
