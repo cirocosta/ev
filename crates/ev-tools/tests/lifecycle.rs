@@ -290,7 +290,8 @@ fn a_long_line_shows_its_start_while_a_program_reads_it_whole() {
     assert_eq!(pages.len(), 1, "a long line spends no page of its own");
     assert!(pages[0].len() < 5 << 10, "{}", pages[0].len());
     assert!(pages[0].contains(&format!("of {} bytes", long.len())));
-    assert!(pages[0].contains("shell"), "{}", pages[0]);
+    assert!(pages[0].contains("sed -n '2p'"), "{}", pages[0]);
+    assert!(pages[0].contains("data.content"), "{}", pages[0]);
     let read = call("read_file", serde_json::json!({"path":"long"}));
     let (_, data) = tools.execute_structured(&read, &AtomicBool::new(false));
     assert_eq!(structured(data)["content"], content.as_str());

@@ -199,7 +199,7 @@ fn read_window_inner(
             let note = if kept.len() < line.len() {
                 first_cut.get_or_insert(index);
                 format!(
-                    "[line {index}: first {} of {} bytes. Windows are whole lines; read the rest with shell: jq, python3, head -c]\n",
+                    "[line {index}: first {} of {} bytes. For all of it: sed -n '{index}p', or read it in a program: data.content]\n",
                     kept.len(),
                     line.len()
                 )
