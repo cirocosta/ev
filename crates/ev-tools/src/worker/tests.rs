@@ -569,3 +569,74 @@ fn a_worker_keeps_a_finished_commands_result_over_its_encoded_size() {
     assert_eq!(observation["exit_code"], 3);
     assert_eq!(observation["truncated"], true);
 }
+
+/// Answers as a worker from before steps failed: it waits, then reports the
+/// command as running, without failing the call.
+struct OlderWorker;
+
+impl Runner for OlderWorker {
+    fn run(
+        &self,
+        _: &ToolCall,
+        _: &AtomicBool,
+        _: Returns,
+    ) -> Result<(ToolResult, codemode::Data)> {
+        let observation = json!({"id":"sh1","running":true,"exit_code":null,"output":"partial"});
+        Ok((
+            ToolResult {
+                text: observation.to_string(),
+                facts: Some(Facts {
+                    shell: Some(ev_protocol::ShellFacts {
+                        id: "sh1".into(),
+                        background: true,
+                        duration_ms: 10000,
+                        ..ev_protocol::ShellFacts::default()
+                    }),
+                    ..Facts::default()
+                }),
+                ..ToolResult::default()
+            },
+            codemode::Data::FromText,
+        ))
+    }
+    fn shells(&self) -> Vec<shell::Info> {
+        Vec::new()
+    }
+    fn reserve_shell_id(&self, _: &str) {}
+    fn close(&self) {}
+}
+
+#[test]
+fn an_older_workers_running_step_stops_the_program() {
+    let local = tempfile::tempdir().unwrap();
+    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new())
+        .with_runner(Arc::new(OlderWorker));
+    let off = AtomicBool::new(false);
+    for (tool, arguments) in [
+        ("shell", json!({"command":"sleep 60"})),
+        ("shell", json!({"action":"run","command":"sleep 60"})),
+        (
+            "experiment",
+            json!({"hypothesis":"h","expected":"e","command":"sleep 60"}),
+        ),
+    ] {
+        let (result, data) = tools.execute_structured(&call(tool, arguments), &off);
+        assert!(result.failed, "{tool}: {}", result.text);
+        assert!(
+            result.text.contains("sh1 is still running"),
+            "{}",
+            result.text
+        );
+        // the older worker consumed this output, so a poll cannot show it.
+        assert!(result.text.contains("partial"), "{}", result.text);
+        assert_eq!(result.facts.unwrap().shell.unwrap().id, "sh1");
+        assert!(matches!(data, codemode::Data::FromText));
+    }
+    // a poll of a running command only observes it.
+    let poll = call("shell", json!({"action":"poll","id":"sh1"}));
+    let (result, _) = tools.execute_structured(&poll, &off);
+    assert!(!result.failed, "{}", result.text);
+    // a direct call leaves the decision to the model.
+    let run = call("shell", json!({"command":"sleep 60"}));
+    assert!(!tools.execute(&run, &off).failed);
+}

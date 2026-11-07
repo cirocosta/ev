@@ -22,8 +22,8 @@ pub mod skills;
 pub mod test_runs;
 pub mod worker;
 
-use ev_protocol::Facts;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec as Tool};
+use ev_protocol::{Facts, ShellFacts};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -437,7 +437,16 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return match runner.run(call, cancelled, Returns::Data) {
-                Ok((result, data)) => bounded(cap(result), data),
+                Ok((result, data)) => match running_step(call, &result) {
+                    // a worker started before steps failed answers with its
+                    // output consumed, so only this failure can carry it.
+                    Some(shell) => {
+                        let mut failure = still_running(shell);
+                        failure.text = format!("{}\n{}", failure.text, result.text);
+                        (cap(failure), codemode::Data::FromText)
+                    }
+                    None => bounded(cap(result), data),
+                },
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
@@ -595,17 +604,7 @@ impl ToolSet {
         };
         let facts = observation.facts();
         if step && observation.running {
-            let reason = format!(
-                "{} is still running after {} ms, so the program stops before its later steps; poll it for its output, or stop it",
-                observation.id, facts.duration_ms
-            );
-            return Ok(ToolResult {
-                facts: Some(Facts {
-                    shell: Some(facts),
-                    ..Facts::default()
-                }),
-                ..ToolResult::failure(reason)
-            });
+            return Ok(still_running(facts));
         }
         let tests = if action == ShellAction::Run && !observation.running && !observation.truncated
         {
@@ -666,6 +665,28 @@ fn capped_json(name: &str, result: &ToolResult) -> bool {
             Some(b'{' | b'[')
         )
         && serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok()
+}
+
+/// A step that outlived its wait stops the program, naming the id that a
+/// poll or stop needs.
+fn still_running(facts: ShellFacts) -> ToolResult {
+    let reason = format!(
+        "{} is still running after {} ms, so the program stops before its later steps; poll it for its output, or stop it",
+        facts.id, facts.duration_ms
+    );
+    ToolResult {
+        facts: Some(Facts {
+            shell: Some(facts),
+            ..Facts::default()
+        }),
+        ..ToolResult::failure(reason)
+    }
+}
+
+/// The facts of a command this reply reports started and still running.
+fn running_step(call: &ToolCall, result: &ToolResult) -> Option<ShellFacts> {
+    let shell = result.facts.as_ref()?.shell.as_ref()?;
+    (!result.failed && shell.background && starts_command(call)).then(|| shell.clone())
 }
 
 /// Whether this call starts a command, rather than observing one.
