@@ -609,7 +609,7 @@ fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
 
 #[test]
 fn a_signalled_ask_interrupts_its_turn() {
-    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)] {
+    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {
         let dir = tempfile::tempdir().unwrap();
         let requests = silent_provider(dir.path());
         let mut ask = RunningAsk::start(dir.path(), &requests);

@@ -853,7 +853,6 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
     let entered = runtime.enter();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let mut hangup = signal(SignalKind::hangup())?;
     drop(entered);
     std::thread::spawn(move || {
         runtime.block_on(async {
@@ -861,7 +860,6 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
                 tokio::select! {
                     _ = interrupt.recv() => 130,
                     _ = terminate.recv() => 143,
-                    _ = hangup.recv() => 129,
                 }
             };
             let code = next().await;
