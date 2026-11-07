@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
 use ev_protocol::{
@@ -283,7 +284,7 @@ impl App {
             (client, session)
         };
         eprintln!("ev: session {}", session.id);
-        run_ask(&client, &session.id, &prompt)
+        self.run_ask(&client, &args, &session.id, &prompt)
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
@@ -300,7 +301,7 @@ impl App {
         let session = self.create(&client, &args)?;
         eprintln!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(&client, &session.id, &prompt, |event| {
+        self.run_turn(&client, &args, &session.id, &prompt, |event| {
             if let Some(text) = transcript.record(event) {
                 writeln!(std::io::stderr(), "{text}")?;
             }
@@ -534,9 +535,48 @@ impl App {
                 ));
             }
             eprintln!("ev: session {}", session.id);
-            return run_ask(&client, &session.id, &prompt);
+            return self.run_ask(&client, &args, &session.id, &prompt);
         }
         terminal::run(self, client, session, args, prompt)
+    }
+
+    fn run_ask(&self, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
+        self.run_turn(client, args, session, prompt, |event| {
+            if let Some(message) = event.message.as_ref()
+                && message.role == "assistant"
+                && message.tool_calls.is_empty()
+                && !message.text.is_empty()
+            {
+                writeln!(
+                    std::io::stdout(),
+                    "{}",
+                    terminal::unmark(&message.text, &message.marks).trim()
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Runs `prompt` as one input with no person attending, showing
+    /// `observe` each message and code-mode call after it.
+    fn run_turn(
+        &self,
+        client: &Client,
+        args: &Args,
+        session: &str,
+        prompt: &str,
+        observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
+    ) -> Result<()> {
+        let resume = resume_command(args, session);
+        let restart = || {
+            if self.local_client(client) {
+                self.paths.revive(client)
+            } else {
+                Ok(())
+            }
+        };
+        let outage = Outage::new(LOST_SERVER_BOUND, &resume, &restart);
+        follow_turn(client, session, prompt, outage, observe)
     }
 
     fn view(&self, input: &[String]) -> Result<()> {
@@ -730,30 +770,85 @@ fn unattended_response(
     }
 }
 
-fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
-    run_turn(client, session, prompt, |event| {
-        if let Some(message) = event.message.as_ref()
-            && message.role == "assistant"
-            && message.tool_calls.is_empty()
-            && !message.text.is_empty()
-        {
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                terminal::unmark(&message.text, &message.marks).trim()
-            )?;
-        }
-        Ok(())
-    })
+/// The command that returns to `session`.
+pub(crate) fn resume_command(args: &Args, session: &str) -> String {
+    match args.get("remote") {
+        "" => format!("ev resume {session}"),
+        remote => format!("ev resume --remote {remote} {session}"),
+    }
 }
 
-/// Runs `prompt` as one input, showing `observe` each message and
-/// code-mode call after it, and returns once the turn and the
+/// How long an unattended turn retries a server it lost: enough for a
+/// restart to finish, short enough that a script learns the server is gone.
+const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
+
+/// A follow's loss of its server: said once, with one attempt to restart
+/// it, and given up on after a bound.
+struct Outage<'a> {
+    bound: Duration,
+    resume: &'a str,
+    restart: &'a dyn Fn() -> Result<()>,
+    since: Option<Instant>,
+    happened: bool,
+}
+
+impl<'a> Outage<'a> {
+    fn new(bound: Duration, resume: &'a str, restart: &'a dyn Fn() -> Result<()>) -> Self {
+        Self {
+            bound,
+            resume,
+            restart,
+            since: None,
+            happened: false,
+        }
+    }
+
+    fn connected(&mut self) {
+        if self.since.take().is_some() {
+            eprintln!("ev: reconnected");
+        }
+    }
+
+    fn lost(&mut self, reason: &str) -> Result<()> {
+        let since = *self.since.get_or_insert_with(|| {
+            eprintln!(
+                "ev: lost the server: {reason}; retrying for up to {}s",
+                self.bound.as_secs()
+            );
+            if let Err(error) = (self.restart)() {
+                eprintln!("ev: cannot restart the server: {error}");
+            }
+            self.happened = true;
+            Instant::now()
+        });
+        if since.elapsed() < self.bound {
+            return Ok(());
+        }
+        Err(Error::Message(format!(
+            "the server stayed unreachable for {}s: {reason}; {} reconnects to the session",
+            self.bound.as_secs(),
+            self.resume
+        )))
+    }
+
+    /// A turn's failure, with the way back once the server was lost: the
+    /// person cannot tell what became of the session otherwise.
+    fn failure(&self, outcome: String) -> Error {
+        Error::Message(if self.happened {
+            format!("{outcome}; {} continues the session", self.resume)
+        } else {
+            outcome
+        })
+    }
+}
+
+/// Submits `prompt` as one input and returns once the turn and the
 /// delegations it started are done.
-fn run_turn(
+fn follow_turn(
     client: &Client,
     session: &str,
     prompt: &str,
+    mut outage: Outage<'_>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     client.claim(session)?;
@@ -769,6 +864,16 @@ fn run_turn(
     let mut state = ev_protocol::State::default();
     let mut failed = None;
     client.follow(session, 0, |signal| {
+        match &signal {
+            Signal::Connected => outage.connected(),
+            Signal::Lost(reason) => {
+                if let Err(error) = outage.lost(reason) {
+                    failed = Some(error);
+                    return ControlFlow::Break(());
+                }
+            }
+            _ => {}
+        }
         if let Signal::Event(event) = signal {
             if event.persisted()
                 && let Err(error) = state.apply(&event)
@@ -809,7 +914,7 @@ fn run_turn(
                 }
                 TYPE_TURN_END if owned => {
                     if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
-                        failed = Some(Error::Message(terminal::turn_outcome(end)));
+                        failed = Some(outage.failure(terminal::turn_outcome(end)));
                         return ControlFlow::Break(());
                     }
                     if !state.delegations.iter().any(|delegation| {
@@ -993,6 +1098,50 @@ mod turn_tests {
             "time": "2026-10-31T00:00:00Z", "type": kind, "message": message,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // answers the claim, ends the stream, and then the port refuses.
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length: ") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                reader
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let client = Client::new(Endpoint::Tcp(address.to_string()), "fixture");
+        let restarts = std::cell::Cell::new(0);
+        let restart = || {
+            restarts.set(restarts.get() + 1);
+            Err(Error::Message("no way to restart".into()))
+        };
+        let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
+        let error = follow_turn(&client, "abc", "prompt", outage, |_| Ok(())).unwrap_err();
+        server.join().unwrap();
+        let error = error.to_string();
+        assert!(error.contains("ev resume abc"), "{error}");
+        assert!(error.contains("unreachable"), "{error}");
+        assert_eq!(restarts.get(), 1, "one attempt per outage");
     }
 
     #[test]

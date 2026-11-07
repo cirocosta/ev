@@ -428,25 +428,31 @@ struct RunningAsk {
     _server: ServerGuard,
 }
 
+/// Sets up the state under `root` with a provider that never answers,
+/// and reports each request that reaches it.
+fn silent_provider(root: &Path) -> mpsc::Receiver<()> {
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
+    fixture_connection(root, &fixture);
+    let (requested, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        // holding each socket open keeps its request unanswered.
+        let mut held = Vec::new();
+        for socket in fixture.incoming() {
+            held.push(socket);
+            let _ = requested.send(());
+        }
+    });
+    requests
+}
+
 impl RunningAsk {
-    fn start(root: &Path) -> Self {
-        fs::create_dir(root.join("home")).unwrap();
-        fs::create_dir(root.join("codex")).unwrap();
-        private_json(
-            &root.join("home/settings.json"),
-            &json!({"tailscale":false}),
-        );
-        let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
-        fixture_connection(root, &fixture);
-        let (requested, request) = mpsc::channel();
-        std::thread::spawn(move || {
-            // holding each socket open keeps its request unanswered.
-            let mut held = Vec::new();
-            for socket in fixture.incoming() {
-                held.push(socket);
-                let _ = requested.send(());
-            }
-        });
+    fn start(root: &Path, requests: &mpsc::Receiver<()>) -> Self {
         let server = ServerGuard(Client::new(
             Endpoint::Socket(root.join("state/ev.sock")),
             "test-inspector",
@@ -462,7 +468,7 @@ impl RunningAsk {
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
         let session = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
-        request.recv_timeout(Duration::from_secs(15)).unwrap();
+        requests.recv_timeout(Duration::from_secs(15)).unwrap();
         Self {
             child,
             stderr,
@@ -493,7 +499,8 @@ impl RunningAsk {
 #[test]
 fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
     let dir = tempfile::tempdir().unwrap();
-    let mut ask = RunningAsk::start(dir.path());
+    let requests = silent_provider(dir.path());
+    let mut ask = RunningAsk::start(dir.path(), &requests);
     checked(
         command(dir.path())
             .args(["close", &ask.session])
@@ -503,6 +510,39 @@ fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
     let (code, stderr) = ask.finish();
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(stderr, "ev: turn interrupted\n");
+}
+
+#[test]
+fn a_killed_local_server_is_reported_restarted_and_ends_the_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let mut server = command(root)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let inspector = Client::new(Endpoint::Socket(root.join("state/ev.sock")), "inspector");
+    let until = Instant::now() + Duration::from_secs(15);
+    while inspector.info().is_err() {
+        assert!(Instant::now() < until, "the server did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut ask = RunningAsk::start(root, &requests);
+    // a kill leaves the socket behind, unlike a server told to stop.
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let (code, stderr) = ask.finish();
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stderr.matches("lost the server").count(), 1, "{stderr}");
+    assert!(stderr.contains("the server restarted"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("ev resume {}", ask.session)),
+        "{stderr}"
+    );
+    inspector.info().unwrap();
 }
 
 /// A chat provider for `turns` requests; `reply` checks each request's
