@@ -917,7 +917,7 @@ mod file_surface_tests {
         assert_eq!(bench.focused, Some(file("docked")));
         assert_eq!(bench.references(), [key("docked")]);
     }
-    #[test]
+
     #[test]
     fn a_saved_workbench_never_carries_a_terminal() {
         // a shell lives in the viewer process, so a restored tab would point at
@@ -936,6 +936,7 @@ mod file_surface_tests {
         );
     }
 
+    #[test]
     fn legacy_record_round_trip_excludes_transient_files_without_mutating_layout() {
         // the record shape predates surface identities. an old reader must still accept new writes.
         #[derive(Deserialize)]
