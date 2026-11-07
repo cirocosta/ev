@@ -297,15 +297,16 @@ impl App {
             let session = self.create(&client, &args)?;
             (client, session)
         };
-        // only the turn ahead can end this wait, and it needs the person whose
-        // request it is to keep control; this ask must not answer for them.
-        if matches!(session.status.as_str(), "approval" | "question") {
-            return Err(Error::Message(format!(
-                "the session waits on a person; {} answers it",
-                resume_command(&args, &session.id)
-            )));
-        }
         if args.continues() {
+            // queued behind a turn, this input would take the control that
+            // turn's own approval needs, and both would wait for good.
+            if session.status != "idle" {
+                return Err(Error::Message(format!(
+                    "the session's status is {}; ev ask --id needs it idle; {} shows it",
+                    session.status,
+                    resume_command(&args, &session.id)
+                )));
+            }
             configure(&client, &session.id, &args)?;
         }
         say!("ev: session {}", session.id);
@@ -608,7 +609,6 @@ impl App {
         interrupt_on_signal(
             client.clone(),
             session.to_owned(),
-            input.id.clone(),
             progress.clone(),
             resume.clone(),
         );
@@ -870,9 +870,8 @@ impl Progress {
 enum Stage {
     #[default]
     Unsent,
-    Queued,
+    Sent,
     Delivered,
-    Withdrawn,
 }
 
 /// Submits the input, unless a signal came first. The lock spans the request,
@@ -887,7 +886,7 @@ fn submit_unless_stopping(
     if STOPPING.load(Ordering::Acquire) {
         return Ok(());
     }
-    progress.stage = Stage::Queued;
+    progress.stage = Stage::Sent;
     client.submit(session, input)
 }
 
@@ -898,7 +897,6 @@ fn submit_unless_stopping(
 fn interrupt_on_signal(
     client: Client,
     session: String,
-    input: String,
     progress: Arc<Mutex<Progress>>,
     resume: String,
 ) {
@@ -927,7 +925,7 @@ fn interrupt_on_signal(
                 format!("ev: the input may still be queued or running; {resume} shows it");
             let (report, stopped) = tokio::sync::oneshot::channel();
             std::thread::spawn(move || {
-                let _ = report.send(stop_turn(&client, &session, &input, &progress, &resume));
+                let _ = report.send(stop_turn(&client, &session, &progress, &resume));
             });
             let line = tokio::select! {
                 report = stopped => report.ok(),
@@ -947,42 +945,21 @@ fn interrupt_on_signal(
     });
 }
 
-/// Withdraws the input or, once delivered, interrupts until no turn runs,
-/// and reports the result. The watcher bounds how long this takes.
-fn stop_turn(
-    client: &Client,
-    session: &str,
-    input: &str,
-    progress: &Mutex<Progress>,
-    resume: &str,
-) -> String {
+/// Interrupts until no turn runs, once the input is delivered, and reports
+/// the result. The watcher bounds how long this takes.
+fn stop_turn(client: &Client, session: &str, progress: &Mutex<Progress>, resume: &str) -> String {
     let failed = |action: &str, error: ev_client::Error| {
         let error = Error::Client(error);
         format!("ev: cannot {action}: {error}; it may still run; {resume} shows it")
     };
     // the lock waits out a submit in flight.
-    match progress.lock().unwrap().stage {
-        Stage::Unsent => {
-            return format!("ev: the input was not sent; {resume} continues the session");
-        }
-        Stage::Queued => {
-            if let Err(error) = client.discard(session, input) {
-                return failed("withdraw the input", error);
-            }
-        }
-        Stage::Delivered | Stage::Withdrawn => {}
-    }
-    // the server accepts a discard of input delivered first, so the follow
-    // says which of the two happened.
     loop {
         match progress.lock().unwrap().stage {
-            Stage::Withdrawn => {
-                return format!(
-                    "ev: withdrew the queued input, which will not run; {resume} continues the session"
-                );
+            Stage::Unsent => {
+                return format!("ev: the input was not sent; {resume} continues the session");
             }
             Stage::Delivered => break,
-            Stage::Unsent | Stage::Queued => {}
+            Stage::Sent => {}
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1144,6 +1121,15 @@ fn follow_turn(
             let result = match event.kind.as_str() {
                 TYPE_LIVE if !submitted => {
                     submitted = true;
+                    // the claim keeps other clients out, so work that got in
+                    // before it shows here: fail closed, as ask's check would.
+                    if occupied(&state) {
+                        failed = Some(Error::Message(format!(
+                            "other work reached the session first; ev ask --id needs it idle; {} shows it",
+                            outage.resume
+                        )));
+                        return ControlFlow::Break(());
+                    }
                     submit_unless_stopping(client, session, input, progress)
                 }
                 ev_protocol::TYPE_CHILD_ACTIVITY => {
@@ -1168,7 +1154,6 @@ fn follow_turn(
                         .as_ref()
                         .is_some_and(|discard| discard.input == input.id) =>
                 {
-                    progress.lock().unwrap().stage = Stage::Withdrawn;
                     failed = Some(Error::Message("the input did not run".into()));
                     return ControlFlow::Break(());
                 }
@@ -1177,9 +1162,7 @@ fn follow_turn(
                         failed = Some(outage.failure(terminal::turn_outcome(end)));
                         return ControlFlow::Break(());
                     }
-                    if !state.delegations.iter().any(|delegation| {
-                        !delegation.paused && (!delegation.terminal() || !delegation.delivered)
-                    }) {
+                    if !state.can_stop() {
                         completed = true;
                         return ControlFlow::Break(());
                     }
@@ -1205,9 +1188,17 @@ fn follow_turn(
     }
 }
 
-/// Which events belong to one input. A session resumed with --id may
-/// still be running an earlier turn when the input is queued, so only
-/// what follows the message that delivered the input is its own.
+/// Whether work is ahead of an input submitted now.
+fn occupied(state: &ev_protocol::State) -> bool {
+    state.turn.is_some()
+        || state.approval.is_some()
+        || state.question.is_some()
+        || !state.queue().is_empty()
+}
+
+/// Which events belong to one input. The replay holds a continued session's
+/// earlier turns, so only what follows the message that delivered the input
+/// is its own.
 struct Delivery<'a> {
     input: &'a str,
     delivered: bool,
@@ -1491,7 +1482,7 @@ mod turn_tests {
     #[test]
     fn an_earlier_turn_is_not_the_inputs_own() {
         let mut delivery = Delivery::new("mine");
-        // a turn of a resumed session, still running when the input queued.
+        // a turn of a continued session, in its replay.
         for event in [
             event(TYPE_MESSAGE, &json!({"role": "user", "input": "earlier"})),
             // a turn opening's voice context names no input.

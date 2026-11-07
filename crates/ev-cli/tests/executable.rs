@@ -1450,7 +1450,7 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
     let refused = bounded(ask);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("waits on a person"), "{stderr}");
+    assert!(stderr.contains("status is approval"), "{stderr}");
     assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
     let session = listed(&client, &id);
     assert_eq!(session.status, "approval");
@@ -1486,8 +1486,10 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
     );
 }
 
+/// Queued behind a turn, it would take the control that turn's own approval
+/// needs, and both would wait for good.
 #[test]
-fn a_signalled_ask_behind_another_turn_withdraws_only_its_input() {
+fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let requests = silent_provider(root);
@@ -1496,34 +1498,18 @@ fn a_signalled_ask_behind_another_turn_withdraws_only_its_input() {
     let _guard = ServerGuard(client.clone());
     submit(&client, &id, "first");
     requests.recv_timeout(Duration::from_secs(15)).unwrap();
-    let turn = listed(&client, &id).turn;
-    assert_ne!(turn, "");
 
-    let mut ask = command(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .args(["ask", "--id", &id, "queued-prompt"])
-        .spawn()
-        .unwrap();
-    wait_until("the input to be accepted", || {
-        journal(root, &id).contains("queued-prompt")
-    });
-    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
-    let exit = exit_of_signalled(&mut ask);
-    let mut stderr = String::new();
-    ask.stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    assert_eq!(exit, Some(143), "{stderr}");
-    assert!(stderr.contains("withdrew"), "{stderr}");
-    assert!(!stderr.contains("interrupted"), "{stderr}");
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--id", &id, "--effort", "high", "refused-prompt"]);
+    let refused = bounded(ask);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("status is running"), "{stderr}");
     assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
-    // the other client's turn runs on, and the input will never follow it.
-    assert_eq!(listed(&client, &id).turn, turn, "{stderr}");
-    assert!(journal(root, &id).contains(r#""type":"discard""#));
+    assert_eq!(listed(&client, &id).controller, "human");
+    assert!(!journal(root, &id).contains("refused-prompt"));
+    assert!(!journal(root, &id).contains(r#""effort":"high""#));
 }
 
 #[test]

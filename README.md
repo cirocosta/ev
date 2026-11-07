@@ -112,10 +112,12 @@ on stderr, and `ev decide "QUESTION"` prints a yes or no verdict from Jev as
 JSON and exits 0 only for yes, for gates such as CI checks; see
 [decisions in scripts](docs/decide.md).
 
-`ev ask --id ID "PROMPT"` continues a session. `ID` may be a unique prefix, or
-`last` for the newest session in this directory (with `--remote`, the newest on
-that server). It takes control from any client that holds the session, and
+`ev ask --id ID "PROMPT"` continues an idle session. `ID` may be a unique prefix,
+or `last` for the newest session in this directory (with `--remote`, the newest
+on that server). It takes control from any client that holds the session, and
 `--provider`, `--model`, and `--effort` stay with the session for later turns.
+A session with a running turn, queued input, or a pending approval or question
+is refused with its status and exit 1; `ev resume ID` attends to it.
 
 Run `ev --help` for a summary of commands and flags.
 
