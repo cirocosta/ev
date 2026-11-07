@@ -197,3 +197,19 @@ fn a_program_that_starts_nothing_lists_nothing() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_program_edit_is_a_change_of_the_session() {
+    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
+                         (try-call "edit_file" {"path":"b","old_string":"absent","new_string":"new"})
+                         "done")"#;
+    let (root, manager, session, result) = run(source, &["a", "b"]);
+    assert_eq!(result["failed"], false);
+    let changes = session.changes().unwrap();
+    let files = changes["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{changes}");
+    assert!(text(&files[0], "path").ends_with("/a"), "{changes}");
+    assert_eq!(files[0]["added"], 1, "{changes}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

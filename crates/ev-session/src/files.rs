@@ -491,12 +491,17 @@ impl Session {
         for event in &events {
             let (edit, human) = if text(event, "type") == "file.edit" {
                 (&event["file_edit"]["edit"], true)
-            } else if text(&event["message"], "role") == "tool"
-                && !event["message"]["failed"].as_bool().unwrap_or(false)
-            {
-                (&event["message"]["facts"]["edit"], false)
             } else {
-                continue;
+                // a program's nested result reports its edit as any tool's does.
+                let result = if text(event, "type") == "codemode.result" {
+                    &event["codemode_result"]
+                } else {
+                    &event["message"]
+                };
+                if result["failed"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                (&result["facts"]["edit"], false)
             };
             let path = text(edit, "path");
             if path.is_empty()
