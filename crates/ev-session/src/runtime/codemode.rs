@@ -206,7 +206,7 @@ struct Host<'a> {
     /// effect is too narrow: a shell poll consumes output, and a selection
     /// changes the next request's tools.
     effects: bool,
-    /// Whether the user declined a call, which stops the program.
+    /// Whether a call was refused at approval, which stops the program.
     declined: bool,
     /// One line per recorded nested result, in completion order.
     ledger: Vec<String>,
@@ -417,7 +417,10 @@ impl<'a> Host<'a> {
                     self.tools.execute_structured(&call, self.cancel)
                 } else {
                     self.declined = true;
-                    (ToolResult::failure(super::DECLINED), Data::FromText)
+                    (
+                        ToolResult::failure(super::refusal(self.cancel)),
+                        Data::FromText,
+                    )
                 }
             }
         };

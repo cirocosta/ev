@@ -191,6 +191,27 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
 }
 
 #[test]
+fn an_interrupt_at_an_approval_stops_the_program_without_a_decline() {
+    let source = r#"(do (try-call "write_file" (object "path" "first" "content" "x"))
+                        (call "write_file" (object "path" "second" "content" "y")))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    ask(&session);
+    session.claim("client").unwrap();
+    session.submit("client", input("write")).unwrap();
+    wait(|| text(&session.info(), "status") == "approval");
+    session.interrupt("client", "").unwrap();
+    done(&session);
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    assert!(message.contains("before a decision"), "{message}");
+    assert!(!message.contains("declined"), "{message}");
+    assert!(message.contains("started=1 completed=0"), "{message}");
+    assert!(!root.join("first").exists() && !root.join("second").exists());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn steering_stops_the_program_at_the_next_call() {
     let source = r#"(do (call "shell" (object "action" "run" "command" "sleep 0.4" "yield_ms" 5000))
                         (call "shell" (object "action" "run" "command" "touch ran")))"#;

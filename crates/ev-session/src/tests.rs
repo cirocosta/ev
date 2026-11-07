@@ -307,6 +307,44 @@ fn tool_effect_requires_durable_approval_before_execution() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn an_approval_ended_without_a_decision_does_not_read_as_a_decline() {
+    for server_stops in [false, true] {
+        let script = Script::new(vec![Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "write-one".into(),
+                name: "write_file".into(),
+                arguments: json!({"path":"created","content":"unapproved"}),
+            }],
+            ..Default::default()
+        }]);
+        let (root, manager, session) = fixture(&script);
+        {
+            let mut owner = lock(&session.inner);
+            owner.state.session["settings"]["permissions"] = json!("ask");
+            owner.state.view.session.settings.permissions = "ask".into();
+        }
+        session.claim("client").unwrap();
+        session.submit("client", input("write")).unwrap();
+        wait(|| text(&session.info(), "status") == "approval");
+        if !server_stops {
+            session.interrupt("client", "").unwrap();
+            done(&session);
+        }
+        manager.shutdown().unwrap();
+        let events = session.events();
+        let result = events
+            .iter()
+            .find(|e| text(&e["message"], "tool_call_id") == "write-one")
+            .unwrap();
+        let message = text(&result["message"], "text");
+        assert!(message.contains("before a decision"), "{message}");
+        assert!(!message.contains("declined"), "{message}");
+        assert!(!root.join("created").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+#[test]
 fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

@@ -20,6 +20,18 @@ use std::{
 /// declined, though reading needs no approval.
 pub(crate) const DECLINED: &str = "the user declined this action; do not retry it unchanged. Reading needs no approval: read_file, glob_files, grep_files, and codemode programs that only read can still inspect the project";
 
+/// A turn cancelled while an approval waited heard no decision from anyone.
+pub(crate) const INTERRUPTED: &str = "interrupted before a decision; the action did not run";
+
+/// Why an approval let nothing run.
+pub(crate) fn refusal(cancel: &AtomicBool) -> &'static str {
+    if cancel.load(Ordering::Acquire) {
+        INTERRUPTED
+    } else {
+        DECLINED
+    }
+}
+
 // stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
 const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
 
@@ -1014,7 +1026,7 @@ impl Session {
                     if allowed {
                         self.bug_tool(call, cancel)
                     } else {
-                        ev_tools::ToolResult::failure("the user declined this report")
+                        ev_tools::ToolResult::failure(refusal(cancel))
                     }
                 }
             }
@@ -1037,7 +1049,7 @@ impl Session {
                         }
                         tools.execute(call, cancel)
                     } else {
-                        ev_tools::ToolResult::failure(DECLINED)
+                        ev_tools::ToolResult::failure(refusal(cancel))
                     }
                 }
             }

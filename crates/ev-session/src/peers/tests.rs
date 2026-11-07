@@ -456,6 +456,31 @@ fn unrelated_access_needs_required_approval_even_in_full_access() {
 }
 
 #[test]
+fn an_interrupt_at_a_required_approval_does_not_read_as_a_decline() {
+    let fixture = Fixture::new();
+    fixture.ask_policy();
+    let parent = fixture.session("parent", &new_id(), None);
+    let unrelated = fixture.session("unrelated", &new_id(), None);
+    unrelated.submit("client", input("private plan")).unwrap();
+    idle_after_turns(&unrelated, 1);
+    fixture.script("parent").reply(call(
+        "outside",
+        "session_read",
+        json!({"session":id_of(&unrelated)}),
+    ));
+    parent.submit("client", input("inspect")).unwrap();
+    wait(|| text(&parent.info(), "status") == "approval");
+    parent.interrupt("client", "").unwrap();
+    idle_after_turns(&parent, 1);
+    let outside = result_of(&parent, "outside");
+    assert_eq!(outside["failed"], true);
+    let message = text(&outside, "text");
+    assert!(message.contains("before a decision"), "{message}");
+    assert!(!message.contains("did not approve"), "{message}");
+    assert!(!message.contains("private plan"), "{message}");
+}
+
+#[test]
 fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
     let fixture = Fixture::new();
     fixture.ask_policy();

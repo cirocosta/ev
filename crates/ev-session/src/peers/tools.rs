@@ -10,6 +10,7 @@ use ev_protocol::peer::{
 use ev_tools::ToolResult;
 use ev_tools::sessions::{self as args, Scope, Section};
 use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
 
 /// Bytes of an instructions page.
 const INSTRUCTION_PAGE: usize = 16 << 10;
@@ -180,6 +181,11 @@ impl Session {
     fn confirm(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<()> {
         if self.approve_with(call, &ev_tools::cap_at(effect, 8 << 10), true, cancel)? {
             Ok(())
+        } else if cancel.load(Ordering::Acquire) {
+            Err(SessionError::new(
+                ErrorCode::Cancelled,
+                crate::runtime::INTERRUPTED,
+            ))
         } else {
             Err(SessionError::new(
                 ErrorCode::Forbidden,
