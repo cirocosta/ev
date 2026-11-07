@@ -2,6 +2,7 @@
 
 use crate::{Result, ToolError, ToolResult, ToolSet, cap, codemode, decode, files, search};
 use ev_protocol::model::ToolCall;
+use files::coordination::Seen;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -60,23 +61,29 @@ impl ToolSet {
 
 impl PreparedRead {
     /// Consumes the capability using the canonical builtin implementation.
-    pub fn execute(self, cancel: &AtomicBool) -> (ToolResult, codemode::Data) {
+    /// Commit what a file read saw only after its reply reaches the program.
+    pub fn execute(self, cancel: &AtomicBool) -> (ToolResult, codemode::Data, Option<Seen>) {
         if cancel.load(Ordering::Acquire) {
             return (
                 cap(ToolResult::failure(
                     "the resolve was interrupted before the read ran",
                 )),
                 codemode::Data::FromText,
+                None,
             );
         }
+        let mut seen = None;
         let result = match self.read {
-            Read::File(args) => files::read_window(
+            Read::File(args) => files::read_unrecorded(
                 &self.directory,
                 args,
                 crate::Returns::Data,
-                true,
                 &self.observations,
-            ),
+            )
+            .map(|(result, data, read)| {
+                seen = read;
+                (result, data)
+            }),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),
             Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel),
         };
@@ -86,14 +93,23 @@ impl PreparedRead {
                 if let Some(data) = &data
                     && let Err(error) = encoded_size(data, codemode::MAX_DATA)
                 {
-                    return (cap(ToolResult::failure(error)), codemode::Data::FromText);
+                    return (
+                        cap(ToolResult::failure(error)),
+                        codemode::Data::FromText,
+                        None,
+                    );
                 }
                 (
                     cap(result),
                     data.map_or(codemode::Data::FromText, codemode::Data::Value),
+                    seen,
                 )
             }
-            Err(error) => (cap(ToolResult::failure(error)), codemode::Data::FromText),
+            Err(error) => (
+                cap(ToolResult::failure(error)),
+                codemode::Data::FromText,
+                None,
+            ),
         }
     }
 }
@@ -219,7 +235,7 @@ mod tests {
             json!({"path":"file","start_line":2,"line_count":1}),
         );
         let (expected, expected_data) = tools.execute_structured(&request, &AtomicBool::new(false));
-        let (actual, actual_data) = tools
+        let (actual, actual_data, _) = tools
             .prepare_read(&request)
             .unwrap()
             .execute(&AtomicBool::new(false));
@@ -261,12 +277,12 @@ mod tests {
                 "window",
             ),
         ] {
-            let deferred = tools.prepare_read(&request).unwrap().execute(&off);
+            let (result, data, _) = tools.prepare_read(&request).unwrap().execute(&off);
             let eager = tools.execute_structured(&request, &off);
             let outcomes = if deferred_only {
-                vec![deferred]
+                vec![(result, data)]
             } else {
-                vec![deferred, eager]
+                vec![(result, data), eager]
             };
             for (result, data) in outcomes {
                 assert!(result.failed, "{}", result.text);
@@ -294,7 +310,7 @@ mod tests {
         }
         let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
         let request = call("grep_files", json!({"query":".","limit":1000}));
-        let (result, data) = tools
+        let (result, data, _) = tools
             .prepare_read(&request)
             .unwrap()
             .execute(&AtomicBool::new(false));
@@ -331,7 +347,7 @@ mod tests {
         ] {
             let (expected, expected_data) =
                 tools.execute_structured(&request, &AtomicBool::new(false));
-            let (actual, actual_data) = tools
+            let (actual, actual_data, _) = tools
                 .prepare_read(&request)
                 .unwrap()
                 .execute(&AtomicBool::new(false));

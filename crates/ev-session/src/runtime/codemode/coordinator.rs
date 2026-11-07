@@ -5,13 +5,14 @@ use ev_protocol::model::ToolCall;
 use ev_protocol::{DeferredExecution, DeferredRead, Run, Time};
 use ev_tools::ToolResult;
 use ev_tools::codemode::{Data, Reply, ResolvedReply};
+use ev_tools::files::coordination::Seen;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-type Work = Box<dyn FnOnce(&AtomicBool) -> (ToolResult, Data) + Send>;
+type Work = Box<dyn FnOnce(&AtomicBool) -> (ToolResult, Data, Option<Seen>) + Send>;
 type Task = Box<dyn FnOnce() -> Observation + Send>;
 
 pub(super) struct Request {
@@ -33,6 +34,7 @@ pub(super) struct Observation {
     pub execution: Option<DeferredExecution>,
     pub interrupted: bool,
     finished: Option<Instant>,
+    seen: Option<Seen>,
 }
 
 impl Observation {
@@ -44,6 +46,7 @@ impl Observation {
             execution: Some(DeferredExecution::NotStarted {}),
             interrupted: false,
             finished: None,
+            seen: None,
         }
     }
 
@@ -57,6 +60,7 @@ impl Observation {
             execution: None,
             interrupted: true,
             finished: None,
+            seen: None,
         }
     }
 
@@ -137,12 +141,14 @@ fn execute(work: Work, cancel: &AtomicBool, demanded: Instant) -> Observation {
     let start = chrono::Utc::now().into();
     let clock = Instant::now();
     let queue_ms = millis(clock.saturating_duration_since(demanded));
-    let (result, data) = catch_unwind(AssertUnwindSafe(|| work(cancel))).unwrap_or_else(|_| {
-        (
-            ToolResult::failure("internal read worker panic"),
-            Data::FromText,
-        )
-    });
+    let (result, data, seen) =
+        catch_unwind(AssertUnwindSafe(|| work(cancel))).unwrap_or_else(|_| {
+            (
+                ToolResult::failure("internal read worker panic"),
+                Data::FromText,
+                None,
+            )
+        });
     let finished = Instant::now();
     let finished_at = chrono::Utc::now().into();
     Observation {
@@ -162,6 +168,7 @@ fn execute(work: Work, cancel: &AtomicBool, demanded: Instant) -> Observation {
         }),
         interrupted: false,
         finished: Some(finished),
+        seen,
     }
 }
 
@@ -231,6 +238,7 @@ fn run_with(
     let mut stop: Option<String> = None;
     let mut failure: Option<(u32, String)> = None;
     let mut replies = Vec::with_capacity(pending.len());
+    let mut seen = Vec::new();
     let mut captured = 0;
     let max_reply_bytes = max_reply_bytes.min(8 << 20);
     loop {
@@ -271,6 +279,7 @@ fn run_with(
                             recipe: admission.recipe,
                             reply,
                         });
+                        seen.extend(observation.seen);
                     }
                     Err(error) => {
                         stop = Some(error);
@@ -288,6 +297,7 @@ fn run_with(
         }
         if stop.is_some() || failure.is_some() {
             replies.clear();
+            seen.clear();
             if active == 0 {
                 break;
             }
@@ -368,6 +378,10 @@ fn run_with(
     }
     if let Some(error) = stop {
         return Err(error);
+    }
+    // the program gets these replies, so only now did these reads show it anything.
+    for read in seen {
+        read.commit();
     }
     Ok(replies)
 }
@@ -488,6 +502,7 @@ mod tests {
                             ..Default::default()
                         },
                         Data::FromText,
+                        None,
                     )
                 }),
             },

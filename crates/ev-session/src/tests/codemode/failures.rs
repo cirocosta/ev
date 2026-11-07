@@ -223,6 +223,56 @@ fn a_program_edit_is_a_change_of_the_session() {
 }
 
 #[test]
+fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
+    let plain = || Message {
+        role: "assistant".into(),
+        text: "ok".into(),
+        ..Default::default()
+    };
+    let write = r#"(call "write_file" {"path":"a","content":"model"})"#;
+    let script = Script::new(vec![
+        program("before", r#"(call "read_file" {"path":"a"})"#),
+        plain(),
+        program(
+            "failed",
+            r#"(resolve [(defer "read_file" {"path":"a"}) (defer "read_file" {"path":"missing"})])"#,
+        ),
+        program("blind", write),
+        program(
+            "resolved",
+            r#"(resolve [(defer "read_file" {"path":"a"})])"#,
+        ),
+        program("seen", write),
+        plain(),
+    ]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("a"), "before\n").unwrap();
+    session.submit("client", input("one")).unwrap();
+    done(&session);
+    let path = root.join("a");
+    ev_tools::files::coordination::coordinate(&path, |key| {
+        ev_tools::files::atomic_write(&path, "human\n").unwrap();
+        ev_tools::files::coordination::human_saved(key);
+    })
+    .unwrap();
+    session.submit("client", input("two")).unwrap();
+    wait(|| {
+        let ends = session.events();
+        let ends = ends.iter().filter(|e| text(e, "type") == "turn.end");
+        ends.count() == 2 && text(&session.info(), "status") == "idle"
+    });
+    assert_eq!(outer(&session, "failed")["failed"], true);
+    let blind = outer(&session, "blind");
+    assert_eq!(blind["failed"], true, "{}", text(&blind, "text"));
+    assert!(text(&blind, "text").contains("native human editor"));
+    let seen = outer(&session, "seen");
+    assert_eq!(seen["failed"], false, "{}", text(&seen, "text"));
+    assert_eq!(body(&root, "a"), "model");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
     let source = r#"(do (call "shell" {"command":"touch made; exit 3"})
                          (let c (get (call "read_file" {"path":"secret"}) "data" "content")

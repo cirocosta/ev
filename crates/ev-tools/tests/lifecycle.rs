@@ -320,7 +320,7 @@ fn a_search_reports_the_files_it_could_not_search() {
     let data = structured(data);
     assert_eq!(data["skipped"], 3);
     // a deferred search reads the same way.
-    let (prepared, data) = tools.prepare_read(&tree).unwrap().execute(&off);
+    let (prepared, data, _) = tools.prepare_read(&tree).unwrap().execute(&off);
     assert_eq!(prepared.text, result.text);
     let data = structured(data);
     assert_eq!(data["skipped"], 3);

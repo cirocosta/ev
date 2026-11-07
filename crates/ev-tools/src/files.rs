@@ -76,38 +76,52 @@ pub(crate) fn read_text_limit(path: &Path, limit: u64) -> Result<String> {
 pub(crate) fn read(
     directory: &Path,
     a: ReadArgs,
-    observations: &std::sync::Mutex<coordination::Observations>,
+    observations: &std::sync::Arc<std::sync::Mutex<coordination::Observations>>,
 ) -> Result<ToolResult> {
-    read_window(directory, a, Returns::Text, false, observations).map(|(result, _)| result)
+    read_window(directory, a, Returns::Text, observations).map(|(result, _)| result)
 }
 
 /// Also returns the exact, unnumbered window for code mode, when structured.
-/// A deferred reply is retained encoded, so escaping can overflow its delivery.
 pub(crate) fn read_window(
     directory: &Path,
     a: ReadArgs,
     returns: Returns,
-    deferred: bool,
-    observations: &std::sync::Mutex<coordination::Observations>,
+    observations: &std::sync::Arc<std::sync::Mutex<coordination::Observations>>,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
+    let (result, data, seen) = read_unrecorded(directory, a, returns, observations)?;
+    if let Some(seen) = seen {
+        seen.commit();
+    }
+    Ok((result, data))
+}
+
+/// A deferred reply may never reach its program, so this leaves recording what
+/// the read showed to whoever publishes it.
+pub(crate) fn read_unrecorded(
+    directory: &Path,
+    a: ReadArgs,
+    returns: Returns,
+    observations: &std::sync::Arc<std::sync::Mutex<coordination::Observations>>,
+) -> Result<(
+    ToolResult,
+    Option<serde_json::Value>,
+    Option<coordination::Seen>,
+)> {
     let path = resolve(directory, &a.path);
     let given = a.path.clone();
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     let read = coordination::coordinate(&target, |key| {
         let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
-        // a failed/oversized deferred delivery is not a fresh observation.
-        let delivered = !deferred
-            || data.as_ref().is_none_or(|value| {
-                crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
+        let seen = result
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.read.as_ref())
+            .filter(|read| read.end > 0 || read.total == 0)
+            .map(|read| {
+                let complete = read.start == 1 && whole >= read.total;
+                coordination::Seen::new(observations, key, complete)
             });
-        if delivered
-            && let Some(read) = result.facts.as_ref().and_then(|facts| facts.read.as_ref())
-            && (read.end > 0 || read.total == 0)
-        {
-            let complete = read.start == 1 && whole >= read.total;
-            coordination::observed_read(observations, key, complete);
-        }
-        Ok((result, data))
+        Ok((result, data, seen))
     });
     naming(&given, &path, read.and_then(|read| read))
 }

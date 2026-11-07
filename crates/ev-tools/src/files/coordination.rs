@@ -24,6 +24,8 @@ pub(crate) struct Observations {
     /// read lets it proceed; a write replaces every line, so it needs them all
     /// shown by one read: lines can move between pages, by edit or by shell.
     partial: BTreeSet<PathBuf>,
+    /// Counts saves, so a read recorded late can tell one came after it.
+    saves: u64,
 }
 
 impl Observations {
@@ -31,6 +33,7 @@ impl Observations {
         self.paths.contains(key) != self.require_reads
     }
     fn invalidate(&mut self, key: &Path) {
+        self.saves += 1;
         self.partial.remove(key);
         if self.require_reads {
             self.paths.remove(key);
@@ -39,6 +42,19 @@ impl Observations {
         } else {
             self.paths.clear();
             self.require_reads = true;
+        }
+    }
+    fn observed(&mut self, key: &Path) {
+        self.partial.remove(key);
+        if self.require_reads {
+            // forgetting a fresh observation is conservative, unlike forgetting
+            // a stale target. This keeps even an overflowed context bounded.
+            if self.paths.len() == MAX_OBSERVATIONS {
+                self.paths.clear();
+            }
+            self.paths.insert(key.to_path_buf());
+        } else {
+            self.paths.remove(key);
         }
     }
 }
@@ -158,36 +174,45 @@ pub fn human_saved(key: &Path) {
     });
 }
 
-/// Records a read, `complete` if it showed every line whole.
-pub(crate) fn observed_read(context: &Mutex<Observations>, key: &Path, complete: bool) {
-    if complete {
-        observed(context, key);
-        return;
+/// What a read showed, `complete` if every line whole. It counts only once
+/// its reply reaches the reader; a save of any file since then voids it, which
+/// only asks for another read.
+pub struct Seen {
+    context: Arc<Mutex<Observations>>,
+    key: PathBuf,
+    complete: bool,
+    saves: u64,
+}
+
+impl Seen {
+    pub(crate) fn new(context: &Arc<Mutex<Observations>>, key: &Path, complete: bool) -> Self {
+        Self {
+            context: context.clone(),
+            key: key.to_path_buf(),
+            complete,
+            saves: lock(context).saves,
+        }
     }
-    let mut observations = lock(context);
-    if !observations.stale(key) {
-        return;
+
+    pub fn commit(self) {
+        let mut observations = lock(&self.context);
+        if observations.saves != self.saves {
+            return;
+        }
+        if self.complete {
+            observations.observed(&self.key);
+        } else if observations.stale(&self.key) {
+            // forgetting a partial read is conservative: it only asks for another.
+            if observations.partial.len() == MAX_OBSERVATIONS {
+                observations.partial.clear();
+            }
+            observations.partial.insert(self.key);
+        }
     }
-    // forgetting a partial read is conservative: it only asks for another.
-    if observations.partial.len() == MAX_OBSERVATIONS {
-        observations.partial.clear();
-    }
-    observations.partial.insert(key.to_path_buf());
 }
 
 pub(crate) fn observed(context: &Mutex<Observations>, key: &Path) {
-    let mut context = lock(context);
-    context.partial.remove(key);
-    if context.require_reads {
-        // forgetting a fresh observation is conservative, unlike forgetting a
-        // stale target. This keeps even an overflowed context bounded.
-        if context.paths.len() == MAX_OBSERVATIONS {
-            context.paths.clear();
-        }
-        context.paths.insert(key.to_path_buf());
-    } else {
-        context.paths.remove(key);
-    }
+    lock(context).observed(key);
 }
 
 pub(crate) fn check(context: &Mutex<Observations>, key: &Path) -> Result<()> {
@@ -453,9 +478,21 @@ mod tests {
             )
             .failed
         );
-        let (read, _) = prepared.execute(&AtomicBool::new(false));
+        let (read, _, seen) = prepared.execute(&AtomicBool::new(false));
         assert!(!read.failed);
         assert!(read.text.contains("human"));
+        // its reply has not reached the program yet.
+        let stale = json!({"path":"file","content":"stale"});
+        assert!(run(&tools, "write_file", stale.clone()).failed);
+        // a save before it does leaves that program behind.
+        save(&path, "human again");
+        seen.unwrap().commit();
+        assert!(run(&tools, "write_file", stale).failed);
+        let (_, _, seen) = tools
+            .prepare_read(&request)
+            .unwrap()
+            .execute(&AtomicBool::new(false));
+        seen.unwrap().commit();
         assert!(
             !run(
                 &tools,
@@ -466,11 +503,12 @@ mod tests {
         );
         // JSON escaping can overflow delivery even with fewer raw bytes.
         save(&path, &"\"".repeat(crate::codemode::MAX_DATA / 2 + 1));
-        let (read, _) = tools
+        let (read, _, seen) = tools
             .prepare_read(&request)
             .unwrap()
             .execute(&AtomicBool::new(false));
         assert!(read.failed, "{}", read.text);
+        assert!(seen.is_none());
         assert!(
             run(
                 &tools,
