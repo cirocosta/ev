@@ -563,9 +563,14 @@ impl ToolSet {
         let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(default).min(30000));
         let observation = match action {
             ShellAction::List => {
-                return Ok(ToolResult::text(serde_json::to_string(
-                    &self.shells.list(),
-                )?));
+                let mut shells = self.shells.list();
+                // the text cap would cut handles; a program reads commands whole.
+                if returns == Returns::Text {
+                    for shell in &mut shells {
+                        shell.command = cap_at(&shell.command, 512);
+                    }
+                }
+                return Ok(ToolResult::text(serde_json::to_string(&shells)?));
             }
             ShellAction::Run => self.shells.run_with_call(
                 &a.command,

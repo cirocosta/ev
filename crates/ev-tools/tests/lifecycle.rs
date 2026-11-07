@@ -535,6 +535,30 @@ fn file_tools_refuse_a_read_only_file_before_any_effect() {
 }
 
 #[test]
+fn a_shell_list_keeps_every_handle_however_long_the_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let command = format!(": '{}'", "x".repeat(4096));
+    for _ in 0..32 {
+        let run = tools.execute(&call("shell", json!({"command":command})), &off);
+        assert!(!run.failed, "{}", run.text);
+    }
+    let list = call("shell", json!({"action":"list"}));
+    let direct = tools.execute(&list, &off);
+    let shells: Vec<Value> = serde_json::from_str(&direct.text).unwrap();
+    assert_eq!(shells.len(), 32);
+    assert!(shells[0]["command"].as_str().unwrap().contains("omitted"));
+    // a program still reads whole commands.
+    let (_, data) = tools.execute_structured(&list, &off);
+    let ev_tools::codemode::Data::Json(data) = data else {
+        panic!("not whole JSON")
+    };
+    let shells: Vec<Value> = serde_json::from_str(&data).unwrap();
+    assert_eq!(shells[0]["command"], command.as_str());
+}
+
+#[test]
 fn a_file_tools_error_starts_with_the_file() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("a"), "one\none\n").unwrap();
