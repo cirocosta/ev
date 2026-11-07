@@ -235,12 +235,7 @@ impl Ui<'_> {
             }
             KeyCode::Enter | KeyCode::Tab => {
                 let text = self.draft.to_string();
-                let claims = key.code == KeyCode::Enter && self.controller != self.client.id();
-                if !text.trim().is_empty()
-                    || self.approval.is_some()
-                    || self.question.is_some()
-                    || claims
-                {
+                if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
                     self.send_line(
                         text,
                         if key.code == KeyCode::Tab {
@@ -260,7 +255,7 @@ impl Ui<'_> {
 
     fn interrupt(&self) {
         if self.controller != self.client.id() {
-            let _ = self.print("ev: another client controls this session; Enter takes control");
+            let _ = self.print(super::OBSERVING);
             return;
         }
         if let Some(approval) = &self.approval {

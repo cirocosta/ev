@@ -136,7 +136,7 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
-fn enter_on_an_empty_draft_takes_control_as_the_hint_says() {
+fn only_enter_on_a_draft_takes_control() {
     client_notice_case("control");
 }
 
@@ -306,20 +306,23 @@ def interrupt():
     ended(process, 'quit')
 
 def control():
+    # a stray Enter must leave a running turn with the client driving it.
     start = len(raw)
-    process = client('plain question')
-    wait(lambda: 'fixture-answer' in text(start), 'answer')
+    process = client('HANG')
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
-    wait(lambda: session(id)['status'] == 'idle', 'idle')
     request('POST', '/v1/sessions/'+id+'/claim')
-    wait(lambda: 'Enter takes control' in text(start), 'hint to take control')
-    wait(lambda: session(id)['controller'] == 'observer-qa', 'claimed')
+    wait(lambda: 'takes control' in text(start), 'hint to take control')
     mark = len(raw)
-    os.write(master, b'\r')
-    wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on an empty draft takes control')
-    wait(lambda: 'taking control' in text(mark), 'taking control said')
-    assert 'send the draft' not in text(mark), 'there is no draft to send: ' + text(mark)
-    os.write(master, b'/quit\r')
+    os.write(master, b'\r/help\r')
+    wait(lambda: 'Commands:' in text(mark), 'help after a bare Enter')
+    assert session(id)['controller'] == 'observer-qa', 'a bare Enter took control'
+    assert 'taking control' not in text(mark), text(mark)
+    mark = len(raw)
+    os.write(master, b'mine\r')
+    wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
+    wait(lambda: 'send the draft' in text(mark), 'taking control said')
+    os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
 
 def outage():
