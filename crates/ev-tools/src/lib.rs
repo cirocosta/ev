@@ -12,7 +12,7 @@ pub mod recording;
 mod schemas;
 mod search;
 pub use cap::cap_at;
-use cap::{cap, cap_text, cut};
+use cap::{cap, cap_observation, cap_text, cut};
 use plan::plan;
 pub use prepared_read::PreparedRead;
 use schemas::spec;
@@ -619,8 +619,18 @@ impl Drop for ToolSet {
 }
 
 /// Data a program cannot hold fails its call: anything standing in for the
-/// data would only fail the program's next `get`, and hide the reason.
+/// data would only fail the program's next `get`, and hide the reason. A
+/// shell observation is cut instead: its command acted and its output is
+/// consumed, so failing would lose the exit code and invite a rerun.
 fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemode::Data) {
+    let shell = result.facts.as_ref().is_some_and(|f| f.shell.is_some());
+    let data = match data {
+        codemode::Data::Json(full) if shell && full.len() > codemode::MAX_DATA => {
+            cap_observation(&full, 0, codemode::MAX_DATA)
+                .map_or(codemode::Data::Json(full), codemode::Data::Json)
+        }
+        data => data,
+    };
     let Some(reason) = data.oversized() else {
         return (result, data);
     };

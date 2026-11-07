@@ -245,7 +245,7 @@ impl Data {
         };
         (size > MAX_DATA).then(|| {
             format!(
-                "structured data is {size} bytes, over a program's {MAX_DATA} byte limit; narrow the search, or send command output to a file and filter it"
+                "structured data is {size} bytes, over a program's {MAX_DATA} byte limit; the call ran, so check its effects before repeating it"
             )
         })
     }

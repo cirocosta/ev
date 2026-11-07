@@ -549,3 +549,23 @@ fn warming_connects_ahead_only_when_it_can_and_calls_reuse_it() {
     assert!(!read.failed, "{}", read.text);
     assert_eq!(connects.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn a_worker_keeps_a_finished_commands_result_over_its_encoded_size() {
+    let (_dir, remote, _) = remote();
+    let local = tempfile::tempdir().unwrap();
+    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
+    let command = r"head -c 600000 /dev/zero | tr '\0' '\001'; exit 3";
+    let (result, data) = tools.execute_structured(
+        &call("shell", json!({"command":command})),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{:.200}", result.text);
+    let codemode::Data::Json(text) = data else {
+        panic!("not an observation")
+    };
+    assert!(text.len() <= codemode::MAX_DATA);
+    let observation: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(observation["exit_code"], 3);
+    assert_eq!(observation["truncated"], true);
+}

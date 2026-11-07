@@ -290,6 +290,18 @@ fn a_program_reads_long_json_text_whole_or_fails_with_the_reason() {
 }
 
 #[test]
+fn only_a_shell_observation_is_cut_to_the_data_limit() {
+    use ev_tools::ToolResult;
+    // this shaped like an observation, but its tool made no such promise.
+    let reply = json!({"exit_code":0,"output":"x".repeat(ev_tools::codemode::MAX_DATA)});
+    let over =
+        program_reading(ToolResult::text(reply.to_string()), r#"(call "stub" {})"#).unwrap_err();
+    assert!(over.contains("structured data is"), "{over}");
+    // the call may have acted, so its failure must not suggest repeating it.
+    assert!(!over.contains("narrow"), "{over}");
+}
+
+#[test]
 fn data_a_program_cannot_represent_reads_as_null_on_every_path() {
     use ev_tools::ToolResult;
     let short = r#"{"n":1e999}"#.to_string();
