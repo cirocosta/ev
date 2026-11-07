@@ -13,6 +13,7 @@ use composer::{Pacer, Paint};
 use editor::Draft;
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, Requests, RetryDraft};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -152,7 +153,8 @@ struct Ui<'a> {
     draft: Draft,
     history: Vec<String>,
     recalled: usize,
-    saved_draft: String,
+    // what each history line, or the draft past the newest, held when left.
+    edits: HashMap<usize, String>,
     approval: Option<Approval>,
     question: Option<Question>,
     replies: Vec<Reply>,
@@ -309,7 +311,7 @@ impl<'a> Ui<'a> {
             draft: Draft::default(),
             history: Vec::new(),
             recalled: 0,
-            saved_draft: String::new(),
+            edits: HashMap::new(),
             approval: None,
             question: None,
             replies: Vec::new(),
@@ -384,18 +386,19 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// What the composer holds that no send carried. A recall shows a line
-    /// already sent, unless edited, and puts the draft aside.
+    /// What the composer holds that no send carried: each line's text where
+    /// it differs from history, ending with the draft past the newest.
     fn unsent(&self) -> Vec<&str> {
-        let recalled = self.history.get(self.recalled);
-        let shown = recalled
-            .is_none_or(|line| **line != *self.draft)
-            .then_some(&*self.draft);
-        let aside = recalled.map(|_| self.saved_draft.as_str());
-        [shown, aside]
-            .into_iter()
-            .flatten()
-            .filter(|text| !text.trim().is_empty())
+        (0..=self.history.len())
+            .filter_map(|line| {
+                let text = if line == self.recalled {
+                    &*self.draft
+                } else {
+                    self.edits.get(&line)?.as_str()
+                };
+                let sent = self.history.get(line).is_some_and(|sent| sent == text);
+                (!sent && !text.trim().is_empty()).then_some(text)
+            })
             .collect()
     }
 

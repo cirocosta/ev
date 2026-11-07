@@ -204,6 +204,7 @@ impl Ui<'_> {
                     self.draft.clear();
                 }
                 self.recalled = self.history.len();
+                self.edits.clear();
             }
             KeyCode::Char('z') if ctrl => {
                 self.print("")?;
@@ -220,22 +221,8 @@ impl Ui<'_> {
             }
             KeyCode::Char('l') if ctrl => {}
             KeyCode::Esc => self.interrupt(),
-            KeyCode::Up => {
-                if self.recalled == self.history.len() {
-                    self.saved_draft = self.draft.to_string();
-                }
-                if self.recalled > 0 {
-                    self.recalled -= 1;
-                    self.draft.set(&self.history[self.recalled]);
-                }
-            }
-            KeyCode::Down => {
-                if self.recalled < self.history.len() {
-                    self.recalled += 1;
-                    self.draft
-                        .set(self.history.get(self.recalled).unwrap_or(&self.saved_draft));
-                }
-            }
+            KeyCode::Up if self.recalled > 0 => self.recall(self.recalled - 1),
+            KeyCode::Down if self.recalled < self.history.len() => self.recall(self.recalled + 1),
             KeyCode::Enter
                 if key
                     .modifiers
@@ -285,6 +272,15 @@ impl Ui<'_> {
         }
     }
 
+    /// Moves to history line `target`, keeping what this line holds for a
+    /// return to it. The line past the newest is the draft before any recall.
+    fn recall(&mut self, target: usize) {
+        self.edits.insert(self.recalled, self.draft.to_string());
+        self.recalled = target;
+        let line = self.edits.get(&target).or(self.history.get(target));
+        self.draft.set(line.map_or("", String::as_str));
+    }
+
     pub(super) fn remember(&mut self, text: &str) {
         if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
             self.history.push(text.to_owned());
@@ -293,6 +289,7 @@ impl Ui<'_> {
             }
         }
         self.recalled = self.history.len();
+        self.edits.clear();
     }
 }
 

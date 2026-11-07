@@ -253,6 +253,109 @@ fn a_closed_session_leaves_the_unsent_draft_in_scrollback() {
     ui.remember("sent");
     ui.key(crossterm::event::KeyCode::Up.into()).unwrap();
     assert_eq!(ui.departure(), "");
+    // an edit left on another line counts, and the unedited line shown does not.
+    let mut ui = test_ui(&app);
+    ui.closed = true;
+    ui.remember("one");
+    ui.remember("two");
+    ui.draft.set("typed");
+    ui.key(crossterm::event::KeyCode::Up.into()).unwrap();
+    ui.draft.set("two, edited");
+    ui.key(crossterm::event::KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "one");
+    assert_eq!(
+        ui.departure(),
+        "ev: your unsent draft:\ntwo, edited\n\ntyped"
+    );
+}
+
+#[test]
+fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    const UP: &str = "<up>";
+    const DOWN: &str = "<down>";
+    const CLEAR: &str = "<ctrl-u>";
+    const CANCEL: &str = "<ctrl-c>";
+    const SEND: &str = "<enter>";
+    let app = test_app();
+    // each step's input, then what the draft must hold after it.
+    for steps in [
+        &[
+            (UP, "three"),
+            (CLEAR, ""),
+            ("new", "new"),
+            (UP, "two"),
+            (DOWN, "new"),
+            (DOWN, ""),
+        ][..],
+        // a stray key on a recall leaves the draft before it reachable.
+        &[
+            ("orig", "orig"),
+            (UP, "three"),
+            ("N", "threeN"),
+            (DOWN, "orig"),
+            (UP, "threeN"),
+        ],
+        &[
+            ("orig", "orig"),
+            (UP, "three"),
+            (CLEAR, ""),
+            (UP, "two"),
+            (DOWN, ""),
+            (DOWN, "orig"),
+        ],
+        // an edit moves one step from where it is, not back to the newest.
+        &[
+            (UP, "three"),
+            (UP, "two"),
+            ("X", "twoX"),
+            (UP, "one"),
+            (DOWN, "twoX"),
+            (DOWN, "three"),
+            (DOWN, ""),
+        ],
+        // the ends do not move, so they lose nothing.
+        &[
+            ("orig", "orig"),
+            (DOWN, "orig"),
+            (UP, "three"),
+            (UP, "two"),
+            (UP, "one"),
+            ("X", "oneX"),
+            (UP, "oneX"),
+            (DOWN, "two"),
+            (UP, "oneX"),
+        ],
+        // edits end with Ctrl-C or a send, which also moves every index.
+        &[(UP, "three"), ("X", "threeX"), (CANCEL, ""), (UP, "three")],
+        &[
+            (UP, "three"),
+            ("X", "threeX"),
+            (SEND, ""),
+            (UP, "threeX"),
+            (UP, "three"),
+            (DOWN, "threeX"),
+            (DOWN, ""),
+        ],
+    ] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        for line in ["one", "two", "three"] {
+            ui.remember(line);
+        }
+        for (input, expected) in steps {
+            let ctrl = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+            match *input {
+                UP => ui.key(KeyCode::Up.into()).unwrap(),
+                DOWN => ui.key(KeyCode::Down.into()).unwrap(),
+                CLEAR => ui.key(ctrl('u')).unwrap(),
+                CANCEL => ui.key(ctrl('c')).unwrap(),
+                SEND => ui.key(KeyCode::Enter.into()).unwrap(),
+                text => ui.draft.insert(text),
+            }
+            assert_eq!(&*ui.draft, *expected, "{input} in {steps:?}");
+        }
+    }
 }
 
 #[test]
