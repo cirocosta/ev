@@ -1983,3 +1983,24 @@ fn a_backslash_before_a_raw_line_break_is_rejected() {
     assert_eq!(ok("(len \"a\\\\\nb\")"), "4");
     assert_eq!(ok(r#"(len "a\nb")"#), "3");
 }
+
+#[test]
+fn reply_text_too_deep_for_the_envelope_has_no_data() {
+    let data = |depth: usize| {
+        let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let mut host = Fake::default();
+        host.replies.push(Ok(Reply {
+            text,
+            data: Data::FromText,
+        }));
+        eval_with(
+            r#"(= (get (call "t" {}) "data") null)"#,
+            &Limits::default(),
+            &mut host,
+        )
+    };
+    for depth in [128, 129] {
+        assert_eq!(data(depth).unwrap(), "true", "depth {depth}");
+    }
+    assert!(data(127).unwrap_err().message.contains("not comparable"));
+}

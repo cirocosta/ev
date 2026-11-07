@@ -1192,12 +1192,13 @@ pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value
     // the call already ran: what a program cannot represent, such as 1e999,
     // simply has no data. exhausting the budget still stops.
     let data = match decoded {
-        Ok(v) => {
+        // the envelope adds a level, so data at the limit does not fit.
+        Ok(v) if v.depth() < value::MAX_DEPTH => {
             *budget = attempt;
             v
         }
         Err(_) if attempt.exhausted() => return Err(attempt.exhaustion()),
-        Err(_) => Value::Null,
+        Ok(_) | Err(_) => Value::Null,
     };
     budget.values(3)?;
     Value::object(vec![
