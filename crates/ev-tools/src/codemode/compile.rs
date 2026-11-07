@@ -115,10 +115,10 @@ struct Spanned {
 }
 
 pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
-    let lines = std::iter::once(0)
+    let lines: Vec<u32> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| to_u32(i + 1)))
         .collect();
-    let fail = |message: String, at: u32| Error::at(message, source, at);
+    let fail = |message: String, at: u32| Error::at(message, &lines, at);
     if source.len() > limits.source {
         return Err(Error::new(format!(
             "source exceeds {} bytes",
@@ -159,7 +159,6 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         scope: Vec::new(),
         slots: 0,
         max_ops: limits.instructions,
-        argc: 0,
     };
     if let Some((m, at)) = overfull(&root).filter(|_| reader.closed) {
         return Err(fail(m, at));
@@ -260,24 +259,11 @@ impl Reader<'_> {
             }
             Some(_) => {
                 let start = self.at;
-                while self.bytes.get(self.at).is_some_and(|&b| {
-                    !matches!(
-                        b,
-                        b' ' | b'\n'
-                            | b'\r'
-                            | b'\t'
-                            | b'('
-                            | b')'
-                            | b'"'
-                            | b';'
-                            | b','
-                            | b':'
-                            | b'['
-                            | b']'
-                            | b'{'
-                            | b'}'
-                    )
-                }) {
+                while self
+                    .bytes
+                    .get(self.at)
+                    .is_some_and(|b| !b" \n\r\t()\";,:[]{}".contains(b))
+                {
                     self.at += 1;
                 }
                 match &self.text[start..self.at] {
@@ -478,8 +464,6 @@ struct Compiler {
     scope: Vec<(String, u32)>,
     slots: u32,
     max_ops: usize,
-    /// Arguments of the form being compiled, for arity errors.
-    argc: usize,
 }
 
 impl Compiler {
@@ -490,6 +474,11 @@ impl Compiler {
         self.ops.push(op);
         self.at.push(at);
         Ok(self.ops.len() - 1)
+    }
+    fn constant(&mut self, value: Const, at: u32) -> Result<(), Fail> {
+        let index = to_u32(self.consts.len());
+        self.consts.push(value);
+        self.emit(Op::Const(index), at).map(drop)
     }
     /// Closes an iteration; straight-line code is bounded by its length.
     fn back(&mut self, top: u32, at: u32) -> Result<(), Fail> {
@@ -532,11 +521,7 @@ impl Compiler {
 
     fn expr(&mut self, e: &Spanned) -> Result<(), Fail> {
         match &e.node {
-            Node::Const(c) => {
-                let index = to_u32(self.consts.len());
-                self.consts.push(c.clone());
-                self.emit(Op::Const(index), e.at).map(drop)
-            }
+            Node::Const(c) => self.constant(c.clone(), e.at),
             Node::Name(name) => {
                 let Some(&(_, slot)) = self.scope.iter().rev().find(|(n, _)| n == name) else {
                     return Err((format!("unknown variable {name}"), e.at));
@@ -559,28 +544,17 @@ impl Compiler {
         }
     }
 
-    fn arity(&self, name: &str, ok: bool, shape: &str, at: u32) -> Result<(), Fail> {
-        if ok {
-            Ok(())
-        } else {
-            let n = self.argc;
-            Err((
-                format!(
-                    "({name} {shape}); got {n} argument{}",
-                    if n == 1 { "" } else { "s" }
-                ),
-                at,
-            ))
-        }
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "one match maps every form to bytecode"
     )]
     fn form(&mut self, name: &str, args: &[Spanned], at: u32) -> Result<(), Fail> {
         let n = args.len();
-        self.argc = n;
+        let arity = |ok: bool, shape: &str| -> Result<(), Fail> {
+            let plural = if n == 1 { "" } else { "s" };
+            ok.then_some(())
+                .ok_or_else(|| (format!("({name} {shape}); got {n} argument{plural}"), at))
+        };
         let builtin = match name {
             "let" => {
                 // an even count is all bindings and no body: a ) is misplaced.
@@ -595,12 +569,7 @@ impl Compiler {
                         at,
                     ));
                 }
-                self.arity(
-                    name,
-                    n >= 3 && n % 2 == 1,
-                    "name value [name value]... body",
-                    at,
-                )?;
+                arity(n >= 3 && n % 2 == 1, "name value [name value]... body")?;
                 // each value sees the bindings before it.
                 let mut slots = Vec::new();
                 for pair in args[..n - 1].chunks(2) {
@@ -616,11 +585,11 @@ impl Compiler {
                 return Ok(());
             }
             "do" => {
-                self.arity(name, n >= 1, "expression...", at)?;
+                arity(n >= 1, "expression...")?;
                 return self.sequence(args, at);
             }
             "if" => {
-                self.arity(name, n == 3, "condition then else", at)?;
+                arity(n == 3, "condition then else")?;
                 self.expr(&args[0])?;
                 let otherwise = self.emit(Op::BranchFalse(0), at)?;
                 self.expr(&args[1])?;
@@ -631,7 +600,7 @@ impl Compiler {
                 return Ok(());
             }
             "and" | "or" => {
-                self.arity(name, n == 2, "left right", at)?;
+                arity(n == 2, "left right")?;
                 self.expr(&args[0])?;
                 let short = self.emit(
                     if name == "and" {
@@ -645,14 +614,12 @@ impl Compiler {
                 self.emit(Op::Bool, at)?;
                 let end = self.emit(Op::Jump(0), at)?;
                 self.patch(short);
-                let index = to_u32(self.consts.len());
-                self.consts.push(Const::Bool(name == "or"));
-                self.emit(Op::Const(index), at)?;
+                self.constant(Const::Bool(name == "or"), at)?;
                 self.patch(end);
                 return Ok(());
             }
             "map" | "filter" | "sort-by" | "group-by" | "sum" => {
-                self.arity(name, n == 3, "item array expression", at)?;
+                arity(n == 3, "item array expression")?;
                 self.expr(&args[1])?;
                 let kind = match name {
                     "map" => Iter::Map,
@@ -673,12 +640,7 @@ impl Compiler {
                 return self.unbind(item, at);
             }
             "reduce" => {
-                self.arity(
-                    name,
-                    n == 5,
-                    "accumulator initial item array expression",
-                    at,
-                )?;
+                arity(n == 5, "accumulator initial item array expression")?;
                 self.expr(&args[1])?;
                 // the array cannot see the accumulator, bound only for the body.
                 self.expr(&args[3])?;
@@ -700,30 +662,27 @@ impl Compiler {
             }
             "list" => (Op::List(to_u32(n)), None),
             "object" => {
-                self.arity(name, n.is_multiple_of(2), "\"key\" value ...", at)?;
+                arity(n.is_multiple_of(2), "\"key\" value ...")?;
                 (Op::Object(to_u32(n / 2)), None)
             }
             "get" => {
-                self.arity(name, n >= 2, "container key...", at)?;
+                arity(n >= 2, "container key...")?;
                 (Op::Get(to_u32(n - 1)), None)
             }
             "concat" => {
-                self.arity(name, n >= 1, "value...", at)?;
+                arity(n >= 1, "value...")?;
                 (Op::Concat(to_u32(n)), None)
             }
             "+" | "*" if n == 1 => {
                 // (+ x) is x, still checked as a number.
                 self.expr(&args[0])?;
-                let index = to_u32(self.consts.len());
-                self.consts
-                    .push(Const::Num(if name == "+" { 0.0 } else { 1.0 }));
-                self.emit(Op::Const(index), at)?;
+                self.constant(Const::Num(if name == "+" { 0.0 } else { 1.0 }), at)?;
                 return self
                     .emit(if name == "+" { Op::Add } else { Op::Mul }, at)
                     .map(drop);
             }
             "+" | "*" => {
-                self.arity(name, n >= 2, "number number...", at)?;
+                arity(n >= 2, "number number...")?;
                 let op = if name == "+" { Op::Add } else { Op::Mul };
                 self.expr(&args[0])?;
                 for arg in &args[1..] {
@@ -738,9 +697,7 @@ impl Compiler {
             "keys" => (Op::Keys, Some((1, "object"))),
             "-" if n == 1 => {
                 // (- a) negates: 0 - a.
-                let index = to_u32(self.consts.len());
-                self.consts.push(Const::Num(0.0));
-                self.emit(Op::Const(index), at)?;
+                self.constant(Const::Num(0.0), at)?;
                 self.expr(&args[0])?;
                 return self.emit(Op::Sub, at).map(drop);
             }
@@ -765,9 +722,7 @@ impl Compiler {
                 // (slice v start) runs to the end; end is clamped.
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
-                let index = to_u32(self.consts.len());
-                self.consts.push(Const::Num(9_007_199_254_740_991.0));
-                self.emit(Op::Const(index), at)?;
+                self.constant(Const::Num(9_007_199_254_740_991.0), at)?;
                 return self.emit(Op::Slice, at).map(drop);
             }
             "slice" => (Op::Slice, Some((3, "value start [end]"))),
@@ -777,13 +732,13 @@ impl Compiler {
             "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
             "get-or" => (Op::GetOr, Some((3, "container key default"))),
             "round" => {
-                self.arity(name, n == 1 || n == 2, "number [decimals]", at)?;
+                arity(n == 1 || n == 2, "number [decimals]")?;
                 (Op::Round(to_u32(n)), None)
             }
             "floor" => (Op::Floor, Some((1, "number"))),
             "ceil" => (Op::Ceil, Some((1, "number"))),
             "num" => {
-                self.arity(name, n == 1 || n == 2, "value [default]", at)?;
+                arity(n == 1 || n == 2, "value [default]")?;
                 (Op::Num(to_u32(n)), None)
             }
             _ if self.scope.iter().any(|(n, _)| n == name) => {
@@ -795,8 +750,8 @@ impl Compiler {
             _ => return Err((format!("unknown form {name}"), at)),
         };
         let (op, shape) = builtin;
-        if let Some((arity, shape)) = shape {
-            self.arity(name, n == arity, shape, at)?;
+        if let Some((count, shape)) = shape {
+            arity(n == count, shape)?;
         }
         for arg in args {
             self.expr(arg)?;

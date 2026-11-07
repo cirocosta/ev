@@ -148,16 +148,14 @@ impl Error {
     fn new(message: String) -> Self {
         Self { message, at: None }
     }
-    fn at(message: String, source: &str, offset: u32) -> Self {
-        let offset = (offset as usize).min(source.len());
-        let before = &source[..source.floor_char_boundary(offset)];
-        let line = before.matches('\n').count() + 1;
-        let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+    /// Locates `offset` in `lines`, the offset of each line's start.
+    fn at(message: String, lines: &[u32], offset: u32) -> Self {
+        let line = lines.partition_point(|&start| start <= offset);
         Self {
             message,
             at: Some((
                 u32::try_from(line).unwrap_or(u32::MAX),
-                u32::try_from(column).unwrap_or(u32::MAX),
+                offset - lines[line - 1] + 1,
             )),
         }
     }
@@ -295,20 +293,7 @@ impl Program {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<String, Error> {
         vm::run(self, host, cancel).map_err(|(message, op)| match op {
-            Some(op) => {
-                let offset = self.at[op] as usize;
-                let line = self
-                    .lines
-                    .partition_point(|&start| start as usize <= offset);
-                let column = offset - self.lines[line - 1] as usize + 1;
-                Error {
-                    message,
-                    at: Some((
-                        u32::try_from(line).unwrap_or(u32::MAX),
-                        u32::try_from(column).unwrap_or(u32::MAX),
-                    )),
-                }
-            }
+            Some(op) => Error::at(message, &self.lines, self.at[op]),
             None => Error::new(message),
         })
     }
