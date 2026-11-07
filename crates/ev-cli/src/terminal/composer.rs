@@ -88,16 +88,8 @@ impl Ui<'_> {
         Ok(())
     }
 
-    pub(super) fn redraw(&self) -> Result<()> {
-        let mut out = self.output.lock();
-        let prompt = if self.approval.is_some() {
-            "approve [y/N]> "
-        } else if self.question.is_some() {
-            "answer [blank skips]> "
-        } else {
-            "> "
-        };
-        let columns = self.columns();
+    /// The line above the prompt: streamed text, or what the session is doing.
+    pub(super) fn status(&self) -> String {
         let mut preview = stream_preview(&self.streamed.text);
         if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
         {
@@ -108,14 +100,6 @@ impl Ui<'_> {
             let mut parts = Vec::new();
             if observing {
                 parts.push("observing".to_owned());
-            }
-            if !self.activity.is_empty() && !self.turn.is_empty() {
-                parts.push(self.activity.clone());
-            }
-            if !self.turn.is_empty()
-                && let Some(running) = self.tools.running()
-            {
-                parts.push(running);
             }
             if !self.state.queue().is_empty() {
                 parts.push(format!("{} queued", self.state.queue().len()));
@@ -150,6 +134,15 @@ impl Ui<'_> {
             if let Some(goal) = &self.state.goal {
                 parts.push(format!("goal {}", goal.status));
             }
+            // these can run past the width, which must clip nothing shorter.
+            if !self.activity.is_empty() && !self.turn.is_empty() {
+                parts.push(self.activity.clone());
+            }
+            if !self.turn.is_empty()
+                && let Some(running) = self.tools.running()
+            {
+                parts.push(running);
+            }
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             }
@@ -157,11 +150,24 @@ impl Ui<'_> {
             // inside the bracket, ahead of what the width may clip.
             preview.insert_str(1, "observing; ");
         }
+        preview
+    }
+
+    pub(super) fn redraw(&self) -> Result<()> {
         if !self.tty {
             return Ok(());
         }
+        let mut out = self.output.lock();
+        let prompt = if self.approval.is_some() {
+            "approve [y/N]> "
+        } else if self.question.is_some() {
+            "answer [blank skips]> "
+        } else {
+            "> "
+        };
+        let columns = self.columns();
         self.erase_composer(&mut out)?;
-        let layout = editor::Layout::new(&self.draft, prompt, &preview, usize::from(columns));
+        let layout = editor::Layout::new(&self.draft, prompt, &self.status(), usize::from(columns));
         if !layout.status.is_empty() {
             write!(
                 out,

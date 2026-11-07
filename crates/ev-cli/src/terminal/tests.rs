@@ -1063,6 +1063,37 @@ fn the_terminal_reader_stops_while_the_queue_is_full() {
 }
 
 #[test]
+fn a_long_command_leaves_what_is_pending_in_the_status() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    accepted_input(&mut ui, "pending steer");
+    ui.turn = "turn".into();
+    ui.planning = true;
+    ui.tools.start(
+        "",
+        &ev_protocol::ToolCall {
+            id: "call".into(),
+            name: "shell".into(),
+            arguments: serde_json::json!({"action":"run","command":"sleep 25; echo ".to_owned() + &"long".repeat(40)}),
+        },
+        80,
+    );
+    let at_80 = |ui: &Ui<'_>| editor::Layout::new(&ui.draft, "> ", &ui.status(), 80).status;
+    let status = at_80(&ui);
+    assert!(status.contains("1 queued"), "{status}");
+    assert!(status.contains("planning"), "{status}");
+    assert!(status.contains("run sleep 25"), "{status}");
+    // a subagent's activity names its hint, which is as long as a command.
+    ui.tools.clear();
+    ui.activity = format!(
+        "subagent on this machine: shell (done) {}",
+        "long".repeat(40)
+    );
+    let status = at_80(&ui);
+    assert!(status.contains("1 queued"), "{status}");
+}
+
+#[test]
 fn streamed_preview_is_bounded_by_characters_and_last_line() {
     assert_eq!(stream_preview("first\nsecond"), "[second] ");
     assert_eq!(stream_preview("first\n"), "[] ");
