@@ -385,6 +385,14 @@ fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult
             .count(),
     };
     match occurrences {
+        0 if a.old_string.contains('\n')
+            && before.contains(&a.old_string.replace('\n', "\r\n")) =>
+        {
+            return Err(ToolError(
+                "old_string was not found; this file ends its lines with CRLF, so old_string must too, and new_string should"
+                    .into(),
+            ));
+        }
         0 => return Err(ToolError("old_string was not found".into())),
         1 => {}
         n => {

@@ -940,6 +940,26 @@ mod tests {
     }
 
     #[test]
+    fn a_missed_edit_of_a_crlf_file_says_why_only_when_that_is_why() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("f"), "one\r\ntwo\r\nthree\r\n").unwrap();
+        run(&tools, "read_file", json!({"path":"f"}));
+        let edit = |old_string: &str| {
+            run(
+                &tools,
+                "edit_file",
+                json!({"path":"f","old_string":old_string,"new_string":"x"}),
+            )
+            .text
+        };
+        assert!(edit("one\ntwo\n").contains("CRLF"));
+        for absent in ["zzz\nyyy", "one\r\nabsent", "one\nabsent"] {
+            assert!(!edit(absent).contains("CRLF"), "{absent:?}");
+        }
+    }
+
+    #[test]
     fn edit_rejects_overlapping_occurrences() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
