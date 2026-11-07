@@ -95,7 +95,8 @@ color is enabled. Compact memory notices show recall counts instead of note
 bodies. Committed output stays in scrollback; only the active bottom rows update.
 
 At the `>` prompt, `/model`, `/provider`, and `/effort` show current values. Add
-arguments to change them. `/help` lists commands and editing keys. A pending
+arguments to change them. A `/` line that is no command stays in the draft.
+`/help` lists commands and editing keys. A pending
 approval or question takes the line first: `approve [y/N]>` takes y or n, and
 `answer [blank skips]>` runs what only reads, such as `/help`, and refuses any
 other line opening with a command. A leading space sends a line as text, and a

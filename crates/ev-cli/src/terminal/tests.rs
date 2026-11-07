@@ -498,8 +498,28 @@ fn exit_commands_with_extra_arguments_keep_controller_validation() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert!(!ui.done);
-        assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, vec![text]);
+        assert_eq!(&*ui.draft, text);
+        assert_eq!(ui.history, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_line_that_runs_no_command_stays_in_the_draft() {
+    let app = test_app();
+    // no recorded message yet, so /fork refuses too.
+    for text in [
+        "/tmp/foo.rs has a bug",
+        "/nosuch",
+        "/goal",
+        "/fork a thing",
+        "/model is wrong here",
+    ] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert_eq!(ui.history, Vec::<String>::new());
     }
 }
 

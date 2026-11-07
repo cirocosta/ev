@@ -6,7 +6,7 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
 /// warns: the catalog lists what ev knows, not all a provider takes, such as
@@ -242,7 +242,9 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn configure(&mut self, words: &[&str]) -> Result<()> {
+    /// Shows or changes a setting. False when the line fits neither, so the
+    /// draft keeps it.
+    fn configure(&mut self, words: &[&str]) -> Result<bool> {
         let change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
                 let (value, unset) = match *command {
@@ -252,7 +254,8 @@ impl Ui<'_> {
                     _ => (&self.settings.provider, "codex"),
                 };
                 let value = if value.is_empty() { unset } else { value };
-                return self.print(&format!("ev: {}: {value}", &command[1..]));
+                self.print(&format!("ev: {}: {value}", &command[1..]))?;
+                return Ok(true);
             }
             ["/model", model] => Change {
                 model: (*model).to_owned(),
@@ -268,8 +271,10 @@ impl Ui<'_> {
                 ..Change::default()
             },
             _ => {
-                return self
-                    .print("ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]");
+                self.print(
+                    "ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]; draft kept",
+                )?;
+                return Ok(false);
             }
         };
         if !change.provider.is_empty() {
@@ -287,7 +292,7 @@ impl Ui<'_> {
             report(Update::Print(settled(&change, &models, &provider)));
             Ok(None)
         });
-        Ok(())
+        Ok(true)
     }
 
     fn voice(&self, action: &str) {
@@ -473,7 +478,11 @@ impl Ui<'_> {
                     Ok(None)
                 });
             }
-            ["/model" | "/effort" | "/provider", ..] => self.configure(&words)?,
+            ["/model" | "/effort" | "/provider", ..] => {
+                if !self.configure(&words)? {
+                    return Ok(());
+                }
+            }
             ["/plan", "implement"] | ["/plan", "implement", "goal"] => {
                 self.implement_plan()?;
             }
@@ -483,12 +492,22 @@ impl Ui<'_> {
                     no_session(client.set_planning(&id, enabled))
                 });
             }
-            ["/fork", ..] => self.fork(text)?,
+            ["/fork", ..] => {
+                self.fork(text)?;
+                // only a scheduled fork stands in for the draft.
+                if !self.transition {
+                    return Ok(());
+                }
+            }
             ["/goal", ..] if words.len() > 1 => self.change_goal(text),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
             }
-            _ => self.print("ev: invalid command; /help lists commands")?,
+            _ => {
+                return self.print(
+                    "ev: not a valid command; draft kept; a leading space sends it as text",
+                );
+            }
         }
         self.draft.clear();
         self.remember(text);
