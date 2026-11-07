@@ -35,12 +35,8 @@ pub fn run(input: &[String]) -> Result<()> {
         {
             return Err(Error::Help);
         }
-        // these take no prompt for a -h to belong to.
-        Some("help" | "version")
-            if input.len() == 2 && matches!(input[1].as_str(), "--help" | "-h" | "-help") =>
-        {
-            return Err(Error::Help);
-        }
+        // a question about the word, or a mistaken one: no reason for a paid turn.
+        Some("help" | "version") if input.len() == 2 => return Err(Error::Help),
         Some("worker") => return crate::worker::run(&input[1..]),
         Some("vm") => return crate::vm::run(&input[1..]),
         _ => {}

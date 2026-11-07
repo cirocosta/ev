@@ -314,6 +314,10 @@ fn prompt_text_is_never_answered_with_help() {
         &["-h"],
         &["help"],
         &["help", "sessions"],
+        // a word that is no command is still no paid turn.
+        &["help", "bogus"],
+        &["help", "worker"],
+        &["version", "foo"],
         &["ask", "--help"],
         &["ask", "--model", "m", "-h"],
         &["close", "x", "--help"],
