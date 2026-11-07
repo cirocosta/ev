@@ -289,7 +289,7 @@ impl Vm<'_> {
         let operands = match op {
             Op::Keys | Op::Json | Op::Str | Op::Reverse | Op::Trim | Op::Flatten | Op::Has => 1,
             Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
-            Op::Slice | Op::Assoc => 3,
+            Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
             _ => 0,
         };
@@ -481,7 +481,7 @@ impl Vm<'_> {
                 let end = pop(stack);
                 let start = pop(stack);
                 let v = pop(stack);
-                stack.push(slice(&v, &start, &end, budget)?);
+                stack.push(slice(&v, &start, &end, budget, &mut self.meter)?);
             }
             Op::Reverse => {
                 let Value::Arr(array) = pop(stack) else {
@@ -1057,7 +1057,13 @@ fn concat(parts: Vec<Value>, budget: &mut Budget) -> Result<Value, String> {
     Err("concat needs all strings or all arrays".into())
 }
 
-fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<Value, String> {
+fn slice(
+    v: &Value,
+    start: &Value,
+    end: &Value,
+    budget: &mut Budget,
+    meter: &mut Meter,
+) -> Result<Value, String> {
     let (Value::Num(s), Value::Num(e)) = (start, end) else {
         return Err("slice needs numeric start and end".into());
     };
@@ -1078,6 +1084,7 @@ fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<V
     let e = e.max(s);
     match v {
         Value::Arr(a) => {
+            meter.charge((e - s) as u64)?;
             budget.values(e - s + 1)?;
             Value::array(a.items[s..e].to_vec())
         }
@@ -1085,6 +1092,7 @@ fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<V
             let part = text
                 .get(s..e)
                 .ok_or("slice bounds must fall on UTF-8 character boundaries")?;
+            meter.charge((part.len() / 16) as u64)?;
             budget.bytes(part.len())?;
             budget.values(1)?;
             Ok(Value::str(part))

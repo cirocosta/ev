@@ -1867,3 +1867,25 @@ fn assoc_leaves_other_holders_of_the_object_alone() {
         assert_eq!(ok(source), want, "{source}");
     }
 }
+
+#[test]
+fn slice_charges_what_it_copies() {
+    let rows = format!(r#"(split "{}" ",")"#, ",".repeat(5999));
+    let window = format!("(let a {rows} (sum i a (len (slice a 0 1))))");
+    assert_eq!(steps_limited(&window, 200_000).unwrap(), "6000");
+    let copy = format!("(let a {rows} (sum i (slice a 0 100) (len (slice a 0 6000))))");
+    assert!(
+        steps_limited(&copy, 200_000)
+            .unwrap_err()
+            .message
+            .contains("steps")
+    );
+    let long = "x".repeat(32_000);
+    let text = format!("(let s {long:?} (sum i {rows} (len (slice s 0 3200))))");
+    assert!(
+        steps_limited(&text, 200_000)
+            .unwrap_err()
+            .message
+            .contains("steps")
+    );
+}
