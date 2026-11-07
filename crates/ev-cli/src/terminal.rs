@@ -141,7 +141,7 @@ impl Drop for Reader {
 /// Taking control needs a draft: a stray Enter would strand the client
 /// driving the turn, as a script that could no longer stop it.
 const OBSERVING: &str =
-    "ev: another client controls this session; Enter on a draft takes control and keeps it";
+    "ev: another client controls this session; Enter on a draft takes control and keeps the draft";
 
 #[allow(clippy::struct_excessive_bools)] // independent display, lifecycle, and watcher state.
 struct Ui<'a> {

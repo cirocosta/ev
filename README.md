@@ -94,15 +94,18 @@ tool and context rows stay grouped. Submissions have a neutral background when
 color is enabled. Compact memory notices show recall counts instead of note
 bodies. Committed output stays in scrollback; only the active bottom rows update.
 
-At the prompt, `/model`, `/provider`, and `/effort` show current values. Add
-arguments to change them. `/help` lists commands and editing keys. When no
-approval or question is pending, you can also read settings and help while
-observing another client.
+At the `>` prompt, `/model`, `/provider`, and `/effort` show current values. Add
+arguments to change them. `/help` lists commands and editing keys. A pending
+approval or question takes the line first: `approve [y/N]>` takes y or n, and
+`answer [blank skips]>` refuses a line starting with `/`, which a leading space
+sends as text.
 
 One client controls a session at a time. `ev resume` takes control, and a
-terminal that loses it shows `[observing]`. Enter on a draft takes control back
-and keeps the draft, so a second Enter sends it. Enter on an empty draft leaves
-control where it is.
+terminal that loses it shows `observing` in its status line. Whatever is
+pending, an observer can read settings and `/help`, list sessions with
+`/resume`, read `/voice status`, and `/quit` without taking control. Enter on
+any other draft takes control back and keeps the draft, so a second Enter sends
+it. Enter on an empty draft leaves control where it is.
 
 For scripts, `ev ask "PROMPT"` prints a session's answer and names the session
 on stderr, and `ev decide "QUESTION"` prints a yes or no verdict from Jev as
