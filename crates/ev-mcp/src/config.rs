@@ -103,17 +103,23 @@ impl Server {
             insert_header(&mut out, name, value)?;
         }
         for (name, key) in &self.header_env {
-            let value = env
-                .get(key)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| err("MCP header environment missing or invalid"))?;
+            let value = env.get(key).filter(|s| !s.is_empty()).ok_or_else(|| {
+                err(format!(
+                    "MCP header environment variable {key} is missing or empty"
+                ))
+            })?;
             insert_header(&mut out, name, value)?;
         }
         if !self.bearer_env.is_empty() {
             let value = env
                 .get(&self.bearer_env)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err("MCP bearer environment missing or invalid"))?;
+                .ok_or_else(|| {
+                    err(format!(
+                        "MCP bearer environment variable {} is missing or empty",
+                        self.bearer_env
+                    ))
+                })?;
             insert_header(&mut out, "Authorization", &format!("Bearer {value}"))?;
         }
         if out
