@@ -485,6 +485,16 @@ impl App {
             args.set_remote(machine);
             (client, session, String::new())
         } else {
+            // a misspelled command must not start a paid turn; ev ask and
+            // -- say the word is meant.
+            if let [word] = args.words.as_slice()
+                && !input.iter().any(|word| word == "--")
+                && let Some(command) = near_command(word)
+            {
+                return Err(Error::Usage(format!(
+                    "{word:?} is not a command; did you mean ev {command}? ev -- {word} sends it as a prompt"
+                )));
+            }
             let mut prompt = args.words.join(" ");
             if !terminal_available() && prompt.is_empty() {
                 prompt = prompt_from(std::io::stdin())?;
@@ -504,6 +514,7 @@ impl App {
                     "interactive sessions require a terminal or a prompt".into(),
                 ));
             }
+            eprintln!("ev: session {}", session.id);
             return run_ask(&client, &session.id, &prompt);
         }
         terminal::run(self, client, session, args, prompt)
@@ -838,6 +849,44 @@ fn prompt_from(input: impl Read) -> Result<String> {
     String::from_utf8(prompt).map_err(|_| Error::Usage("prompt is not valid UTF-8".into()))
 }
 
+/// The command a lone word is likely a typo of. One edit is the limit for
+/// all but the longest commands, so words like review, hello, or code
+/// stay prompts.
+fn near_command(word: &str) -> Option<&'static str> {
+    if word.len() > 10 || word.contains(char::is_whitespace) {
+        return None;
+    }
+    COMMANDS
+        .iter()
+        .map(|command| (edits(word, command), *command))
+        .filter(|(edits, command)| *edits <= if command.len() > 7 { 2 } else { 1 })
+        .min()
+        .map(|(_, command)| command)
+}
+
+/// The edits between two words, a swap of neighbours counting as one.
+fn edits(from: &str, to: &str) -> usize {
+    let (from, to): (Vec<_>, Vec<_>) = (from.chars().collect(), to.chars().collect());
+    let mut table = vec![vec![0; to.len() + 1]; from.len() + 1];
+    for i in 0..=from.len() {
+        for j in 0..=to.len() {
+            table[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let swap = i > 1 && j > 1 && from[i - 1] == to[j - 2] && from[i - 2] == to[j - 1];
+                let replace = table[i - 1][j - 1] + usize::from(from[i - 1] != to[j - 1]);
+                let edit = replace.min(table[i - 1][j] + 1).min(table[i][j - 1] + 1);
+                if swap {
+                    edit.min(table[i - 2][j - 2] + 1)
+                } else {
+                    edit
+                }
+            };
+        }
+    }
+    table[from.len()][to.len()]
+}
+
 fn terminal_available() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
@@ -855,6 +904,40 @@ mod prompt_tests {
         assert!(error.to_string().contains("exceeds 2 MiB"), "{error}");
         assert_eq!(prompt_from("ok".as_bytes()).unwrap(), "ok");
         assert!(prompt_from(&b"\xff"[..]).is_err());
+    }
+
+    #[test]
+    fn only_likely_typos_are_taken_for_commands() {
+        for (word, command) in [
+            ("sesions", "sessions"),
+            ("sesion", "sessions"),
+            ("clsoe", "close"),
+            ("resmue", "resume"),
+            ("mpc", "mcp"),
+            ("volumes", "volumes"),
+        ] {
+            assert_eq!(near_command(word), Some(command), "{word}");
+        }
+        for word in [
+            "fix",
+            "hello",
+            "hi",
+            "go",
+            "ok",
+            "test",
+            "review",
+            "code",
+            "merge",
+            "solve",
+            "start",
+            "commit",
+            "build",
+            "continue",
+            "clos e",
+            "sessionsessions",
+        ] {
+            assert_eq!(near_command(word), None, "{word}");
+        }
     }
 }
 

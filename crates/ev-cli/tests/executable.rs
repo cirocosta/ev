@@ -221,6 +221,9 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),
+        // a typo must not start a paid turn.
+        (&["sesions"], "did you mean ev sessions?"),
+        (&["--model", "m", "sesions"], "did you mean ev sessions?"),
         (&["sessions", "--cwd", "/tmp"], "unknown option --cwd"),
         (&["sessions", "--model", "m"], "unknown option --model"),
         (
@@ -460,6 +463,48 @@ fn fixture_chat(
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
         }
     })
+}
+
+#[test]
+fn words_near_no_command_or_escaped_are_prompts() {
+    for (input, prompt) in [
+        (&["fix"][..], "fix"),
+        (&["--", "sesions"], "sesions"),
+        (&["ask", "sesions"], "sesions"),
+        (&["clos e"], "clos e"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("home")).unwrap();
+        fs::create_dir(root.join("codex")).unwrap();
+        private_json(
+            &root.join("home/settings.json"),
+            &json!({"tailscale":false}),
+        );
+        let provider = fixture_chat(root, 1, move |body| {
+            assert_eq!(
+                body["messages"].as_array().unwrap().last().unwrap()["content"],
+                prompt
+            );
+            json!({"role":"assistant","content":"answer"})
+        });
+        let client = Client::new(
+            Endpoint::Socket(root.join("state/ev.sock")),
+            "test-inspector",
+        );
+        let _guard = ServerGuard(client.clone());
+        let mut ask = command(root);
+        ask.stdin(Stdio::null()).args(input);
+        let answer = checked(bounded(ask));
+        provider.join().unwrap();
+        // the id is what lets a script come back to this session.
+        let sessions = client.list().unwrap();
+        assert!(
+            String::from_utf8_lossy(&answer.stderr)
+                .contains(&format!("ev: session {}", sessions[0].id)),
+            "{input:?}"
+        );
+    }
 }
 
 #[test]
