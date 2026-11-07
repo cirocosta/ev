@@ -151,11 +151,14 @@ impl Ui<'_> {
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
         );
-        let pending = self.approval.is_some() || self.question.is_some();
         let observing = self.controller != self.client.id();
-        // an observer answers no prompt, so what only reads need not wait for one.
+        // an observer answers no prompt. what only reads waits for an approval,
+        // which takes the whole line, but not for a question unless a leading
+        // space says the line is its reply.
+        let held = !observing
+            && (self.approval.is_some() || self.question.is_some() && !text.starts_with('/'));
         let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
-        if words.first() == Some(&"/fork") || local_command && !pending || reads && observing {
+        if words.first() == Some(&"/fork") || reads && !held {
             return self.command(&text);
         }
         if observing {

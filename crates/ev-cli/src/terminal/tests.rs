@@ -232,9 +232,9 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
     let app = test_app();
     for text in ["/model", "/provider", "/effort", "/help", "/quit", "/exit"] {
         for observing in [false, true] {
-            for guard in ["replay", "transition", "approval", "question"] {
+            for guard in ["replay", "transition", "approval"] {
                 // only the controller answers a prompt.
-                if observing && matches!(guard, "approval" | "question") {
+                if observing && guard == "approval" {
                     continue;
                 }
                 let mut ui = test_ui(&app);
@@ -245,9 +245,6 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
                 }
                 if guard == "approval" {
                     ui.approval = Some(Approval::default());
-                }
-                if guard == "question" {
-                    ui.question = Some(Question::default());
                 }
                 ui.draft.set(text);
                 ui.send_line(text.into(), "queue").unwrap();
@@ -261,11 +258,26 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
 }
 
 #[test]
-fn a_command_at_a_question_is_refused_and_kept() {
+fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_commands() {
     let app = test_app();
-    for text in ["/model", "/quit", "/help", "/unknown"] {
+    // the line, whether it is the reply, and what the draft keeps.
+    for (text, reply, kept) in [
+        ("/model", false, ""),
+        ("/help", false, ""),
+        ("/quit", false, ""),
+        ("/exit", false, ""),
+        ("/resume", false, ""),
+        ("/voice status", false, ""),
+        ("/model next", false, "/model next"),
+        ("/quit now", false, "/quit now"),
+        ("/close", false, "/close"),
+        ("/tmp/notes", true, ""),
+        ("/unknown", true, ""),
+        (" /quit", true, ""),
+    ] {
         let mut ui = test_ui(&app);
         ui.live = true;
+        ui.voice_following = true;
         ui.question = Some(Question {
             id: "question".into(),
             questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
@@ -273,9 +285,13 @@ fn a_command_at_a_question_is_refused_and_kept() {
         });
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.replies, Vec::<Reply>::new());
-        assert!(!ui.done);
+        assert_eq!(&*ui.draft, kept, "{text}");
+        assert_eq!(
+            ui.replies.iter().map(|r| &*r.text).collect::<Vec<_>>(),
+            if reply { vec![text] } else { vec![] },
+            "{text}"
+        );
+        assert_eq!(ui.done, matches!(text, "/quit" | "/exit"), "{text}");
     }
 }
 

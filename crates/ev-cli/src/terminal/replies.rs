@@ -1,5 +1,21 @@
 use ev_protocol::{Query, Reply};
 
+const COMMANDS: [&str; 13] = [
+    "/new",
+    "/resume",
+    "/close",
+    "/provider",
+    "/model",
+    "/effort",
+    "/fork",
+    "/plan",
+    "/goal",
+    "/voice",
+    "/quit",
+    "/exit",
+    "/help",
+];
+
 pub(super) fn approval(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Some(true),
@@ -10,8 +26,14 @@ pub(super) fn approval(text: &str) -> Option<bool> {
 
 pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
     // a command typed here must not reach the model as the answer; a path may.
-    if text.starts_with('/') {
-        return Err("a line starting with / is no reply; start it with a space to send it".into());
+    if let Some(word) = text
+        .split(char::is_whitespace)
+        .next()
+        .filter(|word| COMMANDS.contains(word))
+    {
+        return Err(format!(
+            "{word} is a command; answer first, or start the line with a space to send it as text"
+        ));
     }
     if text.chars().take(4001).count() > 4000 {
         return Err("reply text must contain at most 4000 characters".into());
@@ -76,14 +98,13 @@ mod tests {
     }
 
     #[test]
-    fn a_slash_line_is_no_reply_unless_a_space_says_it_is_text() {
-        for text in ["/help", "/quit", "/model next", "/tmp/notes"] {
+    fn a_command_is_no_reply_unless_a_space_says_it_is_text_but_a_path_is() {
+        for text in ["/help me", "/quit now", "/model next", "/close", "/goal x"] {
             assert!(parse(&query(false), text).is_err(), "{text}");
         }
-        assert_eq!(
-            parse(&query(false), " /tmp/notes").unwrap().text,
-            " /tmp/notes"
-        );
+        for text in ["/tmp/notes", "/modelx", "/plan.md", " /model next"] {
+            assert_eq!(parse(&query(false), text).unwrap().text, text);
+        }
     }
 
     #[test]
