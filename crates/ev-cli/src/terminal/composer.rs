@@ -235,7 +235,12 @@ impl Ui<'_> {
             }
             KeyCode::Enter | KeyCode::Tab => {
                 let text = self.draft.to_string();
-                if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
+                let claims = key.code == KeyCode::Enter && self.controller != self.client.id();
+                if !text.trim().is_empty()
+                    || self.approval.is_some()
+                    || self.question.is_some()
+                    || claims
+                {
                     self.send_line(
                         text,
                         if key.code == KeyCode::Tab {

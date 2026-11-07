@@ -137,7 +137,11 @@ impl Ui<'_> {
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.claim(&id))
             });
-            return self.print("ev: taking control; press Enter again to send the draft");
+            return self.print(if text.trim().is_empty() {
+                "ev: taking control"
+            } else {
+                "ev: taking control; press Enter again to send the draft"
+            });
         }
         if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
             return self.decide_line(approval, text);

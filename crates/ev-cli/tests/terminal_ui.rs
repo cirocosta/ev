@@ -216,6 +216,11 @@ fn an_interrupt_names_the_shells_that_keep_running() {
     client_notice_case("interrupt");
 }
 
+#[test]
+fn enter_on_an_empty_draft_takes_control_as_the_hint_says() {
+    client_notice_case("control");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -353,6 +358,23 @@ def interrupt():
     wait(lambda: 'turn interrupted' in text(start), 'interrupted')
     wait(lambda: '1 shell still running' in text(start), 'surviving shell named')
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+
+def control():
+    start = len(raw)
+    process = client('plain question')
+    wait(lambda: 'fixture-answer' in text(start), 'answer')
+    id = session_id(start)
+    wait(lambda: session(id)['status'] == 'idle', 'idle')
+    request('POST', '/v1/sessions/'+id+'/claim')
+    wait(lambda: 'Enter takes control' in text(start), 'hint to take control')
+    wait(lambda: session(id)['controller'] == 'observer-qa', 'claimed')
+    mark = len(raw)
+    os.write(master, b'\r')
+    wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on an empty draft takes control')
+    wait(lambda: 'taking control' in text(mark), 'taking control said')
+    assert 'send the draft' not in text(mark), 'there is no draft to send: ' + text(mark)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
