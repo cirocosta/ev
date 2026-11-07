@@ -237,7 +237,8 @@ impl Host<'_> {
         } else if self.effects {
             "earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying."
         } else if self.declined {
-            // the decline's own reason says not to retry.
+            // no invitation to rerun: a decline's reason says not to, and an
+            // interrupt's turn is over.
             "no started call could have had an effect"
         } else {
             "no started call could have had an effect, so there is nothing to check before rerunning"
