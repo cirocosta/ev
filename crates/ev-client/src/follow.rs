@@ -502,7 +502,7 @@ fn transient(status: u16) -> bool {
 }
 
 /// Whether the server itself turned the request down, so a retry cannot help.
-fn refused(error: &Error) -> bool {
+pub(crate) fn refused(error: &Error) -> bool {
     matches!(error, Error::Refused { status, .. } if !transient(*status))
 }
 

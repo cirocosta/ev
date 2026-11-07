@@ -1,4 +1,5 @@
 //! Lossless, cancellable journal following for backend consumers.
+use crate::follow::refused;
 use crate::{Client, Endpoint, Error, Signal};
 use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
 use serde_json::Value;
@@ -176,13 +177,9 @@ impl Client {
                         "event stream ended; reconnecting".into(),
                     ));
                 }
-                Err(
-                    error @ (Error::Io(_)
-                    | Error::Refused {
-                        status: 408 | 429 | 502 | 503 | 504,
-                        ..
-                    }),
-                ) => status(ConnectionStatus::Lost(error.to_string())),
+                Err(error @ (Error::Io(_) | Error::Refused { .. })) if !refused(&error) => {
+                    status(ConnectionStatus::Lost(error.to_string()));
+                }
                 Ok(Outcome::ConsumerFailed(error)) | Err(error) => return Err(error),
             }
             tokio::select! {()=cancel.cancelled()=>return Ok(()),()=tokio::time::sleep(delay)=>{}}
