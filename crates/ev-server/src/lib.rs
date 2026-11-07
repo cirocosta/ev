@@ -99,10 +99,18 @@ struct App {
     token: Arc<String>,
 }
 
-/// Runs until Ctrl-C, shutdown API, or a listener fails.
+/// Runs until Ctrl-C, SIGTERM, shutdown API, or a listener fails.
 pub async fn run(config: Config) -> Result<(), ServerError> {
-    run_until(config, async {
-        let _ = tokio::signal::ctrl_c().await;
+    use tokio::signal::unix::{SignalKind, signal};
+    // before the socket exists: a signal's default action leaves it behind,
+    // which clients take for a crash and restart the server.
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    run_until(config, async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
     })
     .await
 }

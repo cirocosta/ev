@@ -1318,3 +1318,59 @@ fn desktop_watch_and_provider_settings(client: &Client) {
         "stale settings cannot overwrite a newer revision"
     );
 }
+
+/// A second client of the server under `root`, standing in for a person.
+fn human(root: &Path) -> Client {
+    Client::new(Endpoint::Socket(root.join("state/ev.sock")), "human")
+}
+
+#[track_caller]
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < until, "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The exit status of a signalled process, which must not keep it long.
+#[track_caller]
+fn exit_of_signalled(child: &mut Child) -> Option<i32> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() >= until {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("a signalled process did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_terminated_server_stops_cleanly_and_a_following_client_leaves_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let mut server = command(root)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let inspector = human(root);
+    wait_until("the server to start", || inspector.info().is_ok());
+    let mut ask = RunningAsk::start(root, &requests);
+    rustix::process::kill_process(Pid::from_child(&server), Signal::TERM).unwrap();
+    assert_eq!(exit_of_signalled(&mut server), Some(0));
+    assert!(!root.join("state/ev.sock").exists());
+    // a restart would take about 300 ms; the ask gives up only after 30 s.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(inspector.info().is_err(), "a client restarted the server");
+    ask.child.kill().unwrap();
+    ask.child.wait().unwrap();
+}
