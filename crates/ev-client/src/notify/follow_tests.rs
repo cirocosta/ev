@@ -27,7 +27,8 @@ fn cancellation_before_connect_opens_no_stream() {
     );
 }
 
-fn delivery_and_reconnect(cancellable: bool) {
+#[test]
+fn notifications_preserve_delivery_and_reconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
@@ -95,23 +96,9 @@ fn delivery_and_reconnect(cancellable: bool) {
         }
         ControlFlow::Continue(())
     };
-    if cancellable {
-        client
-            .follow_notifications_until(&AtomicBool::new(false), &mut handle)
-            .unwrap();
-    } else {
-        client.follow_notifications(&mut handle).unwrap();
-    }
+    client
+        .follow_notifications_until(&AtomicBool::new(false), &mut handle)
+        .unwrap();
     worker.join().unwrap();
     assert_eq!(seen, ["snapshot", "upsert", "lost", "snapshot", "remove"]);
-}
-
-#[test]
-fn notifications_preserve_delivery_and_reconnect() {
-    delivery_and_reconnect(false);
-}
-
-#[test]
-fn cancellable_notifications_preserve_delivery_and_reconnect() {
-    delivery_and_reconnect(true);
 }

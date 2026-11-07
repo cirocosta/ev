@@ -612,8 +612,9 @@ pub fn voice(client: Client) -> Receiver<Result<ev_client::VoiceSignal, String>>
     let (tx, rx) = async_channel::bounded(SIGNAL_QUEUE);
     thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
+        let never = AtomicBool::new(false);
         loop {
-            let refused = match client.follow_voice(|signal| send(&tx, Ok(signal))) {
+            let refused = match client.follow_voice_until(&never, |signal| send(&tx, Ok(signal))) {
                 Ok(()) => return,
                 Err(Error::Refused {
                     status: 403 | 404,

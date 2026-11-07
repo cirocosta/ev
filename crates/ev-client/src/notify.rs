@@ -133,22 +133,9 @@ fn signal(line: &str) -> Result<Option<NotifySignal>, Error> {
 impl Client {
     /// Delivers the notifications of the server: a snapshot on each
     /// connection, then each change, reconnecting when the connection
-    /// drops, until the handler breaks or the server refuses, as one
-    /// without notifications does with 404.
-    pub fn follow_notifications(
-        &self,
-        handle: impl FnMut(NotifySignal) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        self.follow_lines(
-            ("/v1/notifications/events", "notification stream"),
-            signal,
-            NotifySignal::Lost,
-            handle,
-        )
-    }
-
-    /// Follows notifications until cancellation is observed at a frame boundary.
-    /// A healthy idle stream observes cancellation on its next keep-alive.
+    /// drops, until the handler breaks, `stop` is seen at a frame boundary,
+    /// or the server refuses, as one without notifications does with 404.
+    /// A healthy idle stream sees `stop` on its next keep-alive.
     pub fn follow_notifications_until(
         &self,
         stop: &std::sync::atomic::AtomicBool,
@@ -158,7 +145,7 @@ impl Client {
             ("/v1/notifications/events", "notification stream"),
             signal,
             NotifySignal::Lost,
-            Some(stop),
+            stop,
             handle,
         )
     }

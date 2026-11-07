@@ -157,21 +157,10 @@ impl Client {
     }
 
     /// Delivers the voice's frames, the state first on each connection,
-    /// reconnecting when the connection drops, until the handler breaks
-    /// or the server refuses, as one without voice does with 404.
-    pub fn follow_voice(
-        &self,
-        handle: impl FnMut(VoiceSignal) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        self.follow_lines(
-            ("/v1/voice/events", "voice stream"),
-            |line| Ok(frame(line)?.map(VoiceSignal::Frame)),
-            VoiceSignal::Lost,
-            handle,
-        )
-    }
-    /// Follows voice until cancellation is observed at a frame boundary. The
-    /// server's keep-alive bounds an idle reader; no microphone is started.
+    /// reconnecting when the connection drops, until the handler breaks,
+    /// `stop` is seen at a frame boundary, or the server refuses, as one
+    /// without voice does with 404. The server's keep-alive bounds an idle
+    /// reader; no microphone is started.
     pub fn follow_voice_until(
         &self,
         stop: &std::sync::atomic::AtomicBool,
@@ -181,7 +170,7 @@ impl Client {
             ("/v1/voice/events", "voice stream"),
             |line| Ok(frame(line)?.map(VoiceSignal::Frame)),
             VoiceSignal::Lost,
-            Some(stop),
+            stop,
             handle,
         )
     }

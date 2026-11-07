@@ -1604,7 +1604,7 @@ fn desktop_watch_and_provider_settings(client: &Client) {
     use std::ops::ControlFlow;
     let mut snapshot = false;
     client
-        .follow_notifications(|signal| {
+        .follow_notifications_until(&AtomicBool::new(false), |signal| {
             snapshot = matches!(signal, ev_client::NotifySignal::Snapshot(_));
             ControlFlow::Break(())
         })

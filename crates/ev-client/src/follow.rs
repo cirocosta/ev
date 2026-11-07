@@ -1,5 +1,6 @@
 use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
@@ -379,30 +380,20 @@ const LINES_MAX_DELAY: Duration = Duration::from_secs(10);
 impl Client {
     /// Follows the NDJSON stream at `path`, which messages call `what`,
     /// reconnecting with a growing delay when the connection drops, until
-    /// the handler breaks or the server refuses. `decode` makes a line a
-    /// signal, or `None` to skip it; `lost` makes the signal of a dropped
-    /// connection.
-    pub(crate) fn follow_lines<S>(
-        &self,
-        (path, what): (&str, &str),
-        decode: impl FnMut(&str) -> Result<Option<S>, Error>,
-        lost: fn(String) -> S,
-        handle: impl FnMut(S) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        self.follow_lines_until((path, what), decode, lost, None, handle)
-    }
-
+    /// `stop` is set, the handler breaks or the server refuses. `decode`
+    /// makes a line a signal, or `None` to skip it; `lost` makes the signal
+    /// of a dropped connection.
     pub(crate) fn follow_lines_until<S>(
         &self,
         (path, what): (&str, &str),
         mut decode: impl FnMut(&str) -> Result<Option<S>, Error>,
         lost: fn(String) -> S,
-        stop: Option<&std::sync::atomic::AtomicBool>,
+        stop: &AtomicBool,
         mut handle: impl FnMut(S) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         let mut delay = LINES_FIRST_DELAY;
         loop {
-            if stopping(stop) {
+            if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
             let err = match self.stream(path) {
@@ -433,23 +424,20 @@ fn lines<S>(
     decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
     handle: &mut impl FnMut(S) -> ControlFlow<()>,
 ) -> Result<(), Error> {
-    lines_until(body, what, decode, handle, None)
+    lines_until(body, what, decode, handle, &AtomicBool::new(false))
 }
 
-fn stopping(stop: Option<&std::sync::atomic::AtomicBool>) -> bool {
-    stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
-}
 fn lines_until<S>(
     mut body: impl BufRead,
     what: &str,
     decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
     handle: &mut impl FnMut(S) -> ControlFlow<()>,
-    stop: Option<&std::sync::atomic::AtomicBool>,
+    stop: &AtomicBool,
 ) -> Result<(), Error> {
     const MAX_REUSED_LINE: usize = 64 << 10;
     let mut line = String::new();
     loop {
-        if stopping(stop) {
+        if stop.load(Ordering::Acquire) {
             return Ok(());
         }
         // reuse ordinary lines without retaining a one-off large record.
@@ -476,7 +464,7 @@ fn lines_until<S>(
                 line.pop();
             }
         }
-        if stopping(stop) {
+        if stop.load(Ordering::Acquire) {
             return Ok(());
         }
         if line.trim().is_empty() {
