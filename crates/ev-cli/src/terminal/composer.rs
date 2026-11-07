@@ -62,7 +62,8 @@ impl Pacer {
 impl Ui<'_> {
     /// The terminal width, as `crossterm::terminal::size` measures it.
     pub(super) fn columns(&self) -> u16 {
-        self.window
+        let columns = self
+            .window
             .as_ref()
             .and_then(|window| rustix::termios::tcgetwinsize(window).ok())
             .map_or_else(
@@ -72,7 +73,9 @@ impl Ui<'_> {
                     })
                 },
                 |size| size.ws_col,
-            )
+            );
+        // a pty with no size set says 0, which would fit no prompt or draft.
+        if columns == 0 { 80 } else { columns }
     }
 
     pub(super) fn erase_composer(&self, out: &mut impl Write) -> io::Result<()> {

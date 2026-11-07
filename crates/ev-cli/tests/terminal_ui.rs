@@ -165,6 +165,11 @@ fn a_closed_stderr_does_not_fail_a_finished_close() {
     client_notice_case("close_stderr");
 }
 
+#[test]
+fn a_terminal_reporting_no_width_still_shows_the_draft() {
+    client_notice_case("zero_columns");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -450,6 +455,17 @@ def close_stderr():
     closed = subprocess.run([binary, 'close', asked.stderr.split()[-1]], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write)
     os.close(write)
     assert closed.returncode == 0, closed.returncode
+
+def zero_columns():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 0, 0, 0, 0))
+    start = len(raw)
+    process = client()
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    enter(b'/effort', 'ev: effort:')
+    os.write(master, b'typed text')
+    wait(lambda: '> typed text' in text(start), 'the draft')
+    os.write(master, b'\x03/quit\r')
+    ended(process, 'quit')
 
 server = serve()
 try:
