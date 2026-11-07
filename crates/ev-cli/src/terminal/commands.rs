@@ -21,13 +21,14 @@ fn settled(change: &Change, models: &ev_client::Models, provider: &str) -> Strin
     };
     let applies = format!("ev: {name} {value} applies from the next turn");
     if listed.is_empty() || listed.contains(value) {
-        applies
-    } else {
-        format!(
-            "{applies}; the catalog lists {}, so that turn may fail",
-            listed.join(", ")
-        )
+        return applies;
     }
+    let names = listed[..listed.len().min(8)].join(", ");
+    let more = match listed.len().saturating_sub(8) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{applies}; the catalog lists {names}{more}, so that turn may fail")
 }
 
 impl Ui<'_> {
@@ -500,5 +501,25 @@ impl Ui<'_> {
         move |update| {
             let _ = sender.send(Envelope { generation, update });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_warning_names_a_few_and_counts_the_rest() {
+        let models = ev_client::Models {
+            models: (0..400).map(|n| format!("model-{n}")).collect(),
+            ..Default::default()
+        };
+        let change = Change {
+            model: "typo".into(),
+            ..Change::default()
+        };
+        let warning = settled(&change, &models, "");
+        assert!(warning.contains("model-7 and 392 more"), "{warning}");
+        assert!(!warning.contains("model-8"), "{warning}");
     }
 }
