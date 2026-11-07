@@ -959,6 +959,9 @@ fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let stderr = String::from_utf8_lossy(&closed.stderr);
     assert!(!stderr.contains("volumes pull"), "{stderr}");
     assert!(stderr.contains("the session's files are in"), "{stderr}");
+    // the hint is pasted into a shell, which would split the path.
+    let fetch = format!("git -C '{}' fetch '", source.display());
+    assert!(stderr.contains(&fetch), "{stderr}");
 }
 
 #[test]

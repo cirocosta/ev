@@ -503,8 +503,8 @@ impl App {
                 if !input.directory.is_empty() && copy.join(".git").is_dir() {
                     say!(
                         "ev: to take its commits: git -C {} fetch {} HEAD",
-                        input.directory,
-                        copy.display()
+                        ev_remote::ssh::shell_quote(&input.directory),
+                        ev_remote::ssh::shell_quote(&copy.display().to_string())
                     );
                 }
             }
