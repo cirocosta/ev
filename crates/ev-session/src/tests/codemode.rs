@@ -1,4 +1,5 @@
 mod attachments;
+mod failures;
 
 use super::*;
 

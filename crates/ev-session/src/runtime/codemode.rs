@@ -22,6 +22,46 @@ use std::time::Instant;
 const MAX_ATTACHMENTS: usize = 32;
 const MAX_ATTACHMENT_BYTES: i64 = 8 << 20;
 
+/// Parts of one ledger line keep at most these bytes: 220 per line, and the
+/// call budget allows 32 lines, so a failure message grows by at most 7 KiB.
+const LEDGER_TOOL: usize = 40;
+const LEDGER_TARGET: usize = 64;
+const LEDGER_REASON: usize = 100;
+
+/// Names one finished nested call, so recovery needs no arithmetic. The target
+/// comes from its arguments; only a failure's reason comes from its result.
+fn ledger_line(call: &ToolCall, failure: Option<&str>) -> String {
+    let one_line = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect()
+    };
+    let name = &call.name[..call.name.floor_char_boundary(LEDGER_TOOL)];
+    let status = if failure.is_some() {
+        "failed"
+    } else {
+        "completed"
+    };
+    let mut line = format!("{status} {}", one_line(name));
+    let target = ["path", "command", "action", "url", "query", "pattern", "id"]
+        .iter()
+        .find_map(|key| call.arguments.get(key)?.as_str());
+    if let Some(target) = target {
+        // paths often share a long prefix; their ends tell them apart.
+        let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_TARGET));
+        let cut = if start > 0 { "..." } else { "" };
+        let _ = write!(line, " {cut}{}", one_line(&target[start..]));
+    }
+    if let Some(failure) = failure {
+        let reason = failure.strip_prefix("error: ").unwrap_or(failure);
+        let reason = reason.lines().next().unwrap_or_default();
+        let end = reason.floor_char_boundary(LEDGER_REASON);
+        let cut = if end < reason.len() { "..." } else { "" };
+        let _ = write!(line, ": {}{cut}", one_line(&reason[..end]));
+    }
+    line
+}
+
 impl Session {
     /// Runs the program and records its outer result with its timing.
     pub(super) fn codemode(
@@ -62,6 +102,7 @@ impl Session {
             completed: 0,
             effects: false,
             stopped: None,
+            ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
             stage: 0,
@@ -86,6 +127,12 @@ impl Session {
                 host.status()
             )),
         };
+        if result.failed {
+            for line in &host.ledger {
+                result.text.push('\n');
+                result.text.push_str(line);
+            }
+        }
         host.attachments.notices(&mut result.text);
         result.attachments = host.attachments.items;
         Ok(result)
@@ -169,6 +216,8 @@ struct Host<'a> {
     effects: bool,
     /// The tool that stopped the program, if a call did.
     stopped: Option<String>,
+    /// One line per recorded nested result, in completion order.
+    ledger: Vec<String>,
     /// A journal failure; the turn cannot continue.
     fatal: Option<SessionError>,
     attachments: Attachments,
@@ -345,6 +394,8 @@ impl codemode::Host for Host<'_> {
             json!({"parent":self.parent,"call":call.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}),
         )?;
         drop(publication);
+        self.ledger
+            .push(ledger_line(&call, failed.then_some(text.as_str())));
         if failed {
             return Err(format!("{name} failed: {}", ev_tools::cap_at(&text, 2048)));
         }
@@ -422,6 +473,10 @@ impl coordinator::Owner for Host<'_> {
             "codemode_result",
             json!({"parent":self.parent,"call":admission.call.id,"text":result.text,"failed":result.failed,"facts":result.facts,"attachments":result.attachments,"run":observation.run,"execution":observation.execution,"interrupted":observation.interrupted}),
         )?;
+        self.ledger.push(ledger_line(
+            &admission.call,
+            result.failed.then_some(result.text.as_str()),
+        ));
         if !observation.result.failed {
             self.completed += 1;
             self.attachments

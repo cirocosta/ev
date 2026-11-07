@@ -196,6 +196,7 @@ fn run_reads(fixture: &Fixture) -> Running {
             completed: 0,
             effects: false,
             stopped: None,
+            ledger: Vec::new(),
             fatal: None,
             attachments: Attachments {
                 policy: codemode::AttachmentPolicy::Last,
@@ -451,6 +452,7 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
         completed: 0,
         effects: false,
         stopped: None,
+        ledger: Vec::new(),
         fatal: None,
         attachments: Attachments::default(),
         stage: 0,
@@ -501,6 +503,7 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
         completed: 0,
         effects: false,
         stopped: None,
+        ledger: Vec::new(),
         fatal: None,
         attachments: Attachments::default(),
         stage: 0,
@@ -548,4 +551,27 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
     );
     drop(host);
     fixture.finish();
+}
+
+#[test]
+fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
+    let call = ToolCall {
+        id: "bounded".into(),
+        name: "t".repeat(4096),
+        arguments: json!({"path":format!("{}/line\nbreak/é-end.rs", "d".repeat(4096))}),
+    };
+    let reason = format!("error: {}\nsecond line", "r".repeat(4096));
+    let line = ledger_line(&call, Some(&reason));
+    assert!(line.len() <= 220, "{}", line.len());
+    assert!(!line.contains('\n'), "{line}");
+    assert!(line.starts_with("failed "), "{line}");
+    assert!(line.contains("line?break/é-end.rs: "), "{line}");
+    assert!(!line.contains("error: "), "{line}");
+    assert!(!line.contains("second line"), "{line}");
+    let call = ToolCall {
+        id: "plain".into(),
+        name: "mcp_tool".into(),
+        arguments: json!({"other":"not a target"}),
+    };
+    assert_eq!(ledger_line(&call, None), "completed mcp_tool");
 }
