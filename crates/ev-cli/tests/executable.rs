@@ -224,6 +224,11 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         // a typo must not start a paid turn.
         (&["sesions"], "did you mean ev sessions?"),
         (&["--model", "m", "sesions"], "did you mean ev sessions?"),
+        // the server cannot change them, so a flag would be silently ignored.
+        (
+            &["resume", "--permissions", "ask", "x"],
+            "--permissions applies when a session starts",
+        ),
         (&["sessions", "--cwd", "/tmp"], "unknown option --cwd"),
         (&["sessions", "--model", "m"], "unknown option --model"),
         (

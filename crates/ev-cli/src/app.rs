@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
 use ev_protocol::{
-    Answer, Decision, Input, TYPE_APPROVAL, TYPE_DISCARD, TYPE_LIVE, TYPE_MESSAGE, TYPE_QUESTION,
-    TYPE_TURN_END,
+    Answer, Change, Decision, Input, TYPE_APPROVAL, TYPE_DISCARD, TYPE_LIVE, TYPE_MESSAGE,
+    TYPE_QUESTION, TYPE_TURN_END,
 };
 
 use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_line, terminal};
@@ -474,6 +474,7 @@ impl App {
                     "--input, --pod, --on, --image and --id are unsupported for ev resume".into(),
                 ));
             }
+            keeps_permissions(&args)?;
             if !terminal_available() {
                 return Err(Error::Message("resume needs a terminal".into()));
             }
@@ -482,6 +483,7 @@ impl App {
             }
             let reference = args.words.first().map_or("last", String::as_str);
             let (client, session, machine) = self.locate(&args, reference)?;
+            configure(&client, &session.id, &args)?;
             args.set_remote(machine);
             (client, session, String::new())
         } else {
@@ -631,6 +633,31 @@ pub(crate) fn session_settings(
         if !value.is_empty() {
             value.clone_into(field);
         }
+    }
+    Ok(())
+}
+
+/// Applies the session flags the server can change on an existing session.
+fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
+    let change = Change {
+        provider: args.get("provider").to_owned(),
+        model: args.get("model").to_owned(),
+        effort: args.get("effort").to_owned(),
+    };
+    if change != Change::default() {
+        client.claim(session)?;
+        client.configure(session, &change)?;
+    }
+    Ok(())
+}
+
+/// A session's permissions are fixed when it starts; asking an existing
+/// one for less must not look as if it worked.
+fn keeps_permissions(args: &Args) -> Result<()> {
+    if args.has("permissions") {
+        return Err(Error::Usage(
+            "--permissions applies when a session starts; an existing session keeps its own".into(),
+        ));
     }
     Ok(())
 }
