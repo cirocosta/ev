@@ -86,7 +86,9 @@ fn section(target: &mut String, text: &str) {
 }
 
 pub(crate) fn compose_claude(session: &Value) -> String {
-    let mut result = SYSTEM.trim_end().to_owned();
+    let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
+        .trim_end()
+        .to_owned();
     if let Some(cwd) = session["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
