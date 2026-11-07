@@ -804,6 +804,32 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     assert_eq!(&*ui.draft, "n");
 }
 #[test]
+fn an_unconfirmed_message_warns_once_and_then_lets_the_plan_be_implemented() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.state.planning = Some(ev_protocol::PlanningState {
+        enabled: true,
+        path: "plan.md".into(),
+        proposal: Some(ev_protocol::PlanProposal {
+            version: "v1".into(),
+        }),
+    });
+    ui.failed(
+        &Error::Message("Connection refused".into()),
+        Failure::Input(Box::new(Input {
+            id: "stable".into(),
+            text: "never mind".into(),
+            ..Input::default()
+        })),
+    )
+    .unwrap();
+    ui.send_line("/plan implement".into(), "steer").unwrap();
+    assert!(!ui.implementation_pending, "the first try warns");
+    ui.send_line("/plan implement".into(), "steer").unwrap();
+    assert!(ui.implementation_pending, "the second goes on without it");
+}
+#[test]
 fn a_failed_submit_says_where_its_text_went_only_when_the_draft_does_not_show_it() {
     let app = test_app();
     // what the draft held, and whether a notice names the text.

@@ -81,8 +81,8 @@ impl Ui<'_> {
             .filter(|input| input.implementation.is_some())
             .cloned();
         if retry.is_none() {
-            if self.retry_input.is_some() {
-                return self.print("ev: resolve the unsent message before implementing");
+            if self.retry_input.take().is_some() {
+                return self.print("ev: an earlier message may not have been sent; it is in the Up history. /plan implement again goes on without it");
             }
             if let Err(error) = self.state.planning_switch_ready() {
                 return self.print(&format!("ev: {error}"));
