@@ -96,9 +96,9 @@ pub fn run(input: &[String]) -> Result<()> {
                 if args.get("config").is_empty() {
                     return Err(Error::Usage("vm run requires --config FILE".into()));
                 }
-                Some(serde_json::from_reader(std::fs::File::open(
-                    args.get("config"),
-                )?)?)
+                let file = std::fs::File::open(args.get("config"))
+                    .map_err(|error| Error::at(args.get("config"), error))?;
+                Some(serde_json::from_reader(file)?)
             } else {
                 None
             };

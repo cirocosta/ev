@@ -582,6 +582,28 @@ fn failures_name_the_path_and_no_http_status() {
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(stderr.contains(&expected), "{args:?}: {stderr}");
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // private, as a VM's state must be, and holding no state.json.
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+        let empty = root.to_str().unwrap();
+        for (args, path) in [
+            (&["vm", "status", "--state", missing][..], missing),
+            (&["vm", "status", "--state", empty], "state.json"),
+            (
+                &["vm", "run", "--state", missing, "--config", "no-config"],
+                "no-config",
+            ),
+            (&["sessions", "--remote", &format!("vm:{missing}")], missing),
+        ] {
+            let output = command(root).args(args).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(path), "{args:?}: {stderr}");
+        }
+        assert!(!Path::new(missing).exists());
+    }
     // a state directory that cannot exist, through the file in its way.
     let inside = format!("{file}/state");
     for state in [file, inside.as_str()] {

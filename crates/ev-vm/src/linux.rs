@@ -86,7 +86,9 @@ fn private_file(path: &Path, create: bool) -> io::Result<File> {
 }
 
 fn check_private(path: &Path, directory: bool) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+    // the system's text names no path; callers still match on the kind.
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     if metadata.uid() != rustix::process::getuid().as_raw()
         || metadata.permissions().mode() & 0o077 != 0
         || (directory && !metadata.is_dir())
