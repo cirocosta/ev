@@ -686,7 +686,7 @@ fn shorthands_models_reach_for() {
     assert!(err(r#"(+ "a")"#).contains("needs numbers"));
     // a closing bracket closes the forms left open inside it.
     assert_eq!(ok(r#"{"r" (reverse (list 1 2)}"#), r#"{"r":[2,1]}"#);
-    assert_eq!(ok("[(+ 1 2 (* 2 3]"), "[9]");
+    assert_eq!(ok("[(+ 1 (* 2 3]"), "[7]");
 }
 
 #[test]
@@ -744,7 +744,7 @@ fn grouping_and_object_updates() {
 #[test]
 fn the_end_of_the_source_closes_open_forms() {
     assert_eq!(ok("(let a (list 1 2)\n  (map x a (+ x 1))"), "[2,3]");
-    assert_eq!(ok("(do (list 1 (list 2"), "[1,[2]]");
+    assert_eq!(ok("(do (list (list 2"), "[[2]]");
     // extra or misplaced parentheses still fail.
     assert_eq!(ok("(list 1))"), "[1]");
     assert!(err("(list 1)) 2").contains("one expression"));
@@ -753,6 +753,42 @@ fn the_end_of_the_source_closes_open_forms() {
             .contains("(call ...) has 3 arguments but takes at most 2")
     );
     assert!(err("(list \"open").contains("unterminated string"));
+}
+
+#[test]
+fn a_missing_parenthesis_with_two_readings_is_refused() {
+    // each one also reads with the last arguments moved out to the enclosing form.
+    for (source, moved, inner, outer) in [
+        ("(list (+ 1 2 (* 3 4)", "(* ...)", "+", "list"),
+        ("(list (+ 1 2 (* 3 4))", "(* ...)", "+", "list"),
+        ("[(+ 1 2 (* 3 4)]", "(* ...)", "+", "list"),
+        ("(let x 5 (list (+ x 1 (* x 2)", "(* ...)", "+", "list"),
+        ("(- (+ 1 2 (* 3 4)", "(* ...)", "+", "-"),
+        (r#"{"a" (list 1 2 "b" 3}"#, r#""b" 3"#, "list", "object"),
+    ] {
+        let error = err(source);
+        assert!(
+            error.contains(moved)
+                && error.contains(&format!("({inner} ...)"))
+                && error.contains(&format!("({outer} ...)")),
+            "{source}: {error}"
+        );
+    }
+    // no other reading is worth writing, so the end of the source closes these.
+    for (source, want) in [
+        (r#"(+ 1 (len "ab")"#, "3"),
+        ("(sum x [1 2] (+ x 1 (* x 2)", "11"),
+        ("(let x 5 (+ x (* x 2)", "15"),
+        ("(list (+ 1 (* 2 3)", "[7]"),
+        ("(list (+ 1 2 3", "[6]"),
+        (r#"{"a" (concat "x" "y"}"#, r#"{"a":"xy"}"#),
+        (r#"{"a" (list 1 2}"#, r#"{"a":[1,2]}"#),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+    // balanced, nothing is in doubt.
+    assert_eq!(ok("(list (+ 1 2 (* 3 4)))"), "[15]");
+    assert_eq!(ok("[(+ 1 2 (* 3 4))]"), "[15]");
 }
 
 #[test]

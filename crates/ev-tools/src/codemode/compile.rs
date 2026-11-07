@@ -111,6 +111,8 @@ enum Node {
 struct Spanned {
     node: Node,
     at: u32,
+    /// Closed by the end of the source or a bracket, not its own closer.
+    implied: bool,
 }
 
 pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
@@ -159,7 +161,8 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         slots: 0,
         max_ops: limits.instructions,
     };
-    if let Some((m, at)) = overfull(&root).filter(|_| reader.closed) {
+    let misread = overfull(&root).filter(|_| reader.closed);
+    if let Some((m, at)) = misread.or_else(|| ambiguous(&root)) {
         return Err(fail(m, at));
     }
     c.expr(&root).map_err(|(m, at)| fail(m, at))?;
@@ -204,6 +207,7 @@ impl Reader<'_> {
     }
     fn node(&mut self, depth: u32) -> Result<Spanned, Fail> {
         let at = to_u32(self.at);
+        let mut implied = false;
         let node = match self.bytes.get(self.at) {
             None => return Err(("unexpected end of source; is a ) missing?".into(), at)),
             Some(b'(') => {
@@ -221,10 +225,11 @@ impl Reader<'_> {
                         }
                         // models often drop final parentheses: the end of the
                         // source, or a bracket, closes the forms still open
-                        // inside it, which reorders nothing. A bracket's own
-                        // collection consumes it.
+                        // inside it, unless `ambiguous` finds a second reading.
+                        // A bracket's own collection consumes it.
                         None | Some(b']' | b'}') => {
                             self.closed = true;
+                            implied = true;
                             break;
                         }
                         _ => items.push(self.node(depth + 1)?),
@@ -273,7 +278,7 @@ impl Reader<'_> {
                 }
             }
         };
-        Ok(Spanned { node, at })
+        Ok(Spanned { node, at, implied })
     }
     /// Reads `[a, b]` as `(list a b)` and `{"k": v}` as `(object "k" v)`;
     /// commas and colons are optional, and values are any expressions.
@@ -289,7 +294,9 @@ impl Reader<'_> {
         let mut items = vec![Spanned {
             node: Node::Name(head.into()),
             at,
+            implied: false,
         }];
+        let mut implied = false;
         loop {
             self.separators();
             match self.bytes.get(self.at) {
@@ -300,6 +307,7 @@ impl Reader<'_> {
                 // like an unclosed list, the end of the source closes it.
                 None => {
                     self.closed = true;
+                    implied = true;
                     break;
                 }
                 Some(b')' | b']' | b'}') => {
@@ -326,6 +334,7 @@ impl Reader<'_> {
                     items.push(Spanned {
                         node: Node::Const(Const::Str(key.into())),
                         at: key_at,
+                        implied: false,
                     });
                     items.push(self.node(depth + 1)?);
                 }
@@ -335,6 +344,7 @@ impl Reader<'_> {
         Ok(Spanned {
             node: Node::List(items),
             at,
+            implied,
         })
     }
     fn separators(&mut self) {
@@ -426,13 +436,7 @@ fn overfull(node: &Spanned) -> Option<(String, u32)> {
     if let Some(found) = items.iter().find_map(overfull) {
         return Some(found);
     }
-    let Some(Spanned {
-        node: Node::Name(head),
-        ..
-    }) = items.first()
-    else {
-        return None;
-    };
+    let head = form_name(items)?;
     let most = most_arguments(head)?;
     let n = items.len() - 1;
     (n > most).then(|| {
@@ -448,6 +452,66 @@ fn overfull(node: &Spanned) -> Option<(String, u32)> {
     })
 }
 
+/// Finds a variadic form whose missing ) has two readings: its last arguments
+/// may instead follow it in the enclosing form. Nothing tells them apart, so
+/// the model must say. A closer is missing when the form or the enclosing form
+/// was closed implicitly. A single argument moves, or a key and value into an
+/// object; a bare atom counts only as such a value, and a form left too short
+/// to be worth writing is no reading at all.
+fn ambiguous(node: &Spanned) -> Option<(String, u32)> {
+    let Node::List(items) = &node.node else {
+        return None;
+    };
+    if let Some(found) = items.iter().find_map(ambiguous) {
+        return Some(found);
+    }
+    let outer = form_name(items)?;
+    let last = items.last()?;
+    let Node::List(args) = &last.node else {
+        return None;
+    };
+    if !node.implied && !last.implied {
+        return None;
+    }
+    let inner = form_name(args)?;
+    let fewest = match inner {
+        "list" => 1,
+        "do" | "+" | "*" | "concat" | "get" => 2,
+        _ => return None,
+    };
+    let n = args.len() - 1;
+    let moved = if outer == "object" { 2 } else { 1 };
+    if n < fewest + moved {
+        return None;
+    }
+    let fits = if outer == "object" {
+        matches!(args[n - 1].node, Node::Const(Const::Str(_)))
+    } else {
+        matches!(args[n].node, Node::List(_))
+            && match outer {
+                "list" | "do" | "+" | "*" | "concat" | "get" => true,
+                _ => most_arguments(outer).is_some_and(|most| items.len() - 1 < most),
+            }
+    };
+    fits.then(|| {
+        let moved: Vec<String> = args[n + 1 - moved..].iter().map(brief).collect();
+        (
+            format!(
+                "a closing parenthesis is missing, and {} could end ({inner} ...) or follow it in ({outer} ...). Write every closing parenthesis.",
+                moved.join(" ")
+            ),
+            last.at,
+        )
+    })
+}
+
+fn form_name(items: &[Spanned]) -> Option<&str> {
+    match &items.first()?.node {
+        Node::Name(name) => Some(name),
+        _ => None,
+    }
+}
+
 /// A short name for a node: a variable, a literal, or `(head ...)`.
 fn brief(node: &Spanned) -> String {
     match &node.node {
@@ -455,12 +519,9 @@ fn brief(node: &Spanned) -> String {
         Node::Const(Const::Str(s)) => format!("{:?}", s.chars().take(20).collect::<String>()),
         Node::Const(Const::Num(n)) => n.to_string(),
         Node::Const(_) => "a literal".into(),
-        Node::List(items) => match items.first() {
-            Some(Spanned {
-                node: Node::Name(head),
-                ..
-            }) => format!("({head} ...)"),
-            _ => "(...)".into(),
+        Node::List(items) => match form_name(items) {
+            Some(head) => format!("({head} ...)"),
+            None => "(...)".into(),
         },
     }
 }
