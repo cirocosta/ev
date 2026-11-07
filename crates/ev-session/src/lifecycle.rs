@@ -215,6 +215,7 @@ impl Manager {
         }
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
+        let source_state = validate_history(&source_events)?;
         if source_events
             .iter()
             .any(|event| text(event, "type") == "delete")
@@ -226,7 +227,6 @@ impl Manager {
                 "fork workspace is unavailable; retain the archived history instead",
             ));
         }
-        let source_state = validate_history(&source_events)?;
         crate::pods::refuse_open_fork(header, &source_state)?;
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         // a fork writes to the source's volume; no copy of it may be running.
@@ -375,11 +375,11 @@ impl Manager {
                 .collect());
         }
         let path = self.path(id);
-        let mut state = AuthoritativeState::default();
         let mut records = Vec::new();
-        Journal::open_with(&path, |event, line| {
-            state.apply_line(&event, line)?;
-            records.push(event);
+        // without the writer lock: a capture must not turn away a load or
+        // another reader. The next load repairs a crashed writer's tail.
+        Journal::fold(&path, |text, _| {
+            records.push(serde_json::from_str(text)?);
             Ok(())
         })
         .map_err(|error| {
@@ -1633,6 +1633,91 @@ mod tests {
             json!({"role":"assistant","text":"answer","tool_calls":[{"id":"unsettled","name":"shell","arguments":{"action":"run","command":"side effect"}}]}),
         );
         lock(&session.inner).state.last_seq
+    }
+
+    #[test]
+    fn capturing_an_unloaded_journal_conflicts_with_no_capture_or_load() {
+        let fixture = Fixture::new();
+        let id = text(&fixture.session().info(), "id").to_owned();
+        let unload = || while fixture.manager.unload_idle(Duration::ZERO).is_empty() {};
+        unload();
+        let stop = AtomicBool::new(false);
+        let capturing = || {
+            let mut failures = 0;
+            while !stop.load(Ordering::Acquire) {
+                failures += usize::from(fixture.manager.capture_lifecycle(&id).is_err());
+            }
+            failures
+        };
+        let failures = std::thread::scope(|scope| {
+            let captures = [scope.spawn(capturing), scope.spawn(capturing)];
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::Release);
+            let between_captures: usize = captures.map(|c| c.join().unwrap()).iter().sum();
+            stop.store(false, Ordering::Release);
+            let capture = scope.spawn(capturing);
+            let mut failed_loads = 0;
+            for _ in 0..200 {
+                match fixture.manager.get(&id) {
+                    Ok(session) => {
+                        drop(session);
+                        unload();
+                    }
+                    Err(_) => failed_loads += 1,
+                }
+            }
+            stop.store(true, Ordering::Release);
+            (between_captures, capture.join().unwrap(), failed_loads)
+        });
+        assert_eq!(failures, (0, 0, 0));
+    }
+
+    #[test]
+    fn a_fork_copies_whole_records_and_its_source_loads_without_the_tear() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+        record(
+            &source,
+            "message",
+            "message",
+            json!({"role":"assistant","text":"answer"}),
+        );
+        let boundary = lock(&source.inner).state.last_seq;
+        record(
+            &source,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done"}),
+        );
+        let id = text(&source.info(), "id").to_owned();
+        drop(source);
+        while fixture.manager.unload_idle(Duration::ZERO).is_empty() {}
+        let path = fixture.manager.path(&id);
+        // a crashed writer's tail: a whole record no sync made durable, and
+        // part of the next.
+        let next = boundary + 2;
+        let whole = json!({"seq":next,"time":now(),"type":"meta","meta":{"title":"tail"}});
+        let kept = [
+            fs::read(&path).unwrap(),
+            crate::journal::encode(&whole).unwrap(),
+        ]
+        .concat();
+        let torn = format!("{{\"seq\":{}", next + 1);
+        fs::write(&path, [&kept, torn.as_bytes()].concat()).unwrap();
+        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(text(&fork.info(), "status"), "idle");
+        // the fork loaded its source to record it, which repaired the tail.
+        let repaired = fs::read(&path).unwrap();
+        assert_eq!(repaired[..kept.len()], kept);
+        let source = fixture.manager.get(&id).unwrap();
+        let events = source.events();
+        assert_eq!(text(&events[events.len() - 2], "type"), "meta");
+        assert_eq!(
+            text(&events[events.len() - 1], "type"),
+            ev_protocol::TYPE_FORK_CREATED
+        );
+        assert_eq!(events.last().unwrap()["seq"], next + 1);
     }
 
     #[test]

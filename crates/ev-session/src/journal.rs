@@ -171,8 +171,8 @@ impl Journal {
     #[cfg(test)]
     pub(crate) fn snapshot(path: &Path) -> Result<Vec<Value>> {
         let mut records = Vec::new();
-        scan(&open_bounded(path)?, |event, _| {
-            records.push(event);
+        Self::fold(path, |text, _| {
+            records.push(serde_json::from_str(text)?);
             Ok(())
         })?;
         Ok(records)
@@ -244,46 +244,19 @@ impl Journal {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::open_with_lines(path, |_, _| Ok(()))
     }
-    /// Open the journal, passing each record and its line to `each` in
-    /// order; the journal keeps only the lines.
-    pub(crate) fn open_with(
-        path: &Path,
-        mut each: impl FnMut(Value, &Bytes) -> Result<()>,
-    ) -> Result<Self> {
-        Self::open_scanned(path, |file, lines| {
-            scan(file, |event, line| {
-                each(event, &line)?;
-                lines.push(line);
-                Ok(())
-            })
-        })
-    }
-    /// [`Self::open_with`], passing each record as its line's text,
-    /// checked to be one JSON value but not decoded.
+    /// Lock and open the journal, passing each record to `each` in order as
+    /// its line's text, checked to be one JSON value but not decoded, and
+    /// its line; the journal keeps only the lines.
     pub(crate) fn open_with_lines(
         path: &Path,
-        mut each: impl FnMut(&str, &Bytes) -> Result<()>,
-    ) -> Result<Self> {
-        Self::open_scanned(path, |file, lines| {
-            scan_text(file, |text, line| {
-                each(text, &line)?;
-                lines.push(line);
-                Ok(())
-            })
-        })
-    }
-    /// Lock the journal at `path` and load it with `scan`, which keeps
-    /// each record's line it passes in the lines it is given.
-    fn open_scanned(
-        path: &Path,
-        scan: impl FnOnce(&File, &mut Vec<Bytes>) -> Result<(Vec<u64>, u64)>,
+        each: impl FnMut(&str, &Bytes) -> Result<()>,
     ) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).append(true);
         private_options(&mut options);
         let file = options.open(path)?;
         lock_writer(&file)?;
-        match Self::load(&file, scan) {
+        match Self::load(&file, each) {
             Ok((size, lines, ends)) => Ok(Self::from_parts(Box::new(file), size, lines, ends)),
             Err(error) => {
                 // closing alone keeps the lock while a child forked meanwhile
@@ -297,12 +270,16 @@ impl Journal {
     /// returning its size, lines, and record ends.
     fn load(
         file: &File,
-        scan: impl FnOnce(&File, &mut Vec<Bytes>) -> Result<(Vec<u64>, u64)>,
+        mut each: impl FnMut(&str, &Bytes) -> Result<()>,
     ) -> Result<(u64, Vec<Bytes>, Vec<u64>)> {
         let metadata = file.metadata()?;
         check_bounded(&metadata)?;
         let mut lines = Vec::new();
-        let (ends, size) = scan(file, &mut lines)?;
+        let (ends, size) = scan_text(file, |text, line| {
+            each(text, &line)?;
+            lines.push(line);
+            Ok(())
+        })?;
         // truncating to the same length still updates mtime, which costs the
         // sync a metadata commit and changes the listing cache stamp.
         if size < metadata.len() {
@@ -580,46 +557,11 @@ fn private_options(options: &mut OpenOptions) {
     }
 }
 
-/// Decode each complete record in order and pass it with its line, which
-/// shares one buffer with the others. A torn final record ends the scan;
-/// damage before the end is an error.
-fn scan(
-    mut file: &File,
-    mut each: impl FnMut(Value, Bytes) -> Result<()>,
-) -> Result<(Vec<u64>, u64)> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let bytes = Bytes::from(bytes);
-    let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
-    let mut ends = Vec::new();
-    let mut start = 0;
-    let mut last = None;
-    // one decoder over the whole lines keeps its scratch space from record to
-    // record, and text checked once skips a UTF-8 check per string. A line it
-    // cannot take as exactly one record goes to the line by line scan.
-    if let Ok(text) = std::str::from_utf8(&bytes[..complete]) {
-        let mut records = serde_json::Deserializer::from_str(text).into_iter::<Value>();
-        while start < complete {
-            let line_end = line_end(&bytes[..complete], start);
-            let Some(Ok(event)) = records.next() else {
-                break;
-            };
-            if !alone(&bytes, records.byte_offset(), line_end) {
-                break;
-            }
-            last = event.get("seq").and_then(Value::as_u64);
-            each(event, bytes.slice(start..line_end))?;
-            ends.push(line_end as u64);
-            start = line_end;
-        }
-    }
-    scan_lines(&bytes, start, ends, last, each)
-}
-
-/// [`scan`] without decoding: check that each complete record is one JSON
-/// value, as `Value` decodes it, and pass its text and line. A line it
-/// cannot take as exactly one value goes to the line by line scan, so
-/// damage, torn tails and holes read as they do there.
+/// Check that each complete record is one JSON value, as `Value` decodes it,
+/// and pass its text and its line, which shares one buffer with the others.
+/// A torn final record ends the scan; damage before the end is an error. A
+/// line it cannot take as exactly one value goes to the line by line scan,
+/// so damage, torn tails and holes read as they do there.
 fn scan_text(
     mut file: &File,
     mut each: impl FnMut(&str, Bytes) -> Result<()>,
@@ -630,8 +572,8 @@ fn scan_text(
     let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();
     let mut start = 0;
-    // as in `scan`, one checker keeps its scratch space and the text is
-    // checked as UTF-8 once.
+    // one checker over the whole lines keeps its scratch space from record to
+    // record, and the text is checked as UTF-8 once.
     if let Ok(text) = std::str::from_utf8(&bytes[..complete]) {
         let mut records = serde_json::Deserializer::from_str(text).into_iter::<Any>();
         while start < complete {
@@ -675,7 +617,7 @@ fn alone(bytes: &[u8], end: usize, line_end: usize) -> bool {
 }
 
 /// The sequence number of the last record of `bytes` that ends at
-/// `ends`, decoded as `scan` reads it.
+/// `ends`, decoded as `scan_lines` reads it.
 fn previous_seq(bytes: &[u8], ends: &[u64]) -> Option<u64> {
     let offset = |end: u64| usize::try_from(end).expect("ends lie in the buffer");
     let (&end, before) = ends.split_last()?;
@@ -684,7 +626,7 @@ fn previous_seq(bytes: &[u8], ends: &[u64]) -> Option<u64> {
     record.get("seq").and_then(Value::as_u64)
 }
 
-/// [`scan`] from byte `start`, decoding each line on its own; `last` is
+/// The scan from byte `start`, decoding each line on its own; `last` is
 /// the sequence number of the record before it, when it has one.
 fn scan_lines(
     bytes: &Bytes,
@@ -829,20 +771,6 @@ mod tests {
     }
     fn memory_journal(size: u64, storage: FaultFile) -> Journal {
         Journal::from_parts(Box::new(storage), size, Vec::new(), Vec::new())
-    }
-    /// The two ways to load a journal: decoding each record, or checking
-    /// that its line is one record.
-    #[derive(Debug, Clone, Copy)]
-    enum Scan {
-        Values,
-        Lines,
-    }
-    const SCANS: [Scan; 2] = [Scan::Values, Scan::Lines];
-    fn open(path: &Path, scan: Scan) -> Result<Journal> {
-        match scan {
-            Scan::Values => Journal::open_with(path, |_, _| Ok(())),
-            Scan::Lines => Journal::open_with_lines(path, |_, _| Ok(())),
-        }
     }
     #[test]
     fn finalization_can_spend_only_the_reserved_headroom() {
@@ -1103,18 +1031,15 @@ mod tests {
             |n: usize| (first.len() + lines[..n].iter().map(Bytes::len).sum::<usize>()) as u64;
         // what a crash between the group's write and its sync can leave: no
         // byte of it, a cut inside a record or between records, or all of it.
-        for ((size, kept), scan) in [
+        for (size, kept) in [
             (cut(0), 1),
             (cut(1) - 1, 1),
             (cut(1), 2),
             (cut(2) + 5, 3),
             (cut(3) - 1, 3),
             (cut(3), 4),
-        ]
-        .into_iter()
-        .flat_map(|case| SCANS.map(|scan| (case, scan)))
-        {
-            let path = dir.join(format!("{size}-{scan:?}.jsonl"));
+        ] {
+            let path = dir.join(format!("{size}.jsonl"));
             let mut journal = Journal::create(&path).unwrap();
             journal
                 .append(&decode(&first), AppendClass::Normal)
@@ -1129,7 +1054,7 @@ mod tests {
                 .unwrap()
                 .set_len(size)
                 .unwrap();
-            let reopened = open(&path, scan).unwrap();
+            let reopened = Journal::open(&path).unwrap();
             assert_eq!(reopened.len(), kept, "cut at {size}");
             assert_eq!(reopened.size, cut(kept - 1), "cut at {size}");
             assert_eq!(
@@ -1197,28 +1122,26 @@ mod tests {
         ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("log");
-        for scan in SCANS {
-            std::fs::write(&path, b"{\"seq\":1}\n{\"seq\":2").unwrap();
-            {
-                let j = open(&path, scan).unwrap();
-                assert_eq!(j.len(), 1);
-            }
-            assert_eq!(std::fs::read(&path).unwrap(), b"{\"seq\":1}\n");
-            std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
-            assert!(open(&path, scan).is_err());
-            // one write puts a line and its newline down together, so a whole
-            // last line that does not decode is damage, not a torn write.
-            for damaged in [&b"{\"seq\":1}\n{\"seq\":2,]\n"[..], b"invalid\n"] {
-                std::fs::write(&path, damaged).unwrap();
-                let error = open(&path, scan).err().expect("damage is an error");
-                assert_eq!(error.code, ErrorCode::Invalid);
-                assert_eq!(std::fs::read(&path).unwrap(), damaged);
-            }
-            // a lost page reads as NUL bytes, even in the first record.
-            std::fs::write(&path, b"{\"seq\":1\0\0\n").unwrap();
-            assert_eq!(open(&path, scan).unwrap().len(), 0);
-            assert_eq!(std::fs::read(&path).unwrap(), b"");
+        std::fs::write(&path, b"{\"seq\":1}\n{\"seq\":2").unwrap();
+        {
+            let j = Journal::open(&path).unwrap();
+            assert_eq!(j.len(), 1);
         }
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"seq\":1}\n");
+        std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
+        assert!(Journal::open(&path).is_err());
+        // one write puts a line and its newline down together, so a whole
+        // last line that does not decode is damage, not a torn write.
+        for damaged in [&b"{\"seq\":1}\n{\"seq\":2,]\n"[..], b"invalid\n"] {
+            std::fs::write(&path, damaged).unwrap();
+            let error = Journal::open(&path).err().expect("damage is an error");
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert_eq!(std::fs::read(&path).unwrap(), damaged);
+        }
+        // a lost page reads as NUL bytes, even in the first record.
+        std::fs::write(&path, b"{\"seq\":1\0\0\n").unwrap();
+        assert_eq!(Journal::open(&path).unwrap().len(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -1255,17 +1178,12 @@ mod tests {
             (format!("{base}invalid\n{}", record(4)), None),
             (format!("{{\"t\":1}}\n{hole}{}", record(4)), None),
         ];
-        let cases = cases
-            .into_iter()
-            .enumerate()
-            .flat_map(|case| SCANS.map(|scan| (case.clone(), scan)));
-        for ((n, (journal, kept)), scan) in cases {
-            let path = dir.join(format!("{n}-{scan:?}.jsonl"));
+        for (n, (journal, kept)) in cases.into_iter().enumerate() {
+            let path = dir.join(format!("{n}.jsonl"));
             std::fs::write(&path, &journal).unwrap();
             // a viewer of an unloaded journal stops where a load truncates.
             let read = Journal::read_after(&path, 0).map(|(_, next)| next);
-            let n = format!("{n} {scan:?}");
-            match (open(&path, scan), kept) {
+            match (Journal::open(&path), kept) {
                 (Ok(journal), Some(kept)) => {
                     assert_eq!(journal.len(), kept, "case {n}");
                     assert_eq!(std::fs::read(&path).unwrap(), base.as_bytes(), "case {n}");
@@ -1329,12 +1247,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ev-journal-scan-{}", crate::new_id()));
         for bytes in cases {
             std::fs::write(&path, &bytes).unwrap();
-            let mut streamed = Vec::new();
-            let scanned = scan(&File::open(&path).unwrap(), |event, line| {
-                streamed.push((event, line));
-                Ok(())
-            })
-            .map_err(|e| e.message);
             let mut texts = Vec::new();
             let checked = scan_text(&File::open(&path).unwrap(), |text, line| {
                 assert_eq!(text.as_bytes(), &line[..]);
@@ -1355,9 +1267,7 @@ mod tests {
             )
             .map_err(|e| e.message);
             let shown = String::from_utf8_lossy(&bytes);
-            assert_eq!(scanned, expected, "{shown:?}");
             assert_eq!(checked, expected, "{shown:?}");
-            assert_eq!(streamed, lined, "{shown:?}");
             let kept: Vec<_> = lined.into_iter().map(|(_, line)| line).collect();
             assert_eq!(texts, kept, "{shown:?}");
         }
@@ -1441,7 +1351,7 @@ mod ownership_tests {
         let mut child = 0;
         // fork while the journal is open and locked, as a concurrent spawn
         // does; the child keeps the descriptor until it execs or exits.
-        let opened = Journal::open_with(&path, |_, _| {
+        let opened = Journal::open_with_lines(&path, |_, _| {
             child = unsafe { libc::fork() };
             assert!(child >= 0);
             if child == 0 {
