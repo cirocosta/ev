@@ -1801,3 +1801,69 @@ fn comparing_strings_charges_their_length() {
     let typical = format!("(len (keys (group-by r {rows} r)))");
     assert_eq!(steps_limited(&typical, 100_000).unwrap(), "4");
 }
+
+#[test]
+fn copies_charge_the_values_they_retain() {
+    let tight = limited(|l| l.values = 50_000);
+    let keys: Vec<String> = (0..1000).map(|i| format!("\"k{i}\":0")).collect();
+    let passes = format!(r#"(split "{}" ",")"#, ",".repeat(99));
+    let copies = format!(
+        r#"(let o {{{}}} (len (map x {passes} (assoc o "k" 1))))"#,
+        keys.join(",")
+    );
+    let failure = eval_with(&copies, &tight, &mut Fake::default()).unwrap_err();
+    assert!(failure.message.contains("values"), "{failure}");
+    let groups = format!(
+        r#"(let a (split "{}" ",") (len (map x {passes} (group-by y a "k"))))"#,
+        ",".repeat(999)
+    );
+    let failure = eval_with(&groups, &tight, &mut Fake::default()).unwrap_err();
+    assert!(failure.message.contains("values"), "{failure}");
+}
+
+#[test]
+fn building_an_object_in_a_reduce_is_linear_in_values() {
+    let tight = limited(|l| l.values = 20_000);
+    let keys: Vec<String> = (0..3000).map(|i| format!("k{i}")).collect();
+    let keys = format!(r#"(split "{}" ",")"#, keys.join(","));
+    for body in [
+        "(assoc a k 1)",
+        "(let n (len k) (assoc a k n))",
+        "(if (has a k) a (assoc a k 1))",
+        "(if (= k \"\") (assoc a k 0) (assoc a k 1))",
+        "(assoc a k (+ 1 (get-or a k 0)))",
+    ] {
+        let source = format!("(len (reduce a {{}} k {keys} {body}))");
+        let result = eval_with(&source, &tight, &mut Fake::default());
+        assert_eq!(result.unwrap(), "3000", "{body}");
+    }
+}
+
+#[test]
+fn assoc_leaves_other_holders_of_the_object_alone() {
+    for (source, want) in [
+        (
+            r#"(let o {"a":1} r (reduce acc o k ["b" "c"] (assoc acc k 1)) [o r])"#,
+            r#"[{"a":1},{"a":1,"b":1,"c":1}]"#,
+        ),
+        (
+            r#"(let o {"a":1} p (assoc o "b" 2) q (assoc o "c" 3) [o p q])"#,
+            r#"[{"a":1},{"a":1,"b":2},{"a":1,"c":3}]"#,
+        ),
+        (
+            r#"(reduce acc {"h":[]} k ["b" "c"] (let held [acc] (assoc acc k (len (get held 0)))))"#,
+            r#"{"b":1,"c":2,"h":[]}"#,
+        ),
+        (
+            r#"(get (reduce s {"o":{} "h":[]} k ["b" "c"] (let o (assoc (get s "o") k 1) {"o":o "h":(concat (get s "h") [o])})) "h")"#,
+            r#"[{"b":1},{"b":1,"c":1}]"#,
+        ),
+        // the array holds the object through the iteration that rebinds it.
+        (
+            r#"(let xs [{"a":1}] (reduce acc 0 x xs (let x (assoc x "b" 2) [(get xs 0) x])))"#,
+            r#"[{"a":1},{"a":1,"b":2}]"#,
+        ),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+}

@@ -226,6 +226,14 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 }
             }
             Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
+            Op::Assoc => {
+                // a slot about to be overwritten lets go first, so an accumulator
+                // is updated in place, not copied on every pass.
+                if let Some(slot) = overwritten(ops, pc + 1) {
+                    put(&mut locals[slot as usize], Value::Null);
+                }
+                vm.cold(op).map_err(|e| (e, Some(pc)))?;
+            }
             op => vm.cold(op).map_err(|e| (e, Some(pc)))?,
         }
         pc += 1;
@@ -517,8 +525,16 @@ impl Vm<'_> {
                 let (Value::Obj(object), Value::Str(key)) = (pop(stack), key) else {
                     return Err("assoc needs an object and a string key".into());
                 };
-                budget.values(1)?;
-                let mut entries = object.entries.clone();
+                let mut entries = match Rc::try_unwrap(object) {
+                    Ok(object) => {
+                        budget.values(1)?;
+                        object.entries
+                    }
+                    Err(shared) => {
+                        budget.values(shared.entries.len() + 1)?;
+                        shared.entries.clone()
+                    }
+                };
                 match entries.binary_search_by(|(k, _)| (**k).cmp(&key)) {
                     Ok(i) => entries[i].1 = item,
                     Err(i) => entries.insert(i, (key, item)),
@@ -678,8 +694,10 @@ impl Vm<'_> {
                         Some(sort(frame.out, &frame.keys)?)
                     }
                     Iter::Group => {
+                        // the groups keep every item, in one more array each.
+                        budget.values(frame.out.len() + 1)?;
                         let groups = group(frame.out, frame.keys, &mut self.meter)?;
-                        budget.values(groups.len() + 1)?;
+                        budget.values(groups.len())?;
                         stack.push(Value::object_sorted(groups)?);
                         None
                     }
@@ -700,6 +718,20 @@ impl Vm<'_> {
             _ => unreachable!("hot ops run in the dispatch loop"),
         }
         Ok(())
+    }
+}
+
+/// The slot that receives the value on top of the stack at `pc`, when nothing
+/// can read a slot before that store.
+fn overwritten(ops: &[Op], mut pc: usize) -> Option<u32> {
+    loop {
+        match *ops.get(pc)? {
+            Op::Store(slot) => return Some(slot),
+            Op::Clear(_) => pc += 1,
+            // the compiler only jumps forward; back edges are `Op::Loop`.
+            Op::Jump(target) => pc = target as usize,
+            _ => return None,
+        }
     }
 }
 
