@@ -1323,6 +1323,14 @@ mod turn_tests {
         )
     }
 
+    #[test]
+    fn server_lost_gives_up_only_with_a_bound() {
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let bound = Some(Duration::from_secs(30));
+        assert!(server_lost(&mut Some(long_ago), "cut", bound, "resume").is_err());
+        assert!(server_lost(&mut Some(long_ago), "cut", None, "resume").is_ok());
+    }
+
     fn follow(client: &Client) -> String {
         let bound = Some(Duration::from_millis(300));
         follow_turn(

@@ -1930,6 +1930,7 @@ fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool
 /// A network cut says nothing of the server behind it, whose turn may finish
 /// meanwhile; giving up would lose the answer and fail the script.
 #[test]
+#[ignore = "waits out the 30 s bound; server_lost_gives_up_only_with_a_bound covers the rule"]
 fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
