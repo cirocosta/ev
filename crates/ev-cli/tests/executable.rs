@@ -3,7 +3,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Close, Endpoint};
@@ -403,15 +404,8 @@ fn fixture_provider_turns(root: &Path, answer: &str, turns: usize) -> std::threa
     })
 }
 
-/// A chat provider for `turns` requests; `reply` checks each request's
-/// body and returns the delta that answers it, which ends the call.
-fn fixture_chat(
-    root: &Path,
-    turns: usize,
-    mut reply: impl FnMut(&Value) -> Value + Send + 'static,
-) -> std::thread::JoinHandle<()> {
-    let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
-    fixture.set_nonblocking(true).unwrap();
+/// Makes `fixture` the chat provider of the state under `root`.
+fn fixture_connection(root: &Path, fixture: &TcpListener) {
     let url = format!("http://{}/v1", fixture.local_addr().unwrap());
     private_json(
         &root.join("home/providers.json"),
@@ -424,6 +418,103 @@ fn fixture_chat(
         &root.join("home/provider-fixture-auth.json"),
         &json!({"source":"key","adapter":"chat","destination":url,"key":"fixture-secret"}),
     );
+}
+
+/// `ev ask` whose turn runs against a provider that never answers.
+struct RunningAsk {
+    child: Child,
+    stderr: BufReader<ChildStderr>,
+    session: String,
+    _server: ServerGuard,
+}
+
+impl RunningAsk {
+    fn start(root: &Path) -> Self {
+        fs::create_dir(root.join("home")).unwrap();
+        fs::create_dir(root.join("codex")).unwrap();
+        private_json(
+            &root.join("home/settings.json"),
+            &json!({"tailscale":false}),
+        );
+        let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
+        fixture_connection(root, &fixture);
+        let (requested, request) = mpsc::channel();
+        std::thread::spawn(move || {
+            // holding each socket open keeps its request unanswered.
+            let mut held = Vec::new();
+            for socket in fixture.incoming() {
+                held.push(socket);
+                let _ = requested.send(());
+            }
+        });
+        let server = ServerGuard(Client::new(
+            Endpoint::Socket(root.join("state/ev.sock")),
+            "test-inspector",
+        ));
+        let mut child = command(root)
+            .args(["ask", "test prompt"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        let session = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
+        request.recv_timeout(Duration::from_secs(15)).unwrap();
+        Self {
+            child,
+            stderr,
+            session,
+            _server: server,
+        }
+    }
+
+    /// Its exit status and the rest of what it wrote to stderr.
+    fn finish(&mut self) -> (Option<i32>, String) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                self.child.kill().unwrap();
+                self.child.wait().unwrap();
+                let mut stderr = String::new();
+                self.stderr.read_to_string(&mut stderr).unwrap();
+                panic!("ev ask did not exit in time; stderr: {stderr}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut stderr = String::new();
+        self.stderr.read_to_string(&mut stderr).unwrap();
+        (self.child.wait().unwrap().code(), stderr)
+    }
+}
+
+#[test]
+fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ask = RunningAsk::start(dir.path());
+    checked(
+        command(dir.path())
+            .args(["close", &ask.session])
+            .output()
+            .unwrap(),
+    );
+    let (code, stderr) = ask.finish();
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stderr, "ev: turn interrupted\n");
+}
+
+/// A chat provider for `turns` requests; `reply` checks each request's
+/// body and returns the delta that answers it, which ends the call.
+fn fixture_chat(
+    root: &Path,
+    turns: usize,
+    mut reply: impl FnMut(&Value) -> Value + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
+    fixture.set_nonblocking(true).unwrap();
+    fixture_connection(root, &fixture);
     std::thread::spawn(move || {
         for _ in 0..turns {
             let until = Instant::now() + Duration::from_secs(30);

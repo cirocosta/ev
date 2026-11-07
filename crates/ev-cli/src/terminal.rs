@@ -11,7 +11,7 @@ mod stream;
 mod voice;
 use composer::{Pacer, Paint};
 use editor::Draft;
-pub(crate) use replay::{child_activity, unmark};
+pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, Requests, RetryDraft};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
@@ -805,15 +805,7 @@ impl<'a> Ui<'a> {
         if let Some(end) = ended.filter(|end| end.status != "done") {
             self.emit(feed::block(
                 " ",
-                &format!(
-                    "ev: turn {}{}",
-                    end.status,
-                    if end.error.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {}", end.error)
-                    }
-                ),
+                &format!("ev: {}", replay::turn_outcome(&end)),
             ))?;
         }
         Ok(())

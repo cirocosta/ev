@@ -191,6 +191,15 @@ mod tests {
     }
 }
 
+/// How a turn that did not finish ended; an interrupt has no error to name.
+pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
+    if end.error.is_empty() {
+        format!("turn {}", end.status)
+    } else {
+        format!("turn {}: {}", end.status, end.error)
+    }
+}
+
 pub(crate) fn child_activity(activity: &ev_protocol::ChildActivity) -> String {
     let machine = if activity.machine.is_empty() {
         "this machine"

@@ -809,10 +809,7 @@ fn run_turn(
                 }
                 TYPE_TURN_END if owned => {
                     if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
-                        failed = Some(Error::Message(format!(
-                            "turn {}: {}",
-                            end.status, end.error
-                        )));
+                        failed = Some(Error::Message(terminal::turn_outcome(end)));
                         return ControlFlow::Break(());
                     }
                     if !state.delegations.iter().any(|delegation| {
