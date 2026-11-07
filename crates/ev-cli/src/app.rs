@@ -1157,25 +1157,19 @@ fn misspelled(words: &[String]) -> Option<String> {
     })
 }
 
-/// The command a word is, or is likely a typo of: neighbouring letters
-/// swapped, or at most two letters dropped from a long command. Other edits
-/// reach real words, such as remove, server, clone, and step.
+/// The command a word is, or is likely a typo of: its letters in another
+/// order behind the same first one, as stop is not post, or a plural
+/// command's singular.
 fn near_command(word: &str) -> Option<&'static str> {
+    let sorted = |text: &str| {
+        let mut letters = text.as_bytes().to_vec();
+        letters.sort_unstable();
+        letters
+    };
     COMMANDS.iter().copied().find(|command| {
-        let swapped = (1..command.len()).any(|index| {
-            let mut letters = command.as_bytes().to_vec();
-            letters.swap(index - 1, index);
-            letters == word.as_bytes()
-        });
-        let mut letters = command.chars();
-        // the first letter stays: restart less two letters is start.
-        let dropped = command.len() >= 7
-            && word.len() + 2 >= command.len()
-            && word.as_bytes().first() == command.as_bytes().first()
-            && word
-                .chars()
-                .all(|letter| letters.any(|next| next == letter));
-        word == *command || swapped || dropped
+        command.strip_suffix('s') == Some(word)
+            || word.as_bytes().first() == command.as_bytes().first()
+                && sorted(word) == sorted(command)
     })
 }
 
@@ -1201,8 +1195,7 @@ mod prompt_tests {
     #[test]
     fn only_likely_typos_are_taken_for_commands() {
         for (word, command) in [
-            ("sesions", "sessions"),
-            ("sesion", "sessions"),
+            ("session", "sessions"),
             ("sessoins", "sessions"),
             ("volume", "volumes"),
             ("clsoe", "close"),
@@ -1248,6 +1241,7 @@ mod prompt_tests {
             "tcp",
             "versión",
             "stöp",
+            "post",
         ] {
             assert_eq!(near_command(word), None, "{word}");
         }

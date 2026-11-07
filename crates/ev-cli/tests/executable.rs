@@ -240,8 +240,8 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),
         // a typo must not start a paid turn.
-        (&["sesions"], "did you mean ev sessions?"),
-        (&["--model", "m", "sesions"], "did you mean ev sessions?"),
+        (&["sessoins"], "did you mean ev sessions?"),
+        (&["--model", "m", "session"], "did you mean ev sessions?"),
         (&["clsoe", "abc123"], "did you mean ev close?"),
         (&["resmue", "last"], "did you mean ev resume?"),
         // run reads the command from the first argument only.
@@ -769,8 +769,8 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
 fn words_near_no_command_or_escaped_are_prompts() {
     for (input, prompt) in [
         (&["fix"][..], "fix"),
-        (&["--", "sesions"], "sesions"),
-        (&["ask", "sesions"], "sesions"),
+        (&["--", "sessoins"], "sessoins"),
+        (&["ask", "sessoins"], "sessoins"),
         (&["clos e"], "clos e"),
     ] {
         let dir = tempfile::tempdir().unwrap();
