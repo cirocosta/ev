@@ -469,7 +469,7 @@ impl ToolExtension for McpTools {
                             .search(&args.query, cancelled)
                             .map_err(|e| ToolError(e.to_string()))?;
                         Ok(ToolResult::text(serde_json::to_string(
-                            &json!({"items":items,"servers":manager.health()}),
+                            &json!({"items":items,"omitted_matches":manager.omitted(),"servers":manager.health()}),
                         )?))
                     }
                     "mcp_select_tool" => {

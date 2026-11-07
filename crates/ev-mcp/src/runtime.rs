@@ -71,6 +71,7 @@ pub struct Manager {
     loaded: bool,
     problem: Option<String>,
     closed: bool,
+    omitted: usize,
 }
 impl Manager {
     pub fn new(config: Config, environment: BTreeMap<String, String>) -> Self {
@@ -83,6 +84,7 @@ impl Manager {
             loaded: false,
             problem: None,
             closed: false,
+            omitted: 0,
         }
     }
     fn load(&mut self) -> Result<()> {
@@ -189,7 +191,13 @@ impl Manager {
                 ));
             }
         }
-        Ok(rank_matches(documents, query))
+        let (items, omitted) = rank_matches(documents, query);
+        self.omitted = omitted;
+        Ok(items)
+    }
+    /// How many matches the last search left out to keep its reply bounded.
+    pub fn omitted(&self) -> usize {
+        self.omitted
     }
     pub fn select(
         &mut self,
@@ -618,7 +626,7 @@ fn tokens(text: &str) -> Vec<String> {
     clippy::cast_precision_loss,
     reason = "catalog and schema size limits bound every count below 2^53"
 )]
-fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> Vec<Match> {
+fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usize) {
     let query = query.trim();
     let words = tokens(query);
     let docs = documents
@@ -637,7 +645,7 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> Vec<Match> {
         })
         .collect::<Vec<_>>();
     if docs.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let average =
         docs.iter().map(|(_, terms)| terms.len()).sum::<usize>() as f64 / docs.len() as f64;
@@ -671,8 +679,9 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> Vec<Match> {
             .then_with(|| a.0.server.cmp(&b.0.server))
             .then_with(|| a.0.remote_name.cmp(&b.0.remote_name))
     });
+    let total = ranked.len();
     let mut size = 2;
-    ranked
+    let kept = ranked
         .into_iter()
         .filter_map(|(item, _, _)| {
             let n = serde_json::to_vec(&item).ok()?.len() + 1;
@@ -683,7 +692,9 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> Vec<Match> {
                 Some(item)
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let omitted = total - kept.len();
+    (kept, omitted)
 }
 
 #[cfg(test)]
@@ -1553,7 +1564,7 @@ done
             },
             json!({"properties":{"filePath":{"description":"secretword"}}}),
         )];
-        assert_eq!(rank_matches(documents.clone(), "file path").len(), 1);
-        assert!(rank_matches(documents, "secretword").is_empty());
+        assert_eq!(rank_matches(documents.clone(), "file path").0.len(), 1);
+        assert!(rank_matches(documents, "secretword").0.is_empty());
     }
 }

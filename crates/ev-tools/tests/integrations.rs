@@ -144,6 +144,62 @@ done
 }
 
 #[test]
+fn mcp_search_reports_the_matches_its_reply_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = json!({"type":"object"});
+    let mut listed: Vec<_> = (0..300).map(|i| {
+        json!({"name":format!("tool{i:03}"),"description":"x".repeat(200),"inputSchema":schema})
+    }).collect();
+    listed.push(json!({"name":"huge","description":"x".repeat(16 << 10),"inputSchema":schema}));
+    let script = dir.path().join("server.sh");
+    std::fs::write(&script, format!(r#"
+while IFS= read -r line; do
+    id=${{line#*\"id\":}}; id=${{id%%,*}}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":%s}}}}\n' "$id" '{}' ;;
+    esac
+done
+"#, Value::Array(listed))).unwrap();
+    let config = ev_mcp::Config {
+        workspace: dir.path().into(),
+        profile_dir: dir.path().join("profile"),
+    };
+    config
+        .save(
+            "local",
+            ev_mcp::Server {
+                transport: "stdio".into(),
+                command: "/bin/sh".into(),
+                args: vec![script.to_string_lossy().into()],
+                ..ev_mcp::Server::default()
+            },
+        )
+        .unwrap();
+    let tools = ToolSet::new(dir.path().into(), std::env::vars().collect())
+        .with_extension(Arc::new(McpTools::new(config, std::env::vars().collect())));
+    tools.begin_turn();
+    let search = |query: &str| {
+        let reply = tools.execute(
+            &call("mcp_search", json!({"query":query})),
+            &AtomicBool::new(false),
+        );
+        let reply: Value = serde_json::from_str(&reply.text).unwrap();
+        (
+            reply["items"].as_array().unwrap().len(),
+            reply["omitted_matches"].as_u64(),
+        )
+    };
+    let (items, omitted) = search("");
+    assert_eq!(items as u64 + omitted.unwrap(), 301);
+    assert!(items < 301);
+    // too large for any reply, so an exact name must not read as no such tool.
+    assert_eq!(search("huge"), (0, Some(1)));
+    assert_eq!(search("tool299"), (1, Some(0)));
+    tools.close();
+}
+
+#[test]
 fn mcp_restore_reads_successful_selections_in_log_order() {
     let dir = tempfile::tempdir().unwrap();
     let config = ev_mcp::Config {
