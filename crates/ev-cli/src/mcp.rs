@@ -3,13 +3,13 @@ use std::io::{Read as _, Write as _};
 
 use crate::{Error, Result, app::App, args::Args};
 
+const USAGE: &str = "mcp accepts list [--connect], show NAME, remove NAME, enable NAME, disable NAME, auth NAME, logout NAME, add NAME FILE, or trust approve|reject NAME FINGERPRINT";
+
 impl App {
     pub fn mcp(&self, input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote", "cwd"], &["connect"])?;
         let words = args.words.iter().map(String::as_str).collect::<Vec<_>>();
-        let action = *words
-            .first()
-            .ok_or_else(|| Error::Usage("mcp requires a command".into()))?;
+        let action = *words.first().ok_or_else(|| Error::Usage(USAGE.into()))?;
         if !matches!(
             words.as_slice(),
             ["list"]
@@ -20,7 +20,7 @@ impl App {
                 | ["add", _, _]
                 | ["trust", "approve" | "reject", _, _]
         ) {
-            return Err(Error::Usage("invalid mcp command arguments".into()));
+            return Err(Error::Usage(USAGE.into()));
         }
         if args.flag("connect") && action != "list" {
             return Err(Error::Usage("--connect requires mcp list".into()));
@@ -59,7 +59,7 @@ impl App {
             ["trust", action @ ("approve" | "reject"), name, fingerprint] => {
                 client.mcp_trust(&cwd, name, fingerprint, *action == "approve")?;
             }
-            _ => return Err(Error::Usage("invalid mcp command arguments".into())),
+            _ => return Err(Error::Usage(USAGE.into())),
         }
         Ok(())
     }
