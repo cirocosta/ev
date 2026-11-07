@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
@@ -576,7 +577,13 @@ impl App {
             }
         };
         let outage = Outage::new(LOST_SERVER_BOUND, &resume, &restart);
-        follow_turn(client, session, prompt, outage, observe)
+        interrupt_on_signal(client.clone(), session.to_owned(), resume.clone());
+        let result = follow_turn(client, session, prompt, outage, observe);
+        // the signal's watcher is reporting the stop and owns the exit.
+        while STOPPING.load(Ordering::Acquire) {
+            std::thread::park();
+        }
+        result
     }
 
     fn view(&self, input: &[String]) -> Result<()> {
@@ -778,6 +785,98 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
     }
 }
 
+/// What an interrupted turn left behind: shells outlive turns by design,
+/// and the line before this one reads as if everything stopped.
+pub(crate) fn shells_left(shells: u32, close: &str) -> Option<String> {
+    let running = match shells {
+        0 => return None,
+        1 => "1 shell".to_owned(),
+        count => format!("{count} shells"),
+    };
+    Some(format!(
+        "ev: {running} still running; ask the agent to stop it, or {close} ends the session and its shells"
+    ))
+}
+
+/// How long a signalled turn gets to stop before ev exits anyway: whoever
+/// sent the signal is waiting.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Set once a signal told this process to stop, when no more is submitted.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Stopping `ev ask` means stopping its work: a script's Ctrl-C or a
+/// supervisor's SIGTERM should not leave a turn spending tokens unseen. A
+/// second signal exits without waiting for the server.
+fn interrupt_on_signal(client: Client, session: String, resume: String) {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(async {
+            // with no handler the signal's default action still ends ev.
+            let (Ok(mut interrupt), Ok(mut terminate)) = (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            ) else {
+                return;
+            };
+            let code = tokio::select! {
+                _ = interrupt.recv() => 130,
+                _ = terminate.recv() => 143,
+            };
+            STOPPING.store(true, Ordering::Release);
+            let fallback = format!("ev: the turn may still be running; {resume} shows it");
+            let (report, stopped) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = report.send(stop_turn(&client, &session, &resume));
+            });
+            let report = tokio::select! {
+                report = stopped => report.ok(),
+                _ = interrupt.recv() => None,
+                _ = terminate.recv() => None,
+                () = tokio::time::sleep(STOP_WAIT) => None,
+            };
+            eprintln!("{}", report.unwrap_or(fallback));
+            std::process::exit(code);
+        });
+    });
+}
+
+/// Interrupts the session's turn until it has ended, and reports the result.
+fn stop_turn(client: &Client, session: &str, resume: &str) -> String {
+    let failed = |error: ev_client::Error| {
+        format!(
+            "ev: cannot interrupt the turn: {error}; it may still be running; {resume} shows it"
+        )
+    };
+    loop {
+        if let Err(error) = client.interrupt(session, "") {
+            return failed(error);
+        }
+        let sessions = match client.list() {
+            Ok(sessions) => sessions,
+            Err(error) => return failed(error),
+        };
+        // an input accepted just now may not have opened its turn yet.
+        match sessions.iter().find(|listed| listed.id == session) {
+            Some(listed) if listed.turn.is_empty() => {
+                let stopped = format!("ev: interrupted the turn; {resume} continues the session");
+                return match shells_left(listed.shells, &format!("ev close {session}")) {
+                    Some(shells) => format!("{stopped}\n{shells}"),
+                    None => stopped,
+                };
+            }
+            Some(_) => std::thread::sleep(Duration::from_millis(50)),
+            None => return format!("ev: the turn may still be running; {resume} shows it"),
+        }
+    }
+}
+
 /// How long an unattended turn retries a server it lost: enough for a
 /// restart to finish, short enough that a script learns the server is gone.
 const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
@@ -885,7 +984,7 @@ fn follow_turn(
             }
             let owned = delivery.owns(&event);
             let result = match event.kind.as_str() {
-                TYPE_LIVE if !submitted => {
+                TYPE_LIVE if !submitted && !STOPPING.load(Ordering::Acquire) => {
                     submitted = true;
                     client.submit(session, &input)
                 }

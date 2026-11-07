@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Close, Endpoint};
+use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
 
 fn command(root: &Path) -> Command {
@@ -425,7 +426,7 @@ struct RunningAsk {
     child: Child,
     stderr: BufReader<ChildStderr>,
     session: String,
-    _server: ServerGuard,
+    server: ServerGuard,
 }
 
 /// Sets up the state under `root` with a provider that never answers,
@@ -473,7 +474,7 @@ impl RunningAsk {
             child,
             stderr,
             session,
-            _server: server,
+            server,
         }
     }
 
@@ -510,6 +511,28 @@ fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
     let (code, stderr) = ask.finish();
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(stderr, "ev: turn interrupted\n");
+}
+
+#[test]
+fn a_signalled_ask_interrupts_its_turn() {
+    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {
+        let dir = tempfile::tempdir().unwrap();
+        let requests = silent_provider(dir.path());
+        let mut ask = RunningAsk::start(dir.path(), &requests);
+        let pid = Pid::from_child(&ask.child);
+        rustix::process::kill_process(pid, signal).unwrap();
+        let (exit, stderr) = ask.finish();
+        assert_eq!(exit, Some(code), "{stderr}");
+        assert!(stderr.contains(&ask.session), "{stderr}");
+        assert!(
+            stderr.contains(&format!("ev resume {}", ask.session)),
+            "{stderr}"
+        );
+        // the turn stopped, so no tokens are spent after the signal.
+        let session = ask.server.0.list().unwrap().remove(0);
+        assert_eq!(session.status, "idle", "{stderr}");
+        assert!(session.turn.is_empty(), "{stderr}");
+    }
 }
 
 #[test]
