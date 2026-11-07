@@ -851,15 +851,21 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
     // registered before the caller submits, or a signal would end ev and leave
     // the turn.
     let entered = runtime.enter();
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let listen = |number| -> std::io::Result<_> {
+        if ignored(number) {
+            return Ok(None);
+        }
+        signal(SignalKind::from_raw(number)).map(Some)
+    };
+    let mut interrupt = listen(libc::SIGINT)?;
+    let mut terminate = listen(libc::SIGTERM)?;
     drop(entered);
     std::thread::spawn(move || {
         runtime.block_on(async {
             let mut next = async || {
                 tokio::select! {
-                    _ = interrupt.recv() => libc::SIGINT,
-                    _ = terminate.recv() => libc::SIGTERM,
+                    () = received(&mut interrupt) => libc::SIGINT,
+                    () = received(&mut terminate) => libc::SIGTERM,
                 }
             };
             let signal = next().await;
@@ -881,6 +887,27 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
         });
     });
     Ok(())
+}
+
+/// Waits for `signal`, which never comes if it is not listened for.
+async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(signal) => drop(signal.recv().await),
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether ev started with `signal` ignored, as `trap ''` leaves it and as a
+/// POSIX shell does for a background job: whoever did so wants the job kept.
+#[allow(unsafe_code)]
+fn ignored(signal: libc::c_int) -> bool {
+    // SAFETY: a null new action only reads the disposition into `action`, for
+    // which all zeroes are valid.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, std::ptr::null(), &raw mut action) == 0
+            && action.sa_sigaction == libc::SIG_IGN
+    }
 }
 
 /// Ends ev as `signal`'s default action would: a shell stops a script only for

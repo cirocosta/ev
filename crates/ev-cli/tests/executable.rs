@@ -630,6 +630,87 @@ fn a_signalled_ask_interrupts_its_turn() {
     }
 }
 
+/// Bash running `script`, with this test's ev as `$0` and state under `root`.
+fn shell(root: &Path, script: &str) -> Command {
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", script])
+        .arg(env!("CARGO_BIN_EXE_ev"))
+        .current_dir(root)
+        .env("HOME", root)
+        .env("EV_STATE", root.join("state"))
+        .env("EV_HOME", root.join("home"))
+        .env("CODEX_HOME", root.join("codex"))
+        .stdin(Stdio::null());
+    shell
+}
+
+/// A job protected with `trap ''` or `nohup`, or put in the background by a
+/// shell, keeps its turn through a signal meant for someone else.
+#[test]
+fn a_signal_ignored_on_arrival_stays_ignored() {
+    for (script, signals) in [
+        (
+            r#"trap '' INT TERM; exec "$0" ask "test prompt""#,
+            &[Signal::INT, Signal::TERM][..],
+        ),
+        (r#"exec nohup "$0" ask "test prompt""#, &[Signal::HUP]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let (reach, reached) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let provider = fixture_chat(root, 1, move |_| {
+            reach.send(()).unwrap();
+            released.recv().unwrap();
+            json!({"role":"assistant","content":"slow answer"})
+        });
+        let _server = guard(root);
+        let ask = shell(root, script)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        reached.recv_timeout(Duration::from_secs(15)).unwrap();
+        for signal in signals {
+            rustix::process::kill_process(Pid::from_child(&ask), *signal).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        release.send(()).unwrap();
+        provider.join().unwrap();
+        let output = checked(ask.wait_with_output().unwrap());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "slow answer\n");
+    }
+}
+
+/// Leaving one signal ignored must not cost the other its stop.
+#[test]
+fn a_signal_not_ignored_still_interrupts_beside_one_that_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let server = guard(root);
+    let mut ask = shell(root, r#"trap '' INT; exec "$0" ask "test prompt""#)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::INT).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        ask.try_wait().unwrap().is_none(),
+        "the ignored signal ended it"
+    );
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+    assert_eq!(
+        exit_of_signalled(&mut ask).signal(),
+        Some(Signal::TERM.as_raw())
+    );
+    assert_eq!(server.0.list().unwrap()[0].turn, "");
+}
+
 /// Bash goes on with a script unless its child died of the SIGINT, so an exit
 /// status of 130 would start the next paid turn.
 #[test]
@@ -638,20 +719,12 @@ fn a_signal_stops_the_script_around_an_ask() {
     let root = dir.path();
     let requests = silent_provider(root);
     let server = guard(root);
-    let mut script = Command::new("bash");
-    script
-        .args(["-c", r#"for i in 1 2 3; do "$0" ask "test prompt"; done"#])
-        .arg(env!("CARGO_BIN_EXE_ev"))
-        .current_dir(root)
-        .env("HOME", root)
-        .env("EV_STATE", root.join("state"))
-        .env("EV_HOME", root.join("home"))
-        .env("CODEX_HOME", root.join("codex"))
-        .stdin(Stdio::null())
+    let mut script = shell(root, r#"for i in 1 2 3; do "$0" ask "test prompt"; done"#)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0);
-    let mut script = script.spawn().unwrap();
+        .process_group(0)
+        .spawn()
+        .unwrap();
     requests.recv_timeout(Duration::from_secs(15)).unwrap();
     rustix::process::kill_process_group(Pid::from_child(&script), Signal::INT).unwrap();
     let status = exit_of_signalled(&mut script);
