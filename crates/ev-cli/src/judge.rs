@@ -206,7 +206,7 @@ impl Transcript {
             |error| format!("Jev could not decide: {error}"),
         );
         Err(Error::Message(format!(
-            "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults"
+            "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults or over the HTTP API; see docs/decide.md"
         )))
     }
 }

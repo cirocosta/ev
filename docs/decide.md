@@ -47,6 +47,20 @@ Jev needs the Decisions role enabled, with its credentials, in the viewer's
 Settings > Defaults. Without it the session cannot call Jev, and `ev decide`
 fails.
 
+The viewer runs only on macOS, and one connected over the network cannot set
+the key. Elsewhere, as on a Linux CI host, make both changes over the server's
+Unix socket ([routes](http-api-routes.md)), with an `X-Ev-Client` header on each
+request. Read `revision` and `config.defaults` from
+`GET /v1/providers/settings`, then send:
+
+1. `PUT /v1/providers/typesafe/credentials` with
+   `{"revision": ..., "source": "key", "key": ...}`.
+2. `PUT /v1/providers/defaults` with `{"revision": ..., "defaults": ...}`, the
+   defaults you read with `decisions.enabled` set to true.
+
+`GET /v1/info` then lists `goals` in `capabilities`. If `ev decide` still says
+the session never asked Jev, its agent ended the turn without calling `decide`.
+
 ## Output
 
 The session ID and the agent's prose go to stderr. With an answer, stdout
