@@ -1305,6 +1305,47 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
 }
 
 #[test]
+fn resolve_spends_the_data_budget_like_serial_calls() {
+    let limits = Limits {
+        bytes: 8000,
+        ..Limits::default()
+    };
+    let reply = || Reply {
+        text: "x".repeat(3000),
+        data: Data::Value(serde_json::json!({"id":0,"matches":["a","b"]})),
+    };
+    let mut serial = Fake {
+        replies: vec![Ok(reply()), Ok(reply())],
+        ..Fake::default()
+    };
+    let source = r#"(do (call "read_file" {}) (call "read_file" {}) 1)"#;
+    assert_eq!(eval_with(source, &limits, &mut serial).unwrap(), "1");
+
+    // one charge per reply, however often its recipe is demanded again.
+    let mut host = DeferredFake {
+        reply_text: "x".repeat(3000),
+        ..DeferredFake::default()
+    };
+    let source = r#"(let a (defer "read_file" {}) b (defer "read_file" {})
+        (do (resolve [a b]) (resolve [a b]) 1))"#;
+    assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "1");
+
+    // earlier stages still leave less room for later ones.
+    let limits = Limits {
+        bytes: 5000,
+        ..Limits::default()
+    };
+    let mut host = DeferredFake {
+        reply_text: "x".repeat(3000),
+        ..DeferredFake::default()
+    };
+    let source = r#"(let a (defer "read_file" {}) b (defer "read_file" {})
+        (do (resolve a) (resolve b) 1))"#;
+    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    assert!(failure.to_string().contains("byte limit"), "{failure}");
+}
+
+#[test]
 fn resolve_traversal_is_bounded_before_requesting_work() {
     let mut host = DeferredFake::default();
     let limits = Limits {

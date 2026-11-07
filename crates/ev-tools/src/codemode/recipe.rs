@@ -204,7 +204,6 @@ fn rebuild(
                 .entries
                 .iter()
                 .map(|(key, item)| {
-                    budget.bytes(key.len())?;
                     Ok((
                         key.clone(),
                         rebuild(item, entries, budget, work, step_limit, cancel)?,
@@ -212,10 +211,7 @@ fn rebuild(
                 })
                 .collect::<Result<_, String>>()?,
         )?,
-        Value::Str(text) | Value::Big(text) => {
-            budget.bytes(text.len())?;
-            value.clone()
-        }
+        // strings share their allocation; admission already charged the bytes.
         _ => value.clone(),
     })
 }
