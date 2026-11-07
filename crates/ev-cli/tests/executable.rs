@@ -258,6 +258,16 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             "--permissions applies when a session starts",
         ),
         (&["ask", "--id", "", "hi"], "session ID is empty"),
+        // an unset "$HOST" must not run the turn on this machine.
+        (&["ask", "--remote", "", "hi"], "--remote is empty"),
+        (&["ask", "--remote=", "hi"], "--remote is empty"),
+        (
+            &["ask", "--permissions", "", "hi"],
+            "--permissions is empty",
+        ),
+        (&["ask", "--cwd", "", "hi"], "--cwd is empty"),
+        (&["sessions", "--remote", ""], "--remote is empty"),
+        (&["mcp", "list", "--cwd", ""], "--cwd is empty"),
         (
             &["ask", "--id", "x", "--cwd", "/tmp", "hi"],
             "it excludes --cwd",

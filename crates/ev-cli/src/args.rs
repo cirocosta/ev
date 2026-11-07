@@ -118,6 +118,14 @@ impl Args {
 
     /// Reject flags that cannot go together.
     fn check_combinations(&self) -> Result<()> {
+        // an unset "$HOST" in a script must not run on this machine.
+        for name in ["remote", "permissions", "cwd"] {
+            if self.has(name) && self.get(name).is_empty() {
+                return Err(Error::Usage(format!(
+                    "--{name} is empty; give a value or leave it out"
+                )));
+            }
+        }
         if !matches!(self.get("permissions"), "" | "ask" | "full-access") {
             return Err(Error::Usage(
                 "--permissions must be full-access or ask".into(),
