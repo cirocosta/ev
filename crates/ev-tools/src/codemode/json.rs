@@ -58,8 +58,21 @@ struct Parser<'a, 'b> {
 }
 
 impl Parser<'_, '_> {
+    /// Quotes around the failure: an offset alone sends the program hunting
+    /// for a value it cannot see. Bytes on each side keep whole files out.
     fn error(&self, message: &str) -> String {
-        format!("invalid JSON at byte {}: {message}", self.at)
+        const QUOTED: usize = 32;
+        let start = self
+            .text
+            .floor_char_boundary(self.at.saturating_sub(QUOTED));
+        let end = self.text.ceil_char_boundary(self.at.saturating_add(QUOTED));
+        let before = if start > 0 { "..." } else { "" };
+        let after = if end < self.text.len() { "..." } else { "" };
+        format!(
+            "invalid JSON at byte {} in {before}{:?}{after}: {message}",
+            self.at,
+            &self.text[start..end]
+        )
     }
     fn space(&mut self) {
         while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.bytes.get(self.at) {

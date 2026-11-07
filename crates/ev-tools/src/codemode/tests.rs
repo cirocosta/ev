@@ -335,6 +335,27 @@ fn json_parsing_is_strict() {
 }
 
 #[test]
+fn json_errors_quote_a_bounded_excerpt_of_the_input() {
+    for (input, quote) in [("1.359s", "at byte 5 in \"1.359s\""), ("05", "\"05\"")] {
+        let message = err(&format!("(json \"{input}\")"));
+        assert!(message.contains(quote), "{message}");
+    }
+    let failure = |text: &str| json::parse(text, &mut Budget::unlimited()).unwrap_err();
+    assert!(failure("").contains("at byte 0 in \"\""));
+    assert!(failure("\u{1}\n").contains(r#"in "\u{1}\n""#));
+
+    // a whole file stays out of the error; multibyte text cannot split the quote.
+    let side = format!("\"{}\"", "€".repeat(4000));
+    let message = failure(&format!("[{side},oops,{side}]"));
+    assert!(message.contains("oops"), "{message}");
+    assert!(
+        message.contains("...\"") && message.contains("\"..."),
+        "{message}"
+    );
+    assert!(message.len() < 200, "{message}");
+}
+
+#[test]
 fn computer_envelope_reductions_keep_delivery_and_observation_evidence() {
     let mut host = Fake {
         replies: vec![Ok(Reply {
