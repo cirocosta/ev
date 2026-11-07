@@ -458,6 +458,19 @@ impl Vm<'_> {
                 };
                 stack.push(Value::Num(round(x, decimals.as_ref())?));
             }
+            Op::Floor | Op::Ceil => {
+                let down = op == Op::Floor;
+                let result = match pop(stack) {
+                    Value::Num(x) => Value::Num(if down { x.floor() } else { x.ceil() }),
+                    // an exact integer token is already whole.
+                    big @ Value::Big(_) => big,
+                    other => {
+                        let name = if down { "floor" } else { "ceil" };
+                        return Err(format!("{name} needs a number, not {}", other.kind()));
+                    }
+                };
+                stack.push(result);
+            }
             Op::Num(n) => {
                 let fallback = (n == 2).then(|| pop(stack));
                 let v = pop(stack);

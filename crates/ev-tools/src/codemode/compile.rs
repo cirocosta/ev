@@ -65,6 +65,8 @@ pub enum Op {
     Reverse,
     /// Rounds to an integer, or to the number of decimals below it.
     Round(u32),
+    Floor,
+    Ceil,
     /// Reads a number from a value, with a default below it when given two.
     Num(u32),
     /// Pops an array and opens an iteration frame.
@@ -404,7 +406,8 @@ impl Reader<'_> {
 /// The most arguments each fixed-arity form takes.
 fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
-        "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" => 1,
+        "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" | "floor"
+        | "ceil" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
         | "-" | "/" | "round" | "defer" | "num" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
@@ -769,6 +772,8 @@ impl Compiler {
                 self.arity(name, n == 1 || n == 2, "number [decimals]", at)?;
                 (Op::Round(to_u32(n)), None)
             }
+            "floor" => (Op::Floor, Some((1, "number"))),
+            "ceil" => (Op::Ceil, Some((1, "number"))),
             "num" => {
                 self.arity(name, n == 1 || n == 2, "value [default]", at)?;
                 (Op::Num(to_u32(n)), None)

@@ -1580,3 +1580,36 @@ fn num_default_covers_bad_input_only() {
     let error = err(r#"(num (defer "read_file" {"path":"a"}) 0)"#);
     assert!(error.contains("unresolved recipe"), "{error}");
 }
+
+#[test]
+fn floor_and_ceil_round_toward_their_infinities() {
+    for (source, want) in [
+        ("(floor 2.5)", "2"),
+        ("(floor -2.5)", "-3"),
+        ("(floor 5)", "5"),
+        ("(ceil 2.5)", "3"),
+        ("(ceil -2.5)", "-2"),
+        ("(ceil 5)", "5"),
+        ("(floor -0.5)", "-1"),
+        ("(ceil -0.5)", "0"),
+        ("(= (floor 1e300) 1e300)", "true"),
+        // an exact integer token is its own floor, not a rounding error.
+        ("(floor 9007199254740993)", "9007199254740993"),
+        ("(ceil -9007199254740993)", "-9007199254740993"),
+        // the results index arrays, including the negative zero from ceil.
+        ("(get [10 20 30] (floor (/ 3 2)))", "20"),
+        ("(get [10 20 30] (ceil -0.5))", "10"),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+    for form in ["floor", "ceil"] {
+        for (value, kind) in [(r#""1""#, "string"), ("null", "null"), ("[1]", "array")] {
+            let error = err(&format!("({form} {value})"));
+            assert!(
+                error.contains(&format!("{form} needs a number, not {kind}")),
+                "{error}"
+            );
+        }
+        assert!(err(&format!("({form} 1 2)")).contains(&format!("({form} number)")));
+    }
+}
