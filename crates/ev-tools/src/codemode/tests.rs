@@ -1958,3 +1958,17 @@ fn a_float_against_a_big_token_stays_exact_and_charged() {
             .contains("steps")
     );
 }
+
+#[test]
+fn round_keeps_digits_a_scaled_float_loses() {
+    for (source, want) in [
+        ("(round 41.529 14)", "41.529"),
+        ("(round 36.52 14)", "36.52"),
+        ("(round 6404999311561.564 2)", "6404999311561.56"),
+        ("(round 2.5 0)", "3"),
+        ("(round 0.125 2)", "0.13"),
+        ("(round -0.125 2)", "-0.13"),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+}

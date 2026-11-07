@@ -1007,12 +1007,22 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
     let rounded = match decimals {
         None => x.round(),
         Some(Value::Num(d)) if d.fract() == 0.0 && (0.0..=15.0).contains(d) => {
-            #[expect(clippy::cast_possible_truncation, reason = "checked from 0 to 15")]
-            let scale = 10f64.powi(*d as i32);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "checked from 0 to 15"
+            )]
+            let digits = *d as u8;
+            let scale = 10f64.powi(i32::from(digits));
             let scaled = x * scale;
             // beyond 2^53 a float has no fractional digits left to round.
             if scaled.abs() >= 9_007_199_254_740_992.0 {
                 x
+            } else if scaled.abs() >= 17_592_186_044_416.0 {
+                // past 2^44 the product's own rounding reaches the digit being rounded.
+                format!("{x:.0$}", usize::from(digits))
+                    .parse()
+                    .expect("a formatted float parses")
             } else {
                 scaled.round() / scale
             }
