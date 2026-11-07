@@ -235,7 +235,7 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn configure(&self, words: &[&str]) -> Result<()> {
+    fn configure(&mut self, words: &[&str]) -> Result<()> {
         let change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
                 let (value, unset) = match *command {
@@ -265,7 +265,13 @@ impl Ui<'_> {
                     .print("ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]");
             }
         };
-        let provider = self.settings.provider.clone();
+        if !change.provider.is_empty() {
+            self.sent_provider = Some(change.provider.clone());
+        }
+        let provider = self
+            .sent_provider
+            .clone()
+            .unwrap_or_else(|| self.settings.provider.clone());
         let report = self.reporter();
         self.action(Lane::Normal, move |client, id| {
             client.configure(&id, &change)?;

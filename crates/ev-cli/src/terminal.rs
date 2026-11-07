@@ -160,6 +160,8 @@ struct Ui<'a> {
     goal: String,
     planning: bool,
     settings: ev_protocol::Settings,
+    // a /provider not yet back as an event: the /model after it goes with it.
+    sent_provider: Option<String>,
     streamed: ev_protocol::Streamed,
     last_message: u64,
     fork_attempt: Option<ForkAttempt>,
@@ -313,6 +315,7 @@ impl<'a> Ui<'a> {
             replies: Vec::new(),
             planning: false,
             settings: ev_protocol::Settings::default(),
+            sent_provider: None,
             streamed: ev_protocol::Streamed::default(),
             last_message: 0,
             fork_attempt: None,
@@ -658,6 +661,7 @@ impl<'a> Ui<'a> {
             .map_or(String::new(), |goal| goal.id.clone());
         self.session = session;
         self.settings = ev_protocol::Settings::default();
+        self.sent_provider = None;
         self.streamed = ev_protocol::Streamed::default();
         self.print(&format!(
             "ev session {} | {}",
@@ -753,6 +757,7 @@ impl<'a> Ui<'a> {
             }
             TYPE_SETTINGS => {
                 if let Some(change) = event.settings {
+                    self.sent_provider = None;
                     if !change.provider.is_empty() {
                         self.settings.provider = change.provider;
                     }

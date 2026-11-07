@@ -195,9 +195,11 @@ threading.Thread(target=provider.serve_forever, daemon=True).start()
 url = 'http://127.0.0.1:%d/v1' % provider.server_port
 private_json('settings.json', {'tailscale':False})
 private_json('providers.json', {
-    'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']}],
+    'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']},
+                   {'id':'other','name':'Other','adapter':'chat','base_url':url,'models':['other-model']}],
     'defaults':{'work':{'connection':'fixture','model':'fixture-model','enabled':True}}})
 private_json('provider-fixture-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
+private_json('provider-other-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
 env = {key: value for key, value in os.environ.items() if not key.startswith(('EV_', 'OPENAI_', 'ANTHROPIC_', 'CODEX_'))}
 env.update(HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex',
            XDG_CONFIG_HOME=root+'/config', XDG_DATA_HOME=root+'/data', TERM='xterm-256color', NO_COLOR='1')
@@ -375,6 +377,11 @@ def settings():
     mark = len(raw)
     os.write(master, b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
+    # a pasted pair: the model goes with the provider before it, not the session's so far.
+    mark = len(raw)
+    os.write(master, b'/provider other\r/model other-model\r')
+    wait(lambda: 'model other-model applies' in text(mark), 'model after provider acknowledged')
+    assert 'may fail' not in text(mark), text(mark)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
