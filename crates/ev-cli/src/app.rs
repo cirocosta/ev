@@ -474,6 +474,7 @@ impl App {
         say!("ev: closed {}", session.id);
         if let Some(volume) = &session.volume
             && !machine.is_empty()
+            && !self.local_client(&client)
         {
             // a path on another machine means nothing here.
             say!(

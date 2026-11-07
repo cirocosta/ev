@@ -934,6 +934,34 @@ fn fixture_chat(
 }
 
 #[test]
+fn closing_a_session_of_this_machine_says_where_its_files_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let source = root.join("re po");
+    fs::create_dir_all(source.join(".git")).unwrap();
+    let provider = fixture_chat(root, 1, |_| json!({"role":"assistant","content":"answer"}));
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let input = format!("code=dir:{}", source.display());
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--input", &input, "go"]);
+    checked(bounded(ask));
+    provider.join().unwrap();
+    let id = client.list().unwrap()[0].id.clone();
+    let closed = checked(
+        command(root)
+            .args(["close", "--remote", "local", &id])
+            .output()
+            .unwrap(),
+    );
+    let stderr = String::from_utf8_lossy(&closed.stderr);
+    assert!(!stderr.contains("volumes pull"), "{stderr}");
+    assert!(stderr.contains("the session's files are in"), "{stderr}");
+}
+
+#[test]
 fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
