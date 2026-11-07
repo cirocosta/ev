@@ -2,7 +2,7 @@
 
 This page introduces `ev-view`, the native desktop viewer for ev sessions. You
 will learn what the viewer does and does not own, how to launch it, which
-platforms it supports, how its four crates depend on each other, and where to
+platforms it supports, how its five crates depend on each other, and where to
 find each part of the code. Read it before the other viewer documents; they
 assume the vocabulary introduced here.
 
@@ -114,8 +114,8 @@ Any other argument prints the usage line and exits with status 2.
 
 ## The crate map
 
-The viewer is split into four packages. Application state and session policy
-stay in `ev-view`; the other three are reusable components that know nothing
+The viewer is split into five packages. Application state and session policy
+stay in `ev-view`; the other four are reusable components that know nothing
 about the application.
 
 | Crate | Owns | Main modules |
@@ -123,6 +123,7 @@ about the application.
 | [`ev-view`](../../crates/ev-view/src/main.rs) | The binary: the window, sidebar, workbench, session views, pages, CLI commands, and application benchmarks. | `root`, `session`, `feed`, `cards`, `composer`, ... |
 | [`ev-view-document`](../../crates/ev-view-document/src/lib.rs) | Bounded document presentation, media preparation, and resource loading. | `markdown`, `diagram`, `svg`, `images`, `file_preview` |
 | [`ev-view-editor`](../../crates/ev-view-editor/src/lib.rs) | Native file editing with worker-owned syntax highlighting and a small vim command set. | `file_editor` |
+| [`ev-view-terminal`](../../crates/ev-view-terminal/src/lib.rs) | The terminal: a login shell on its own pty, the grid its output parses into, and the element that draws it. | `pty`, `screen`, `keys`, `element`, `actions` |
 | [`ev-view-ui`](../../crates/ev-view-ui/src/lib.rs) | Shared controls, the prompt text editor, theme, icons, selection, and viewer instrumentation. | `theme`, `editor`, `controls`, `icons`, `selection`, `perf`, `border`, `bench` |
 
 `ev-view` imports the component modules at its crate root with private `use`
@@ -135,18 +136,20 @@ editor crates.
 
 ### Viewer dependency direction
 
-The four viewer packages form a one-way dependency graph: application to
-document, editor, and UI; document to editor and UI; editor to UI. The edges
-below come from each crate's `Cargo.toml`.
+The five viewer packages form a one-way dependency graph: application to
+document, editor, terminal, and UI; document to editor and UI; editor to UI;
+terminal to UI. The edges below come from each crate's `Cargo.toml`.
 
 ```mermaid
 flowchart TD
   App["ev-view"] --> Document["ev-view-document"]
   App --> Editor["ev-view-editor"]
+  App --> Terminal["ev-view-terminal"]
   App --> UI["ev-view-ui"]
   Document --> Editor
   Document --> UI
   Editor --> UI
+  Terminal --> UI
 ```
 
 [check-crates.sh](../../scripts/check-crates.sh), which `make check` runs,
@@ -157,6 +160,7 @@ on the ev crates listed here, in normal, build, and dev dependencies:
 | --- | --- |
 | `ev-view-ui` | `ev-mermaid`, `ev-gui*` |
 | `ev-view-editor` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
+| `ev-view-terminal` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
 | `ev-view-document` | `ev-view-editor`, `ev-view-ui`, `ev-client`, `ev-protocol`, `ev-mermaid`, `ev-visuals`, `ev-validate`, `ev-gui*` |
 
 The same script keeps the foundations clean: `ev-protocol` depends on no other
@@ -169,7 +173,7 @@ says the split is not a measured speedup. Keep application benchmark cases in
 `ev-view`; shared measurement primitives live in `ev-view-ui`.
 
 `cargo test -p ev-view` does not run the component crates' unit tests. Use
-`make view-test`, which tests all four packages.
+`make view-test`, which tests all five packages.
 
 ## Where the code lives
 
@@ -252,6 +256,7 @@ See [Panels](panels.md).
 | --- | --- |
 | [Architecture](architecture.md) | How data flows from the server through `ev-client` and the projection to views, and how requests go back. |
 | [Workspace](workspace.md) | Window layout: sidebar, attention, tabs, columns, crumbs, placement, new sessions. |
+| [Terminal](terminal.md) | The terminal tab: its shell, its grid, its keys, and what it does not do yet. |
 | [Feed](feed.md) | The session feed: cards, activity, timeline. |
 | [Composer](composer.md) | The composer, draft editor, mentions, questions, and voice. |
 | [Commands](commands.md) | Keyboard shortcuts, the command palette, and actions. |
