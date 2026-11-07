@@ -1002,9 +1002,19 @@ fn follow_turn(
                 .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
         }
         let owned = delivered;
-        if delivers(&event, &input.id) {
-            delivered = true;
-            UNDELIVERED.store(false, Ordering::Release);
+        match delivered_input(&event) {
+            "" => {}
+            id if id == input.id => {
+                delivered = true;
+                UNDELIVERED.store(false, Ordering::Release);
+            }
+            // its turn and answer are not for this script's stdout.
+            _ if delivered => {
+                return Err(Error::Message(format!(
+                    "another input reached the session; {resume} shows it"
+                )));
+            }
+            _ => {}
         }
         match event.kind.as_str() {
             TYPE_LIVE if !submitted => {
@@ -1089,14 +1099,13 @@ fn occupied(state: &ev_protocol::State) -> bool {
         || !state.queue().is_empty()
 }
 
-/// Whether `event` is the message that delivers `input`. The replay holds a
-/// continued session's earlier turns, so only what follows it is the input's.
-fn delivers(event: &ev_protocol::Event, input: &str) -> bool {
-    event.kind == TYPE_MESSAGE
-        && event
-            .message
-            .as_ref()
-            .is_some_and(|message| message.role == "user" && message.input == input)
+/// The input `event` delivers, empty if none. The replay holds a continued
+/// session's earlier turns, so only what follows an input's delivery is its own.
+fn delivered_input(event: &ev_protocol::Event) -> &str {
+    match &event.message {
+        Some(message) if event.kind == TYPE_MESSAGE && message.role == "user" => &message.input,
+        _ => "",
+    }
 }
 
 /// The prompt in the arguments, or else on stdin when it is no terminal.
@@ -1336,20 +1345,11 @@ mod turn_tests {
 
     #[test]
     fn an_earlier_turn_is_not_the_inputs_own() {
-        // a turn of a continued session, in its replay.
-        for event in [
-            event(TYPE_MESSAGE, &json!({"role": "user", "input": "earlier"})),
-            // a turn opening's voice context names no input.
-            event(
-                TYPE_MESSAGE,
-                &json!({"role": "user", "voice": true, "text": "mine"}),
-            ),
-            event(TYPE_MESSAGE, &json!({"role": "assistant", "text": "yes"})),
-            event(TYPE_TURN_END, &Value::Null),
-        ] {
-            assert!(!delivers(&event, "mine"), "{event:?}");
-        }
-        let delivery = event(TYPE_MESSAGE, &json!({"role": "user", "input": "mine"}));
-        assert!(delivers(&delivery, "mine"));
+        let message = |value: &Value| delivered_input(&event(TYPE_MESSAGE, value)).to_owned();
+        assert_eq!(message(&json!({"role": "user", "input": "mine"})), "mine");
+        // a turn opening's voice context names no input.
+        assert_eq!(message(&json!({"role": "user", "text": "mine"})), "");
+        assert_eq!(message(&json!({"role": "assistant", "input": "mine"})), "");
+        assert_eq!(delivered_input(&event(TYPE_TURN_END, &Value::Null)), "");
     }
 }

@@ -1537,17 +1537,19 @@ fn a_closed_stderr_changes_no_outcome() {
     provider.join().unwrap();
 }
 
-#[test]
-fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+/// `ev ask` waiting on a subagent with its own turn over: the ask, the rest
+/// of its stderr, the session, and the server's guard.
+fn ask_waiting_on_a_subagent(root: &Path) -> (Child, BufReader<ChildStderr>, String, ServerGuard) {
     local_home(root);
-    let _provider = fixture_chat(root, 3, |body| {
+    fixture_chat(root, 4, |body| {
         let last = last_message(body);
+        let said = last["content"].as_str().unwrap_or_default();
         if last["role"] != "user" {
             json!({"role":"assistant","content":"parent answer"})
-        } else if last["content"].as_str().unwrap().contains("CHILD") {
+        } else if said.contains("CHILD") {
             tool_call("shell", &json!({"command":"sleep 30"}))
+        } else if said.contains("person") {
+            json!({"role":"assistant","content":"person answer"})
         } else {
             tool_call("subagent", &json!({"task":"CHILD task"}))
         }
@@ -1556,7 +1558,7 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     let mut ask = command(root)
         .args(["ask", "--permissions", "full-access", "delegate"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -1571,6 +1573,13 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
                 .iter()
                 .all(|listed| (listed.id == id) == listed.turn.is_empty())
     });
+    (ask, stderr, id, server)
+}
+
+#[test]
+fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ask, mut stderr, id, _server) = ask_waiting_on_a_subagent(dir.path());
     rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
     assert_eq!(exit_of_signalled(&mut ask), Some(143));
     let mut said = String::new();
@@ -1578,6 +1587,29 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     assert!(!said.contains("interrupted"), "{said}");
     assert!(said.contains("subagents still running: 1"), "{said}");
     assert!(said.contains(&format!("ev resume {id}")), "{said}");
+}
+
+/// A script's stdout is for the answer it asked for, not a person's.
+#[test]
+fn another_clients_input_ends_the_ask_it_interrupts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut ask, mut stderr, id, _server) = ask_waiting_on_a_subagent(root);
+    let client = human(root);
+    client.claim(&id).unwrap();
+    submit(&client, &id, "from a person");
+    assert_eq!(exit_of_signalled(&mut ask), Some(1));
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert!(said.contains("another input"), "{said}");
+    assert!(said.contains(&format!("ev resume {id}")), "{said}");
+    let mut answer = String::new();
+    ask.stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut answer)
+        .unwrap();
+    assert_eq!(answer.trim(), "parent answer");
 }
 
 #[test]
