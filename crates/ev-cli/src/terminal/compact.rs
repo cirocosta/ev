@@ -94,14 +94,20 @@ impl Tools {
         }
     }
 
-    /// The newest open call; a row prints only once its call finishes, which
-    /// for a shell is up to its yield. A program already has its opening row.
+    /// The call at work; a row prints only once its call finishes, which for
+    /// a shell is up to its yield. One message's calls run in order, so that
+    /// is the oldest direct call. A program already has its opening row, so
+    /// for one it is the newest open child, if any.
     pub fn running(&self) -> Option<String> {
-        let call = self
-            .pending
-            .iter()
-            .rev()
-            .find(|call| !call.parent.is_empty() || call.name != ev_protocol::CODEMODE_TOOL)?;
+        let direct = self.pending.iter().find(|call| call.parent.is_empty())?;
+        let call = if direct.name == ev_protocol::CODEMODE_TOOL {
+            self.pending
+                .iter()
+                .rev()
+                .find(|call| call.parent == direct.id)?
+        } else {
+            direct
+        };
         let mut text = verb(&call.name, &call.action).to_string();
         if !call.parent.is_empty() {
             text.insert_str(0, "program: ");

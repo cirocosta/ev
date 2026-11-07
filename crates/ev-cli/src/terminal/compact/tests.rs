@@ -933,6 +933,34 @@ fn an_open_direct_call_shows_in_the_status_until_its_row_prints() {
 }
 
 #[test]
+fn the_status_names_the_call_at_work_not_one_still_to_start() {
+    let done = |id| Outcome {
+        id,
+        ..outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":""}"#)
+    };
+    let shell = call("a", "shell", json!({"command":"sleep 4"}));
+    let read = call("b", "read_file", json!({"path":"sample.txt"}));
+    let mut tools = Tools::new(true);
+    tools.start("", &shell, 80);
+    tools.start("", &read, 80);
+    assert_eq!(tools.running().as_deref(), Some("run sleep 4"));
+    tools.finish("", done("a"), 80);
+    assert_eq!(tools.running().as_deref(), Some("read sample.txt"));
+
+    // a program runs ahead of the call after it, and through its own children.
+    let mut tools = Tools::new(true);
+    tools.start("", &program_call(), 80);
+    tools.start("", &read, 80);
+    assert_eq!(tools.running(), None);
+    tools.start("p", &shell, 80);
+    assert_eq!(tools.running().as_deref(), Some("program: run sleep 4"));
+    tools.finish("p", done("a"), 80);
+    assert_eq!(tools.running(), None);
+    tools.finish("", done("p"), 80);
+    assert_eq!(tools.running().as_deref(), Some("read sample.txt"));
+}
+
+#[test]
 fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
     let mut tools = Tools::new(true);
     assert_eq!(tools.start("", &program_call(), 80), "λ program");
