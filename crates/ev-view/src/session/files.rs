@@ -2004,7 +2004,7 @@ mod tests {
         let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
-            v.transcript.state.session.pod = Some(Default::default());
+            v.transcript.state.session.pod = Some(ev_protocol::SessionPod::default());
             v.open_session_journal(cx);
             assert!(v.notice.as_deref().unwrap().contains("outside this pod"));
             assert!(v.files.pending.is_none());

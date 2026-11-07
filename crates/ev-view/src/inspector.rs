@@ -591,7 +591,7 @@ fn session_details(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
     let s = &d.transcript.state;
     let view = view.clone();
     let mut rows = vec![session_identity(&s.session, move |cx| {
-        view.update(cx, |v, cx| v.open_session_journal(cx));
+        view.update(cx, SessionView::open_session_journal);
     })];
     // usage stays secondary to the session's live context.
     let turns = d.transcript.turn_count();

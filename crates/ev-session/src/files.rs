@@ -353,6 +353,20 @@ impl Session {
             content,
             version,
         } = request;
+        let journals = fs::canonicalize(&self.config.directory)?;
+        if let Ok(target) = fs::canonicalize(key)
+            && target.parent() == Some(journals.as_path())
+            && target.extension().is_some_and(|ext| ext == "jsonl")
+            && target
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(crate::valid_id)
+        {
+            // replacement would detach the owner's locked append descriptor.
+            return Err(SessionError::invalid(
+                "session journals are read-only in the file editor",
+            ));
+        }
         let mut opened = if scoped {
             OpenFile::open(cwd, &path)?
         } else {

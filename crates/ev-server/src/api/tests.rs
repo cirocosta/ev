@@ -35,6 +35,79 @@ async fn info_resolves_journal_for_regular_file_access() {
 }
 
 #[tokio::test]
+async fn journal_editor_save_preserves_later_durable_events() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let other = "b".repeat(32);
+    for id in [&id, &other] {
+        let created = request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"general":true}).to_string(),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+    }
+    let claimed = request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "").await;
+    assert_eq!(claimed.status(), StatusCode::OK);
+    let journals = app.config.state_dir.join("sessions");
+    let path = journals.join(format!("{id}.jsonl"));
+    let alias = root.path().join("journal-alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let directory_alias = root.path().join("directory-alias");
+    std::os::unix::fs::symlink(&journals, &directory_alias).unwrap();
+    for target in [
+        path.clone(),
+        alias,
+        directory_alias.join(format!("{id}.jsonl")),
+        journals.join(format!("{other}.jsonl")),
+    ] {
+        let route = format!("/v1/sessions/{id}/file?path={}", target.display());
+        let read = request(app.clone(), "GET", &route, "").await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let mut file = value(read).await;
+        let before = std::fs::read_to_string(&target).unwrap();
+        file["content"] = json!(format!("{before}\n"));
+        let saved = request(
+            app.clone(),
+            "PUT",
+            &format!("/v1/sessions/{id}/file"),
+            &file.to_string(),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            value(saved).await["error"],
+            "session journals are read-only in the file editor"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
+    }
+    let session = app.sessions.get(&id).unwrap();
+    session
+        .set_meta(
+            "test",
+            ev_protocol::MetaChange {
+                title: Some("after-save-title".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|event| event.to_string().contains("after-save-title"))
+    );
+    app.sessions.shutdown().unwrap();
+    let durable = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        durable.contains("after-save-title"),
+        "later acknowledged event missing from journal path: {durable}"
+    );
+}
+
+#[tokio::test]
 async fn session_errors_preserve_http_status_and_wire_body() {
     use ev_session::{ErrorCode, SessionError};
     for (code, wire, status) in [
