@@ -727,10 +727,9 @@ impl<'a> Ui<'a> {
 
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
         if let Some(live) = live {
-            // a restarted server has no controller and takes anyone's action.
-            if live.controller.is_empty() {
-                self.client.id().clone_into(&mut self.controller);
-            } else {
+            // a restarted server names no controller and takes anyone's action,
+            // so an observer stays one, and does not act for whoever held control.
+            if !live.controller.is_empty() {
                 self.controller.clone_from(&live.controller);
             }
             self.activity.clone_from(&live.status.activity);

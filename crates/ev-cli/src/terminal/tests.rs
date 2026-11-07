@@ -296,6 +296,9 @@ fn a_restarted_server_with_no_controller_takes_the_first_prompt() {
     assert_eq!(&*ui.draft, "", "sent, not held for a claim");
     ui.go_live(Some(&live("other"))).unwrap();
     assert_eq!(ui.controller, "other");
+    // the restart lost who held control, which does not hand it to an observer.
+    ui.go_live(Some(&live(""))).unwrap();
+    assert_eq!(ui.controller, "other");
 }
 
 #[test]
