@@ -367,7 +367,7 @@ def settings():
     wait(lambda: 'fixture-answer' in text(start), 'answer')
     wait(lambda: session(session_id(start))['status'] == 'idle', 'idle')
     for line, applied, warning in [('/effort low', 'effort low applies', None),
-                                   ('/effort bogus', 'effort bogus applies', 'minimal, low, medium, high'),
+                                   ('/effort bogus', 'effort bogus applies', None),
                                    ('/model fixture-model', 'model fixture-model applies', None),
                                    ('/model bogus-model', 'model bogus-model applies', 'fixture-model')]:
         mark = len(raw)

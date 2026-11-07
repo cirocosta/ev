@@ -8,16 +8,17 @@ use crate::{Error, Result};
 
 const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
 
-/// Acknowledges a change of settings. A value the catalog leaves out only
-/// warns: the catalog lists what ev knows, not all a provider takes, such
-/// as Claude's max effort or most models of an `OpenRouter` connection.
+/// Acknowledges a change of settings. A model the catalog leaves out only
+/// warns: the catalog lists what ev knows, not all a provider takes, such as
+/// most models of an `OpenRouter` connection. Efforts differ by model while
+/// the catalog lists them by provider, so it cannot judge one.
 fn settled(change: &Change, models: &ev_client::Models, provider: &str) -> String {
     let (name, value, listed) = if !change.provider.is_empty() {
         ("provider", &change.provider, &[][..])
     } else if !change.model.is_empty() {
         ("model", &change.model, models.of(provider))
     } else {
-        ("effort", &change.effort, models.efforts_of(provider))
+        ("effort", &change.effort, &[][..])
     };
     let applies = format!("ev: {name} {value} applies from the next turn");
     if listed.is_empty() || listed.contains(value) {
