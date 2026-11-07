@@ -920,12 +920,13 @@ impl Session {
             }
             self.verify_workspace()?;
             if !offered.iter().any(|tool| tool.name == calls[first].name) {
-                self.record_tool(
-                    &calls[first],
-                    ev_tools::ToolResult::failure(
-                        "this tool was not offered for this model request",
-                    ),
-                )?;
+                let name = &calls[first].name;
+                let error = if name.starts_with("mcp__") {
+                    codemode::mcp_not_offered(name)
+                } else {
+                    "this tool was not offered for this model request".into()
+                };
+                self.record_tool(&calls[first], ev_tools::ToolResult::failure(error))?;
                 first += 1;
                 continue;
             }

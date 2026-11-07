@@ -1372,6 +1372,28 @@ fn native_turn_repairs_invalid_visual_and_accounts_for_both_model_calls() {
 }
 
 #[test]
+fn a_dropped_mcp_tool_says_how_to_get_it_back() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "dropped".into(),
+            name: "mcp__local__big".into(),
+            arguments: json!({}),
+        }],
+        ..Default::default()
+    }]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    assert!(session.events().iter().any(|event| {
+        event["message"]["tool_call_id"] == "dropped"
+            && text(&event["message"], "text").contains("mcp_select_tool")
+    }));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn model_cannot_execute_host_tool_that_was_not_offered() {
     let script = Script::new(vec![Message {
         role: "assistant".into(),

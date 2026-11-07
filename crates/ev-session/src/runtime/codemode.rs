@@ -272,9 +272,7 @@ impl Host<'_> {
         }
         if !self.offered.iter().any(|tool| tool.name == name) {
             if name.starts_with("mcp__") {
-                return Err(format!(
-                    "MCP tool {name:?} is not offered: select it with mcp_select_tool, then call it from a later response. A selection takes effect on the next model request, not in the program that made it"
-                ));
+                return Err(mcp_not_offered(name));
             }
             return Err(format!(
                 "unknown or unavailable tool {name:?}; call only offered tools"
@@ -524,4 +522,11 @@ impl coordinator::Owner for Host<'_> {
         }
         Ok(())
     }
+}
+
+/// A reload drops a selection too large to record, and the model cannot see one.
+pub(super) fn mcp_not_offered(name: &str) -> String {
+    format!(
+        "MCP tool {name:?} is not offered: select it with mcp_select_tool, then call it from a later response. A selection takes effect on the next model request, not in the program that made it"
+    )
 }
