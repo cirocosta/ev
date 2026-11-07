@@ -198,7 +198,9 @@ struct Host<'a> {
     cancel: &'a AtomicBool,
     started: usize,
     completed: usize,
-    /// Whether a call the tool set classifies as effectful reached execution.
+    /// Whether a call other than a pure read reached execution. Approval's
+    /// effect is too narrow: a shell poll consumes output, and a selection
+    /// changes the next request's tools.
     effects: bool,
     /// The tool that stopped the program, if a call did.
     stopped: Option<String>,
@@ -417,7 +419,7 @@ impl<'a> Host<'a> {
                     };
                 if allowed {
                     // set before execution: a failed or cancelled call may still have acted.
-                    self.effects |= effect.is_some();
+                    self.effects |= !ev_protocol::READ_ONLY_TOOLS.contains(&name);
                     if self.tools.local_file_mutation(&call) {
                         publication = Some(ev_tools::files::coordination::publication());
                     }

@@ -213,3 +213,29 @@ fn a_program_edit_is_a_change_of_the_session() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_shell_poll_keeps_the_warning_and_names_its_shell() {
+    let poll = r#"(let id (get (call "shell" {"action":"list"}) "data" 0 "id")
+                        r (call "shell" {"action":"poll","id":id,"yield_ms":5000})
+                        (json (get r "data" "output")))"#;
+    let background = Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "background".into(),
+            name: "shell".into(),
+            arguments: json!({"command":"sleep 0.3; echo payload-not-json","yield_ms":1}),
+        }],
+        ..Default::default()
+    };
+    let script = Script::new(vec![background, program("poll", poll)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("run")).unwrap();
+    done(&session);
+    // the poll took the output: a rerun would see none.
+    let polled = text(&outer(&session, "poll"), "text").to_owned();
+    assert!(polled.contains("earlier effects may remain"), "{polled}");
+    assert!(!polled.contains("nothing to check"), "{polled}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

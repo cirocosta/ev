@@ -280,7 +280,6 @@ fn failure_after_effect_free_calls_claims_no_effects() {
     for call in [
         r#"(call "read_file" {"path":"file"})"#,
         r#"(resolve (defer "read_file" {"path":"file"}))"#,
-        r#"(call "shell" {"action":"list"})"#,
     ] {
         let source = format!(r#"(do {call} (get null "x"))"#);
         let script = Script::new(vec![program("outer", &source)]);
