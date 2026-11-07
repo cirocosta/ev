@@ -322,8 +322,9 @@ impl Layout {
         } else {
             "> "
         };
+        // the draft is what is being edited, so it keeps at least half the line.
         let prompt = fit(
-            if prompt.len() <= WINDOW_SIDE_BYTES && prompt.width() <= budget {
+            if prompt.len() <= WINDOW_SIDE_BYTES && prompt.width() * 2 <= budget {
                 prompt
             } else {
                 short
@@ -470,6 +471,21 @@ mod tests {
                 assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));
                 assert!(layout.after <= layout.draft.width());
             }
+        }
+    }
+
+    #[test]
+    fn a_long_prompt_shortens_before_it_crowds_the_draft() {
+        let mut draft = Draft::default();
+        draft.set(&"x".repeat(100));
+        for (prompt, short) in [
+            ("answer [blank skips]> ", "?> "),
+            ("approve [y/N]> ", "y/N> "),
+        ] {
+            let narrow = Layout::new(&draft, prompt, "", 24);
+            assert_eq!(narrow.prompt, short);
+            assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
+            assert_eq!(Layout::new(&draft, prompt, "", 80).prompt, prompt);
         }
     }
 
