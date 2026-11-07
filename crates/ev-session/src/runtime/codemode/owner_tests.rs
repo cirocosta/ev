@@ -194,6 +194,7 @@ fn run_reads(fixture: &Fixture) -> Running {
             cancel: &cancel,
             started: 0,
             completed: 0,
+            effects: false,
             stopped: None,
             fatal: None,
             attachments: Attachments {
@@ -448,6 +449,7 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
         cancel: &fixture.cancel,
         started: 0,
         completed: 0,
+        effects: false,
         stopped: None,
         fatal: None,
         attachments: Attachments::default(),
@@ -497,21 +499,23 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
         cancel: &fixture.cancel,
         started: 0,
         completed: 0,
+        effects: false,
         stopped: None,
         fatal: None,
         attachments: Attachments::default(),
         stage: 0,
     };
-    for (started, completed, stopped, success) in [
-        (0, 0, None, false),
-        (1, 0, Some("read_file"), false),
-        (2, 1, None, false), // deferred completion can clear stopped after a failed observation.
-        (1, 1, Some("session_list"), false),
-        (2, 2, None, true),
+    for (started, completed, stopped, success, effects) in [
+        (0, 0, None, false, false),
+        (1, 0, Some("read_file"), false, false),
+        (2, 1, None, false, false), // deferred completion can clear stopped after a failed observation.
+        (1, 1, Some("session_list"), false, true),
+        (2, 2, None, true, true),
     ] {
         host.started = started;
         host.completed = completed;
         host.stopped = stopped.map(str::to_owned);
+        host.effects = effects;
         let status = host.status();
         assert!(status.contains(&format!("started={started} completed={completed}")));
         assert_eq!(
@@ -519,11 +523,13 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
             success,
             "{status}"
         );
-        assert_eq!(status.contains("earlier effects remain"), started > 0);
+        assert_eq!(status.contains("earlier effects may remain"), effects);
+        assert_eq!(status.contains("no started call"), started > 0 && !effects);
     }
     host.started = 0;
     host.completed = 0;
     host.stopped = None;
+    host.effects = false;
     let limits = Limits {
         output: 1,
         ..Limits::default()

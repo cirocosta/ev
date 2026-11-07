@@ -166,7 +166,7 @@ fn attachment_selection_on_failure_keeps_only_successful_nested_evidence() {
             done(&session);
             let result = outer(&session, "outer");
             assert_eq!(result["failed"], true, "{policy}/{stop}: {result}");
-            assert!(text(&result, "text").contains("earlier effects remain"));
+            assert!(text(&result, "text").contains("no started call could have had an effect"));
             let expected = match (policy, stop) {
                 ("none", _) => vec![],
                 ("all", "cancel") => vec!["A", "cancel"],

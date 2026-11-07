@@ -181,6 +181,7 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     let message = text(&result, "text");
     assert!(message.contains("declined"), "{message}");
     assert!(message.contains("started=1 completed=0"), "{message}");
+    assert!(!message.contains("earlier effects"), "{message}");
     assert!(!message.contains("all started nested"));
     assert!(message.contains("write_file"), "{message}");
     manager.shutdown().unwrap();
@@ -203,7 +204,7 @@ fn steering_stops_the_program_at_the_next_call() {
     let message = text(&outer(&session, "outer"), "text").to_owned();
     assert!(message.contains("new user input"), "{message}");
     assert!(message.contains("started=1 completed=1"), "{message}");
-    assert!(message.contains("earlier effects remain"), "{message}");
+    assert!(message.contains("earlier effects may remain"), "{message}");
     assert!(
         !message.contains("no nested tools were started"),
         "{message}"
@@ -243,13 +244,43 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
             "{id}: {result}"
         );
         assert!(
-            !text(&result, "text").contains("earlier effects remain"),
+            !text(&result, "text").contains("earlier effects may remain"),
             "{id}: {result}"
         );
     }
     assert!(!kinds(&session).iter().any(|k| k == "codemode.call"));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failure_after_effect_free_calls_claims_no_effects() {
+    for call in [
+        r#"(call "read_file" {"path":"file"})"#,
+        r#"(resolve (defer "read_file" {"path":"file"}))"#,
+        r#"(call "shell" {"action":"list"})"#,
+    ] {
+        let source = format!(r#"(do {call} (get null "x"))"#);
+        let script = Script::new(vec![program("outer", &source)]);
+        let (root, manager, session) = fixture(&script);
+        fs::write(root.join("file"), "x").unwrap();
+        session.submit("client", input("read then fail")).unwrap();
+        done(&session);
+        let result = outer(&session, "outer");
+        let message = text(&result, "text");
+        assert_eq!(result["failed"], true, "{call}: {message}");
+        assert!(
+            message.contains("started=1 completed=1"),
+            "{call}: {message}"
+        );
+        assert!(
+            message.contains("no started call could have had an effect"),
+            "{call}: {message}"
+        );
+        assert!(!message.contains("earlier effects"), "{call}: {message}");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]
@@ -270,7 +301,7 @@ fn forbidden_call_after_a_write_preserves_the_effect_warning() {
         "{message}"
     );
     assert!(message.contains("started=1 completed=1"), "{message}");
-    assert!(message.contains("earlier effects remain"), "{message}");
+    assert!(message.contains("earlier effects may remain"), "{message}");
     assert!(
         !message.contains("no nested tools were started"),
         "{message}"
@@ -747,7 +778,7 @@ fn deferred_read_between_eager_calls_preserves_serial_effects_and_failure_warnin
         "{message}"
     );
     assert!(message.contains("started=2 completed=2"), "{message}");
-    assert!(message.contains("earlier effects remain"), "{message}");
+    assert!(message.contains("earlier effects may remain"), "{message}");
     let events = session.events();
     let nested: Vec<_> = events
         .iter()
@@ -809,7 +840,7 @@ fn successful_write_then_local_failure_keeps_recorded_success() {
         assert_eq!(result["failed"], true);
         let message = text(&result, "text");
         assert!(message.contains("all started nested tool calls have recorded successful results; the codemode program failed"), "{message}");
-        assert!(message.contains("earlier effects remain"));
+        assert!(message.contains("earlier effects may remain"));
         let count = if tail.starts_with("(do") { 2 } else { 1 };
         assert!(message.contains(&format!("started={count} completed={count}")));
         let events = session.events();

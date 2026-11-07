@@ -60,6 +60,7 @@ impl Session {
             cancel,
             started: 0,
             completed: 0,
+            effects: false,
             stopped: None,
             fatal: None,
             attachments: Attachments::default(),
@@ -164,6 +165,8 @@ struct Host<'a> {
     cancel: &'a AtomicBool,
     started: usize,
     completed: usize,
+    /// Whether a call the tool set classifies as effectful reached execution.
+    effects: bool,
     /// The tool that stopped the program, if a call did.
     stopped: Option<String>,
     /// A journal failure; the turn cannot continue.
@@ -191,8 +194,10 @@ impl Host<'_> {
         }
         if self.started == 0 {
             status.push_str("; no nested tools were started");
+        } else if self.effects {
+            status.push_str("; earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying.");
         } else {
-            status.push_str("; earlier effects remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying.");
+            status.push_str("; no started call could have had an effect, so there is nothing to check before rerunning");
         }
         status
     }
@@ -317,6 +322,8 @@ impl codemode::Host for Host<'_> {
                         }
                     };
                 if allowed {
+                    // set before execution: a failed or cancelled call may still have acted.
+                    self.effects |= effect.is_some();
                     if self.tools.local_file_mutation(&call) {
                         publication = Some(ev_tools::files::coordination::publication());
                     }
