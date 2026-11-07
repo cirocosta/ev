@@ -648,9 +648,10 @@ impl Http {
                     .get("Mcp-Session-Id")
                     .and_then(|v| v.to_str().ok())
                     .map(String::from);
-                if id.is_none() && response.status() == reqwest::StatusCode::ACCEPTED {
+                // a notification has no reply to wait for, whatever the server sends.
+                let Some(id) = id else {
                     return Ok((None, session));
-                }
+                };
                 let sse = response
                     .headers()
                     .get("Content-Type")
@@ -681,12 +682,9 @@ impl Http {
                 if sse {
                     return Err(err("MCP event stream ended without response").into());
                 }
-                if bytes.is_empty() && id.is_none() {
-                    return Ok((None, session));
-                }
                 let value: Value =
                     serde_json::from_slice(&bytes).map_err(|_| err("invalid MCP HTTP response"))?;
-                if id.is_some() && value.get("id").and_then(Value::as_u64) != id {
+                if value.get("id").and_then(Value::as_u64) != Some(id) {
                     return Err(err("MCP response ID mismatch").into());
                 }
                 Ok((Some(value), session))
@@ -744,7 +742,7 @@ struct EventDecoder {
     scan: usize,
 }
 impl EventDecoder {
-    fn push(&mut self, bytes: &[u8], id: Option<u64>) -> Result<Option<Value>> {
+    fn push(&mut self, bytes: &[u8], id: u64) -> Result<Option<Value>> {
         if self.buffer.len() + bytes.len() > MAX_MESSAGE {
             return Err(err("MCP event exceeds 2 MiB"));
         }
@@ -775,8 +773,7 @@ impl EventDecoder {
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Ok(value) = serde_json::from_str::<Value>(&data)
-                && id.is_some()
-                && value.get("id").and_then(Value::as_u64) == id
+                && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return Ok(Some(value));
             }
@@ -802,7 +799,7 @@ mod stream_tests {
         let mut decoder = EventDecoder::default();
         let mut result = None;
         for byte in message.bytes() {
-            if let Some(value) = decoder.push(&[byte], Some(7)).unwrap() {
+            if let Some(value) = decoder.push(&[byte], 7).unwrap() {
                 result = Some(value);
             }
         }
@@ -818,7 +815,7 @@ mod stream_tests {
             json!({"jsonrpc":"2.0","id":3,"result":{"ok":true}})
         );
         assert_eq!(
-            decoder.push(bytes.as_bytes(), Some(3)).unwrap().unwrap()["result"]["ok"],
+            decoder.push(bytes.as_bytes(), 3).unwrap().unwrap()["result"]["ok"],
             true
         );
     }

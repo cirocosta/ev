@@ -1426,6 +1426,22 @@ done
         );
     }
     #[test]
+    fn any_success_status_delivers_a_notification() {
+        for reply in [
+            http_reply("200 OK", "not json"),
+            // a stream that never ends must not hold up the startup.
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_owned(),
+        ] {
+            let (_dir, config) = fixture();
+            let address = scripted_http(move |value| {
+                (value["method"] == "notifications/initialized").then(|| reply.clone())
+            });
+            let start = Instant::now();
+            selected_http(address, config);
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+    }
+    #[test]
     fn what_a_server_says_in_startup_errors_stays_out_of_health() {
         let (_dir, config) = fixture();
         let address = scripted_http(|value| {
