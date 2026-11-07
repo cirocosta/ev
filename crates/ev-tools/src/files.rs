@@ -320,6 +320,8 @@ fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
     let before = read_text(&path);
     let created =
         fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    // a dangling link has no target left holding old content.
+    let link = fs::read_link(&path).ok().filter(|_| path.exists());
     atomic_write(&path, &a.content)?;
     let mut facts = edit_facts(&path, before.as_deref().unwrap_or(""), &a.content, created);
     if before.is_err() && !created {
@@ -328,8 +330,16 @@ fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
             edit.before_hash.clear();
         }
     }
+    let mut text = format!("wrote {} bytes to {}", a.content.len(), path.display());
+    if let Some(link) = link {
+        let _ = write!(
+            text,
+            "; this replaced a link to {}, which keeps its old content",
+            link.display()
+        );
+    }
     Ok(ToolResult {
-        text: format!("wrote {} bytes to {}", a.content.len(), path.display()),
+        text,
         facts: Some(facts),
         ..ToolResult::default()
     })

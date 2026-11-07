@@ -1086,6 +1086,21 @@ mod tests {
         let result = run(&tools, "write_file", json!({"path":"link","content":"new"}));
         assert!(!result.failed);
         assert!(
+            result
+                .text
+                .ends_with("; this replaced a link to target, which keeps its old content"),
+            "{}",
+            result.text
+        );
+        // a dangling link has no old content to keep.
+        symlink("gone", directory.path().join("dangling")).unwrap();
+        let result = run(
+            &tools,
+            "write_file",
+            json!({"path":"dangling","content":"new"}),
+        );
+        assert!(!result.text.contains("replaced"), "{}", result.text);
+        assert!(
             !fs::symlink_metadata(directory.path().join("link"))
                 .unwrap()
                 .file_type()
