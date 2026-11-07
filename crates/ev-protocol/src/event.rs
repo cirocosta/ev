@@ -2270,6 +2270,8 @@ impl TryFrom<serde_json::Value> for PlanImplementation {
 }
 
 pub const MAX_PLAN_BYTES: usize = 256 * 1024;
+/// The most text an input may carry, which a client can refuse before sending.
+pub const MAX_INPUT_TEXT: usize = 1 << 20;
 pub const IMPLEMENT_PLAN_TEXT: &str = "Implement the saved plan.";
 
 impl Input {

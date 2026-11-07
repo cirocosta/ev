@@ -223,6 +223,25 @@ fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
 }
 
 #[test]
+fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
+    let app = test_app();
+    let at_limit = "x".repeat(ev_protocol::MAX_INPUT_TEXT);
+    let over = format!("{at_limit}x");
+    // a first prompt arrives with no draft, so the draft must take it.
+    for held in [over.as_str(), ""] {
+        let mut ui = test_ui(&app);
+        ui.draft.set(held);
+        ui.submit(&over, "queue").unwrap();
+        assert!(*ui.draft == *over, "the text must stay in the draft");
+        assert_eq!(ui.history, Vec::<String>::new());
+    }
+    let mut ui = test_ui(&app);
+    ui.draft.set(&at_limit);
+    ui.submit(&at_limit, "queue").unwrap();
+    assert!(ui.draft.is_empty(), "the limit itself is accepted");
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);

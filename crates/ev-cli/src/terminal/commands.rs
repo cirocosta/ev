@@ -34,6 +34,13 @@ fn settled(change: &Change, models: &ev_client::Models, provider: &str) -> Strin
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
+        // far enough over this, the server's answer is lost to a transport error.
+        if text.len() > ev_protocol::MAX_INPUT_TEXT {
+            if self.draft.is_empty() {
+                self.draft.set(text);
+            }
+            return self.print("ev: a message must fit within 1 MB; draft kept");
+        }
         if self.implementation_pending
             || self
                 .retry_input

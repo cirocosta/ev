@@ -1333,7 +1333,7 @@ impl Session {
         if input.mode != "steer" && input.mode != "queue" {
             return Err(SessionError::invalid("input mode must be steer or queue"));
         }
-        if input.text.len() > 1 << 20 {
+        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
             return Err(SessionError::invalid(
                 "input must have nonempty text or an attachment and fit within 1 MB",
             ));
