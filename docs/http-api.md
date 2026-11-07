@@ -227,13 +227,14 @@ and add `-H "Authorization: Bearer $TOKEN"`. Stopping the last command ends
 only the stream; the session keeps running on the server until closed.
 
 ```sh
-SOCK="$EV_STATE/ev.sock" C='X-Ev-Client: example' J='Content-Type: application/json'
+SOCK="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+C='X-Ev-Client: example' J='Content-Type: application/json'
 SESSION=$(openssl rand -hex 16) INPUT=$(openssl rand -hex 16)
-curl -s --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
+curl -sS --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
   -d "{\"id\":\"$SESSION\",\"cwd\":\"$PWD\"}" http://localhost/v1/sessions &&
-curl -s --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
+curl -sS --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
   -d "{\"id\":\"$INPUT\",\"text\":\"Hello\",\"mode\":\"queue\"}" \
   "http://localhost/v1/sessions/$SESSION/inputs" &&
-curl -sN --unix-socket "$SOCK" -H "$C" \
+curl -sSN --unix-socket "$SOCK" -H "$C" \
   "http://localhost/v1/sessions/$SESSION/events?after=0"
 ```
