@@ -315,6 +315,12 @@ fn prompt_text_is_never_answered_with_help() {
         &["ask", "--help"],
         &["ask", "--model", "m", "-h"],
         &["close", "x", "--help"],
+        // these take no prompt for a -h to belong to.
+        &["resume", "x", "--help"],
+        &["resume", "--help", "x"],
+        &["resume", "--model", "m", "-h"],
+        &["help", "--help"],
+        &["version", "-h"],
     ] {
         let output = checked(run(args));
         assert!(

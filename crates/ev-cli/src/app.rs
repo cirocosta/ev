@@ -35,6 +35,12 @@ pub fn run(input: &[String]) -> Result<()> {
         {
             return Err(Error::Help);
         }
+        // these take no prompt for a -h to belong to.
+        Some("help" | "version")
+            if input.len() == 2 && matches!(input[1].as_str(), "--help" | "-h" | "-help") =>
+        {
+            return Err(Error::Help);
+        }
         Some("worker") => return crate::worker::run(&input[1..]),
         Some("vm") => return crate::vm::run(&input[1..]),
         _ => {}
@@ -502,7 +508,11 @@ impl App {
     }
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
-        let mut args = Args::parse(input, &[], &["compact"])?;
+        let mut args = if command == "resume" {
+            Args::promptless(input, &[], &["compact"])?
+        } else {
+            Args::parse(input, &[], &["compact"])?
+        };
         let (client, session, prompt) = if command == "resume" {
             if ["input", "id", "pod", "on", "image"]
                 .iter()

@@ -28,11 +28,16 @@ pub struct Args {
 
 impl Args {
     pub fn parse(input: &[String], values: &[&str], booleans: &[&str]) -> Result<Self> {
-        Self::parse_options(input, values, booleans, true)
+        Self::parse_options(input, values, booleans, true, true)
+    }
+
+    /// The session flags, for a command that takes no prompt.
+    pub fn promptless(input: &[String], values: &[&str], booleans: &[&str]) -> Result<Self> {
+        Self::parse_options(input, values, booleans, true, false)
     }
 
     pub fn plain(input: &[String], values: &[&str], booleans: &[&str]) -> Result<Self> {
-        Self::parse_options(input, values, booleans, false)
+        Self::parse_options(input, values, booleans, false, false)
     }
 
     fn parse_options(
@@ -40,6 +45,7 @@ impl Args {
         values: &[&str],
         booleans: &[&str],
         common: bool,
+        prompt: bool,
     ) -> Result<Self> {
         let mut parsed = Self::default();
         let mut input = input.iter();
@@ -57,7 +63,7 @@ impl Args {
             // it: a -h among them is prompt text the shell split, and usage on
             // stdout would pass for the answer.
             if matches!(word.as_str(), "--help" | "-h" | "-help")
-                && (!common || parsed.words.is_empty() && input.as_slice().is_empty())
+                && (!prompt || parsed.words.is_empty() && input.as_slice().is_empty())
             {
                 return Err(Error::Help);
             }
@@ -98,7 +104,7 @@ impl Args {
                 }
                 parsed.values.insert(name.to_owned(), value);
             } else {
-                let hint = if common {
+                let hint = if prompt {
                     "; put -- before prompt text that starts with -"
                 } else {
                     ""
