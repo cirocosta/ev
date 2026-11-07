@@ -284,13 +284,23 @@ impl App {
         }
         let (client, session) = if args.continues() {
             let (client, session, _) = self.locate(&args, args.get("id"))?;
-            configure(&client, &session.id, &args)?;
             (client, session)
         } else {
             let client = self.connect(args.get("remote"))?;
             let session = self.create(&client, &args)?;
             (client, session)
         };
+        // only the turn ahead can end this wait, and it needs the person whose
+        // request it is to keep control; this ask must not answer for them.
+        if matches!(session.status.as_str(), "approval" | "question") {
+            return Err(Error::Message(format!(
+                "the session waits on a person; {} answers it",
+                resume_command(&args, &session.id)
+            )));
+        }
+        if args.continues() {
+            configure(&client, &session.id, &args)?;
+        }
         say!("ev: session {}", session.id);
         self.run_ask(&client, &args, &session.id, &prompt)
     }
@@ -738,6 +748,8 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
     }
 }
 
+/// Refuses a request of this client's own input. Only those: before its
+/// delivery, a request is history or another client's.
 fn unattended_response(
     client: &Client,
     session: &str,
@@ -923,6 +935,14 @@ impl<'a> Outage<'a> {
         )))
     }
 
+    /// A rewound log: its replay would pass for this input's own events.
+    fn reset(&self) -> Error {
+        Error::Message(format!(
+            "the session's history was reset; {} continues the session",
+            self.resume
+        ))
+    }
+
     /// A turn's failure, with the way back once the server was lost: the
     /// person cannot tell what became of the session otherwise.
     fn failure(&self, outcome: String) -> Error {
@@ -964,6 +984,10 @@ fn follow_turn(
                     return ControlFlow::Break(());
                 }
             }
+            Signal::Reset => {
+                failed = Some(outage.reset());
+                return ControlFlow::Break(());
+            }
             _ => {}
         }
         if let Signal::Event(event) = signal {
@@ -994,7 +1018,9 @@ fn follow_turn(
                     }
                     Ok(())
                 }
-                TYPE_APPROVAL | TYPE_QUESTION => unattended_response(client, session, &event),
+                TYPE_APPROVAL | TYPE_QUESTION if owned => {
+                    unattended_response(client, session, &event)
+                }
                 TYPE_DISCARD
                     if event
                         .discard
@@ -1192,14 +1218,14 @@ mod turn_tests {
         .unwrap()
     }
 
-    #[test]
-    fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
+    /// A server giving each connection the next of `responses`, and then
+    /// refusing them.
+    fn scripted(responses: Vec<String>) -> (Client, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        // answers the claim, ends the stream, and then the port refuses.
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for response in responses {
                 let (socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(socket);
                 let mut length = 0;
@@ -1215,13 +1241,46 @@ mod turn_tests {
                 }
                 let mut request = vec![0; length];
                 reader.read_exact(&mut request).unwrap();
-                reader
-                    .get_mut()
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .unwrap();
+                reader.get_mut().write_all(response.as_bytes()).unwrap();
             }
         });
-        let client = Client::new(Endpoint::Tcp(address.to_string()), "fixture");
+        (
+            Client::new(Endpoint::Tcp(address.to_string()), "fixture"),
+            server,
+        )
+    }
+
+    fn reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A rewound log replays requests this client already saw as its own.
+    #[test]
+    fn a_reset_history_ends_the_turn_instead_of_replaying_it() {
+        let event = r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/"}}"#;
+        let (client, _server) = scripted(vec![
+            reply("200 OK", ""),
+            reply("200 OK", &format!("{event}\n")),
+            reply(
+                "409 Conflict",
+                r#"{"code":"cursor","error":"the log is shorter"}"#,
+            ),
+        ]);
+        let restart = || Ok(());
+        let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
+        let error = follow_turn(&client, "abc", "prompt", outage, |_| Ok(())).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("history was reset"), "{error}");
+        assert!(error.contains("ev resume abc"), "{error}");
+    }
+
+    #[test]
+    fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
+        // answers the claim, ends the stream, and then the port refuses.
+        let (client, server) = scripted(vec![reply("200 OK", ""), reply("200 OK", "")]);
         let restarts = std::cell::Cell::new(0);
         let restart = || {
             restarts.set(restarts.get() + 1);

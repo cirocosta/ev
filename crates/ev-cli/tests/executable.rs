@@ -1324,6 +1324,44 @@ fn human(root: &Path) -> Client {
     Client::new(Endpoint::Socket(root.join("state/ev.sock")), "human")
 }
 
+/// Starts the server under `root`, with an idle session the person controls.
+fn human_session(root: &Path) -> String {
+    checked(command(root).arg("sessions").output().unwrap());
+    let client = human(root);
+    let session = client
+        .create(&ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd: root.canonicalize().unwrap().display().to_string(),
+            permissions: "ask".into(),
+            ..ev_client::Create::default()
+        })
+        .unwrap();
+    client.claim(&session.id).unwrap();
+    session.id
+}
+
+fn submit(client: &Client, session: &str, prompt: &str) {
+    client
+        .submit(
+            session,
+            &ev_protocol::Input {
+                id: ev_client::new_input_id(),
+                text: prompt.into(),
+                mode: "queue".into(),
+                ..ev_protocol::Input::default()
+            },
+        )
+        .unwrap();
+}
+
+fn listed(client: &Client, session: &str) -> ev_client::SessionInfo {
+    let sessions = client.list().unwrap();
+    sessions
+        .into_iter()
+        .find(|listed| listed.id == session)
+        .unwrap()
+}
+
 #[track_caller]
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(20);
@@ -1331,6 +1369,10 @@ fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
         assert!(Instant::now() < until, "never: {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn journal(root: &Path, session: &str) -> String {
+    fs::read_to_string(root.join(format!("state/sessions/{session}.jsonl"))).unwrap()
 }
 
 /// The exit status of a signalled process, which must not keep it long.
@@ -1348,6 +1390,80 @@ fn exit_of_signalled(child: &mut Child) -> Option<i32> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn tool_call(name: &str, arguments: &Value) -> Value {
+    json!({"role":"assistant","tool_calls":[{"index":0,"id":"call","type":"function",
+        "function":{"name":name,"arguments":arguments.to_string()}}]})
+}
+
+fn last_message(body: &Value) -> Value {
+    body["messages"].as_array().unwrap().last().unwrap().clone()
+}
+
+#[test]
+fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 4, |body| {
+        // each user message asks for one call; the call's result is answered.
+        if last_message(body)["role"] == "user" {
+            tool_call("shell", &json!({"command":"true"}))
+        } else {
+            json!({"role":"assistant","content":"answer"})
+        }
+    });
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    submit(&client, &id, "first");
+    wait_until("the person's approval", || {
+        listed(&client, &id).status == "approval"
+    });
+
+    // a request that waits on a person is not this client's to answer, and
+    // the person keeps the control they need to answer it.
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--id", &id, "second"]);
+    let refused = bounded(ask);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("waits on a person"), "{stderr}");
+    assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
+    let session = listed(&client, &id);
+    assert_eq!(session.status, "approval");
+    assert_eq!(session.controller, "human");
+
+    client
+        .decide(
+            &id,
+            &ev_protocol::Decision {
+                approval: session.approval.unwrap().id,
+                approved: true,
+                ..ev_protocol::Decision::default()
+            },
+        )
+        .unwrap();
+    wait_until("the person's turn to end", || {
+        listed(&client, &id).status == "idle"
+    });
+
+    // the replay holds the approved request, and denying it now would fail;
+    // the input's own request comes after its delivery and is denied.
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--id", &id, "second"]);
+    let answer = checked(bounded(ask));
+    assert_eq!(String::from_utf8_lossy(&answer.stdout).trim(), "answer");
+    provider.join().unwrap();
+    assert_eq!(
+        journal(root, &id)
+            .matches("an unattended session cannot ask for approval")
+            .count(),
+        1
+    );
 }
 
 #[test]
