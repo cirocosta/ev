@@ -99,10 +99,20 @@ arguments to change them. `/help` lists commands and editing keys. When no
 approval or question is pending, you can also read settings and help while
 observing another client.
 
+One client controls a session at a time. `ev resume` takes control, and a
+terminal that loses it shows `[observing]`. Enter on a draft takes control back
+and keeps the draft, so a second Enter sends it. Enter on an empty draft leaves
+control where it is.
+
 For scripts, `ev ask "PROMPT"` prints a session's answer and names the session
-on stderr, `ev ask --id ID "PROMPT"` continues that session, and `ev decide
-"QUESTION"` prints a yes or no verdict from Jev as JSON and exits 0 only for
-yes, for gates such as CI checks; see [decisions in scripts](docs/decide.md).
+on stderr, and `ev decide "QUESTION"` prints a yes or no verdict from Jev as
+JSON and exits 0 only for yes, for gates such as CI checks; see
+[decisions in scripts](docs/decide.md).
+
+`ev ask --id ID "PROMPT"` continues a session. `ID` may be a unique prefix, or
+`last` for the newest session in this directory (with `--remote`, the newest on
+that server). It takes control from any client that holds the session, and
+`--provider`, `--model`, and `--effort` stay with the session for later turns.
 
 Run `ev --help` for a summary of commands and flags.
 
