@@ -13,6 +13,8 @@ type Fail = (String, Option<usize>);
 
 /// Steps between cancellation polls and step-limit checks.
 const CANCEL_INTERVAL: u64 = 1024;
+/// Steps to encode one item of a collection; see [`charge_encoding`].
+const ENCODED_ITEM: u64 = 8;
 
 struct Frame {
     kind: Iter,
@@ -287,7 +289,7 @@ impl Vm<'_> {
     fn cold(&mut self, op: Op) -> Result<(), String> {
         // these scan or build data; charge their operands, not what lies beneath.
         let operands = match op {
-            Op::Keys | Op::Json | Op::Str | Op::Reverse | Op::Trim | Op::Flatten | Op::Has => 1,
+            Op::Keys | Op::Json | Op::Reverse | Op::Trim | Op::Flatten | Op::Has => 1,
             Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
             Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
@@ -380,6 +382,7 @@ impl Vm<'_> {
                 let s = match v {
                     Value::Str(s) => Value::Str(s),
                     other => {
+                        charge_encoding(&other, &mut self.meter)?;
                         let mut out = String::new();
                         value::encode_within(&other, &mut out, budget.room())
                             .map_err(|()| budget.overflow())?;
@@ -744,6 +747,27 @@ fn cost(value: &Value) -> u64 {
         Value::Arr(a) => a.items.len() as u64,
         Value::Obj(o) => o.entries.len() as u64,
         _ => 0,
+    }
+}
+
+/// Charges encoding a value before it starts, whatever lies beneath: formatting
+/// an item costs several dispatches, and sharing makes the text far larger than
+/// the value's memory.
+fn charge_encoding(value: &Value, meter: &mut Meter) -> Result<(), String> {
+    match value {
+        Value::Arr(a) => {
+            meter.charge(ENCODED_ITEM * a.items.len() as u64)?;
+            a.items
+                .iter()
+                .try_for_each(|item| charge_encoding(item, meter))
+        }
+        Value::Obj(o) => {
+            meter.charge(ENCODED_ITEM * o.entries.len() as u64)?;
+            o.entries
+                .iter()
+                .try_for_each(|(_, item)| charge_encoding(item, meter))
+        }
+        leaf => meter.charge(cost(leaf)),
     }
 }
 

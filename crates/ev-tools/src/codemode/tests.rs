@@ -851,7 +851,7 @@ fn shared_values_cannot_encode_past_the_limits() {
     }
     let last = |body: &str| format!("{source} {body})");
     assert!(err(&last("x39")).contains("final result exceeds"));
-    assert!(err(&last("(str x39)")).contains("data bytes"));
+    assert!(err(&last("(str x39)")).contains("steps"));
     let mut host = Fake::default();
     let failure = eval_with(
         &last(r#"(call "t" (object "a" x39))"#),
@@ -1887,5 +1887,23 @@ fn slice_charges_what_it_copies() {
             .unwrap_err()
             .message
             .contains("steps")
+    );
+}
+
+#[test]
+fn str_charges_nested_values() {
+    let a = format!(r#"(split "{}" ",")"#, ",".repeat(999));
+    let nested = format!("(let a {a} (len (str [a a a a])))");
+    assert!(
+        steps_limited(&nested, 3000)
+            .unwrap_err()
+            .message
+            .contains("steps")
+    );
+    // a string is already its own text.
+    let long = "x".repeat(32_000);
+    assert_eq!(
+        steps_limited(&format!("(len (str {long:?}))"), 100).unwrap(),
+        "32000"
     );
 }
