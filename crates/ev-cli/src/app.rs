@@ -843,10 +843,10 @@ static SUBMIT: Once = Once::new();
 /// Whether the server holds an input it has yet to deliver, as while a pod saves.
 static UNDELIVERED: AtomicBool = AtomicBool::new(false);
 
-/// Stopping `ev ask` means stopping its work: a script's Ctrl-C, a supervisor's
-/// SIGTERM, or a dropped ssh should not leave a turn spending tokens unseen. A
-/// second signal exits without waiting for the server. This thread never
-/// writes to stderr itself, so a blocked stderr cannot keep ev alive.
+/// Stopping `ev ask` means stopping its work: a script's Ctrl-C or a supervisor's
+/// SIGTERM should not leave a turn spending tokens unseen. A second signal exits
+/// without waiting for the server. This thread never writes to stderr itself, so
+/// a blocked stderr cannot keep ev alive.
 fn stop_on_signal(
     client: Client,
     session: String,
