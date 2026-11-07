@@ -83,31 +83,24 @@ fn premature_let_close_explains_body_placement() {
 
 #[test]
 fn instruction_examples_match_the_language() {
-    for source in [
-        r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#,
-        r#"(concat "line " (str 42))"#,
-    ] {
-        assert!(DESCRIPTION.contains(source));
-        assert!(eval(source).is_ok());
-    }
+    let source = r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#;
+    assert!(DESCRIPTION.contains(source));
+    assert!(eval(source).is_ok());
     let source = r#"(let reply (call "read_file" {"path":"rows.json"}) rows (json (get reply "data" "content")) (sum row rows (get row "amount")))"#;
     assert!(Program::compile(source, &Limits::default()).is_ok());
 }
 
 #[test]
-fn advertised_nested_array_example_executes() {
+fn map_reads_a_nested_array() {
     let source = r#"(let doc {"rows":[{"n":2},{"n":5}]} rows (get doc "rows") (map row rows (get row "n")))"#;
-    assert!(DESCRIPTION.contains(source));
     assert_eq!(ok(source), "[2,5]");
 }
 
 #[test]
-fn advertised_nullable_sum_example_executes() {
+fn get_or_guards_a_nullable_sum() {
     let source =
         r#"(sum row rows (let value (get-or row "amount" 0) (if (= value null) 0 value)))"#;
-    assert!(DESCRIPTION.contains(source));
     let rows = r#"[{} {"amount":null} {"amount":-2} {"amount":5}]"#;
-    assert!(DESCRIPTION.contains(rows));
     assert_eq!(ok(&format!("(let rows {rows} {source})")), "3");
 }
 
@@ -827,13 +820,11 @@ fn advertised_compute_before_write_example_runs() {
         .lines()
         .find_map(|line| line.strip_prefix("Example: "))
         .unwrap();
-    assert!(DESCRIPTION.contains("Known numeric-array input [2,4,7] gives"));
-    assert!(DESCRIPTION.contains(r#"gives {"count":3,"sum":13}"#));
     for (content, expected) in [
-        ("[2,4,7]", r#"{"count":3,"sum":13}"#),
+        (r#"[{"n":2},{"n":4},{"n":7}]"#, r#"{"count":3,"sum":13}"#),
         ("[]", r#"{"count":0,"sum":0}"#),
-        ("[0]", r#"{"count":1,"sum":0}"#),
-        ("[-5,2]", r#"{"count":2,"sum":-3}"#),
+        (r#"[{"n":0}]"#, r#"{"count":1,"sum":0}"#),
+        (r#"[{"n":-5},{"n":2}]"#, r#"{"count":2,"sum":-3}"#),
     ] {
         let mut host = Fake {
             replies: vec![Ok(Reply {
@@ -1110,7 +1101,6 @@ fn keyed_read_example_preserves_catalog_identity() {
         }
     }
     let example = r#"(let reads (reduce acc {} row rows (assoc acc (get row "id") (defer "read_file" {"path":(get row "path")}))) replies (resolve reads) (map row rows [(get row "id") (len (get replies (get row "id") "data" "content"))]))"#;
-    assert!(DESCRIPTION.contains(example));
     let source = format!(
         "(let rows {} {example})",
         r#"[{"id":"z","path":"z.json"} {"id":"a","path":"a.json"}]"#
