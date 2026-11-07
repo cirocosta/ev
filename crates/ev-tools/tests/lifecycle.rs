@@ -590,7 +590,7 @@ fn an_oversized_read_asks_for_less_and_claims_no_effects() {
 }
 
 #[test]
-fn an_interrupted_step_says_so_and_that_its_command_keeps_running() {
+fn an_interrupted_step_says_so_and_leaves_its_command_running() {
     let directory = tempfile::tempdir().unwrap();
     let tools = tools(directory.path());
     let flag = AtomicBool::new(false);
@@ -604,7 +604,7 @@ fn an_interrupted_step_says_so_and_that_its_command_keeps_running() {
     });
     assert!(result.failed, "{}", result.text);
     assert!(result.text.contains("interrupted"), "{}", result.text);
-    assert!(result.text.contains("sh1 keeps running"), "{}", result.text);
+    assert!(result.text.contains("sh1 was still"), "{}", result.text);
     assert!(!result.text.contains("after"), "{}", result.text);
     assert!(result.facts.unwrap().shell.unwrap().background);
     let listed = tools.shells();

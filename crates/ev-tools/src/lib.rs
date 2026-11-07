@@ -652,11 +652,12 @@ fn is_json(text: &str) -> bool {
 
 /// A step that outlived its wait stops the program, naming the id that a
 /// poll or stop needs. An interrupt ended the wait early, and says nothing
-/// about how long the command takes.
+/// about how long the command takes, nor whether it survives: a server
+/// stopping interrupts the turn too, then ends its shells.
 fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
     let reason = if cancelled.load(Ordering::Acquire) {
         format!(
-            "the turn was interrupted; {} keeps running, so poll it for its output, or stop it",
+            "the turn was interrupted; {} was still running then, so poll it for its output, or stop it",
             facts.id
         )
     } else {

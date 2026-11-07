@@ -247,10 +247,38 @@ fn interrupting_a_programs_step_is_not_reported_as_a_slow_command() {
     done(&session);
     let message = text(&outer(&session, "outer"), "text").to_owned();
     assert!(message.contains("interrupted"), "{message}");
-    assert!(message.contains("sh1 keeps running"), "{message}");
+    assert!(message.contains("sh1 was still running"), "{message}");
     assert!(!message.contains("is still running after"), "{message}");
     assert!(!root.join("second").exists(), "{message}");
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_server_stop_during_a_programs_step_does_not_promise_the_command_lives() {
+    let source = r#"(call "shell" (object "command" "sleep 20"))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("run")).unwrap();
+    wait(|| {
+        kinds(&session)
+            .iter()
+            .any(|k| k == ev_protocol::TYPE_SHELL_LIFECYCLE)
+    });
+    manager.shutdown().unwrap();
+    let events = session.events();
+    let phases: Vec<_> = events
+        .iter()
+        .filter(|e| text(e, "type") == ev_protocol::TYPE_SHELL_LIFECYCLE)
+        .collect();
+    assert!(
+        phases
+            .last()
+            .is_some_and(|e| e.to_string().contains("exited")),
+        "{phases:?}"
+    );
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    assert!(!message.contains("keeps running"), "{message}");
     fs::remove_dir_all(root).unwrap();
 }
 
