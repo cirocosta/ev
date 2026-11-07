@@ -51,7 +51,7 @@ unknown one 404.
 | `POST /claim` | take control; body ignored |
 | `POST /inputs` | ctl; submit `{id, text, mode, review, attachments, voice, resume}`; `mode` is `steer` or `queue` |
 | `DELETE /inputs/{input}` | ctl; withdraw a queued input |
-| `POST /interrupt` | ctl; cancel the running turn; `{turn}` must match it when nonempty |
+| `POST /interrupt` | ctl; cancel the running turn; `{turn}` is required: empty cancels whatever runs, otherwise a mismatch is 409 |
 | `PUT /approvals/{approval}` | ctl; decide `{approved, reason}` |
 | `PUT /questions/{question}` | ctl; answer `{answers, reason}`; no answers withdraws it |
 | `PATCH /settings` | ctl; `{provider, model, effort}` for later turns |
