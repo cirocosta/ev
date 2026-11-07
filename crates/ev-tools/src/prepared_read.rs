@@ -205,6 +205,8 @@ mod tests {
             .err()
             .expect("runner must be rejected");
         assert!(error.to_string().contains("runner"));
+        // a lost worker connection may have run the call.
+        assert!(!tools.failure_is_definite("edit_file"));
     }
 
     #[test]

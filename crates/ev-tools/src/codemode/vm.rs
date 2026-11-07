@@ -256,6 +256,7 @@ impl Vm<'_> {
                 | Op::Flatten
                 | Op::Num(_)
                 | Op::Call
+                | Op::TryCall
                 | Op::Defer
         ) {
             // these scan or build data; charge their operands.
@@ -579,14 +580,15 @@ impl Vm<'_> {
                 )?;
                 stack.push(resolved);
             }
-            Op::Call => {
+            Op::Call | Op::TryCall => {
                 let arguments = pop(stack);
                 let name = pop(stack);
+                let form = if op == Op::Call { "call" } else { "try-call" };
                 let Value::Str(name) = name else {
-                    return Err("call needs a tool name string".into());
+                    return Err(format!("{form} needs a tool name string"));
                 };
                 if !matches!(arguments, Value::Obj(_)) {
-                    return Err("call needs an argument object".into());
+                    return Err(format!("{form} needs an argument object"));
                 }
                 arguments.concrete()?;
                 let limit = self.program.limits.calls;
@@ -601,8 +603,11 @@ impl Vm<'_> {
                 value::encode_within(&arguments, &mut encoded, budget.room())
                     .map_err(|()| budget.overflow())?;
                 budget.bytes(encoded.len())?;
-                let reply = self.host.call(&name, &encoded)?;
-                stack.push(envelope(reply, budget)?);
+                stack.push(if op == Op::Call {
+                    envelope(self.host.call(&name, &encoded)?, budget)?
+                } else {
+                    tried(self.host.try_call(&name, &encoded)?, budget)?
+                });
             }
             Op::Start(kind) => {
                 let items = match pop(stack) {
@@ -1020,6 +1025,22 @@ fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<V
         }
         _ => unreachable!("checked above"),
     }
+}
+
+/// A call's envelope plus `ok`; a tolerated failure has its error as text and null data.
+fn tried(outcome: Result<super::Reply, String>, budget: &mut Budget) -> Result<Value, String> {
+    let ok = outcome.is_ok();
+    let reply = outcome.unwrap_or_else(|text| super::Reply {
+        text,
+        data: super::Data::Value(serde_json::Value::Null),
+    });
+    let Value::Obj(replied) = envelope(reply, budget)? else {
+        unreachable!("an envelope is an object")
+    };
+    budget.values(1)?;
+    let mut entries = replied.entries.clone();
+    entries.push((Rc::from("ok"), Value::Bool(ok)));
+    Value::object(entries)
 }
 
 pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {

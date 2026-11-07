@@ -381,6 +381,16 @@ impl ToolSet {
         self.runner.is_none() && matches!(call.name.as_str(), "write_file" | "edit_file")
     }
 
+    /// Whether this tool's failed result proves it left no file content changed:
+    /// local reads change nothing, and local writes fail at or before one atomic
+    /// rename. A shell, runner or extension can fail with its effects unknown,
+    /// and a result's `failed` cannot say which.
+    pub fn failure_is_definite(&self, name: &str) -> bool {
+        self.runner.is_none()
+            && (ev_protocol::READ_ONLY_TOOLS.contains(&name)
+                || matches!(name, "write_file" | "edit_file"))
+    }
+
     pub fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> ToolResult {
         if cancelled.load(Ordering::Acquire) {
             return ToolResult::failure("the turn was interrupted before the tool ran");

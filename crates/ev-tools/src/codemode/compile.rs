@@ -53,6 +53,7 @@ pub enum Op {
     Not,
     Json,
     Call,
+    TryCall,
     Defer,
     Resolve,
     Concat(u32),
@@ -411,8 +412,8 @@ fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
         "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" | "floor"
         | "ceil" | "flatten" | "trim" => 1,
-        "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
-        | "-" | "/" | "round" | "defer" | "num" | "join" => 2,
+        "and" | "or" | "has" | "split" | "contains" | "call" | "try-call" | "=" | "<" | ">"
+        | "<=" | ">=" | "-" | "/" | "round" | "defer" | "num" | "join" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
             3
         }
@@ -753,6 +754,7 @@ impl Compiler {
             "not" => (Op::Not, Some((1, "boolean"))),
             "json" => (Op::Json, Some((1, "string"))),
             "call" => (Op::Call, Some((2, "\"tool_name\" argument_object"))),
+            "try-call" => (Op::TryCall, Some((2, "\"tool_name\" argument_object"))),
             "defer" => (Op::Defer, Some((2, "\"tool_name\" argument_object"))),
             "resolve" => (Op::Resolve, Some((1, "value"))),
             "split" => (Op::Split, Some((2, "string separator"))),

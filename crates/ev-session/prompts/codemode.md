@@ -57,4 +57,6 @@ Prepare and inspect input before a write. If its reply shape is unproven, issue
 the write separately, then verify with a read. Preserve request identities where
 supported. Never repeat a mutation merely to inspect its response shape. A local
 failure after calls started does not roll back effects; inspect recorded results
-and read current state before deciding whether any retry is safe.
+and read current state before deciding whether any retry is safe. For a batch of
+known edits, `try-call` continues past an edit that fails, so return which failed
+instead of preflighting each one.

@@ -337,6 +337,34 @@ impl codemode::Host for Host<'_> {
     }
 
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {
+        self.nested(name, arguments, false)?
+    }
+
+    fn try_call(
+        &mut self,
+        name: &str,
+        arguments: &str,
+    ) -> std::result::Result<std::result::Result<Reply, String>, String> {
+        if !self.tools.failure_is_definite(name) {
+            self.stopped = Some(name.into());
+            return Err(format!(
+                "try-call supports only local edit_file, write_file, read_file, glob_files and grep_files, not {name:?} here, because its failure could leave effects unknown; use call"
+            ));
+        }
+        self.nested(name, arguments, true)
+    }
+}
+
+impl Host<'_> {
+    /// Runs one journaled call. The outer error stops the program; `tolerant`
+    /// makes a tool failure the inner error, unless the user declined or the
+    /// turn was cancelled, which only a stop may answer.
+    fn nested(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        tolerant: bool,
+    ) -> std::result::Result<std::result::Result<Reply, String>, String> {
         self.stopped = Some(name.into());
         self.admit(name)?;
         let call = ToolCall {
@@ -353,6 +381,7 @@ impl codemode::Host for Host<'_> {
         let start = chrono::Utc::now();
         let clock = Instant::now();
         let mut publication = None;
+        let mut declined = false;
         let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
@@ -378,6 +407,7 @@ impl codemode::Host for Host<'_> {
                     }
                     self.tools.execute_structured(&call, self.cancel)
                 } else {
+                    declined = true;
                     (ToolResult::failure(super::DECLINED), Data::FromText)
                 }
             }
@@ -397,16 +427,20 @@ impl codemode::Host for Host<'_> {
         self.ledger
             .push(ledger_line(&call, failed.then_some(text.as_str())));
         if failed {
-            return Err(format!("{name} failed: {}", ev_tools::cap_at(&text, 2048)));
+            let failure = ev_tools::cap_at(&text, 2048);
+            // cancellation can be why the tool failed, so check after it ran.
+            if !tolerant || declined || self.cancel.load(Ordering::Acquire) {
+                return Err(format!("{name} failed: {failure}"));
+            }
+            self.stopped = None;
+            return Ok(Err(failure));
         }
         self.completed += 1;
         self.attachments.keep(attachments);
         self.stopped = None;
-        Ok(Reply { text, data })
+        Ok(Ok(Reply { text, data }))
     }
-}
 
-impl Host<'_> {
     fn resolve_prepared(
         &mut self,
         requests: Vec<coordinator::Request>,

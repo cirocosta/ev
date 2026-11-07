@@ -554,6 +554,71 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
 }
 
 #[test]
+fn try_call_stops_when_cancellation_fails_the_tool() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.root.join("edit"), "old").unwrap();
+    let handle = {
+        let (session, cancel, root) = (
+            fixture.session.clone(),
+            fixture.cancel.clone(),
+            fixture.root.clone(),
+        );
+        thread::spawn(move || {
+            let tools = ToolSet::new(root, std::collections::BTreeMap::default());
+            let offered = tools.specs();
+            let settings = Settings {
+                permissions: "ask".into(),
+                ..Settings::default()
+            };
+            let mut host = Host {
+                session: &session,
+                tools: &tools,
+                parent: "outer",
+                offered: &offered,
+                settings: &settings,
+                cancel: &cancel,
+                started: 0,
+                completed: 0,
+                effects: false,
+                stopped: None,
+                ledger: Vec::new(),
+                fatal: None,
+                attachments: Attachments::default(),
+                stage: 0,
+            };
+            codemode::Host::try_call(
+                &mut host,
+                "edit_file",
+                r#"{"path":"edit","old_string":"old","new_string":"new"}"#,
+            )
+        })
+    };
+    let deadline = Instant::now() + WATCHDOG;
+    while !fixture
+        .session
+        .events()
+        .iter()
+        .any(|event| event["type"] == "approval")
+    {
+        assert!(Instant::now() < deadline, "approval watchdog");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // approved, then interrupted: the tool itself reports the failure.
+    {
+        let mut owner = lock(&fixture.session.inner);
+        owner.decision = Some(true);
+        fixture.cancel.store(true, Ordering::Release);
+    }
+    let error = handle.join().unwrap().expect_err("cancellation must stop");
+    assert!(error.contains("interrupted before the tool ran"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("edit")).unwrap(),
+        "old"
+    );
+    fixture.finish();
+}
+
+#[test]
 fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
     let call = ToolCall {
         id: "bounded".into(),

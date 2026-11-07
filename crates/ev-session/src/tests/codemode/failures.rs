@@ -61,6 +61,133 @@ fn an_evaluator_failure_and_deferred_reads_name_their_calls_too() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn nested_results(session: &Session) -> Vec<bool> {
+    session
+        .events()
+        .iter()
+        .filter(|e| text(e, "type") == "codemode.result")
+        .map(|e| e["codemode_result"]["failed"].as_bool().unwrap())
+        .collect()
+}
+
+#[test]
+fn try_call_reports_a_failed_edit_and_continues() {
+    let source = r#"(map e [["a" "old"] ["b" "absent"] ["c" "old"]]
+        (let r (try-call "edit_file" {"path":(get e 0) "old_string":(get e 1) "new_string":"new"})
+          [(get e 0) (get r "ok") (get r "text") (get r "data")]))"#;
+    let (root, manager, session, result) = run(source, &["a", "b", "c"]);
+    assert_eq!(result["failed"], false, "{result}");
+    let value: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(value[0][1], true, "{value}");
+    assert!(value[0][2].as_str().unwrap().contains("edited"), "{value}");
+    assert_eq!(
+        value[1],
+        json!(["b", false, "error: old_string was not found", null])
+    );
+    assert_eq!(value[2][1], true, "{value}");
+    assert_eq!(
+        [body(&root, "a"), body(&root, "b"), body(&root, "c")],
+        ["new", "old", "new"]
+    );
+    // a tolerated failure stays in the journal like any nested call.
+    assert_eq!(nested_results(&session), [false, true, false]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_stop_after_tries_rolls_nothing_back_and_names_every_call() {
+    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
+                         (try-call "edit_file" {"path":"b","old_string":"absent","new_string":"new"})
+                         (try-call "edit_file" {"path":"c","old_string":"old","new_string":"new"})
+                         (get null "x"))"#;
+    let (root, manager, session, result) = run(source, &["a", "b", "c"]);
+    assert_eq!(result["failed"], true);
+    let message = text(&result, "text");
+    assert!(message.contains("started=3 completed=2"), "{message}");
+    assert!(
+        message.ends_with(
+            "\ncompleted edit_file a\nfailed edit_file b: old_string was not found\ncompleted edit_file c"
+        ),
+        "{message}"
+    );
+    assert_eq!([body(&root, "a"), body(&root, "c")], ["new", "new"]);
+    assert_eq!(nested_results(&session), [false, true, false]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Answers the next approval after `previous`, returning its id.
+fn answer(session: &Session, previous: &str, approved: bool) -> String {
+    let mut id = String::new();
+    wait(|| {
+        id = text(&session.info()["approval"], "id").to_owned();
+        !id.is_empty() && id != previous
+    });
+    session
+        .decide(
+            "client",
+            Decision {
+                approval: id.clone(),
+                approved,
+                reason: String::new(),
+            },
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn denial_stops_a_try_call_program_and_keeps_earlier_edits() {
+    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
+                         (try-call "edit_file" {"path":"b","old_string":"old","new_string":"new"})
+                         (try-call "edit_file" {"path":"c","old_string":"old","new_string":"new"})
+                         "continued")"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    for file in ["a", "b", "c"] {
+        fs::write(root.join(file), "old").unwrap();
+    }
+    ask(&session);
+    session.claim("client").unwrap();
+    session.submit("client", input("edit")).unwrap();
+    let first = answer(&session, "", true);
+    answer(&session, &first, false);
+    done(&session);
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], true, "{result}");
+    let message = text(&result, "text");
+    assert!(message.contains("declined"), "{message}");
+    assert!(!message.contains("continued"), "{message}");
+    assert!(message.contains("started=2 completed=1"), "{message}");
+    assert!(message.contains("\ncompleted edit_file a\n"), "{message}");
+    assert!(message.contains("\nfailed edit_file b: "), "{message}");
+    assert_eq!(
+        [body(&root, "a"), body(&root, "b"), body(&root, "c")],
+        ["new", "old", "old"]
+    );
+    assert_eq!(nested_results(&session), [false, true]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn try_call_rejects_tools_whose_failure_can_hide_effects() {
+    for tool in ["shell", "session_list", "no_such_tool"] {
+        let source = format!(
+            r#"(do (try-call "{tool}" {{"action":"run","command":"touch marker"}}) "continued")"#
+        );
+        let (root, manager, session, result) = run(&source, &[]);
+        assert_eq!(result["failed"], true, "{result}");
+        let message = text(&result, "text");
+        assert!(message.contains("try-call supports only"), "{message}");
+        assert!(!root.join("marker").exists());
+        assert!(!kinds(&session).iter().any(|k| k == "codemode.call"));
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn a_program_that_starts_nothing_lists_nothing() {
     let (root, manager, _session, result) = run("(get null \"x\")", &[]);

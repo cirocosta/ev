@@ -15,6 +15,13 @@ impl Host for Fake {
         }
         self.replies.remove(0)
     }
+    fn try_call(
+        &mut self,
+        name: &str,
+        arguments: &str,
+    ) -> std::result::Result<std::result::Result<Reply, String>, String> {
+        Ok(self.call(name, arguments))
+    }
 }
 
 fn eval_with(source: &str, limits: &Limits, host: &mut Fake) -> std::result::Result<String, Error> {
@@ -477,6 +484,62 @@ fn calls_return_text_and_data_and_errors_stop() {
     assert_eq!(host.calls.len(), 4, "the second call never ran");
     assert!(err("(call \"x\" 1)").contains("argument object"));
     assert!(err("(call 1 (object))").contains("name string"));
+}
+
+#[test]
+fn try_call_spends_the_same_budgets_as_call() {
+    let failing = |n| Fake {
+        replies: (0..n).map(|_| Err("error: absent".into())).collect(),
+        ..Fake::default()
+    };
+    let limits = Limits {
+        calls: 2,
+        ..Limits::default()
+    };
+    let mut host = failing(3);
+    let error = eval_with(
+        r#"(map x [1 2 3] (try-call "edit_file" {}))"#,
+        &limits,
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(error.message.contains("exceeds 2 tool calls"), "{error}");
+    assert_eq!(host.calls.len(), 2, "failed tries used the budget");
+    let limits = Limits {
+        bytes: 8,
+        ..Limits::default()
+    };
+    let error = eval_with(r#"(try-call "e" {})"#, &limits, &mut failing(1)).unwrap_err();
+    assert!(error.message.contains("data bytes"), "{error}");
+    assert!(err(r#"(try-call "x" 1)"#).contains("try-call needs an argument object"));
+    assert!(err("(try-call 1 {})").contains("try-call needs a tool name string"));
+    let error = err(r#"(try-call "x" {"path":(defer "read_file" {"path":"a"})})"#);
+    assert!(error.contains("resolve"), "{error}");
+}
+
+#[test]
+fn advertised_batch_edit_example_reports_each_entry() {
+    let mut host = Fake {
+        replies: vec![
+            Ok(Reply {
+                text: "edited a".into(),
+                data: Data::FromText,
+            }),
+            Err("error: old_string was not found".into()),
+        ],
+        ..Fake::default()
+    };
+    let out = eval_with(
+        r#"(let edits [{"path":"a","old":"x","new":"y"} {"path":"b","old":"x","new":"y"}]
+            (map e edits (let r (try-call "edit_file" {"path":(get e "path") "old_string":(get e "old") "new_string":(get e "new")}) {"path":(get e "path") "ok":(get r "ok") "text":(get r "text")})))"#,
+        &Limits::default(),
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        r#"[{"ok":true,"path":"a","text":"edited a"},{"ok":false,"path":"b","text":"error: old_string was not found"}]"#
+    );
 }
 
 #[test]
