@@ -35,10 +35,9 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
             .map(|id| model(id, 1_000_000, Some(true)))
             .collect(),
         "router" => vec![
-            model("deepseek-ai/DeepSeek-V4.1-Flash", 1_000_000, Some(true)),
-            model("zai-org/GLM-5.3", 1_000_000, Some(false)),
-            model("zai-org/GLM-5.3-Flash", 1_000_000, Some(true)),
-            model("claude-opus-5-5", 1_000_000, Some(true)),
+            model("Smart", 1_000_000, Some(true)),
+            model("Fast", 1_048_576, Some(true)),
+            model("Heavy", 1_000_000, Some(true)),
         ],
         "openrouter" => vec![
             model("z-ai/glm-5.3-flash", 1_048_576, Some(true)),
@@ -55,6 +54,25 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
         "typesafe" => vec![model("jev-1.14.0", 0, None)],
         _ => vec![],
     }
+}
+// saved model selections keep their metadata without appearing in the picker.
+fn known_model(adapter: &str, id: &str) -> Option<Model> {
+    builtin(adapter)
+        .into_iter()
+        .find(|m| m.id == id)
+        .or_else(|| {
+            if adapter != "router" {
+                return None;
+            }
+            let vision = match id {
+                "deepseek-ai/DeepSeek-V4.1-Flash" | "zai-org/GLM-5.3-Flash" | "claude-opus-5-5" => {
+                    true
+                }
+                "zai-org/GLM-5.3" => false,
+                _ => return None,
+            };
+            Some(model(id, 1_000_000, Some(vision)))
+        })
 }
 pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
     let path = home.join(if id == "codex" && adapter == "codex" {
@@ -88,7 +106,7 @@ pub fn budget_with_window(
     model_id: &str,
     fallback_window: usize,
 ) -> (usize, usize) {
-    let built = builtin(adapter).into_iter().find(|m| m.id == model_id);
+    let built = known_model(adapter, model_id);
     let known = built.is_some();
     let mut window = built.map_or(fallback_window.max(1), |m| m.context_tokens.max(1));
     let incoming = overrides_for(home, id, adapter)
@@ -167,7 +185,7 @@ pub fn describe_remote(
     cancel: &AtomicBool,
 ) -> Result<Model, Error> {
     crate::check_cancel(cancel)?;
-    if let Some(built) = builtin(adapter).into_iter().find(|m| m.id == model_id) {
+    if let Some(built) = known_model(adapter, model_id) {
         // every override of a built-in model applies, in file order.
         let merged = overrides_for(home, id, adapter)
             .iter()
@@ -244,6 +262,36 @@ fn normalize(mut model: Model) -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn router_tiers_have_full_context_and_legacy_models_keep_metadata() {
+        let home = Path::new("/nonexistent");
+        let cancel = AtomicBool::new(false);
+        let tiers = builtin("router");
+        assert_eq!(
+            tiers.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["Smart", "Fast", "Heavy"]
+        );
+        for (id, window, vision) in [
+            ("Smart", 1_000_000, true),
+            ("Fast", 1_048_576, true),
+            ("Heavy", 1_000_000, true),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", 1_000_000, true),
+            ("zai-org/GLM-5.3", 1_000_000, false),
+            ("zai-org/GLM-5.3-Flash", 1_000_000, true),
+            ("claude-opus-5-5", 1_000_000, true),
+        ] {
+            let metadata =
+                describe_remote(home, "ai-model-router", "router", id, "", &cancel).unwrap();
+            assert_eq!(metadata.context_tokens, window, "{id}");
+            assert_eq!(metadata.vision, Some(vision), "{id}");
+            assert_eq!(
+                budget(home, "ai-model-router", "router", id).0,
+                window,
+                "{id}"
+            );
+        }
+    }
+
     #[test]
     fn known_codex_models_use_their_own_window_and_compact_natively() {
         assert_eq!(

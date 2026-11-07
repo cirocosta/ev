@@ -102,6 +102,85 @@ fn finish() -> String {
         + "data: [DONE]\n\n"
 }
 #[test]
+fn router_defaults_to_smart_and_preserves_explicit_selections() {
+    let temp = tempfile::tempdir().unwrap();
+    let factory = Factory {
+        home: temp.path().into(),
+        codex_home: temp.path().join("codex"),
+        version: String::new(),
+        environment: BTreeMap::from([("AI_MODEL_ROUTER_KEY".into(), "fixture-key".into())]),
+    };
+    let store = factory.store();
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.adapter == "router")
+        .unwrap()
+        .models
+        .clear();
+    store.save(&revision, config).unwrap();
+    assert_eq!(
+        factory
+            .provider("ai-model-router", "", "low")
+            .unwrap()
+            .model(),
+        "Smart"
+    );
+    for model in ["Smart", "Fast", "Heavy", "deepseek-ai/DeepSeek-V4.1-Flash"] {
+        assert_eq!(
+            factory
+                .provider("ai-model-router", model, "low")
+                .unwrap()
+                .model(),
+            model
+        );
+    }
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.adapter == "router")
+        .unwrap()
+        .models = vec!["Fast".into()];
+    store.save(&revision, config).unwrap();
+    assert_eq!(
+        factory
+            .provider("ai-model-router", "", "low")
+            .unwrap()
+            .model(),
+        "Fast"
+    );
+}
+
+#[test]
+fn router_tier_names_reach_the_chat_endpoint_verbatim() {
+    let (address, handle, _) = server(vec![(200, finish()), (200, finish()), (200, finish())]);
+    for model in ["Smart", "Fast", "Heavy"] {
+        let provider = chat::Chat::new(chat::Config::new(
+            "ai-model-router".into(),
+            model.into(),
+            address.clone(),
+            Arc::new(|| Ok("fixture-key".into())),
+        ))
+        .unwrap();
+        let response = provider
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert_eq!(response.message.text, "answer");
+    }
+    let requests = handle.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, model) in requests.iter().zip(["Smart", "Fast", "Heavy"]) {
+        let request = String::from_utf8_lossy(request);
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["model"], model);
+        assert!(body.get("reasoning_effort").is_none());
+    }
+}
+
+#[test]
 fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     let (address, handle, count) = server(vec![
         (
