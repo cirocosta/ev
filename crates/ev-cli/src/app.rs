@@ -12,13 +12,26 @@ use ev_protocol::{
 
 use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_line, terminal};
 
+/// The commands a person may mean; `worker` is not one.
+const COMMANDS: &[&str] = &[
+    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
+    "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
+];
+
 pub fn run(input: &[String]) -> Result<()> {
+    // more words make a prompt, as in ev help me fix this: answering that
+    // with exit 0 on stdout would pass for the agent's reply.
+    let alone = input.len() == 1;
     match input.first().map(String::as_str) {
-        Some("version" | "--version" | "-version" | "-v") => {
+        Some("version" | "--version" | "-version" | "-v") if alone => {
             writeln!(std::io::stdout(), "ev {BUILD}")?;
             return Ok(());
         }
-        Some("help" | "--help" | "-h") => return Err(Error::Help),
+        Some("help" | "--help" | "-h")
+            if alone || input.len() == 2 && COMMANDS.contains(&input[1].as_str()) =>
+        {
+            return Err(Error::Help);
+        }
         Some("worker") => return crate::worker::run(&input[1..]),
         Some("vm") => return crate::vm::run(&input[1..]),
         _ => {}

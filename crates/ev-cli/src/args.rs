@@ -55,7 +55,12 @@ impl Args {
                 literal = true;
                 continue;
             }
-            if matches!(word.as_str(), "--help" | "-h" | "-help") {
+            // commands that take a prompt see help only with no words around
+            // it: a -h among them is prompt text the shell split, and usage on
+            // stdout would pass for the answer.
+            if matches!(word.as_str(), "--help" | "-h" | "-help")
+                && (!common || parsed.words.is_empty() && input.as_slice().is_empty())
+            {
                 return Err(Error::Help);
             }
             let flag = word.trim_start_matches('-');
@@ -99,7 +104,12 @@ impl Args {
                 }
                 parsed.values.insert(name.to_owned(), value);
             } else {
-                return Err(Error::Usage(format!("unknown option --{name}")));
+                let hint = if common {
+                    "; put -- before prompt text that starts with -"
+                } else {
+                    ""
+                };
+                return Err(Error::Usage(format!("unknown option {word}{hint}")));
             }
         }
         parsed.check_combinations()?;

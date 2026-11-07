@@ -248,6 +248,61 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
 }
 
 #[test]
+fn prompt_text_is_never_answered_with_help() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("state"), "").unwrap();
+    let run = |args: &[&str]| {
+        command(dir.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["help"],
+        &["help", "sessions"],
+        &["ask", "--help"],
+        &["ask", "--model", "m", "-h"],
+        &["close", "x", "--help"],
+    ] {
+        let output = checked(run(args));
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("Usage:"),
+            "{args:?}"
+        );
+    }
+    // a split prompt's -h or --help is refused, or sent, but never shown usage.
+    for (args, expected) in [
+        (
+            &["ask", "explain", "what", "grep", "-h", "does"][..],
+            "unknown option -h",
+        ),
+        (&["ask", "-h", "means", "what"], "unknown option -h"),
+        (&["fix", "this", "--help"], "unknown option --help"),
+        (&["-h", "means", "what"], "unknown option -h"),
+        (&["ask", "-1 is negative?"], "put -- before prompt text"),
+    ] {
+        let output = run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    // these are prompts, so they reach for the server this state refuses.
+    for args in [
+        &["help", "me", "fix", "this"][..],
+        &["version", "of", "node"],
+        &["ask", "--", "-h"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn an_unreachable_remote_is_named_with_its_cause() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
