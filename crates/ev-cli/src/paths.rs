@@ -64,7 +64,8 @@ impl Paths {
                 }
             }
             Err(error) if absent(&error) => self.start(&client)?,
-            Err(ev_client::Error::Io(error)) => {
+            // the client names a path too long to connect to.
+            Err(ev_client::Error::Io(error)) if error.kind() != io::ErrorKind::InvalidInput => {
                 return Err(Error::at(self.state.join("ev.sock").display(), error));
             }
             Err(error) => return Err(error.into()),

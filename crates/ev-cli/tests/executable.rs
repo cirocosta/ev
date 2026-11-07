@@ -445,6 +445,15 @@ fn failures_name_the_path_and_no_http_status() {
         assert_eq!(output.status.code(), Some(1), "{state}: {stderr}");
         assert!(stderr.contains(file), "{state}: {stderr}");
     }
+    // the client already names a socket path the system refuses for its length.
+    let output = command(root)
+        .env("EV_STATE", root.join("x".repeat(120)))
+        .arg("sessions")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("ev.sock").count(), 1, "{stderr}");
 }
 
 #[test]
