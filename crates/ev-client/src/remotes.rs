@@ -52,8 +52,15 @@ impl Profiles {
         if data.len() > 1 << 20 {
             return Err(Error::Invalid("remote profiles exceed 1 MiB".into()));
         }
-        let profiles: Self = serde_json::from_slice(&data)
-            .map_err(|_| Error::Decode("invalid remote profiles".into()))?;
+        // only the position: serde_json's message can quote a token.
+        let profiles: Self = serde_json::from_slice(&data).map_err(|error| {
+            Error::Invalid(format!(
+                "{}: invalid remote profiles at line {} column {}",
+                path.display(),
+                error.line(),
+                error.column()
+            ))
+        })?;
         for remote in profiles.remotes.values() {
             Client::remote(&remote.url, &remote.token, "validate")?;
         }
@@ -118,6 +125,21 @@ impl Profiles {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_damaged_file_is_named_and_keeps_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.json");
+        // a token where a remote belongs: serde_json's message quotes it.
+        for body in [r#"{"remotes":{"a":"SECRET-TOKEN"}}"#, "{bad"] {
+            fs::write(&path, body).unwrap();
+            let message = Profiles::load(&path).unwrap_err().to_string();
+            assert!(message.contains(&*path.to_string_lossy()), "{message}");
+            assert!(message.contains("invalid remote profiles"), "{message}");
+            assert!(!message.contains("SECRET"), "{message}");
+            assert!(!message.contains("unexpected response"), "{message}");
+        }
+    }
 
     #[test]
     fn profiles_replace_credentials_privately_without_debug_leak() {
