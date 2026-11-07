@@ -1,4 +1,4 @@
-use crate::{Config, Entry, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth};
+use crate::{Config, Entry, Error, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
 use std::os::fd::AsFd;
@@ -18,6 +18,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How far a failed call got, which decides what its error may claim.
+pub(crate) enum Failure {
+    NotSent(Error),
+    /// The server answered this request with an error, so it is still in
+    /// step; a JSON-RPC error may still follow partial effects.
+    Refused(Error),
+    Unknown(Error),
+}
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Unknown(error)
+    }
+}
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::NotSent(error) | Failure::Refused(error) | Failure::Unknown(error) => error,
+        }
+    }
+}
 pub(crate) struct Connection {
     transport: Transport,
     next: u64,
@@ -121,6 +141,8 @@ impl Connection {
         )?;
         Ok(connection)
     }
+    /// A request whose error may reach health, so it omits what the server
+    /// wrote in a JSON-RPC error.
     pub fn request(
         &mut self,
         method: &str,
@@ -128,7 +150,29 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        self.authorize(cancel)?;
+        rpc_result(self.exchange(method, params, timeout, cancel)?)
+    }
+    pub fn call(
+        &mut self,
+        params: Value,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<Value, Failure> {
+        let reply = self.exchange("tools/call", params, timeout, cancel)?;
+        if let Some(reason) = rpc_refusal(&reply) {
+            return Err(Failure::Refused(err(reason)));
+        }
+        Ok(rpc_result(reply)?)
+    }
+    /// Send a request and return the whole reply bearing its id.
+    fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<Value, Failure> {
+        self.authorize(cancel).map_err(Failure::NotSent)?;
         self.next += 1;
         let id = self.next;
         let mut request = json!({"jsonrpc":"2.0","id":id,"method":method});
@@ -136,12 +180,15 @@ impl Connection {
         let deadline = Instant::now() + timeout;
         match &mut self.transport {
             Transport::Stdio(process) => {
-                process.send(&request, deadline, cancel)?;
+                // the line ends with the last byte, so a failed write ends no line.
+                process
+                    .send(&request, deadline, cancel)
+                    .map_err(Failure::NotSent)?;
                 loop {
                     check_cancel(cancel)?;
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
-                        return Err(err("MCP operation timed out"));
+                        return Err(timed_out(timeout).into());
                     }
                     let value = match process
                         .receiver
@@ -149,7 +196,7 @@ impl Connection {
                     {
                         Ok(value) => value?,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(_) => return Err(err("MCP stdio connection closed")),
+                        Err(_) => return Err(err("MCP stdio connection closed").into()),
                     };
                     if value.get("method").and_then(Value::as_str)
                         == Some("notifications/tools/list_changed")
@@ -157,19 +204,16 @@ impl Connection {
                         self.dirty = true;
                     }
                     if value.get("id") == Some(&json!(id)) {
-                        return rpc_result(value);
+                        return Ok(value);
                     }
                     if value.get("method").is_some() && value.get("id").is_some() {
                         reply_to_server(process, &value, deadline, cancel)?;
                     }
                 }
             }
-            Transport::Http(http) => {
-                let value = http
-                    .send(&request, Some(id), timeout, cancel)?
-                    .ok_or_else(|| err("MCP request returned no response"))?;
-                rpc_result(value)
-            }
+            Transport::Http(http) => Ok(http
+                .send(&request, Some(id), timeout, cancel)?
+                .ok_or_else(|| err("MCP request returned no response"))?),
         }
     }
     fn notify(
@@ -184,7 +228,10 @@ impl Connection {
         message["params"] = params;
         match &mut self.transport {
             Transport::Stdio(process) => process.send(&message, Instant::now() + timeout, cancel),
-            Transport::Http(http) => http.send(&message, None, timeout, cancel).map(|_| ()),
+            Transport::Http(http) => {
+                http.send(&message, None, timeout, cancel)?;
+                Ok(())
+            }
         }
     }
     /// Ask the server to exit without waiting, so a caller closing several
@@ -273,6 +320,27 @@ fn reply_to_server(
         json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"server-initiated requests are not supported"}})
     };
     process.send(&reply, deadline, cancel)
+}
+fn timed_out(timeout: Duration) -> Error {
+    err(format!(
+        "MCP operation timed out after {} ms",
+        timeout.as_millis()
+    ))
+}
+fn rpc_refusal(value: &Value) -> Option<String> {
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return None;
+    }
+    let error = value.get("error").filter(|e| e.is_object())?;
+    let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let reason = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("no reason given");
+    Some(format!(
+        "MCP error {code}: {}",
+        reason.chars().take(1024).collect::<String>()
+    ))
 }
 fn rpc_result(mut value: Value) -> Result<Value> {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -535,7 +603,7 @@ impl Http {
         id: Option<u64>,
         timeout: Duration,
         cancel: &AtomicBool,
-    ) -> Result<Option<Value>> {
+    ) -> std::result::Result<Option<Value>, Failure> {
         let endpoint = self.endpoint.clone();
         let session = self.session.clone();
         let protocol = self.protocol.clone();
@@ -544,7 +612,7 @@ impl Http {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| err("MCP connection closed"))?;
+            .ok_or_else(|| Failure::NotSent(err("MCP connection closed")))?;
         let outcome = runtime.block_on(async {
             let operation = async {
                 let mut request = client
@@ -557,15 +625,23 @@ impl Http {
                 if let Some(session) = session {
                     request = request.header("Mcp-Session-Id", session);
                 }
-                let mut response = request
-                    .send()
-                    .await
-                    .map_err(|_| err("MCP HTTP request failed"))?;
-                if !response.status().is_success() {
-                    return Err(err(format!(
-                        "MCP HTTP status {}",
-                        response.status().as_u16()
-                    )));
+                let mut response = request.send().await.map_err(|error| {
+                    if error.is_connect() {
+                        Failure::NotSent(err("MCP HTTP connection failed"))
+                    } else if error.is_timeout() {
+                        timed_out(timeout).into()
+                    } else {
+                        err("MCP HTTP request failed").into()
+                    }
+                })?;
+                let status = response.status();
+                if !status.is_success() {
+                    let error = err(format!("MCP HTTP status {}", status.as_u16()));
+                    return Err(if status.is_client_error() {
+                        Failure::Refused(error)
+                    } else {
+                        Failure::Unknown(error)
+                    });
                 }
                 let session = response
                     .headers()
@@ -583,14 +659,16 @@ impl Http {
                 let mut bytes = Vec::new();
                 let mut events = EventDecoder::default();
                 let mut received = 0usize;
-                while let Some(chunk) = response
-                    .chunk()
-                    .await
-                    .map_err(|_| err("MCP HTTP response interrupted"))?
-                {
+                while let Some(chunk) = response.chunk().await.map_err(|error| {
+                    if error.is_timeout() {
+                        timed_out(timeout)
+                    } else {
+                        err("MCP HTTP response interrupted")
+                    }
+                })? {
                     received += chunk.len();
                     if received > MAX_MESSAGE {
-                        return Err(err("MCP response exceeds 2 MiB"));
+                        return Err(err("MCP response exceeds 2 MiB").into());
                     }
                     if sse {
                         if let Some(value) = events.push(&chunk, id)? {
@@ -601,7 +679,7 @@ impl Http {
                     }
                 }
                 if sse {
-                    return Err(err("MCP event stream ended without response"));
+                    return Err(err("MCP event stream ended without response").into());
                 }
                 if bytes.is_empty() && id.is_none() {
                     return Ok((None, session));
@@ -609,7 +687,7 @@ impl Http {
                 let value: Value =
                     serde_json::from_slice(&bytes).map_err(|_| err("invalid MCP HTTP response"))?;
                 if id.is_some() && value.get("id").and_then(Value::as_u64) != id {
-                    return Err(err("MCP response ID mismatch"));
+                    return Err(err("MCP response ID mismatch").into());
                 }
                 Ok((Some(value), session))
             };
@@ -743,6 +821,16 @@ mod stream_tests {
             decoder.push(bytes.as_bytes(), Some(3)).unwrap().unwrap()["result"]["ok"],
             true
         );
+    }
+    #[test]
+    fn a_refusal_quotes_at_most_1024_chars_of_a_well_formed_error() {
+        let reply = |error: Value| json!({"jsonrpc":"2.0","id":1,"error":error});
+        let long = reply(json!({"code":-32603,"message":"é".repeat(2000)}));
+        assert_eq!(
+            rpc_refusal(&long).unwrap(),
+            format!("MCP error -32603: {}", "é".repeat(1024))
+        );
+        assert_eq!(rpc_refusal(&reply(Value::Null)), None);
     }
     #[cfg(target_os = "linux")]
     #[test]

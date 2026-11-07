@@ -1,5 +1,6 @@
 use crate::{
-    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err, transport::Connection,
+    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err,
+    transport::{Connection, Failure},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -285,31 +286,41 @@ impl Manager {
             .get_mut(&selected.entry.name)
             .expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
-        let tools = catalog(connection, &peer.entry, cancel)?;
+        let server = &selected.entry.name;
+        let tools = catalog(connection, &peer.entry, cancel)
+            .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
         let valid = tools.get(&selected.remote) == Some(&selected.spec);
         peer.tools = Some(tools);
         if !valid {
             return Err(err(format!(
-                "MCP server {}: tool schema changed; inspect configuration and reselect the tool",
-                selected.entry.name
+                "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
             )));
         }
         self.config.revalidate(&selected.entry)?;
-        let result = connection.request(
-            "tools/call",
+        let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
             peer.entry.server.operation_timeout(),
             cancel,
-        );
-        let Ok(result) = result else {
-            peer.connection.take();
-            peer.failure = Some("MCP connection failed after dispatch".into());
-            return Err(err(format!(
-                "MCP server {}: call failed; outcome may be unknown, do not blindly repeat",
-                selected.entry.name
-            )));
+        ) {
+            Ok(result) => return project_result(&result),
+            Err(failure) => failure,
         };
-        project_result(&result)
+        let message = match failure {
+            Failure::Refused(reason) => {
+                return Err(err(format!("MCP server {server}: call failed: {reason}")));
+            }
+            Failure::NotSent(reason) => {
+                format!("MCP server {server}: {reason}; the call was not sent")
+            }
+            Failure::Unknown(reason) => format!(
+                "MCP server {server}: call failed: {reason}; outcome may be unknown, do not blindly repeat"
+            ),
+        };
+        peer.connection.take();
+        peer.failure = Some(format!(
+            "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
+        ));
+        Err(err(message))
     }
     pub fn health(&self) -> Vec<Health> {
         self.peers
@@ -1128,11 +1139,209 @@ done
         manager.definitions();
         let error = manager.call(&spec.name, &json!({}), &cancel).unwrap_err();
         assert!(error.to_string().contains("outcome may be unknown"));
+        // the guard against repeating it within the turn.
+        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
         manager.close();
         let (calls, steps) = fixture.join().unwrap();
         assert_eq!(calls, 1);
         assert_eq!(steps, 5);
         drop(dir);
+    }
+    /// A manager with `echo` selected from a server at `address`.
+    fn selected_http(address: std::net::SocketAddr, config: Config) -> (Manager, String) {
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    operation_timeout_ms: Some(2000),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let spec = manager
+            .select("local", "echo", &AtomicBool::new(false))
+            .unwrap();
+        manager.definitions();
+        (manager, spec.name)
+    }
+    fn http_reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+    /// An HTTP server that serves a catalog with `echo`, except for what
+    /// `answer` replies to itself. It holds every stream open, for a reply
+    /// that never ends.
+    fn scripted_http(
+        mut answer: impl FnMut(&Value) -> Option<String> + Send + 'static,
+    ) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let value = request(&mut stream);
+                let rpc = |result: Value| {
+                    json!({"jsonrpc":"2.0","id":value["id"],"result":result}).to_string()
+                };
+                let reply = answer(&value).unwrap_or_else(|| match value["method"].as_str() {
+                    Some("initialize") => http_reply(
+                        "200 OK",
+                        &rpc(json!({"protocolVersion":"2025-03-26","capabilities":{}})),
+                    ),
+                    Some("tools/list") => http_reply(
+                        "200 OK",
+                        &rpc(json!({"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]})),
+                    ),
+                    Some("tools/call") => http_reply(
+                        "200 OK",
+                        &rpc(json!({"content":[{"type":"text","text":"observed"}]})),
+                    ),
+                    _ => http_reply("202 Accepted", ""),
+                });
+                let _ = stream.write_all(reply.as_bytes());
+                held.push(stream);
+            }
+        });
+        address
+    }
+    #[test]
+    fn a_refused_call_gives_the_reason_and_keeps_the_process() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // the first call is refused by a process that names itself.
+        let refusing = fs::read_to_string(&script).unwrap().replace(
+            "case \"$line\" in",
+            r#"case "$line" in
+        *'"method":"tools/call"'*)
+            calls=$((calls+1))
+            if [ "$calls" = 1 ]; then
+                printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Invalid params, pid=%s"}}\n' "$id" "$$"
+            else
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pid=%s"}]}}\n' "$id" "$$"
+            fi ;;"#,
+        );
+        fs::write(&script, refusing).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager
+            .call(&spec.name, &json!({}), &off)
+            .unwrap_err()
+            .to_string();
+        let second = manager.call(&spec.name, &json!({}), &off).unwrap();
+        assert_eq!(
+            error,
+            format!(
+                "MCP server local: call failed: MCP error -32602: Invalid params, {}",
+                second.text
+            )
+        );
+        assert_eq!(manager.health()[0].status, "connected");
+    }
+    #[test]
+    fn http_4xx_keeps_the_connection_and_an_uncertain_status_does_not() {
+        for (status, kept) in [("401 Unauthorized", true), ("500 Server Error", false)] {
+            let (_dir, config) = fixture();
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = calls.clone();
+            let address = scripted_http(move |value| {
+                (value["method"] == "tools/call" && count.fetch_add(1, Ordering::SeqCst) == 0)
+                    .then(|| http_reply(status, ""))
+            });
+            let (mut manager, name) = selected_http(address, config);
+            let off = AtomicBool::new(false);
+            let error = manager
+                .call(&name, &json!({}), &off)
+                .unwrap_err()
+                .to_string();
+            let code = status.split(' ').next().unwrap();
+            assert!(
+                error.contains(&format!("MCP HTTP status {code}")),
+                "{error}"
+            );
+            assert_eq!(error.contains("outcome may be unknown"), !kept, "{error}");
+            let second = manager.call(&name, &json!({}), &off);
+            assert_eq!(second.is_ok(), kept, "{status}");
+            assert_eq!(calls.load(Ordering::SeqCst), if kept { 2 } else { 1 });
+        }
+    }
+    #[test]
+    fn a_timed_out_call_names_the_timeout_and_is_not_repeated() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let hanging = fs::read_to_string(&script).unwrap().replace(
+            "case \"$line\" in",
+            "case \"$line\" in\n        *'\"method\":\"tools/call\"'*) ;;",
+        );
+        fs::write(&script, hanging).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        assert_eq!(
+            manager
+                .call(&spec.name, &json!({}), &off)
+                .unwrap_err()
+                .to_string(),
+            "MCP server local: call failed: MCP operation timed out after 1000 ms; \
+             outcome may be unknown, do not blindly repeat"
+        );
+        let later = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(later.to_string().contains("earlier"), "{later}");
+    }
+    #[test]
+    fn a_catalog_failure_before_a_call_says_the_call_was_not_sent() {
+        let (_dir, config) = fixture();
+        let mut lists = 0;
+        let address = scripted_http(move |value| {
+            lists += usize::from(value["method"] == "tools/list");
+            (lists > 1).then(|| http_reply("404 Not Found", ""))
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "MCP server local: MCP HTTP status 404; the call was not sent"
+        );
+    }
+    #[test]
+    fn what_a_server_says_in_startup_errors_stays_out_of_health() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/list").then(|| {
+                http_reply(
+                    "200 OK",
+                    &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32603,"message":"private-remote-detail"}}).to_string(),
+                )
+            })
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let health = manager.probe(&AtomicBool::new(false)).unwrap();
+        assert!(health[0].error.contains("protocol error"), "{health:?}");
+        assert!(!health[0].error.contains("private-remote-detail"));
     }
     /// An HTTP server that issues session `name` and records each request
     /// as its method, MCP method, and session header; it never answers a
