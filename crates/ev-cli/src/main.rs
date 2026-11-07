@@ -60,7 +60,11 @@ impl fmt::Display for Error {
             Self::Child(code) => write!(f, "exit status {code}"),
             Self::Io(error) => error.fmt(f),
             // a person reading a refusal has no use for its HTTP status.
-            Self::Client(ev_client::Error::Refused { text, .. }) => f.write_str(text),
+            Self::Client(ev_client::Error::Refused { text, .. }) if !text.is_empty() => {
+                f.write_str(text)
+            }
+            // a proxy's refusal may have no body; then the status is all there is.
+            Self::Client(ev_client::Error::Refused { status, .. }) => write!(f, "HTTP {status}"),
             Self::Client(error) => error.fmt(f),
         }
     }
@@ -125,4 +129,23 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_with_no_text_still_says_something() {
+        let refused = |text: &str| {
+            Error::Client(ev_client::Error::Refused {
+                status: 502,
+                code: String::new(),
+                text: text.into(),
+            })
+            .to_string()
+        };
+        assert_eq!(refused("no such session"), "no such session");
+        assert_eq!(refused(""), "HTTP 502");
+    }
 }
