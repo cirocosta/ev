@@ -847,6 +847,49 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
 }
 
 #[test]
+fn compact_program_rows_read_parent_first_in_replay() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.message(
+        1,
+        Some(ev_protocol::Message {
+            role: "assistant".into(),
+            tool_calls: vec![ev_protocol::ToolCall {
+                id: "program".into(),
+                name: ev_protocol::CODEMODE_TOOL.into(),
+                arguments: serde_json::json!({"source":"(call \"read_file\" {\"path\":\"private\"})"}),
+            }],
+            ..ev_protocol::Message::default()
+        }),
+    )
+    .unwrap();
+    for mut value in [
+        serde_json::json!({"type":"codemode.call","codemode_call":{"parent":"program","call":{"id":"nested","name":"read_file","arguments":{"path":"nested.txt"}}}}),
+        serde_json::json!({"type":"codemode.result","codemode_result":{"parent":"program","call":"nested","text":"payload"}}),
+    ] {
+        value["time"] = serde_json::json!("2026-10-30T00:00:00Z");
+        ui.nested(serde_json::from_value(value).unwrap()).unwrap();
+    }
+    ui.message(
+        2,
+        Some(ev_protocol::Message {
+            role: "tool".into(),
+            tool_call_id: "program".into(),
+            text: "value".into(),
+            ..ev_protocol::Message::default()
+        }),
+    )
+    .unwrap();
+    let replay = ui.replay.take_text("s");
+    assert_eq!(replay.len(), 3, "{replay:?}");
+    assert_eq!(replay[0], "λ program");
+    assert!(replay[1].starts_with("  · read"), "{replay:?}");
+    assert!(replay[2].starts_with("· program"), "{replay:?}");
+    assert!(replay[2].ends_with("1 call"), "{replay:?}");
+    assert!(!replay.join("\n").contains("private"), "{replay:?}");
+}
+
+#[test]
 fn action_arguments_are_sanitized_after_layout() {
     let call = ev_protocol::ToolCall {
         name: "shell".into(),

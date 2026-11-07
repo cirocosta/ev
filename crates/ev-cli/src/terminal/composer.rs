@@ -111,6 +111,11 @@ impl Ui<'_> {
             if !self.activity.is_empty() && !self.turn.is_empty() {
                 parts.push(self.activity.clone());
             }
+            if !self.turn.is_empty()
+                && let Some(running) = self.tools.running()
+            {
+                parts.push(running);
+            }
             if !self.state.queue().is_empty() {
                 parts.push(format!("{} queued", self.state.queue().len()));
             }

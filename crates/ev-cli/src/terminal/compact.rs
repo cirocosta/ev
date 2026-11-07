@@ -14,6 +14,20 @@ struct Call {
     name: String,
     hint: String,
     action: String,
+    calls: usize,
+    failed: usize,
+}
+
+impl Call {
+    /// A program's source stays out of its row; its recorded calls say more.
+    fn detail(&self) -> String {
+        let plural = if self.calls == 1 { "" } else { "s" };
+        match (self.calls, self.failed) {
+            (0, _) => self.hint.clone(),
+            (calls, 0) => format!("{calls} call{plural}"),
+            (calls, failed) => format!("{calls} call{plural}, {failed} failed"),
+        }
+    }
 }
 
 pub(super) struct Tools {
@@ -66,8 +80,39 @@ impl Tools {
             name: one_line(&call.name),
             hint: hint(call),
             action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
+            calls: 0,
+            failed: 0,
         });
-        String::new()
+        if let Some(program) = self.program(parent) {
+            program.calls += 1;
+        }
+        // scrollback only appends, so a program's row opens above its children.
+        if parent.is_empty() && call.name == ev_protocol::CODEMODE_TOOL {
+            "λ program".into()
+        } else {
+            String::new()
+        }
+    }
+
+    /// The newest open nested call; a row prints only once its call finishes.
+    pub fn running(&self) -> Option<String> {
+        let call = self
+            .pending
+            .iter()
+            .rev()
+            .find(|call| !call.parent.is_empty())?;
+        let mut text = format!("program: {}", verb(&call.name, &call.action));
+        if !call.hint.is_empty() {
+            text.push(' ');
+            text.push_str(&call.hint);
+        }
+        Some(text)
+    }
+
+    fn program(&mut self, id: &str) -> Option<&mut Call> {
+        self.pending
+            .iter_mut()
+            .find(|call| call.parent.is_empty() && call.id == id)
     }
 
     pub fn finish(&mut self, parent: &str, result: Outcome<'_>, width: usize) -> String {
@@ -84,7 +129,7 @@ impl Tools {
         let name = call.as_ref().map_or("tool", |call| call.name.as_str());
         let detail = call
             .as_ref()
-            .map_or_else(|| one_line(result.id), |call| call.hint.clone());
+            .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(&result, detail);
         if name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some()) {
@@ -92,6 +137,11 @@ impl Tools {
         }
         if let Some(facts) = result.facts {
             summary.facts(facts, &result);
+        }
+        if summary.failed
+            && let Some(program) = self.program(parent)
+        {
+            program.failed += 1;
         }
         if summary.suppressed {
             return String::new();
@@ -121,6 +171,7 @@ struct Summary {
     duration: Option<i64>,
     attention: bool,
     suppressed: bool,
+    failed: bool,
 }
 
 impl Summary {
@@ -141,6 +192,7 @@ impl Summary {
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
             attention: result.failed || result.interrupted || result.skipped,
             suppressed: false,
+            failed: result.failed,
         }
     }
 
@@ -177,6 +229,7 @@ impl Summary {
                 if exit != 0 || result.failed {
                     self.status = format!("exit {exit}");
                     self.attention = true;
+                    self.failed = true;
                 }
             } else if running && !result.failed {
                 self.status = "running".into();
@@ -187,6 +240,7 @@ impl Summary {
             if !error.is_empty() {
                 self.status = "failed".into();
                 self.attention = true;
+                self.failed = true;
                 self.reason = one_line(error);
             }
         }

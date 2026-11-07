@@ -81,7 +81,9 @@ not a security boundary.
 Interactive sessions show compact tool rows by default: a short verb, recorded
 execution time when available, and a bounded hint. File changes, search counts,
 test totals, plan progress, shell process IDs, and exceptional outcomes come from
-recorded tool facts. Nested code-mode results use the same rows with indentation.
+recorded tool facts. Nested code-mode results use the same rows, indented under a
+`λ program` row, and the status line names the open nested call. The closing
+program row counts its calls and gives a failure's reason, never the source.
 Successful tool payloads stay in session history. Pass `ev --compact=false` or
 `ev resume --compact=false` for expanded tool previews and memory notes;
 `ev view dump --live ID` shows the full history. Approval and question prompts

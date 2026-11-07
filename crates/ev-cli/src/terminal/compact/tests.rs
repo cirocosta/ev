@@ -893,3 +893,104 @@ fn plan_without_structured_facts_keeps_the_existing_call_hint() {
         );
     }
 }
+
+fn program_call() -> ToolCall {
+    let source = r#"(call "shell" {"command":"private source"})"#;
+    call("p", ev_protocol::CODEMODE_TOOL, json!({"source":source}))
+}
+
+#[test]
+fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
+    let mut tools = Tools::new(true);
+    assert_eq!(tools.start("", &program_call(), 80), "λ program");
+    assert_eq!(tools.running(), None);
+    let shell = call("a", "shell", json!({"command":"sleep 9\necho x"}));
+    assert_eq!(tools.start("p", &shell, 80), "");
+    assert_eq!(
+        tools.running().as_deref(),
+        Some("program: run sleep 9 echo x")
+    );
+    let first = tools.finish(
+        "p",
+        Outcome {
+            id: "a",
+            ..outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":"x"}"#)
+        },
+        80,
+    );
+    assert!(first.starts_with("· run"), "{first}");
+    assert_eq!(tools.running(), None);
+    tools.start("p", &call("b", "shell", json!({"command":"false"})), 80);
+    let second = tools.finish(
+        "p",
+        Outcome {
+            id: "b",
+            ..outcome(r#"{"id":"sh2","running":false,"exit_code":1,"output":""}"#)
+        },
+        80,
+    );
+    assert!(second.starts_with("! run"), "{second}");
+    let run = Run {
+        start: "2026-10-30T00:00:00Z".parse().unwrap(),
+        duration_ms: 1200,
+    };
+    let row = tools.finish(
+        "",
+        Outcome {
+            id: "p",
+            run: Some(&run),
+            ..outcome(r#"{"ok":true}"#)
+        },
+        80,
+    );
+    assert_eq!(row, "· program    1.2s  2 calls, 1 failed");
+    assert!(tools.pending.is_empty());
+}
+
+#[test]
+fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
+    let mut tools = Tools::new(true);
+    tools.start("", &program_call(), 120);
+    tools.start("p", &call("a", "read_file", json!({"path":"gone"})), 120);
+    tools.finish(
+        "p",
+        Outcome {
+            id: "a",
+            failed: true,
+            ..outcome("no such file")
+        },
+        120,
+    );
+    let row = tools.finish(
+        "",
+        Outcome {
+            id: "p",
+            failed: true,
+            ..outcome("error: line 1, column 9: read_file failed\nprivate detail")
+        },
+        120,
+    );
+    assert_eq!(
+        row,
+        "! program          error: line 1, column 9: read_file failed | 1 call, 1 failed [failed]"
+    );
+}
+
+#[test]
+fn program_without_calls_stays_bare_and_expanded_mode_keeps_the_source() {
+    let mut tools = Tools::new(true);
+    tools.start("", &program_call(), 80);
+    let row = tools.finish(
+        "",
+        Outcome {
+            id: "p",
+            ..outcome("3")
+        },
+        80,
+    );
+    assert_eq!(row.trim_end(), "· program");
+    let mut expanded = Tools::new(false);
+    let header = expanded.start("", &program_call(), 80);
+    assert!(header.starts_with("λ (call"), "{header}");
+    assert_eq!(expanded.running(), None);
+}
