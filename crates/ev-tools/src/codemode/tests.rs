@@ -151,6 +151,7 @@ fn iteration_forms_preserve_order() {
         r#"["c","d","a","b"]"#
     );
     assert!(err(r#"(sort-by s (list "b" 1) s)"#).contains("all numbers or all strings"));
+    assert!(err("(sort-by x [3 null 1] x)").contains("all numbers or all strings, not null"));
     assert!(err("(filter x (list 1) 1)").contains("booleans"));
     assert!(err("(map x 1 x)").contains("iteration needs an array, not number"));
     assert!(err(r#"(map x (object "a" 1) x)"#).contains("(keys object)"));

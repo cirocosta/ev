@@ -971,10 +971,17 @@ fn compare(a: &Value, b: &Value) -> Result<Order, String> {
 fn sort(items: Vec<Value>, keys: &[Value]) -> Result<Vec<Value>, String> {
     let numbers = keys.iter().all(|k| matches!(k, Value::Num(_)));
     if !numbers && !keys.iter().all(|k| matches!(k, Value::Str(_))) {
-        return Err(
-            "sort-by keys must be all numbers or all strings; integers beyond 2^53 cannot be ordered"
-                .into(),
-        );
+        let odd = keys
+            .iter()
+            .find(|k| !matches!(k, Value::Num(_) | Value::Str(_)));
+        return Err(match odd {
+            Some(Value::Big(_)) => "sort-by cannot order integers beyond 2^53".into(),
+            Some(k) => format!(
+                "sort-by keys must be all numbers or all strings, not {}",
+                k.kind()
+            ),
+            None => "sort-by keys must be all numbers or all strings, not a mix of both".into(),
+        });
     }
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&i, &j| compare(&keys[i], &keys[j]).expect("uniform keys"));
