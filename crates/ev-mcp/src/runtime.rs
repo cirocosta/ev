@@ -724,6 +724,24 @@ done
         assert!(project_result(&json!({})).is_err());
     }
     #[test]
+    fn stray_stdout_lines_leave_the_server_usable() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let noisy = fs::read_to_string(&script)
+            .unwrap()
+            .replace("printf '{", "printf 'WARNING: deprecated flag\\n\\n{");
+        fs::write(&script, format!("echo 'Server starting on stdio'\n{noisy}")).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let result = manager.call(&spec.name, &json!({}), &off).unwrap();
+        assert_eq!(result.text, "observed");
+    }
+    #[test]
     fn stdio_selection_is_promoted_only_for_next_request_and_revalidated_before_effect() {
         let (dir, config) = fixture();
         let server = stdio_server(dir.path());

@@ -401,10 +401,11 @@ fn read_stdio(
             Ok(n) => {
                 for byte in &chunk[..n] {
                     if *byte == b'\n' {
-                        let result = serde_json::from_slice::<Value>(&frame)
-                            .map_err(|_| err("invalid MCP stdio message"));
+                        let parsed = serde_json::from_slice::<Value>(&frame);
                         frame.clear();
-                        let mut message = result;
+                        // a stray line does not disturb the framing around it.
+                        let Ok(value) = parsed else { continue };
+                        let mut message = Ok(value);
                         loop {
                             match sender.try_send(message) {
                                 Ok(()) => break,
@@ -695,12 +696,11 @@ impl EventDecoder {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if !data.is_empty() {
-                let value: Value =
-                    serde_json::from_str(&data).map_err(|_| err("invalid MCP event response"))?;
-                if id.is_some() && value.get("id").and_then(Value::as_u64) == id {
-                    return Ok(Some(value));
-                }
+            if let Ok(value) = serde_json::from_str::<Value>(&data)
+                && id.is_some()
+                && value.get("id").and_then(Value::as_u64) == id
+            {
+                return Ok(Some(value));
             }
             cursor += delimiter;
             start = cursor;
@@ -731,10 +731,10 @@ mod stream_tests {
         assert_eq!(result.unwrap()["result"]["text"], "é日本語");
     }
     #[test]
-    fn sse_skips_notifications_and_other_response_ids() {
+    fn sse_skips_junk_notifications_and_other_response_ids() {
         let mut decoder = EventDecoder::default();
         let bytes = format!(
-            "data: {}\n\ndata: {}\n\ndata: {}\n\n",
+            "data: not json\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\n",
             json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
             json!({"jsonrpc":"2.0","id":2,"result":{}}),
             json!({"jsonrpc":"2.0","id":3,"result":{"ok":true}})
