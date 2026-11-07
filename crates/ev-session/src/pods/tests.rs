@@ -381,6 +381,54 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
 }
 
 #[test]
+fn the_first_program_after_a_restart_reads_its_data_and_tells_the_model() {
+    for (source, failed, expected) in [
+        (
+            r#"(get (call "shell" {"command":"exit 3"}) "data" "exit_code")"#,
+            false,
+            "3",
+        ),
+        (
+            r#"(call "read_file" {"path":"missing.md"})"#,
+            true,
+            "\nfailed read_file missing.md: No such file",
+        ),
+    ] {
+        let (fixture, _script) = Fixture::scripted(ev_protocol::model::ToolCall {
+            id: "outer".into(),
+            name: "codemode".into(),
+            arguments: json!({ "source": source }),
+        });
+        let session = fixture.create(&new_id(), "kind-ev").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            owner.state.session["settings"]["permissions"] = json!("full-access");
+            owner.state.view.session.settings.permissions = "full-access".into();
+        }
+        let pod = Fixture::pod(&session);
+        fixture.manager.checkpoint_pod(&session).unwrap();
+        fixture.pods.delete(&pod).unwrap();
+        session.toolset().close();
+
+        session.claim("client").unwrap();
+        session.submit("client", crate::tests::input("go")).unwrap();
+        crate::tests::done(&session);
+        let events = session.events();
+        let outer = events
+            .iter()
+            .find(|e| text(&e["message"], "tool_call_id") == "outer")
+            .unwrap();
+        let shown = text(&outer["message"], "text");
+        assert_eq!(outer["message"]["failed"], failed, "{shown}");
+        // only what the program returns reaches the model, so the note goes
+        // there, once.
+        assert!(shown.starts_with(RESTARTED), "{shown}");
+        assert_eq!(shown.matches("pod was gone").count(), 1, "{shown}");
+        assert!(shown.contains(expected), "{shown}");
+    }
+}
+
+#[test]
 fn a_failed_start_is_resumed_by_the_same_request() {
     let fixture = Fixture::new();
     let id = new_id();

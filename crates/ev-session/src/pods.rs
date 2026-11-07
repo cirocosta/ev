@@ -1090,7 +1090,7 @@ pub(crate) fn recorded_uid(journal: &crate::Journal) -> Option<String> {
 
 /// What the model and the user learn with the first result from a pod the
 /// server started again.
-const RESTARTED: &str = "note: the session's pod was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n";
+pub(crate) const RESTARTED: &str = "note: the session's pod was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n";
 
 /// A pod session's runner: the pod's worker, with a note on the first
 /// result after the server started the pod again. Each call but a read
@@ -1121,8 +1121,12 @@ impl ev_tools::worker::Runner for Restarting {
         if !reads && let Some(session) = &session {
             session.pod_pending.store(true, Ordering::Release);
         }
-        let (mut result, data) = self.inner.run(call, cancelled, returns)?;
+        let (mut result, mut data) = self.inner.run(call, cancelled, returns)?;
         if self.notice.swap(false, Ordering::AcqRel) {
+            // the note could push the text past its cap and cut what a program parses.
+            if matches!(data, ev_tools::codemode::Data::FromText) {
+                data = ev_tools::codemode::Data::Json(result.text.clone());
+            }
             result.text.insert_str(0, RESTARTED);
         }
         Ok((result, data))
