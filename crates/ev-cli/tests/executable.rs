@@ -592,11 +592,15 @@ fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
     let dir = tempfile::tempdir().unwrap();
     let requests = silent_provider(dir.path());
     let mut ask = RunningAsk::start(dir.path(), &requests);
-    checked(
+    let closed = checked(
         command(dir.path())
             .args(["close", &ask.session])
             .output()
             .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&closed.stderr),
+        format!("ev: closed {}\n", ask.session)
     );
     let (code, stderr) = ask.finish();
     assert_eq!(code, Some(1), "{stderr}");

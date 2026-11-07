@@ -468,6 +468,8 @@ impl App {
                 review: None,
             },
         )?;
+        // last and a prefix do not say which session this was.
+        eprintln!("ev: closed {}", session.id);
         if let Some(volume) = &session.volume
             && !machine.is_empty()
         {
