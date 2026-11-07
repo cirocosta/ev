@@ -1122,9 +1122,8 @@ fn misspelled(words: &[String]) -> Option<String> {
     })
 }
 
-/// The command a word is, or is likely a typo of: its letters in another
-/// order behind the same first one, as stop is not post, or a plural
-/// command's singular.
+/// The command a word is, or is likely a typo of: behind the same first
+/// letter, its letters in another order, or one missing from a long command.
 fn near_command(word: &str) -> Option<&'static str> {
     let sorted = |text: &str| {
         let mut letters = text.as_bytes().to_vec();
@@ -1132,9 +1131,13 @@ fn near_command(word: &str) -> Option<&'static str> {
         letters
     };
     COMMANDS.iter().copied().find(|command| {
-        command.strip_suffix('s') == Some(word)
-            || word.as_bytes().first() == command.as_bytes().first()
-                && sorted(word) == sorted(command)
+        let dropped = || {
+            command.len() >= 6
+                && (1..command.len())
+                    .any(|at| word.strip_prefix(&command[..at]) == Some(&command[at + 1..]))
+        };
+        word.as_bytes().first() == command.as_bytes().first()
+            && (sorted(word) == sorted(command) || dropped())
     })
 }
 
@@ -1161,6 +1164,8 @@ mod prompt_tests {
     fn only_likely_typos_are_taken_for_commands() {
         for (word, command) in [
             ("session", "sessions"),
+            ("sesions", "sessions"),
+            ("volmes", "volumes"),
             ("sessoins", "sessions"),
             ("volume", "volumes"),
             ("clsoe", "close"),
