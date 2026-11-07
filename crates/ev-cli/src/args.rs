@@ -16,14 +16,12 @@ const COMMON: &[&str] = &[
     "image",
 ];
 
-/// Options that may repeat, each occurrence adding a value.
-const REPEATED: &[&str] = &["input"];
-
 #[derive(Debug, Clone, Default)]
 pub struct Args {
     pub words: Vec<String>,
+    /// Every `--input`, in order: only that option repeats.
+    pub inputs: Vec<String>,
     values: BTreeMap<String, String>,
-    lists: BTreeMap<String, Vec<String>>,
     booleans: BTreeSet<String>,
     present: BTreeSet<String>,
 }
@@ -95,12 +93,8 @@ impl Args {
                             .into(),
                     ));
                 }
-                if REPEATED.contains(&name) {
-                    parsed
-                        .lists
-                        .entry(name.to_owned())
-                        .or_default()
-                        .push(value.clone());
+                if name == "input" {
+                    parsed.inputs.push(value.clone());
                 }
                 parsed.values.insert(name.to_owned(), value);
             } else {
@@ -118,31 +112,30 @@ impl Args {
 
     /// Reject flags that cannot go together.
     fn check_combinations(&self) -> Result<()> {
-        let parsed = self;
-        if !matches!(parsed.get("permissions"), "" | "ask" | "full-access") {
+        if !matches!(self.get("permissions"), "" | "ask" | "full-access") {
             return Err(Error::Usage(
                 "--permissions must be full-access or ask".into(),
             ));
         }
-        if parsed.has("input") && parsed.has("cwd") {
+        if self.has("input") && self.has("cwd") {
             return Err(Error::Usage(
                 "--input builds the session's own volume; it excludes --cwd".into(),
             ));
         }
-        if parsed.has("pod") && parsed.has("on") {
+        if self.has("pod") && self.has("on") {
             return Err(Error::Usage(
                 "--pod and --on both choose the pod's pool; give one".into(),
             ));
         }
-        if parsed.has("on") {
-            parsed.pod_request()?;
+        if self.has("on") {
+            self.pod_request()?;
         }
-        if parsed.pod() && parsed.has("cwd") {
+        if self.pod() && self.has("cwd") {
             return Err(Error::Usage(
                 "--pod or --on runs the session in its own volume; it excludes --cwd".into(),
             ));
         }
-        if parsed.has("image") && !parsed.pod() {
+        if self.has("image") && !self.pod() {
             return Err(Error::Usage(
                 "--image chooses the image of a --pod or --on session".into(),
             ));
@@ -173,11 +166,6 @@ impl Args {
 
     pub fn get(&self, name: &str) -> &str {
         self.values.get(name).map_or("", String::as_str)
-    }
-
-    /// Every value of a repeated option, in order.
-    pub fn all(&self, name: &str) -> &[String] {
-        self.lists.get(name).map_or(&[], Vec::as_slice)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -275,7 +263,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            args.all("input"),
+            args.inputs,
             ["api=git:/srv/app#main", "web=git:/srv/site#main"]
         );
         assert!(parse(&["--input", "api=git:/srv/app#main", "--cwd", "/tmp"]).is_err());

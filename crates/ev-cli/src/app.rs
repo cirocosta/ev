@@ -605,19 +605,20 @@ impl App {
                 forwarded = vec!["open".into(), "--local".into(), session.id];
             }
         }
-        self.helper("ev-view", &forwarded, replace)
+        self.start_viewer(&forwarded, replace)
     }
 
-    fn helper(&self, name: &str, args: &[String], replace: bool) -> Result<()> {
+    fn start_viewer(&self, args: &[String], replace: bool) -> Result<()> {
+        const VIEWER: &str = "ev-view";
         let executable = std::env::current_exe()?;
         let beside = executable
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join(name);
+            .join(VIEWER);
         let path = if beside.is_file() {
             beside
         } else {
-            PathBuf::from(name)
+            PathBuf::from(VIEWER)
         };
         let mut command = Command::new(&path);
         command
@@ -625,18 +626,13 @@ impl App {
             .env("EV_STATE", &self.paths.state)
             .env("EV_HOME", &self.paths.config)
             .env("CODEX_HOME", &self.paths.codex)
-            .env("EV_BIN", &executable);
-        if name == "ev-view" {
-            command.env_remove("EV_VIEW_EXEC");
-        }
+            .env("EV_BIN", &executable)
+            .env_remove("EV_VIEW_EXEC");
         if replace {
-            if name == "ev-view" {
-                command.env("EV_VIEW_EXEC", "1");
-            }
+            command.env("EV_VIEW_EXEC", "1");
             return Err(command.exec().into());
         }
-        let window = name == "ev-view" && crate::view::window(args);
-        if window {
+        if crate::view::window(args) {
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -647,14 +643,10 @@ impl App {
         }
         let status = command.status().map_err(|error| {
             Error::Message(format!(
-                "cannot start {name}: {error}; install it beside ev"
+                "cannot start {VIEWER}: {error}; install it beside ev"
             ))
         })?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::Child(status.code().unwrap_or(1)))
-        }
+        crate::pod::exited(status)
     }
 }
 

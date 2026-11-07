@@ -185,7 +185,8 @@ fn pod(session: &SessionInfo) -> Result<&ev_protocol::SessionPod> {
         .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))
 }
 
-fn exited(status: std::process::ExitStatus) -> Result<()> {
+/// A helper's failure becomes this process's exit status.
+pub(crate) fn exited(status: std::process::ExitStatus) -> Result<()> {
     if status.success() {
         Ok(())
     } else {

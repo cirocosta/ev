@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Endpoint};
@@ -126,7 +126,8 @@ impl Paths {
             .stderr(log)
             .process_group(0)
             .spawn()?;
-        let mut child = DetachedChild(Some(child));
+        let mut detached = DetachedChild(Some(child));
+        let child = detached.0.as_mut().expect("owned detached child");
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             if let Ok(info) = client.info() {
@@ -237,12 +238,6 @@ fn absent(error: &ev_client::Error) -> bool {
 }
 
 struct DetachedChild(Option<Child>);
-
-impl DetachedChild {
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.0.as_mut().expect("owned detached child").try_wait()
-    }
-}
 
 impl Drop for DetachedChild {
     fn drop(&mut self) {

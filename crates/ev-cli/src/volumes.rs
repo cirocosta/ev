@@ -15,7 +15,7 @@ const USAGE: &str = "volumes accepts no arguments, show HANDLE, remove HANDLE, e
 pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> {
     let cwd = std::env::current_dir()?;
     let mut inputs = args
-        .all("input")
+        .inputs
         .iter()
         .map(|spec| {
             let mut input = VolumeInput::parse(spec).map_err(Error::Usage)?;
@@ -28,7 +28,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         .collect::<Result<Vec<_>>>()?;
     if !local && inputs.iter().any(|input| !input.directory.is_empty()) {
         // a remote server would read its own directory of that name.
-        for spec in args.all("input") {
+        for spec in &args.inputs {
             if let Some((_, path)) = spec.split_once("=dir:")
                 && !std::path::Path::new(path).is_absolute()
             {
