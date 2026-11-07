@@ -118,7 +118,7 @@ pub(crate) fn read_unrecorded(
             .and_then(|facts| facts.read.as_ref())
             .filter(|read| read.end > 0 || read.total == 0)
             .map(|read| {
-                let complete = read.start == 1 && whole >= read.total;
+                let complete = (read.start == 1 || read.total == 0) && whole >= read.total;
                 coordination::Seen::new(observations, key, complete)
             });
         Ok((result, data, seen))

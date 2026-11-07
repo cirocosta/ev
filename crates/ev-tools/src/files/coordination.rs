@@ -662,6 +662,22 @@ mod tests {
     }
 
     #[test]
+    fn any_read_of_an_empty_file_shows_all_of_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        save(&path, "");
+        assert!(!run(&tools, "read_file", json!({"path":"file","start_line":5})).failed);
+        let write = run(
+            &tools,
+            "write_file",
+            json!({"path":"file","content":"seen"}),
+        );
+        assert!(!write.failed, "{}", write.text);
+    }
+
+    #[test]
     fn a_write_creates_a_missing_file_however_stale_its_path() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
