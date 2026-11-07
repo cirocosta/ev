@@ -646,35 +646,63 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     )
 }
 
-fn activity_label(
+fn agent_label(
     key: Key,
     tool: &ToolCallItem,
-    cwd: &str,
-    (color, expanded): (ev_gui::Rgba, bool),
-    machine: &str,
+    color: ev_gui::Rgba,
+    (machine, delegation): (&str, Option<&ev_protocol::DelegationState>),
     view: &Entity<SessionView>,
-) -> AnyElement {
-    if let Some(child) = &tool.child {
-        let machine = crate::subagent::linked_machine(&child.machine, machine).to_string();
-        let task = tool
-            .call
-            .arguments
-            .get("task")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        return div()
+) -> Option<AnyElement> {
+    let child = tool.child.as_ref();
+    let session = child.map(|c| c.session.as_str()).or_else(|| {
+        (tool.call.name == "subagent")
+            .then(|| {
+                tool.call
+                    .arguments
+                    .get("session")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .flatten()
+    });
+    let session = session.filter(|s| !s.is_empty())?;
+    let route = child
+        .map(|c| c.machine.as_str())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            tool.call
+                .arguments
+                .get("machine")
+                .and_then(serde_json::Value::as_str)
+                .filter(|m| !m.is_empty())
+        })
+        .or_else(|| delegation.map(|d| d.machine.as_str()))
+        .unwrap_or_default();
+    let machine = crate::subagent::linked_machine(route, machine).to_string();
+    let task = tool
+        .call
+        .arguments
+        .get("task")
+        .and_then(serde_json::Value::as_str)
+        .filter(|task| !task.trim().is_empty())
+        .or_else(|| delegation.map(|d| d.task.as_str()))
+        .unwrap_or_default();
+    let verb = tools::call_verb(&tool.call, tool.result.as_ref());
+    Some(
+        div()
             .flex()
             .items_center()
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(verb_cell(verb(tool), color, "activity-action"))
-            .child(
-                session_link(key, view, machine, child.session.clone(), task.to_string())
-                    .max_w(relative(0.5))
-                    .min_w_0()
-                    .truncate(),
-            )
+            .child(verb_cell(
+                if task.is_empty() && !verb.ends_with("agent") {
+                    format!("{verb} agent").into()
+                } else {
+                    SharedString::from(verb)
+                },
+                colors::action(color),
+                "activity-child-action",
+            ))
             .when(!task.trim().is_empty(), |label| {
                 label.child(
                     div()
@@ -685,13 +713,31 @@ fn activity_label(
                         .overflow_hidden()
                         .text_color(color)
                         .debug_selector(|| "activity-child-task".into())
-                        .child(path::PathText::plain(format!(
-                            "to {}",
-                            task.split_whitespace().collect::<Vec<_>>().join(" ")
-                        ))),
+                        .child(path::PathText::plain(
+                            task.split_whitespace().collect::<Vec<_>>().join(" "),
+                        )),
                 )
             })
-            .into_any_element();
+            .child(
+                session_link(key, view, machine, session.to_string(), task.to_string())
+                    .max_w(relative(0.5))
+                    .min_w_0()
+                    .truncate(),
+            )
+            .into_any_element(),
+    )
+}
+
+fn activity_label(
+    key: Key,
+    tool: &ToolCallItem,
+    cwd: &str,
+    (color, expanded): (ev_gui::Rgba, bool),
+    (machine, delegation): (&str, Option<&ev_protocol::DelegationState>),
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    if let Some(label) = agent_label(key, tool, color, (machine, delegation), view) {
+        return label;
     }
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
         call_text("memory", "Removed memory", String::new(), color)
@@ -863,7 +909,7 @@ pub fn tool(
     key: Key,
     tool: &ToolCallItem,
     (status, body, listing, shown): (&Status, &Body, Option<Listing<'_>>, Shown),
-    (machine, cwd): (&str, &str),
+    (machine, cwd, delegation): (&str, &str, Option<&ev_protocol::DelegationState>),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if let Body::Program(program) = body {
@@ -913,7 +959,8 @@ pub fn tool(
                     .child(label)
                     .into_any_element()
             } else {
-                activity_label(key, tool, cwd, (color, expanded), machine, view)
+                let scope = (machine, delegation);
+                activity_label(key, tool, cwd, (color, expanded), scope, view)
             },
         )
         .children(details(tools::details(&tool.call, result)));
@@ -1675,7 +1722,9 @@ fn session_link_named(
     task: String,
     name: String,
 ) -> Stateful<Div> {
-    let identity = format!("{machine} · {session}");
+    let tooltip = view.clone();
+    let tooltip_machine = machine.clone();
+    let tooltip_session = session.clone();
     let mouse = view.clone();
     let link_id = if name == "another session" {
         "peer-name"
@@ -1687,11 +1736,10 @@ fn session_link_named(
         .ml_1()
         .flex_none()
         .tooltip(move |_, cx| {
-            cx.new(|_| ChildTip {
-                identity: identity.clone(),
-                task: task.clone(),
-            })
-            .into()
+            let tip = tooltip
+                .read(cx)
+                .agent_tip(key, &tooltip_machine, &tooltip_session, &task);
+            cx.new(|_| tip).into()
         })
         .rounded_md()
         .text_color(theme::link())
@@ -1709,41 +1757,6 @@ fn session_link_named(
             });
         })
         .child(name)
-}
-
-struct ChildTip {
-    identity: String,
-    task: String,
-}
-
-impl ev_gui::Render for ChildTip {
-    fn render(
-        &mut self,
-        _: &mut ev_gui::Window,
-        _: &mut ev_gui::Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id("activity-child-tooltip")
-            .debug_selector(|| "activity-child-tooltip".into())
-            .max_w(px(480.))
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .p_2()
-            .rounded_sm()
-            .bg(theme::raised())
-            .text_xs()
-            .text_color(theme::text())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .debug_selector(|| "activity-child-session-id".into())
-                    .font_family(theme::MONO)
-                    .child(self.identity.clone()),
-            )
-            .child(self.task.clone())
-    }
 }
 
 /// The line under a subagent call while its child has no steps to show.

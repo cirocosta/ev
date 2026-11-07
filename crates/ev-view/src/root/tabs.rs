@@ -109,6 +109,7 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
+        (self.tab_destination == Some(column.id)).hash(&mut hash);
         // explicit navigation must prepaint even when this column stays active.
         self.tab_reveal
             .as_ref()
@@ -135,6 +136,7 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
+        self.tab_destination.hash(&mut hash);
         for key in self.workbench.local_tabs() {
             self.hash_tab(key, &mut hash);
         }
@@ -183,6 +185,7 @@ impl Root {
             .min_w_0()
             .bg(theme::ground())
             .px_2()
+            .relative()
             .child(
                 div()
                     .on_children_prepainted(move |_, _, cx| {
@@ -210,6 +213,27 @@ impl Root {
                         },
                     )),
             )
+            .when(self.tab_destination.is_some(), |strip| {
+                strip.child(Self::tab_append_cue())
+            })
+    }
+
+    // outside the scrolling tabs: the label means append even with hidden tabs.
+    pub(super) fn tab_append_cue() -> impl IntoElement {
+        div()
+            .debug_selector(|| "tab-append-cue".into())
+            .absolute()
+            .right(px(4.))
+            .top(px(4.))
+            .bottom(px(4.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_color(theme::accent())
+            .text_size(px(12.))
+            .child("Append tab")
     }
 
     pub(super) fn conversation_tab(
@@ -226,26 +250,24 @@ impl Root {
         let file = matches!(surface, Surface::File { .. })
             .then(|| self.file_tabs.get(key).cloned())
             .flatten();
-        let hint = file.as_ref().map_or_else(
-            || format!("{} ({})", title, key.0),
-            |file| {
-                format!(
-                    "{}\non {} / {}",
-                    file.absolute_path.as_deref().unwrap_or(&file.path),
-                    file.machine,
-                    file.session
-                )
-            },
-        );
+        let hint = tab_hint(&title, key, file.as_ref());
         let close_hint = if file.is_some() {
             "Close file"
         } else {
             "Close tab (keeps the conversation)"
         };
         let mark = self.tab_mark(key);
+        let preview = TabPreview {
+            title: title.clone(),
+            file: file.clone(),
+            mark,
+        };
         let menu = surface.clone();
         let debug_key = key.1.clone();
         let is_file = matches!(surface, Surface::File { .. });
+        let dragging = cx
+            .active_drag::<super::workbench_ui::PaneTab>()
+            .is_some_and(|tab| tab.0 == *surface);
         div()
             .id(crate::cards::hashed("conversation-tab", surface))
             .debug_selector(move || {
@@ -258,6 +280,7 @@ impl Root {
                 }
             })
             .group("conversation-tab")
+            .when(dragging, |tab| tab.opacity(0.5))
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -293,7 +316,7 @@ impl Root {
             }))
             .on_drag(
                 super::workbench_ui::PaneTab(surface.clone()),
-                |tab, _, _, cx| cx.new(|_| tab.clone()),
+                move |_, _, _, cx| cx.new(|_| preview.clone()),
             )
             .on_mouse_down(
                 ev_gui::MouseButton::Right,
@@ -765,6 +788,51 @@ impl Render for TabHint {
             .text_color(theme::text())
             .child(self.0.clone())
     }
+}
+
+#[derive(Clone)]
+struct TabPreview {
+    title: String,
+    file: Option<crate::session::FileTab>,
+    mark: crate::attention::Mark,
+}
+
+impl Render for TabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "pane-tab-preview".into())
+            .flex()
+            .items_center()
+            .w(px(TAB))
+            .h(px(theme::TABS))
+            .px_2()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::ground())
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .when(self.mark != crate::attention::Mark::Quiet, |tab| {
+                tab.child(crate::attention::dot(self.mark))
+            })
+            .child(tab_label(self.title.clone(), self.file.clone()))
+    }
+}
+
+fn tab_hint(title: &str, key: &Key, file: Option<&crate::session::FileTab>) -> String {
+    file.map_or_else(
+        || format!("{} ({})", title, key.0),
+        |file| {
+            format!(
+                "{}\non {} / {}",
+                file.absolute_path.as_deref().unwrap_or(&file.path),
+                file.machine,
+                file.session
+            )
+        },
+    )
 }
 
 fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Div {

@@ -66,14 +66,52 @@ impl Render for ChildNavigation {
                     live: None,
                 },
             ),
-            ("test", "/work"),
+            ("test", "/work", None),
             &self.view,
         ))
     }
 }
 
 #[ev_gui::test]
-fn subagent_identity_stays_fixed_and_hover_reveals_it(cx: &mut TestAppContext) {
+fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (_, cx) = cx.add_window_view(|_, _| ChildNavigation {
+        view,
+        machine: "remote".into(),
+        width: 900.,
+    });
+    cx.simulate_resize(ev_gui::size(px(1000.), px(500.)));
+    draw(cx);
+    let label = cx.debug_bounds("activity-child-name").unwrap();
+    assert!(
+        label.size.width <= px(360.),
+        "long tasks must not fill wide rows"
+    );
+    cx.simulate_mouse_move(label.center(), None, ev_gui::Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("activity-child-session-id").is_some());
+    for field in [
+        "activity-child-machine",
+        "activity-child-started",
+        "activity-child-model",
+        "activity-child-provider",
+        "activity-child-effort",
+    ] {
+        assert!(
+            cx.debug_bounds(field).is_some(),
+            "the tooltip shows {field} even when its value is unavailable"
+        );
+    }
+    let tip = cx.debug_bounds("activity-child-tooltip").unwrap();
+    assert!(tip.size.width <= px(440.));
+    assert!(tip.size.height <= px(320.));
+    assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), label);
+}
+
+#[ev_gui::test]
+fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppContext) {
     let mut id_width = None;
     for width in [360., 900.] {
         let view = session(cx);
@@ -89,7 +127,10 @@ fn subagent_identity_stays_fixed_and_hover_reveals_it(cx: &mut TestAppContext) {
             .expect("task is separate from the ID link");
         let row = cx.debug_bounds("activity-tool-0-0").unwrap();
         assert!(id.size.width < px(120.), "only the short ID is linked");
-        assert!(task.left() > id.right());
+        assert!(
+            task.right() <= id.left(),
+            "the task leads; the ID is secondary"
+        );
         assert!(task.right() <= row.right());
         assert!(task.size.width > px(30.));
         if let Some(previous) = id_width {
@@ -165,6 +206,81 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
             "name supports Enter and Space after redraw"
         );
     }
+}
+
+struct WaitNavigation(
+    Entity<SessionView>,
+    Option<ev_protocol::DelegationState>,
+    serde_json::Value,
+);
+
+impl Render for WaitNavigation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut wait = call("subagent", "");
+        wait.call.arguments = self.2.clone();
+        // the durable launch owns the inline child, so waits have no child link.
+        wait.child = None;
+        div().w(px(360.)).child(super::tool(
+            0,
+            key(0),
+            &wait,
+            (
+                &Status::Done,
+                &Body::Text("legacy result".into()),
+                None,
+                Shown {
+                    expanded: false,
+                    full: false,
+                    inline: false,
+                    live: None,
+                },
+            ),
+            ("test", "/work", self.1.as_ref()),
+            &self.0,
+        ))
+    }
+}
+
+#[ev_gui::test]
+fn agent_wait_recovers_task_and_route_without_an_inline_child(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (navigation, cx) = cx
+        .add_window_view(|_, _| WaitNavigation(view.clone(), None, json!({"session":"child-id"})));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = opened.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &crate::session::OpenSession, _| {
+            events
+                .borrow_mut()
+                .push((event.machine.clone(), event.session.clone()));
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("activity-child-action").is_some());
+    assert!(cx.debug_bounds("activity-child-name").is_some());
+    assert!(
+        cx.debug_bounds("activity-child-task").is_none(),
+        "do not invent a task"
+    );
+    navigation.update(cx, |navigation, cx| {
+        navigation.1 = Some(ev_protocol::DelegationState {
+            child: "child-id".into(),
+            task: "Review the feed labels and navigation".into(),
+            machine: "remote".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    draw(cx);
+    let task = cx.debug_bounds("activity-child-task").unwrap();
+    let link = cx.debug_bounds("activity-child-name").unwrap();
+    assert!(task.size.width > px(30.));
+    assert!(task.right() <= link.left());
+    cx.simulate_click(link.center(), ev_gui::Modifiers::default());
+    assert_eq!(
+        opened.borrow().as_slice(),
+        &[("remote".into(), "child-id".into())]
+    );
 }
 
 struct NoteNavigation {
@@ -382,7 +498,7 @@ impl Render for Activity {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.view,
             ),
             Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
@@ -697,7 +813,7 @@ impl Render for Commands {
                             live: None,
                         },
                     ),
-                    ("test", "/work"),
+                    ("test", "/work", None),
                     &self.0,
                 ))
         }))
@@ -766,7 +882,7 @@ impl Render for MachineSelections {
                     live: None,
                 },
             ),
-            ("test", "/work"),
+            ("test", "/work", None),
             &self.0,
         ))
     }
@@ -828,7 +944,7 @@ impl Render for AskPreview {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.0,
             ))
     }
@@ -855,4 +971,34 @@ fn ask_prose_preview_wraps_and_respects_expansion_limit(cx: &mut TestAppContext)
         heights[1] > heights[0] + px(400.),
         "full prose expands: {heights:?}"
     );
+}
+
+#[ev_gui::test]
+fn agent_wait_and_stop_preserve_explicit_machine_without_launch_metadata(cx: &mut TestAppContext) {
+    for action in ["", "stop"] {
+        let view = session(cx);
+        let (_, cx) = cx.add_window_view(|_, _| {
+            WaitNavigation(
+                view.clone(),
+                None,
+                json!({"session":"child-id", "machine":"remote", "action":action}),
+            )
+        });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = opened.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &crate::session::OpenSession, _| {
+                events
+                    .borrow_mut()
+                    .push((event.machine.clone(), event.session.clone()));
+            })
+        });
+        draw(cx);
+        let link = cx.debug_bounds("activity-child-name").unwrap();
+        cx.simulate_click(link.center(), ev_gui::Modifiers::default());
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &[("remote".into(), "child-id".into())]
+        );
+    }
 }

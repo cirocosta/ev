@@ -56,7 +56,7 @@ impl Render for NarrowAction {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.view,
             ))
     }
@@ -140,7 +140,13 @@ fn narrow_agent_and_program_actions_keep_links_and_status_inside_the_row(cx: &mu
                 });
                 cx.update(|window, cx| window.draw(cx).clear());
                 let row = cx.debug_bounds("action-row").unwrap();
-                let prefix = cx.debug_bounds("activity-action").unwrap();
+                let prefix = cx
+                    .debug_bounds(if name == "subagent" {
+                        "activity-child-action"
+                    } else {
+                        "activity-action"
+                    })
+                    .unwrap();
                 let target = cx.debug_bounds(target).unwrap();
                 let status = cx.debug_bounds("activity-status").unwrap();
                 assert!(

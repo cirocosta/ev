@@ -489,7 +489,7 @@ impl SessionView {
         }
     }
 
-    fn machine_for(&self, key: Key) -> &str {
+    pub(super) fn machine_for(&self, key: Key) -> &str {
         key.call
             .and_then(|call| self.children.get(&call))
             .map_or(&self.machine, |child| &child.machine)
@@ -704,13 +704,9 @@ impl SessionView {
             None => self.children.get(&(key.entry, key.item)),
             Some(_) => None,
         };
-        let durable = key.call.is_none()
-            && self
-                .transcript
-                .state
-                .delegations
-                .iter()
-                .any(|d| d.call == tool.call.id);
+        let delegation =
+            tools::agent_delegation(tool, &self.shown_transcript(key).state.delegations);
+        let durable = key.call.is_none() && delegation.is_some_and(|d| d.call == tool.call.id);
         let shown = cards::Shown {
             expanded,
             full: self.folds.full.contains(&key),
@@ -725,7 +721,7 @@ impl SessionView {
             key,
             tool,
             (status, body, listing, shown),
-            (machine, self.cwd_for(key)),
+            (machine, self.cwd_for(key), delegation),
             view,
         );
         let attachments = tool.result.as_ref().and_then(|r| r.attachments.as_deref());

@@ -871,7 +871,7 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     /// On drag initiation, this callback will be used to create a new view to render the dragged value for a
     /// drag and drop operation. This API should also be used as the equivalent of 'on drag start' with
     /// the [`InteractiveElement::on_drag_move`] API.
-    /// The callback also has access to the offset of triggering click from the origin of parent element.
+    /// The callback receives the original mouse-down offset from this element's origin.
     /// The fluent API equivalent to [`Interactivity::on_drag`]
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -1726,9 +1726,13 @@ impl Interactivity {
         cx: &mut App,
     ) {
         let handlers = self.handlers.as_deref_mut();
-        let has_drag_over_styles = handlers
-            .as_ref()
-            .is_some_and(|h| !h.drag_over_styles.is_empty());
+        let has_drag_over_styles = handlers.as_ref().is_some_and(|h| {
+            cx.active_drag.as_ref().is_some_and(|drag| {
+                h.drag_over_styles
+                    .iter()
+                    .any(|(state_type, _)| *state_type == drag.value.as_ref().type_id())
+            })
+        });
         let (
             mouse_down_listeners,
             mouse_up_listeners,
@@ -1811,7 +1815,10 @@ impl Interactivity {
             let current_view = window.current_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
+                if phase == DispatchPhase::Capture
+                    && (hovered != was_hovered
+                        || hovered && has_drag_over_styles && cx.has_active_drag())
+                {
                     cx.notify(current_view);
                 }
             });
@@ -1864,7 +1871,10 @@ impl Interactivity {
                             && event.button == MouseButton::Left
                             && hitbox.is_hovered(window)
                         {
-                            *pending_mouse_down.borrow_mut() = Some(event.clone());
+                            *pending_mouse_down.borrow_mut() = Some(PendingMouseDown {
+                                event: event.clone(),
+                                cursor_offset: event.position - hitbox.origin,
+                            });
                             cx.notify(current_view);
                         }
                     }
@@ -1872,20 +1882,21 @@ impl Interactivity {
 
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let hitbox = hitbox.clone();
                     move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;
                         }
 
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
-                        if let Some(mouse_down) = pending_mouse_down.clone()
+                        if let Some(mouse_down) = pending_mouse_down.as_ref()
                             && !cx.has_active_drag()
-                            && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
+                            && (event.position - mouse_down.event.position).magnitude()
+                                > DRAG_THRESHOLD
                             && let Some((drag_value, drag_listener)) = drag_listener.take()
                         {
                             *clicked_state.borrow_mut() = ElementClickedState::default();
-                            let cursor_offset = event.position - hitbox.origin;
+                            // keep the original grab point even if layout changed after the press.
+                            let cursor_offset = mouse_down.cursor_offset;
                             let drag =
                                 (drag_listener)(drag_value.as_ref(), cursor_offset, window, cx);
                             cx.active_drag = Some(AnyDrag {
@@ -1935,7 +1946,8 @@ impl Interactivity {
                         DispatchPhase::Capture => {
                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                             if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
-                                captured_mouse_down = pending_mouse_down.take();
+                                captured_mouse_down =
+                                    pending_mouse_down.take().map(|press| press.event);
                                 cx.notify(current_view);
                             } else if pending_mouse_down.is_some() {
                                 // Clear the pending mouse down event (without firing click handlers)
@@ -2246,17 +2258,22 @@ pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<bool>>>,
-    pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
+    pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<PendingMouseDown>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     tooltip_owner: Option<Rc<TooltipOwnerState>>,
+}
+
+pub(crate) struct PendingMouseDown {
+    event: MouseDownEvent,
+    cursor_offset: Point<Pixels>,
 }
 
 // geometry and identity become authoritative only after retryable prepaint completes.
 pub(crate) struct TooltipOwnerState {
     committed: Cell<Option<(Bounds<Pixels>, HitboxId)>>,
     active: Rc<RefCell<Option<ActiveTooltip>>>,
-    pending: Rc<RefCell<Option<MouseDownEvent>>>,
+    pending: Rc<RefCell<Option<PendingMouseDown>>>,
 }
 
 impl TooltipOwnerState {
@@ -2699,6 +2716,11 @@ impl ScrollHandle {
     /// Return the bounds into which this child is painted
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().bounds
+    }
+
+    /// child layout bounds before the current scroll offset is applied.
+    pub fn bounds_for_item(&self, index: usize) -> Option<Bounds<Pixels>> {
+        self.0.borrow().child_bounds.get(index).copied()
     }
 
     /// Update [ScrollHandleState]'s active item for scrolling to in prepaint
