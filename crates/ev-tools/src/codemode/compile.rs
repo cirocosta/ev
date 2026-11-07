@@ -747,14 +747,6 @@ impl Compiler {
                 arity(n >= 1, "value...")?;
                 (Op::Concat(to_u32(n)), None)
             }
-            "+" | "*" if n == 1 => {
-                // (+ x) is x, still checked as a number.
-                self.expr(&args[0])?;
-                self.constant(Const::Num(if name == "+" { 0.0 } else { 1.0 }), at)?;
-                return self
-                    .emit(if name == "+" { Op::Add } else { Op::Mul }, at)
-                    .map(drop);
-            }
             "+" | "*" => {
                 arity(n >= 2, "number number...")?;
                 let op = if name == "+" { Op::Add } else { Op::Mul };

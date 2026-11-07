@@ -698,8 +698,9 @@ fn let_binds_several_names_in_order() {
 fn shorthands_models_reach_for() {
     assert_eq!(ok("(slice [1 2 3 4] 2)"), "[3,4]");
     assert_eq!(ok(r#"(slice "service=billing" 8)"#), r#""billing""#);
-    assert_eq!(ok("(list (+ 3) (* 4))"), "[3,4]");
-    assert!(err(r#"(+ "a")"#).contains("needs numbers"));
+    // one argument is a misplaced ): this meant (+ (get [5 6] 0) 1).
+    assert!(err("(+ (get [5 6] 0 1))").contains("(+ number number...); got 1 argument"));
+    assert!(err("(* 4)").contains("(* number number...); got 1 argument"));
     // a closing bracket closes the forms left open inside it.
     assert_eq!(ok(r#"{"r" (reverse (list 1 2)}"#), r#"{"r":[2,1]}"#);
     assert_eq!(ok("[(+ 1 (* 2 3]"), "[7]");
