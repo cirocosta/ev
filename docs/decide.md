@@ -63,8 +63,8 @@ the session never asked Jev, its agent ended the turn without calling `decide`.
 
 ## Output
 
-The session ID and the agent's prose go to stderr. With an answer, stdout
-gets one line of JSON:
+The session ID, the agent's prose, and any refusal go to stderr. With an answer,
+stdout gets one line of JSON:
 
 ```json
 {"session":"0d6c…","decision":"no","reason":"Not ready: parse() panics on empty input.","evidence":"src/parse.rs:42 indexes the first byte without a length check …","choice":"no","confidence":0.94,"probabilities":{"no":0.94,"yes":0.06},"model":"jev-1.14.0","usage":{"input_tokens":812,"output_tokens":3}}

@@ -779,25 +779,37 @@ fn unattended_response(
 ) -> std::result::Result<(), ev_client::Error> {
     match event.kind.as_str() {
         TYPE_APPROVAL => match event.approval.as_ref() {
-            Some(approval) => client.decide(
-                session,
-                &Decision {
-                    approval: approval.id.clone(),
-                    reason: "an unattended session cannot ask for approval".into(),
-                    ..Decision::default()
-                },
-            ),
+            Some(approval) => {
+                client.decide(
+                    session,
+                    &Decision {
+                        approval: approval.id.clone(),
+                        reason: "an unattended session cannot ask for approval".into(),
+                        ..Decision::default()
+                    },
+                )?;
+                // the tool's name only: its effect is model-written text.
+                say!(
+                    "ev: refused {}: no one attends this session to approve it",
+                    approval.tool
+                );
+                Ok(())
+            }
             None => Ok(()),
         },
         TYPE_QUESTION => match event.question.as_ref() {
-            Some(question) => client.answer(
-                session,
-                &Answer {
-                    question: question.id.clone(),
-                    answers: vec![ev_protocol::Reply::default(); question.questions.len()],
-                    ..Answer::default()
-                },
-            ),
+            Some(question) => {
+                client.answer(
+                    session,
+                    &Answer {
+                        question: question.id.clone(),
+                        answers: vec![ev_protocol::Reply::default(); question.questions.len()],
+                        ..Answer::default()
+                    },
+                )?;
+                say!("ev: left a question blank: no one attends this session to answer it");
+                Ok(())
+            }
             None => Ok(()),
         },
         _ => Ok(()),

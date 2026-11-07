@@ -1693,6 +1693,37 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
     );
 }
 
+#[test]
+fn ask_says_what_it_refused_with_no_one_attending() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut calls = [
+        tool_call("shell", &json!({"command":"true model-wrote-this"})),
+        tool_call(
+            "ask",
+            &json!({"questions":[{"question":"model-asks-this","options":[
+                {"title":"a"},{"title":"b"}
+            ]}]}),
+        ),
+        json!({"role":"assistant","content":"answer"}),
+    ]
+    .into_iter();
+    let provider = fixture_chat(root, 3, move |_| calls.next().unwrap());
+    let _guard = guard(root);
+    let mut ask = command(root);
+    ask.stdin(Stdio::null())
+        .args(["ask", "--permissions", "ask", "go"]);
+    let output = checked(bounded(ask));
+    provider.join().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("ev: refused shell:"), "{stderr}");
+    assert!(stderr.contains("ev: left a question blank:"), "{stderr}");
+    // what the model wrote can hold anything, control characters too.
+    assert!(!stderr.contains("model-"), "{stderr}");
+}
+
 /// Queued behind a turn, it would take the control that turn's own approval
 /// needs, and both would wait for good.
 #[test]

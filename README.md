@@ -111,7 +111,9 @@ it. Enter on an empty draft leaves control where it is.
 For scripts, `ev ask "PROMPT"` prints a session's answer and names the session
 on stderr, and `ev decide "QUESTION"` prints a yes or no verdict from Jev as
 JSON and exits 0 only for yes, for gates such as CI checks; see
-[decisions in scripts](docs/decide.md).
+[decisions in scripts](docs/decide.md). No one attends these: they leave each
+question blank and, with `--permissions ask`, refuse each approval, and say so on
+stderr.
 
 `ev ask --id ID "PROMPT"` continues an idle session. `ID` may be a unique prefix,
 or `last` for the newest session in this directory (with `--remote`, the newest
