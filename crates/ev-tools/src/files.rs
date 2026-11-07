@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -401,16 +401,7 @@ fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult
 /// Replace the directory entry, preserving the existing target's mode.
 /// Edits canonicalize symlinks before calling this function; writes replace the link.
 pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
-    // a rename needs only the directory's permission, so it would replace a
-    // file that a shell's write to it would be refused. Nothing has happened yet.
-    if let Ok(metadata) = fs::metadata(path)
-        && nix::unistd::access(path, nix::unistd::AccessFlags::W_OK).is_err()
-    {
-        return Err(ToolError(format!(
-            "read-only (mode {:04o})",
-            metadata.permissions().mode() & 0o7777
-        )));
-    }
+    refuse_read_only(path, rustix::process::geteuid().as_raw())?;
     let parent = path
         .parent()
         .ok_or_else(|| ToolError("file has no parent directory".into()))?;
@@ -444,6 +435,23 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
     })();
     let _ = fs::remove_file(temp_path);
     result
+}
+
+/// A rename needs only the directory's permission, so it would replace a file
+/// that a shell's write to it would be refused. Nothing has happened yet. The
+/// mode of `user`'s own file states intent. Another owner's says nothing of the
+/// sort, as with a container's file in a project, and `user` could not chmod it.
+fn refuse_read_only(path: &Path, user: u32) -> Result<()> {
+    if let Ok(metadata) = fs::metadata(path)
+        && (metadata.uid() == user || path.is_symlink())
+        && nix::unistd::access(path, nix::unistd::AccessFlags::W_OK).is_err()
+    {
+        return Err(ToolError(format!(
+            "read-only (mode {:04o})",
+            metadata.permissions().mode() & 0o7777
+        )));
+    }
+    Ok(())
 }
 
 /// The first 8 bytes of the content's SHA-256, in hex.
@@ -744,4 +752,30 @@ fn path_hint(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_read_only_mode_of_ones_own_refuses_a_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        // root writes through any mode, so nothing here is read-only to it.
+        if OpenOptions::new().write(true).open(&path).is_ok() {
+            return;
+        }
+        let owner = rustix::process::geteuid().as_raw();
+        let other = owner + 1;
+        assert!(refuse_read_only(&path, owner).is_err());
+        // to anyone else it is a file they could never chmod.
+        assert!(refuse_read_only(&path, other).is_ok());
+        // a link's read-only target stays refused, whoever owns it.
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(refuse_read_only(&link, other).is_err());
+    }
 }
