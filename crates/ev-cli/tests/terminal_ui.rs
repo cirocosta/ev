@@ -211,6 +211,11 @@ fn detaching_says_what_keeps_running_and_how_to_return() {
     client_notice_case("detach");
 }
 
+#[test]
+fn an_interrupt_names_the_shells_that_keep_running() {
+    client_notice_case("interrupt");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -337,6 +342,19 @@ def detach():
     os.write(master, b'/close\r')
     ended(process, 'close')
     assert 'detached' not in text(start) and 'ev resume' not in text(start), text(start)
+
+def interrupt():
+    start = len(raw)
+    process = client('RUN-SHELL')
+    wait(lambda: 'ev session' in text(start) and session(session_id(start)).get('shells') == 1, 'running shell')
+    # the shell call is still waiting: the turn has not moved on.
+    assert session(session_id(start))['status'] == 'running'
+    os.write(master, b'\x1b')
+    wait(lambda: 'turn interrupted' in text(start), 'interrupted')
+    wait(lambda: '1 shell still running' in text(start), 'surviving shell named')
+    assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
 
 server = serve()
 try:

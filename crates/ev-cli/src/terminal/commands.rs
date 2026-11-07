@@ -457,7 +457,7 @@ impl Ui<'_> {
     }
 
     /// Sends a request's worker's updates to this session's display.
-    fn reporter(&self) -> impl Fn(Update) + Send + use<> {
+    pub(super) fn reporter(&self) -> impl Fn(Update) + Send + use<> {
         let sender = self.sender.clone();
         let generation = self.generation;
         move |update| {

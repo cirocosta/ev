@@ -829,8 +829,28 @@ impl<'a> Ui<'a> {
                 " ",
                 &format!("ev: {}", replay::turn_outcome(&end)),
             ))?;
+            if self.live && end.status == "interrupted" {
+                self.report_shells();
+            }
         }
         Ok(())
+    }
+
+    /// Says which shells an interrupt left running. The list only informs:
+    /// the turn has ended whether or not it answers.
+    fn report_shells(&self) {
+        let report = self.reporter();
+        self.action(Lane::Normal, move |client, id| {
+            let shells = client
+                .list()
+                .ok()
+                .and_then(|sessions| sessions.into_iter().find(|session| session.id == id))
+                .map_or(0, |session| session.shells);
+            if let Some(line) = crate::app::shells_left(shells, "/close") {
+                report(Update::Print(line));
+            }
+            Ok(None)
+        });
     }
 
     fn emit(&mut self, text: String) -> Result<()> {
