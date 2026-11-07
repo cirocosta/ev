@@ -365,7 +365,13 @@ impl<'a> Ui<'a> {
         let id = &self.session.id;
         let resume = crate::app::resume_command(&self.args, id);
         if self.closed {
-            String::new()
+            // scrollback is all that can hold a draft once its session is gone.
+            let unsent = self.unsent();
+            if unsent.is_empty() {
+                String::new()
+            } else {
+                format!("ev: your unsent draft:\n{}", unsent.join("\n\n"))
+            }
         } else if self.disconnected {
             // what was running is unknown: recovery ends a turn the server lost.
             format!("ev: detached; the server is unreachable; try {resume} to return")
@@ -376,6 +382,21 @@ impl<'a> Ui<'a> {
         } else {
             format!("ev: detached; {resume} returns")
         }
+    }
+
+    /// What the composer holds that no send carried. A recall shows a line
+    /// already sent, unless edited, and puts the draft aside.
+    fn unsent(&self) -> Vec<&str> {
+        let recalled = self.history.get(self.recalled);
+        let shown = recalled
+            .is_none_or(|line| **line != *self.draft)
+            .then_some(&*self.draft);
+        let aside = recalled.map(|_| self.saved_draft.as_str());
+        [shown, aside]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.trim().is_empty())
+            .collect()
     }
 
     fn print(&self, text: &str) -> Result<()> {

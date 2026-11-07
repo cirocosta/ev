@@ -223,6 +223,39 @@ fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
 }
 
 #[test]
+fn a_closed_session_leaves_the_unsent_draft_in_scrollback() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.closed = true;
+    assert_eq!(ui.departure(), "");
+    ui.draft.set("careful draft\nsecond line");
+    assert_eq!(
+        ui.departure(),
+        "ev: your unsent draft:\ncareful draft\nsecond line"
+    );
+    // a recalled line was already sent, and the draft is what Up set aside.
+    ui.remember("sent");
+    ui.key(crossterm::event::KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "sent");
+    assert_eq!(
+        ui.departure(),
+        "ev: your unsent draft:\ncareful draft\nsecond line"
+    );
+    // an edit over the recall was never sent either.
+    ui.draft.set("sent, edited");
+    assert_eq!(
+        ui.departure(),
+        "ev: your unsent draft:\nsent, edited\n\ncareful draft\nsecond line"
+    );
+    // with nothing typed, a recall leaves nothing to save.
+    let mut ui = test_ui(&app);
+    ui.closed = true;
+    ui.remember("sent");
+    ui.key(crossterm::event::KeyCode::Up.into()).unwrap();
+    assert_eq!(ui.departure(), "");
+}
+
+#[test]
 fn observer_exit_commands_detach_locally() {
     let app = test_app();
     for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {
