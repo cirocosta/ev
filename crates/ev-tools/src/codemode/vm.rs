@@ -1019,30 +1019,31 @@ fn tried(outcome: Result<super::Reply, String>, budget: &mut Budget) -> Result<V
 
 pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
     budget.bytes(reply.text.len())?;
-    let data = match &reply.data {
-        super::Data::Value(data) => json::from_serde(data, budget)?,
-        super::Data::Json(text) => {
-            budget.bytes(text.len())?;
-            json::parse_counted(text, budget)?
-        }
+    let mut attempt = budget.clone();
+    let decoded = match &reply.data {
+        super::Data::Value(data) => json::from_serde(data, &mut attempt),
+        super::Data::Json(text) => attempt
+            .bytes(text.len())
+            .and_then(|()| json::parse_counted(text, &mut attempt)),
         super::Data::FromText
             if matches!(
                 reply.text.trim_start().as_bytes().first(),
                 Some(b'{' | b'[')
             ) =>
         {
-            // text that is not JSON simply has no data; exhausting the budget still stops.
-            let mut attempt = budget.clone();
-            match json::parse_counted(&reply.text, &mut attempt) {
-                Ok(v) => {
-                    *budget = attempt;
-                    v
-                }
-                Err(_) if attempt.exhausted() => return Err(attempt.exhaustion()),
-                Err(_) => Value::Null,
-            }
+            json::parse_counted(&reply.text, &mut attempt)
         }
-        super::Data::FromText => Value::Null,
+        super::Data::FromText => Ok(Value::Null),
+    };
+    // the call already ran: what a program cannot represent, such as 1e999,
+    // simply has no data. exhausting the budget still stops.
+    let data = match decoded {
+        Ok(v) => {
+            *budget = attempt;
+            v
+        }
+        Err(_) if attempt.exhausted() => return Err(attempt.exhaustion()),
+        Err(_) => Value::Null,
     };
     budget.values(3)?;
     Value::object(vec![

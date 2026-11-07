@@ -225,6 +225,61 @@ fn mcp_restore_reads_successful_selections_in_log_order() {
     assert!(tools.effect(&call("mcp__local__zulu", json!({}))).is_ok());
 }
 
+/// What a program returns after calling one tool with this reply.
+fn program_reading(reply: ev_tools::ToolResult, source: &str) -> Result<String, String> {
+    use ev_tools::codemode::{self, Host, Limits, Program};
+    struct Stub(ev_tools::ToolResult);
+    impl ToolExtension for Stub {
+        fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+            Vec::new()
+        }
+        fn effect(&self, _: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
+            None
+        }
+        fn execute(&self, call: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
+            (call.name == "stub").then(|| self.0.clone())
+        }
+    }
+    struct Direct(ToolSet);
+    impl Host for Direct {
+        fn call(&mut self, name: &str, arguments: &str) -> Result<codemode::Reply, String> {
+            let arguments = serde_json::from_str(arguments).unwrap();
+            let (result, data) = self
+                .0
+                .execute_structured(&call(name, arguments), &AtomicBool::new(false));
+            if result.failed {
+                return Err(result.text);
+            }
+            Ok(codemode::Reply {
+                text: result.text,
+                data,
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tools = ToolSet::new(dir.path().into(), std::env::vars().collect())
+        .with_extension(Arc::new(Stub(reply)));
+    Program::compile(source, &Limits::default())
+        .unwrap()
+        .run(&mut Direct(tools), &AtomicBool::new(false))
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn data_a_program_cannot_represent_reads_as_null_on_every_path() {
+    use ev_tools::ToolResult;
+    let short = r#"{"n":1e999}"#.to_string();
+    let long = format!(r#"{{"n":1e999,"pad":"{}"}}"#, "x".repeat(100_000));
+    let structured = ToolResult {
+        data: Some(serde_json::from_str(&short).unwrap()),
+        ..ToolResult::text(short.clone())
+    };
+    let read = r#"(get (call "stub" {}) "data")"#;
+    for reply in [ToolResult::text(short), ToolResult::text(long), structured] {
+        assert_eq!(program_reading(reply, read).unwrap(), "null");
+    }
+}
+
 #[test]
 fn computer_tools_close_waits_for_the_in_flight_execute_and_drops_the_backend() {
     // the tool wrapper, not just the computer, must serialize close()
