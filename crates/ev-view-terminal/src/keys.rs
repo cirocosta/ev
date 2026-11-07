@@ -37,10 +37,7 @@ pub fn encode(keystroke: &Keystroke, keys: Keys) -> Option<Vec<u8>> {
     }
     // modifiers as the `1;N` parameter counts them, with one meaning none.
     let alt = modifiers.alt;
-    let count = 1
-        + u8::from(modifiers.shift)
-        + 2 * u8::from(alt)
-        + 4 * u8::from(modifiers.control);
+    let count = 1 + u8::from(modifiers.shift) + 2 * u8::from(alt) + 4 * u8::from(modifiers.control);
 
     let name = keystroke.key.as_str();
     let plain = match name {
@@ -50,6 +47,7 @@ pub fn encode(keystroke: &Keystroke, keys: Keys) -> Option<Vec<u8>> {
         "backspace" => Some("\x7f"),
         "escape" => Some("\x1b"),
         "space" if modifiers.control => Some("\x00"),
+        "space" => Some(" "),
         _ => None,
     };
     if let Some(plain) = plain {
@@ -149,7 +147,7 @@ fn editing(name: &str, count: u8, keys: Keys) -> Option<Vec<u8>> {
         });
     }
 
-    let number = match name {
+    let number: u8 = match name {
         "insert" => 2,
         "delete" => 3,
         "pageup" => 5,
@@ -170,7 +168,7 @@ fn editing(name: &str, count: u8, keys: Keys) -> Option<Vec<u8>> {
     };
     // f1..f4 have a short form of their own while nothing is held.
     if (11..=14).contains(&number) && count == 1 {
-        let letter = (b'P' + (number - 11) as u8) as char;
+        let letter = (b'P' + (number - 11)) as char;
         return Some(format!("\x1bO{letter}").into_bytes());
     }
     Some(if count == 1 {
@@ -200,30 +198,30 @@ mod tests {
         keystroke
     }
 
-    fn out(keystroke: Keystroke) -> String {
-        let bytes = encode(&keystroke, Keys::default()).expect("a shell byte");
+    fn out(keystroke: &Keystroke) -> String {
+        let bytes = encode(keystroke, Keys::default()).expect("a shell byte");
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
     #[test]
     fn printable_text_is_itself() {
-        assert_eq!(out(key("a")), "a");
-        assert_eq!(out(key("é")), "é");
+        assert_eq!(out(&key("a")), "a");
+        assert_eq!(out(&key("é")), "é");
     }
 
     #[test]
     fn alt_prefixes_an_escape_from_the_physical_key() {
         let mut s = key("s");
         s.key_char = Some("ß".into());
-        assert_eq!(out(with(s, true, false, false)), "\x1bs");
+        assert_eq!(out(&with(s, true, false, false)), "\x1bs");
     }
 
     #[test]
     fn control_letters_fold_into_the_control_range() {
-        assert_eq!(out(with(key("c"), false, true, false)), "\x03");
-        assert_eq!(out(with(key("d"), false, true, false)), "\x04");
-        assert_eq!(out(with(key("["), false, true, false)), "\x1b");
-        assert_eq!(out(with(key("space"), false, true, false)), "\0");
+        assert_eq!(out(&with(key("c"), false, true, false)), "\x03");
+        assert_eq!(out(&with(key("d"), false, true, false)), "\x04");
+        assert_eq!(out(&with(key("["), false, true, false)), "\x1b");
+        assert_eq!(out(&with(key("space"), false, true, false)), "\0");
     }
 
     #[test]
@@ -242,9 +240,18 @@ mod tests {
         assert_eq!(bytes(&key("delete"), normal), "\x1b[3~");
         assert_eq!(bytes(&key("f5"), normal), "\x1b[15~");
         assert_eq!(bytes(&key("f1"), normal), "\x1bOP");
-        assert_eq!(bytes(&with(key("right"), false, true, false), normal), "\x1b[1;5C");
-        assert_eq!(bytes(&with(key("tab"), false, false, true), normal), "\x1b[Z");
-        assert_eq!(bytes(&with(key("tab"), true, false, false), normal), "\x1b\t");
+        assert_eq!(
+            bytes(&with(key("right"), false, true, false), normal),
+            "\x1b[1;5C"
+        );
+        assert_eq!(
+            bytes(&with(key("tab"), false, false, true), normal),
+            "\x1b[Z"
+        );
+        assert_eq!(
+            bytes(&with(key("tab"), true, false, false), normal),
+            "\x1b\t"
+        );
     }
 
     #[test]
@@ -260,6 +267,6 @@ mod tests {
         // the arrow keys carry the function flag on macOS and must still encode.
         let mut s = key("left");
         s.modifiers.function = true;
-        assert_eq!(out(s), "\x1b[D");
+        assert_eq!(out(&s), "\x1b[D");
     }
 }

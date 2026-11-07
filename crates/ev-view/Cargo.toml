@@ -10,6 +10,7 @@ async-channel.workspace = true
 ev-view-ui = { path = "../ev-view-ui" }
 ev-view-document = { path = "../ev-view-document" }
 ev-view-editor = { path = "../ev-view-editor" }
+ev-view-terminal = { path = "../ev-view-terminal" }
 chrono.workspace = true
 ev-client.workspace = true
 ev-voice = { path = "../ev-voice" }

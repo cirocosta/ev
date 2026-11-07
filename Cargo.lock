@@ -2035,6 +2035,7 @@ dependencies = [
  "ev-provider",
  "ev-view-document",
  "ev-view-editor",
+ "ev-view-terminal",
  "ev-view-ui",
  "ev-voice",
  "image",

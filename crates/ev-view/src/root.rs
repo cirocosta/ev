@@ -51,6 +51,7 @@ mod recovery_dispatch_tests;
 mod recovery_tests;
 mod starting;
 mod tabs;
+mod terminal;
 mod window_keys;
 mod workbench;
 mod workbench_ui;
@@ -80,6 +81,7 @@ actions!(
     [
         NextNeedingYou,
         NextTab,
+        NewTerminal,
         MoveBeside,
         MoveTabLeft,
         MoveTabRight,
@@ -149,6 +151,8 @@ pub struct Root {
     /// reads these rather than the views, so that a tab streaming out of
     /// sight does not make the window draw.
     file_tabs: HashMap<Key, crate::session::FileTab>,
+    /// Live terminals, by the id their tab carries.
+    terminals: HashMap<String, ev_gui::Entity<ev_view_terminal::Terminal>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
@@ -466,6 +470,7 @@ impl Root {
             project_moves: HashMap::new(),
             session_events: HashMap::new(),
             file_tabs: HashMap::new(),
+            terminals: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
             workbench_scroll: ev_gui::ScrollHandle::new(),

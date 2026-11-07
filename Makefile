@@ -13,7 +13,7 @@ ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
 # include component unit tests; Cargo does not run dependency tests.
-VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document
+VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document ev-view-terminal
 VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
 VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
 # release rebuilds the viewer in about 30s; dist trades minutes per build

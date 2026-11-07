@@ -54,6 +54,18 @@ pub const CATALOG: &[Entry] = &[
         crate::session::ToggleChanges
     ),
     entry!(
+        "app.terminal",
+        "Open Terminal",
+        "ctrl-`",
+        crate::root::NewTerminal
+    ),
+    entry!(
+        "app.new_terminal",
+        "New Terminal",
+        "cmd-t",
+        crate::root::NewTerminal
+    ),
+    entry!(
         "app.inspector",
         "Toggle Inspector",
         "cmd-r",
@@ -372,6 +384,7 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<Overrides, String> {
 pub fn bindings(values: &Overrides) -> Vec<KeyBinding> {
     let mut bindings = editor::bindings();
     bindings.extend(file_editor::bindings());
+    bindings.extend(ev_view_terminal::actions::bindings());
     bindings.extend(crate::draft_editor::bindings());
     bindings.extend(crate::session::search_bindings());
     bindings.extend(fixed_bindings());

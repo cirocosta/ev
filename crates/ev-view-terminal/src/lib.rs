@@ -1,9 +1,13 @@
+// a cell is a small whole number and a window is a few thousand points, so
+// the casts between them are exact in practice.
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 //! one interactive terminal: a pty, a screen, and the element that draws it.
 //!
 //! the terminal is a viewer-local shell. it starts in a directory, it is drawn
 //! from the cells alacritty's parser produces, and it says which machine it runs
 //! on so a terminal beside a session from another machine cannot mislead.
 
+pub mod actions;
 pub mod element;
 pub mod keys;
 pub mod pty;
@@ -17,8 +21,8 @@ use std::{
 
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use ev_gui::{
-    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Hsla, Keystroke, Pixels,
-    Task, TextStyle, Window, WrappedLine, px, rgb,
+    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Hsla, Keystroke, Pixels, Task,
+    TextStyle, Window, WrappedLine, px, rgb,
 };
 use ev_view_ui::theme;
 
@@ -70,6 +74,13 @@ impl Metrics {
     }
 }
 
+/// how a shell ended: with a code, or on a signal the code cannot name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Code(i32),
+    Signal,
+}
+
 /// one run of text ready to paint: where it starts, how wide it is, and how.
 pub type Shaped = (usize, usize, WrappedLine, StyleKey);
 
@@ -84,12 +95,14 @@ pub struct Terminal {
     shaped: HashMap<u64, WrappedLine>,
     title: Option<String>,
     failure: Option<String>,
-    exit: Option<Option<i32>>,
+    exit: Option<Ending>,
     /// whether a draw of this terminal is on screen, so quiet output does not
     /// wake a window nobody is looking at.
     watching: bool,
     /// where a selection drag started.
     dragging: bool,
+    /// set when the workbench shows this terminal and wants it to take keys.
+    focus_requested: bool,
     task: Option<Task<()>>,
 }
 
@@ -158,6 +171,7 @@ impl Terminal {
             exit: None,
             watching: true,
             dragging: false,
+            focus_requested: false,
             task: None,
         }
     }
@@ -198,7 +212,7 @@ impl Terminal {
                 self.write(reply.as_bytes());
             }
             Signal::ChildExit(code) => {
-                self.exit = Some(code);
+                self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
                 cx.notify();
             }
             Signal::ClipboardStore(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -229,7 +243,7 @@ impl Terminal {
         self.failure.as_ref()
     }
 
-    pub fn exit(&self) -> Option<Option<i32>> {
+    pub fn exit(&self) -> Option<Ending> {
         self.exit
     }
 
@@ -266,13 +280,12 @@ impl Terminal {
             let mut shaped = Vec::with_capacity(row.runs.len());
             for run in &row.runs {
                 let key = shape_key(run, font);
-                let line = match self.shaped.get(&key) {
-                    Some(line) => line.clone(),
-                    None => {
-                        let line = shape(window, &base, run, font);
-                        self.shaped.insert(key, line.clone());
-                        line
-                    }
+                let line = if let Some(line) = self.shaped.get(&key) {
+                    line.clone()
+                } else {
+                    let line = shape(window, &base, run, font);
+                    self.shaped.insert(key, line.clone());
+                    line
                 };
                 used.insert(key);
                 shaped.push((run.x, run.width, line, run.style()));
@@ -306,7 +319,11 @@ impl Terminal {
         }
         self.size = size;
         self.screen.resize(size);
-        if let Some(session) = &self.session {
+        // a pty resize fails hard inside the library once the shell is gone, so
+        // an exited terminal only resizes the screen it draws.
+        if let Some(session) = &self.session
+            && self.exit.is_none()
+        {
             session.resize(size, metrics.report());
         }
         cx.notify();
@@ -323,6 +340,16 @@ impl Terminal {
 
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// ask the next draw to focus this terminal, which is how a tab that was
+    /// just opened or activated takes the keys without a click.
+    pub fn request_focus(&mut self) {
+        self.focus_requested = true;
+    }
+
+    pub fn take_focus_request(&mut self) -> bool {
+        std::mem::take(&mut self.focus_requested)
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -407,11 +434,6 @@ impl Terminal {
             terminal: cx.entity(),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn feed(&self, bytes: &[u8]) {
-        self.screen.feed(bytes);
-    }
 }
 
 impl Focusable for Terminal {
@@ -429,7 +451,7 @@ pub struct Painted {
     pub display_offset: usize,
     pub focused: bool,
     pub failure: Option<String>,
-    pub exit: Option<Option<i32>>,
+    pub exit: Option<Ending>,
 }
 
 impl Painted {
@@ -515,7 +537,6 @@ fn named_index(name: NamedColor) -> u8 {
         NamedColor::Blue => 4,
         NamedColor::Magenta => 5,
         NamedColor::Cyan => 6,
-        NamedColor::White => 7,
         NamedColor::BrightBlack => 8,
         NamedColor::BrightRed => 9,
         NamedColor::BrightGreen => 10,

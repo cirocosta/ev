@@ -277,6 +277,11 @@ impl Root {
     }
 
     fn surface(&mut self, surface: &Surface, cx: &mut Context<Self>) -> AnyElement {
+        // a terminal needs none of the owner's session view, so it is drawn
+        // before the lookup that would call it unavailable.
+        if let Surface::Terminal { owner, id } = surface {
+            return self.terminal_surface(owner, id, cx);
+        }
         let key = surface.owner();
         let Some(view) = self.retained.get(key).cloned() else {
             let retry = key.clone();
@@ -351,6 +356,13 @@ impl Root {
         // the enclosing session's default focus from taking it back.
         self.composer_focus = None;
         window.prevent_default();
+        if matches!(key, Surface::Terminal { .. }) {
+            if let Some(terminal) = self.focused_terminal() {
+                let handle = terminal.read(cx).focus().clone();
+                window.focus(&handle);
+            }
+            return;
+        }
         if let Some(view) = &self.session {
             view.read(cx).focus_box(window, cx);
         }
