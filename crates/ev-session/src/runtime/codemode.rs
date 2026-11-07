@@ -253,19 +253,12 @@ impl Host<'_> {
     }
 
     fn admit(&mut self, name: &str) -> std::result::Result<(), String> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
+        coordinator::Owner::check(self)?;
         // ordinary calls verify the workspace before each call; so does each nested one.
         if let Err(error) = self.session.verify_workspace() {
             let message = error.to_string();
             self.fatal.get_or_insert(error);
             return Err(message);
-        }
-        if self.session.pending_steer() {
-            return Err(
-                "stopped because new user input is waiting; read it before continuing".into(),
-            );
         }
         if codemode::FORBIDDEN.contains(&name) {
             return Err(format!(

@@ -63,53 +63,43 @@ impl PreparedRead {
     /// Consumes the capability using the canonical builtin implementation.
     /// Commit what a file read saw only after its reply reaches the program.
     pub fn execute(self, cancel: &AtomicBool) -> (ToolResult, codemode::Data, Option<Seen>) {
-        if cancel.load(Ordering::Acquire) {
-            return (
-                cap(ToolResult::failure(
-                    "the resolve was interrupted before the read ran",
-                )),
+        let failed = |error| {
+            (
+                cap(ToolResult::failure(error)),
                 codemode::Data::FromText,
                 None,
-            );
+            )
+        };
+        if cancel.load(Ordering::Acquire) {
+            return failed(ToolError(
+                "the resolve was interrupted before the read ran".into(),
+            ));
         }
-        let mut seen = None;
-        let result = match self.read {
+        let unseen = |(result, data)| (result, data, None);
+        let outcome = match self.read {
             Read::File(args) => files::read_unrecorded(
                 &self.directory,
                 args,
                 crate::Returns::Data,
                 &self.observations,
-            )
-            .map(|(result, data, read)| {
-                seen = read;
-                (result, data)
-            }),
-            Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),
-            Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel),
+            ),
+            Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel).map(unseen),
+            Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel).map(unseen),
         };
-        match result {
-            Ok((result, data)) => {
-                // a deferred reply is retained encoded, so escaping counts here.
-                if let Some(data) = &data
-                    && let Err(error) = encoded_size(data, codemode::MAX_DATA)
-                {
-                    return (
-                        cap(ToolResult::failure(error)),
-                        codemode::Data::FromText,
-                        None,
-                    );
-                }
-                (
+        match outcome {
+            // a deferred reply is retained encoded, so escaping counts here.
+            Ok((result, data, seen)) => match data
+                .as_ref()
+                .map(|data| encoded_size(data, codemode::MAX_DATA))
+            {
+                Some(Err(error)) => failed(error),
+                _ => (
                     cap(result),
                     data.map_or(codemode::Data::FromText, codemode::Data::Value),
                     seen,
-                )
-            }
-            Err(error) => (
-                cap(ToolResult::failure(error)),
-                codemode::Data::FromText,
-                None,
-            ),
+                ),
+            },
+            Err(error) => failed(error),
         }
     }
 }
