@@ -54,7 +54,7 @@ pub fn run(input: &[String]) -> Result<()> {
                 ev_store::volume::import_dir(std::io::stdin().lock(), Path::new(directory), true)
                     .map_err(|error| Error::Message(error.to_string()))?;
             if dropped > 0 {
-                eprintln!("dropped {dropped} links that pointed outside the workspace");
+                say!("dropped {dropped} links that pointed outside the workspace");
             }
             std::fs::write(marker, b"")?;
             Ok(())

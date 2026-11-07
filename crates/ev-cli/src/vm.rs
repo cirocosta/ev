@@ -26,6 +26,7 @@ pub fn client(root: &Path, id: &str) -> Result<ev_client::Client> {
 #[cfg(target_os = "linux")]
 pub fn run(input: &[String]) -> Result<()> {
     use crate::args::Args;
+    use std::io::{Write as _, stdout};
     if input
         .first()
         .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
@@ -42,9 +43,10 @@ pub fn run(input: &[String]) -> Result<()> {
         "doctor" => {
             crate::app::no_words(&Args::plain(rest, &[], &[])?)?;
             ev_vm::doctor().map_err(|e| Error::Message(e.to_string()))?;
-            println!(
+            writeln!(
+                stdout(),
                 "KVM device accessible; guest preparation tools available. Firecracker validates KVM compatibility on boot."
-            );
+            )?;
             return Ok(());
         }
         "guest-bridge" => {
@@ -78,14 +80,15 @@ pub fn run(input: &[String]) -> Result<()> {
                 ev_vm::stop(root)
             }
             .map_err(|e| Error::Message(e.to_string()))?;
-            println!(
+            writeln!(
+                stdout(),
                 "{} requested; inspect status for the eventual outcome",
                 if graceful {
                     "guest shutdown"
                 } else {
                     "forced VMM termination"
                 }
-            );
+            )?;
             return Ok(());
         }
         "run" | "up" => {
@@ -115,13 +118,14 @@ pub fn run(input: &[String]) -> Result<()> {
         _ => unreachable!(),
     }
     .map_err(|e| Error::Message(e.to_string()))?;
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    // main takes a broken pipe as success, which must not hide a failed VMM.
+    let printed = writeln!(stdout(), "{}", serde_json::to_string_pretty(&result)?);
     if matches!(command.as_str(), "run" | "up") && result.exit_code != Some(0) {
         return Err(Error::Message(
             "VMM did not exit successfully; inspect retained state and logs".into(),
         ));
     }
-    Ok(())
+    Ok(printed?)
 }
 
 #[cfg(target_os = "linux")]
@@ -298,12 +302,12 @@ async fn ready(
                 )
                 .into());
             }
-            eprintln!(
+            say!(
                 "ev vm: guest ready (API {}, build {})",
                 info.api,
                 crate::selection::single_line(&info.build)
             );
-            eprintln!(
+            say!(
                 "ev vm: connect with --remote {} --cwd /work; no host credentials or network were inherited",
                 ev_remote::ssh::shell_quote(&format!(
                     "vm:{}",
