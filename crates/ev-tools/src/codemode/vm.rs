@@ -785,6 +785,12 @@ fn charge_encoding(value: &Value, meter: &mut Meter) -> Result<(), String> {
 fn equal_cost(a: &Value, b: &Value) -> u64 {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) if x.len() == y.len() => (x.len() / 16) as u64,
+        // formatting a float's exact digits takes about 16 steps a digit.
+        (Value::Big(token), Value::Num(n)) | (Value::Num(n), Value::Big(token))
+            if n.abs() > value::MAX_SAFE =>
+        {
+            (token.len() * 16) as u64
+        }
         _ => 0,
     }
 }

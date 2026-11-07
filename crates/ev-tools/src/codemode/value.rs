@@ -216,8 +216,9 @@ pub fn equal(left: &Value, right: &Value) -> Option<bool> {
         (Value::Num(x), Value::Num(y)) => x == y,
         (Value::Big(x), Value::Big(y)) => x == y,
         // a preserved token lies beyond every safe float, but 2^53 itself is a float.
+        // only a float the token parses to can match, so most compares skip the format.
         (Value::Big(token), Value::Num(n)) | (Value::Num(n), Value::Big(token)) => {
-            n.fract() == 0.0 && format!("{n:.0}") == **token
+            n.abs() > MAX_SAFE && token.parse() == Ok(*n) && format!("{n:.0}") == **token
         }
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Arr(_) | Value::Obj(_), _) | (_, Value::Arr(_) | Value::Obj(_)) => return None,

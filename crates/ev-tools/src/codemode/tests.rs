@@ -1928,3 +1928,33 @@ fn big_tokens_are_numbers_to_every_numeric_form() {
     assert!(err(&format!("(slice [1] -{BIG})")).contains("non-negative"));
     assert!(err(r#"(slice [1] "0")"#).contains("numeric start and end"));
 }
+
+#[test]
+fn a_float_against_a_big_token_stays_exact_and_charged() {
+    // 2^53 is both a float and a token; 1e30 is not exactly the decimal 1 and 30 zeros.
+    assert_eq!(ok("(= 9007199254740992.0 9007199254740992)"), "true");
+    assert_eq!(ok("(= -9007199254740992.0 -9007199254740992)"), "true");
+    assert_eq!(ok("(= 9007199254740991 9007199254740993)"), "false");
+    assert_eq!(ok("(= 9007199254740994.0 9007199254740993)"), "false");
+    let exact = "1000000000000000019884624838656";
+    assert_eq!(ok(&format!("(= 1e30 {exact})")), "true");
+    assert_eq!(ok(&format!("(= 1e30 1{})", "0".repeat(30))), "false");
+    assert_eq!(ok(&format!("(contains [1e30] {exact})")), "true");
+    // parsing to the same float is what makes the exact check run.
+    let token = format!("1{}", "0".repeat(308));
+    let rows = format!(r#"(split "{}" ",")"#, ",".repeat(999));
+    let scan = format!("(sum i {rows} (if (= 1e308 {token}) 1 0))");
+    assert!(
+        steps_limited(&scan, 100_000)
+            .unwrap_err()
+            .message
+            .contains("steps")
+    );
+    let scan = format!("(contains (map i {rows} 1e308) {token})");
+    assert!(
+        steps_limited(&scan, 100_000)
+            .unwrap_err()
+            .message
+            .contains("steps")
+    );
+}
