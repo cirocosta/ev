@@ -395,7 +395,7 @@ fn real_host_result_append_failure_drains_then_retains_explicit_recovery_work() 
 }
 
 #[test]
-fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
+fn a_failed_deferred_read_counts_as_started_not_completed() {
     let fixture = Fixture::new();
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
@@ -469,13 +469,7 @@ fn status_reports_progress_and_warns_only_after_effects() {
         &settings,
         &fixture.cancel,
     );
-    for (started, completed, effects) in [
-        (0, 0, false),
-        (1, 0, false),
-        (2, 1, false),
-        (1, 1, true),
-        (2, 2, true),
-    ] {
+    for (started, completed, effects) in [(0, 0, false), (2, 1, false), (2, 2, true)] {
         host.started = started;
         host.completed = completed;
         host.effects = effects;

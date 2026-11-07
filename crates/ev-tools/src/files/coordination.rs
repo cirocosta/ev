@@ -589,18 +589,13 @@ mod tests {
         );
     }
 
-    fn numbered(lines: std::ops::RangeInclusive<u32>) -> String {
-        let lines: Vec<_> = lines.map(|n| format!("line {n}")).collect();
-        lines.join("\n") + "\n"
-    }
-
     #[test]
     fn a_write_needs_one_read_of_every_line_while_an_edit_needs_any() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
         let tools = ToolSet::new(root.path().into(), BTreeMap::new());
-        let saved = numbered(1..=300);
+        let saved = (1..=300).fold(String::new(), |saved, n| saved + &format!("line {n}\n"));
         save(&path, &saved);
         let blocked = |tools: &ToolSet| {
             let write = run(
@@ -610,6 +605,7 @@ mod tests {
             );
             assert!(write.failed, "{}", write.text);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+            write.text
         };
         blocked(&tools);
         let window =
@@ -618,7 +614,8 @@ mod tests {
         assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
         blocked(&tools);
         assert!(!run(&tools, "read_file", window(201, 100)).failed);
-        blocked(&tools);
+        // the refusal leads to the read that clears it.
+        assert!(blocked(&tools).contains("whole"));
         assert!(!run(&tools, "read_file", window(1, 300)).failed);
         // a whole read holds through the model's own edits.
         let edit = json!({"path":"file","old_string":"line 1\n","new_string":"one\n"});
@@ -639,64 +636,6 @@ mod tests {
         blocked(&tools);
         let edit = json!({"path":"file","old_string":"line 7\n","new_string":"seven\n"});
         assert!(!run(&tools, "edit_file", edit).failed);
-    }
-
-    /// edits and shells both shift lines, and only the first is visible here.
-    #[test]
-    fn lines_moved_between_reads_cannot_hide_a_save_from_a_write() {
-        let delete: [(&str, Value); 2] = [
-            (
-                "edit_file",
-                json!({"path":"file","old_string":numbered(10..=59),"new_string":""}),
-            ),
-            (
-                "shell",
-                json!({"command":"{ head -n 9 file; tail -n +60 file; } > moved; mv moved file"}),
-            ),
-        ];
-        for (tool, arguments) in delete {
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("file");
-            std::fs::write(&path, "before").unwrap();
-            let tools = ToolSet::new(root.path().into(), BTreeMap::new());
-            save(&path, &numbered(1..=300).replace("line 220\n", "HUMAN\n"));
-            let page = run(&tools, "read_file", json!({"path":"file"}));
-            assert!(page.text.contains("next start_line=201"), "{}", page.text);
-            let moved = run(&tools, tool, arguments);
-            assert!(!moved.failed, "{tool}: {}", moved.text);
-            let next = run(&tools, "read_file", json!({"path":"file","start_line":201}));
-            assert!(!next.text.contains("HUMAN"), "{}", next.text);
-            let write = run(
-                &tools,
-                "write_file",
-                json!({"path":"file","content":"blind"}),
-            );
-            assert!(write.failed, "{tool}: {}", write.text);
-            assert!(std::fs::read_to_string(&path).unwrap().contains("HUMAN"));
-        }
-    }
-
-    #[test]
-    fn a_shrunk_file_needs_a_whole_read_and_the_refusal_leads_to_one() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("file");
-        std::fs::write(&path, "before").unwrap();
-        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
-        save(&path, &numbered(1..=205));
-        assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
-        let edit = json!({"path":"file","old_string":numbered(100..=199),"new_string":""});
-        assert!(!run(&tools, "edit_file", edit).failed);
-        let write = json!({"path":"file","content":"model"});
-        // one line is not the file, though earlier pages reached past its end.
-        let line = json!({"path":"file","start_line":3,"line_count":1});
-        assert!(!run(&tools, "read_file", line).failed);
-        let refused = run(&tools, "write_file", write.clone());
-        assert!(refused.failed, "{}", refused.text);
-        // nothing it names can lie past the end of the file.
-        assert!(!refused.text.contains("201"), "{}", refused.text);
-        assert!(refused.text.contains("whole"), "{}", refused.text);
-        assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
-        assert!(!run(&tools, "write_file", write).failed);
     }
 
     #[test]

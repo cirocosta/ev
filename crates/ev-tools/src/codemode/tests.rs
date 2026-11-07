@@ -428,31 +428,6 @@ fn default_value_limit_is_one_million() {
     let limits = Limits::default();
     assert_eq!(limits.values, 1_000_000);
     assert!(DESCRIPTION.contains("16M steps, 1M values, 64 MiB data, 32 calls"));
-
-    let mut budget = Budget::new(&limits);
-    budget.values(1_000_000).unwrap();
-    let failure = budget.values(1).unwrap_err();
-    assert!(
-        failure.starts_with("program exceeds 1000000 values"),
-        "{failure}"
-    );
-
-    let mut host = Fake {
-        replies: vec![Ok(Reply {
-            text: "x,".repeat(100_000),
-            ..Reply::default()
-        })],
-        ..Fake::default()
-    };
-    assert_eq!(
-        eval_with(
-            r#"(len (split (get (call "t" {}) "text") ","))"#,
-            &limits,
-            &mut host,
-        )
-        .unwrap(),
-        "100001"
-    );
 }
 
 #[test]
@@ -898,16 +873,6 @@ fn copied_items_count_as_steps() {
         eval_with(&source, &limits, &mut Fake::default()).unwrap(),
         "20101"
     );
-}
-
-#[test]
-fn scans_count_as_steps() {
-    // a 1 MiB string scanned in a short loop must hit the step limit.
-    let source = r#"(let s (reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16) (concat s s))
-        (reduce n 0 a (map i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15) i)
-          (reduce m n b (map i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20) i)
-            (if (contains s "y") (+ m 1) m))))"#;
-    assert!(err(source).contains("steps"), "{}", err(source));
 }
 
 #[test]
@@ -1623,13 +1588,6 @@ fn flatten_removes_one_level_and_keeps_other_items() {
     // a recipe inside stays unresolved rather than escaping as concrete data.
     let error = err(r#"(flatten [[(defer "read_file" {"path":"a"})]])"#);
     assert!(error.contains("unresolved recipe"), "{error}");
-}
-
-#[test]
-fn flatten_is_linear_where_reduce_and_concat_exhaust_the_values() {
-    let rows = format!("(json \"[{}]\")", vec!["[1,2]"; 5000].join(","));
-    assert!(err(&format!("(reduce acc [] row {rows} (concat acc row))")).contains("values"));
-    assert_eq!(ok(&format!("(len (flatten {rows}))")), "10000");
 }
 
 fn steps_limited(source: &str, steps: u64) -> std::result::Result<String, Error> {

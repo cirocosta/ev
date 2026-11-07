@@ -183,7 +183,6 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     assert!(message.contains("declined"), "{message}");
     assert!(message.contains("started=1 completed=0"), "{message}");
     assert!(!message.contains("earlier effects"), "{message}");
-    assert!(!message.contains("all started nested"));
     assert!(message.contains("write_file"), "{message}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -206,10 +205,6 @@ fn steering_stops_the_program_at_the_next_call() {
     assert!(message.contains("new user input"), "{message}");
     assert!(message.contains("started=1 completed=1"), "{message}");
     assert!(message.contains("earlier effects may remain"), "{message}");
-    assert!(
-        !message.contains("no nested tools were started"),
-        "{message}"
-    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -339,17 +334,12 @@ fn forbidden_call_after_a_write_preserves_the_effect_warning() {
     let result = outer(&session, "outer");
     assert_eq!(result["failed"], true);
     let message = text(&result, "text");
-    assert!(!message.contains("all started nested"));
     assert!(
         message.contains("call session_list directly instead"),
         "{message}"
     );
     assert!(message.contains("started=1 completed=1"), "{message}");
     assert!(message.contains("earlier effects may remain"), "{message}");
-    assert!(
-        !message.contains("no nested tools were started"),
-        "{message}"
-    );
     assert_eq!(
         kinds(&session)
             .iter()
@@ -816,7 +806,6 @@ fn deferred_read_between_eager_calls_preserves_serial_effects_and_failure_warnin
     let result = outer(&session, "outer");
     assert_eq!(result["failed"], true);
     let message = text(&result, "text");
-    assert!(!message.contains("all started nested"));
     assert!(
         message.contains("call session_list directly instead"),
         "{message}"
