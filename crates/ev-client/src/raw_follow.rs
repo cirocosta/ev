@@ -105,33 +105,15 @@ impl Client {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
     {
-        self.follow_raw_with_status(session, after, cancel, handle, |_| {})
+        self.follow_frames(session, after, cancel, raw_frame, handle, |_| {})
             .await
     }
 
-    /// Follows raw events and reports connection changes without inventing
-    /// journal frames. The synchronous status callback must not block.
-    pub async fn follow_raw_with_status<F, Fut, S>(
-        &self,
-        session: &str,
-        after: u64,
-        cancel: CancellationToken,
-        handle: F,
-        status: S,
-    ) -> Result<(), Error>
-    where
-        F: FnMut(Value) -> Fut,
-        Fut: Future<Output = Result<ControlFlow<()>, Error>>,
-        S: FnMut(ConnectionStatus),
-    {
-        self.follow_frames(session, after, cancel, raw_frame, handle, status)
-            .await
-    }
-
-    /// Follows as [`Client::follow_raw_with_status`] does, decoding each
-    /// frame once as [`Signal::Event`]. Keep-alives arrive as
-    /// [`Signal::KeepAlive`] and a durable event this client cannot read
-    /// as [`Signal::Unreadable`]; connection changes go to `status`.
+    /// Follows as [`Client::follow_raw`] does, decoding each frame once as
+    /// [`Signal::Event`]. Keep-alives arrive as [`Signal::KeepAlive`] and a
+    /// durable event this client cannot read as [`Signal::Unreadable`];
+    /// connection changes go to `status` without inventing journal frames.
+    /// The synchronous `status` must not block.
     pub async fn follow_events_with_status<F, Fut, S>(
         &self,
         session: &str,
@@ -422,10 +404,11 @@ mod tests {
         let mut sequences = Vec::new();
         let mut statuses = Vec::new();
         client
-            .follow_raw_with_status(
+            .follow_frames(
                 "s",
                 0,
                 CancellationToken::new(),
+                raw_frame,
                 |event| {
                     if let Some(sequence) = event["seq"].as_u64() {
                         sequences.push(sequence);
