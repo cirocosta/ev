@@ -1,3 +1,12 @@
+/// `eprintln!` without its panic: a reader that left stderr must not change
+/// what a command does or how it exits.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod app;
 mod args;
 mod compute;
@@ -102,16 +111,16 @@ fn main() {
         // std ignores SIGPIPE, so a closed stdout surfaces here instead.
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(Error::Usage(message)) => {
-            eprintln!("ev: {message}\nrun ev --help for usage");
+            say!("ev: {message}\nrun ev --help for usage");
             2
         }
         Err(Error::Child(code)) => code,
         Err(Error::Failed(message)) => {
-            eprintln!("ev: {message}");
+            say!("ev: {message}");
             3
         }
         Err(error) => {
-            eprintln!("ev: {error}");
+            say!("ev: {error}");
             1
         }
     };

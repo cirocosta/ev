@@ -1351,6 +1351,33 @@ fn exit_of_signalled(child: &mut Child) -> Option<i32> {
 }
 
 #[test]
+fn a_closed_stderr_changes_no_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 3, |_| json!({"role":"assistant","content":"answer"}));
+    let _guard = guard(root);
+    for (input, code, answer) in [
+        (&["ask", "test prompt"][..], 0, "answer\n"),
+        (&["test prompt"], 0, "answer\n"),
+        // the fixture has no Decisions credentials, so this is a failure.
+        (&["decide", "Is it ready?"], 3, ""),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = command(root)
+            .args(input)
+            .stdin(Stdio::null())
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{input:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), answer, "{input:?}");
+    }
+    provider.join().unwrap();
+}
+
+#[test]
 fn a_terminated_server_stops_cleanly_and_a_following_client_leaves_it_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

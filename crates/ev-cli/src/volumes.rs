@@ -60,12 +60,12 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             None
         };
         let name = implicit_input_name(existing.as_ref()).to_owned();
-        eprintln!("ev: copying this directory into the pod; --input chooses other inputs");
+        say!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
         if image.is_empty()
             && let Some((file, named)) = crate::devcontainer::image(&directory)
         {
-            eprintln!("ev: using image {named} from {file}; --image overrides it");
+            say!("ev: using image {named} from {file}; --image overrides it");
             image = named;
         }
         inputs.push(if local {
@@ -83,9 +83,10 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     // again, and a success removes it below.
     request.pod = pod.map(|pod| ev_client::PodRequest { image, ..pod });
     session_settings(client, args, &mut request.settings)?;
-    eprintln!(
+    say!(
         "ev: session {}; if this fails, rerun with --id {}",
-        request.id, request.id
+        request.id,
+        request.id
     );
     let session = client.create_volume_session(&request, report)?;
     // the session holds its own copy of a sent directory; drop the upload.
@@ -100,10 +101,10 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         let _ = client.remove_volume(&sent.volume);
     }
     if let Some(volume) = &session.volume {
-        eprintln!("ev: volume {} at {}", volume.handle, session.cwd);
+        say!("ev: volume {} at {}", volume.handle, session.cwd);
     }
     if let Some(pod) = &session.pod {
-        eprintln!("ev: tools run in {}", pod.describe());
+        say!("ev: tools run in {}", pod.describe());
     }
     Ok(session)
 }
@@ -157,7 +158,7 @@ fn send(
         .map_err(|error| Error::Message(error.to_string()))?;
     let length = std::io::Seek::stream_position(&mut archive)?;
     std::io::Seek::rewind(&mut archive)?;
-    eprintln!("ev: sending {} MB to the server", length.div_ceil(1 << 20));
+    say!("ev: sending {} MB to the server", length.div_ceil(1 << 20));
     let total = usize::try_from(length).unwrap_or(usize::MAX).max(1);
     let mut reported = 0;
     let volume = client.upload_volume(session, &archive, length, &mut |sent| {
@@ -165,7 +166,7 @@ fn send(
         let tenth = sent * 10 / total;
         if tenth > reported && tenth < 10 {
             reported = tenth;
-            eprintln!("ev: sent {}%", tenth * 10);
+            say!("ev: sent {}%", tenth * 10);
         }
     })?;
     Ok(VolumeInput {
@@ -250,7 +251,7 @@ impl App {
 
 fn report(progress: Option<&str>) -> ControlFlow<()> {
     if let Some(message) = progress {
-        eprintln!("ev: {message}");
+        say!("ev: {message}");
     }
     ControlFlow::Continue(())
 }

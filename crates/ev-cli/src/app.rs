@@ -291,7 +291,7 @@ impl App {
             let session = self.create(&client, &args)?;
             (client, session)
         };
-        eprintln!("ev: session {}", session.id);
+        say!("ev: session {}", session.id);
         self.run_ask(&client, &args, &session.id, &prompt)
     }
 
@@ -307,11 +307,11 @@ impl App {
         let prompt = crate::judge::prompt(&question, &questions)?;
         let client = self.connect(args.get("remote"))?;
         let session = self.create(&client, &args)?;
-        eprintln!("ev: session {}", session.id);
+        say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
         self.run_turn(&client, &args, &session.id, &prompt, |event| {
             if let Some(text) = transcript.record(event) {
-                writeln!(std::io::stderr(), "{text}")?;
+                say!("{text}");
             }
             Ok(())
         })?;
@@ -364,7 +364,7 @@ impl App {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,
                 Err(error) if !server.local => {
-                    eprintln!("ev: {}: {}", server.machine, Error::Client(error));
+                    say!("ev: {}: {}", server.machine, Error::Client(error));
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -455,9 +455,10 @@ impl App {
             && !machine.is_empty()
         {
             // a path on another machine means nothing here.
-            eprintln!(
+            say!(
                 "ev: the session's files are in volume {} on {machine}; to bring them here: ev volumes pull {machine} {}",
-                volume.handle, volume.handle
+                volume.handle,
+                volume.handle
             );
         } else if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
@@ -466,9 +467,10 @@ impl App {
             } else {
                 ""
             };
-            eprintln!(
+            say!(
                 "ev: {discarded}the session's files are in volume {} at {}",
-                volume.handle, session.cwd
+                volume.handle,
+                session.cwd
             );
             // a copied checkout's commits go back the way Git moves commits.
             for input in &volume.inputs {
@@ -477,7 +479,7 @@ impl App {
                     copy.push(&input.name);
                 }
                 if !input.directory.is_empty() && copy.join(".git").is_dir() {
-                    eprintln!(
+                    say!(
                         "ev: to take its commits: git -C {} fetch {} HEAD",
                         input.directory,
                         copy.display()
@@ -534,7 +536,7 @@ impl App {
             (client, session, prompt)
         };
         if !terminal_available() {
-            eprintln!("ev: session {}", session.id);
+            say!("ev: session {}", session.id);
             return self.run_ask(&client, &args, &session.id, &prompt);
         }
         terminal::run(self, client, session, args, prompt)
@@ -832,7 +834,7 @@ fn interrupt_on_signal(client: Client, session: String, resume: String) {
                 _ = terminate.recv() => None,
                 () = tokio::time::sleep(STOP_WAIT) => None,
             };
-            eprintln!("{}", report.unwrap_or(fallback));
+            say!("{}", report.unwrap_or(fallback));
             std::process::exit(code);
         });
     });
@@ -895,18 +897,18 @@ impl<'a> Outage<'a> {
 
     fn connected(&mut self) {
         if self.since.take().is_some() {
-            eprintln!("ev: reconnected");
+            say!("ev: reconnected");
         }
     }
 
     fn lost(&mut self, reason: &str) -> Result<()> {
         let since = *self.since.get_or_insert_with(|| {
-            eprintln!(
+            say!(
                 "ev: lost the server: {reason}; retrying for up to {}s",
                 self.bound.as_secs()
             );
             if let Err(error) = (self.restart)() {
-                eprintln!("ev: cannot restart the server: {error}");
+                say!("ev: cannot restart the server: {error}");
             }
             self.happened = true;
             Instant::now()
@@ -981,7 +983,7 @@ fn follow_turn(
                 }
                 ev_protocol::TYPE_CHILD_ACTIVITY => {
                     if let Some(activity) = event.child_activity {
-                        eprintln!("{}", crate::terminal::child_activity(&activity));
+                        say!("{}", crate::terminal::child_activity(&activity));
                     }
                     Ok(())
                 }
