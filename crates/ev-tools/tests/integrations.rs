@@ -250,6 +250,8 @@ fn program_reading(reply: ev_tools::ToolResult, source: &str) -> Result<String, 
             if result.failed {
                 return Err(result.text);
             }
+            // what the log records, and a failure quotes, stays capped.
+            assert!(result.text.len() <= ev_tools::MAX_OUTPUT);
             Ok(codemode::Reply {
                 text: result.text,
                 data,
@@ -277,16 +279,26 @@ fn a_program_reads_long_json_text_whole_or_fails_with_the_reason() {
     let over =
         program_reading(ToolResult::text(long(ev_tools::codemode::MAX_DATA)), read).unwrap_err();
     assert!(over.contains("structured data is"), "{over}");
+}
+
+#[test]
+fn a_program_reads_long_text_whole_or_fails_with_the_reason() {
+    use ev_tools::ToolResult;
+    let rows = (0..20_000).map(|n| format!("{n},open"));
+    let csv = rows.collect::<Vec<_>>().join("\n");
     // long text that only looks like JSON is still text.
-    let bracketed = format!("[info] {}", "x".repeat(ev_tools::codemode::MAX_DATA));
-    assert_eq!(
-        program_reading(
-            ToolResult::text(bracketed),
-            r#"(get (call "stub" {}) "data")"#
-        )
-        .unwrap(),
-        "null"
-    );
+    let bracketed = format!("[info]\n{csv}");
+    let blocks = format!("{}\n{}", json!({"rows":csv}), json!({"n":7}));
+    let read = r#"(let r (call "stub" {}) lines (split (get r "text") "\n") [(len lines) (get r "data")])"#;
+    for (text, lines) in [(csv.clone(), 20_000), (bracketed, 20_001), (blocks, 2)] {
+        assert_eq!(
+            program_reading(ToolResult::text(text), read).unwrap(),
+            format!("[{lines},null]")
+        );
+    }
+    let over = "x".repeat(ev_tools::codemode::MAX_DATA + 1);
+    let over = program_reading(ToolResult::text(over), read).unwrap_err();
+    assert!(over.contains("structured data is"), "{over}");
 }
 
 #[test]

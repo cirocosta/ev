@@ -1164,7 +1164,10 @@ fn tried(outcome: Result<super::Reply, String>, budget: &mut Budget) -> Result<V
     Value::object(entries)
 }
 
-pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
+pub(super) fn envelope(mut reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
+    if let super::Data::Text(whole) = &mut reply.data {
+        reply.text = std::mem::take(whole);
+    }
     budget.bytes(reply.text.len())?;
     let mut attempt = budget.clone();
     let decoded = match &reply.data {
@@ -1180,7 +1183,7 @@ pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value
         {
             json::parse_counted(&reply.text, &mut attempt)
         }
-        super::Data::FromText => Ok(Value::Null),
+        super::Data::FromText | super::Data::Text(_) => Ok(Value::Null),
     };
     // the call already ran: what a program cannot represent, such as 1e999,
     // simply has no data. exhausting the budget still stops.

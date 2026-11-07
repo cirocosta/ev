@@ -101,6 +101,7 @@ while IFS= read -r line; do
         *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
         *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":' "$id"; cat "$0.tools"; printf '}}\n' ;;
         *'"method":"tools/call"'*'"structured"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"{\\"n\\":\\"marker\\"}"}],"structuredContent":{"n":"marker"}}}\n' "$id" ;;
+        *'"method":"tools/call"'*'"long"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$(seq 20000 | tr '\n' ,)" ;;
         *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"found"}],"isError":false}}\n' "$id" ;;
     esac
 done
@@ -689,6 +690,29 @@ fn a_program_reads_structured_content_as_data() {
         ],
     );
     assert!(mentions(scene.requests().last().unwrap(), "marker"));
+    scene.end();
+}
+
+#[test]
+fn a_program_reads_long_text_whole_and_the_log_keeps_it_cut() {
+    let mut scene = Scene::new();
+    mcp_server(&scene.root);
+    let source = r#"(len (split (get (call "mcp__local__zulu" {"q":"long"}) "text") ","))"#;
+    scene.turn(
+        input("count"),
+        vec![
+            calls(&[("mcp_select_tool", json!({"server":"local","tool":"zulu"}))]),
+            calls(&[("codemode", json!({"source":source}))]),
+            reply("counted"),
+        ],
+    );
+    assert!(mentions(scene.requests().last().unwrap(), "20001"));
+    let events = scene.session.events();
+    let recorded = events
+        .iter()
+        .rfind(|e| text(e, "type") == "codemode.result")
+        .unwrap();
+    assert!(text(&recorded["codemode_result"], "text").len() <= ev_tools::MAX_OUTPUT);
     scene.end();
 }
 

@@ -405,8 +405,8 @@ impl ToolSet {
     }
 
     /// Executes like [`ToolSet::execute`], also returning the structured data a
-    /// code-mode program reads: an exact file window, or JSON text past the
-    /// text cap. Presentation text keeps its usual cap. A command
+    /// code-mode program reads: an exact file window, or text past the text
+    /// cap. Presentation text keeps its usual cap. A command
     /// still running fails the call, since later steps may depend on it.
     pub fn execute_structured(
         &self,
@@ -459,8 +459,12 @@ impl ToolSet {
                     .unwrap_or_else(ToolResult::failure);
                 let data = match result.data.take() {
                     Some(data) => codemode::Data::Value(data),
-                    None if capped_json(&result) => codemode::Data::Json(result.text.clone()),
-                    None => codemode::Data::FromText,
+                    None if result.failed || result.text.len() <= MAX_OUTPUT => {
+                        codemode::Data::FromText
+                    }
+                    // the text cap would cut what the program reads, with no error to say so.
+                    None if is_json(&result.text) => codemode::Data::Json(result.text.clone()),
+                    None => codemode::Data::Text(result.text.clone()),
                 };
                 (result, data)
             }
@@ -614,7 +618,7 @@ fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemod
     let size = match &data {
         Data::FromText => 0,
         Data::Json(_) if result.facts.as_ref().is_some_and(|f| f.shell.is_some()) => 0,
-        Data::Json(text) => text.len(),
+        Data::Json(text) | Data::Text(text) => text.len(),
         // a file window's content dominates it; search data is measured whole.
         Data::Value(v) => v
             .get("content")
@@ -632,16 +636,9 @@ fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemod
     (cap(result), Data::FromText)
 }
 
-/// Whether the text cap alone would stop a program reading this JSON text as
-/// data, with no error to say so.
-fn capped_json(result: &ToolResult) -> bool {
-    !result.failed
-        && result.text.len() > MAX_OUTPUT
-        && matches!(
-            result.text.trim_start().as_bytes().first(),
-            Some(b'{' | b'[')
-        )
-        && serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok()
+fn is_json(text: &str) -> bool {
+    matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['))
+        && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
 }
 
 /// A step that outlived its wait stops the program, naming the id that a
