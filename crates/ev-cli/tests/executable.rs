@@ -885,6 +885,13 @@ fn decide_questions_are_checked_before_any_server() {
         assert!(stderr.contains(expected), "{stderr}");
         assert!(output.stdout.is_empty(), "{stderr}");
     }
+    // nothing to locate the server with is a failure, and 1 would say no.
+    let output = command(dir.path())
+        .env_remove("HOME")
+        .args(["decide", "q"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
 }
 
 #[test]

@@ -45,8 +45,12 @@ pub fn run(input: &[String]) -> Result<()> {
         Some("vm") => return crate::vm::run(&input[1..]),
         _ => {}
     }
+    let paths = Paths::find().map_err(|error| match input.first().map(String::as_str) {
+        Some("decide") => Error::Failed(error.to_string()),
+        _ => error,
+    })?;
     let app = App {
-        paths: Paths::find()?,
+        paths,
         client_id: ev_client::new_client_id("ev-cli"),
     };
     let (command, rest) = input
