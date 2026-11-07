@@ -221,6 +221,11 @@ fn enter_on_an_empty_draft_takes_control_as_the_hint_says() {
     client_notice_case("control");
 }
 
+#[test]
+fn a_lost_server_is_one_line_per_outage_and_a_crash_is_restarted() {
+    client_notice_case("outage");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -375,6 +380,33 @@ def control():
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on an empty draft takes control')
     wait(lambda: 'taking control' in text(mark), 'taking control said')
     assert 'send the draft' not in text(mark), 'there is no draft to send: ' + text(mark)
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+
+def outage():
+    start = len(raw)
+    process = client()
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    id = session_id(start)
+    time.sleep(0.2)
+    # a crash leaves its socket behind and is restarted, which the client recovers from.
+    server.kill()
+    server.wait()
+    wait(lambda: 'reconnected' in text(start), 'restarted after a crash')
+    assert session(id)['status'] == 'idle'
+    assert text(start).count('ev: disconnected') == 1, text(start)
+    # a server told to stop stays stopped, however long the client retries.
+    start = len(raw)
+    subprocess.run([binary, 'stop'], cwd=root, env=env, check=True)
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        pump(0.05)
+    assert not os.path.exists(root+'/state/ev.sock'), 'a client must not undo ev stop'
+    assert text(start).count('ev: disconnected') == 1, text(start)
+    assert 'voice' not in text(start), 'voice was never in use: ' + text(start)
+    # the next ev command brings it back, and the client with it.
+    subprocess.run([binary, 'sessions'], cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
+    wait(lambda: 'reconnected' in text(start), 'reconnected after a restart')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 

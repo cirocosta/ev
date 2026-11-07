@@ -162,6 +162,8 @@ struct Ui<'a> {
     live: bool,
     done: bool,
     closed: bool,
+    disconnected: bool,
+    voice_disconnected: bool,
     generation: u64,
     stream: stream::Stream,
     sender: mpsc::SyncSender<Envelope>,
@@ -313,6 +315,8 @@ impl<'a> Ui<'a> {
             live: false,
             done: false,
             closed: false,
+            disconnected: false,
+            voice_disconnected: false,
             generation: 0,
             stream,
             sender,
@@ -528,6 +532,9 @@ impl<'a> Ui<'a> {
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _)) => return Ok(Paint::Now),
+            Update::Follow(Signal::Connected) if std::mem::take(&mut self.disconnected) => {
+                self.print("ev: reconnected")?;
+            }
             Update::Terminal(_) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
                 return Ok(Paint::Unchanged);
             }
@@ -541,12 +548,19 @@ impl<'a> Ui<'a> {
             Update::VoiceEnded => self.voice_following = false,
             Update::Voice(signal) => match *signal {
                 ev_client::VoiceSignal::Frame(frame) => {
+                    self.voice_disconnected = false;
                     if let Some(line) = self.voice.apply(frame, &self.session.id) {
                         self.print(&format!("ev: {line}"))?;
                     }
                 }
+                // the same server's loss is said once already; voice has
+                // more to add only for someone using it here.
                 ev_client::VoiceSignal::Lost(error) => {
-                    self.print(&format!("ev: voice reconnecting: {error}"))?;
+                    if self.voice.here(&self.session.id)
+                        && !std::mem::replace(&mut self.voice_disconnected, true)
+                    {
+                        self.print(&format!("ev: voice reconnecting: {error}"))?;
+                    }
                 }
             },
             Update::Finished(Completion {
@@ -573,7 +587,10 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
-                self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
+                if !std::mem::replace(&mut self.disconnected, true) {
+                    self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
+                    self.revive_server();
+                }
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
                 self.state.skip(seq);
@@ -585,6 +602,17 @@ impl<'a> Ui<'a> {
             }
         }
         Ok(Paint::Soon)
+    }
+
+    /// Restarts a local server that died, as any other ev command would.
+    fn revive_server(&self) {
+        if self.app.local_client(&self.client) {
+            let paths = self.app.paths.clone();
+            self.action(Lane::Normal, move |client, _| {
+                paths.revive(&client)?;
+                Ok(None)
+            });
+        }
     }
 
     /// Drops what was folded from the event stream, which replays from the start.
