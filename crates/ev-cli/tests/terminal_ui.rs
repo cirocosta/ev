@@ -141,7 +141,7 @@ fn only_enter_on_a_draft_takes_control() {
 }
 
 #[test]
-fn a_lost_server_is_one_line_per_outage_and_a_crash_is_restarted() {
+fn a_lost_server_is_one_line_per_outage_and_is_left_for_others_to_restart() {
     client_notice_case("outage");
 }
 
@@ -350,10 +350,23 @@ def outage():
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     id = session_id(start)
     enter(b'/effort', 'ev: effort:')
-    # a crash leaves its socket behind and is restarted, which the client recovers from.
+    # a crash leaves its socket behind and no client replaces the server.
     server.kill()
     server.wait()
-    wait(lambda: 'reconnected' in text(start), 'restarted after a crash')
+    wait(lambda: 'ev: disconnected' in text(start), 'the outage said')
+    assert 'ev resume ' + id in text(start), text(start)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        pump(0.05)
+    try:
+        request('GET', '/v1/info')
+    except ConnectionRefusedError:
+        pass
+    else:
+        raise AssertionError('a client replaced the server')
+    # any other ev command starts one, and the client reconnects to it.
+    subprocess.run([binary, 'sessions'], cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
+    wait(lambda: 'reconnected' in text(start), 'reconnected after a crash')
     assert session(id)['status'] == 'idle'
     assert text(start).count('ev: disconnected') == 1, text(start)
     # the restarted server has no controller, so the next prompt goes straight out.

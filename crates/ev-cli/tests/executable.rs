@@ -629,39 +629,6 @@ fn a_signalled_ask_interrupts_its_turn() {
     }
 }
 
-#[test]
-fn a_killed_local_server_is_reported_restarted_and_ends_the_ask() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let requests = silent_provider(root);
-    let mut server = command(root)
-        .arg("serve")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let inspector = Client::new(Endpoint::Socket(root.join("state/ev.sock")), "inspector");
-    let until = Instant::now() + Duration::from_secs(15);
-    while inspector.info().is_err() {
-        assert!(Instant::now() < until, "the server did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut ask = RunningAsk::start(root, &requests);
-    // a kill leaves the socket behind, unlike a server told to stop.
-    server.kill().unwrap();
-    server.wait().unwrap();
-    let (code, stderr) = ask.finish();
-    assert_eq!(code, Some(1), "{stderr}");
-    assert_eq!(stderr.matches("lost the server").count(), 1, "{stderr}");
-    assert!(stderr.contains("the server restarted"), "{stderr}");
-    assert!(
-        stderr.contains(&format!("ev resume {}", ask.session)),
-        "{stderr}"
-    );
-    inspector.info().unwrap();
-}
-
 /// A chat provider for `turns` requests; `reply` checks each request's
 /// body and returns the delta that answers it, which ends the call.
 fn fixture_chat(
@@ -1642,27 +1609,38 @@ fn a_refused_provider_leaves_control_where_it_was() {
     assert!(journal(root, &id).contains(r#""effort":"high""#));
 }
 
+/// A replacement would drop the flags of the server it replaces and lock out
+/// whatever supervises that server.
 #[test]
-fn a_terminated_server_stops_cleanly_and_a_following_client_leaves_it_stopped() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let requests = silent_provider(root);
-    let mut server = command(root)
-        .arg("serve")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let inspector = human(root);
-    wait_until("the server to start", || inspector.info().is_ok());
-    let mut ask = RunningAsk::start(root, &requests);
-    rustix::process::kill_process(Pid::from_child(&server), Signal::TERM).unwrap();
-    assert_eq!(exit_of_signalled(&mut server), Some(0));
-    assert!(!root.join("state/ev.sock").exists());
-    // a restart would take about 300 ms; the ask gives up only after 30 s.
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(inspector.info().is_err(), "a client restarted the server");
-    ask.child.kill().unwrap();
-    ask.child.wait().unwrap();
+fn a_following_client_does_not_replace_a_lost_server() {
+    for signal in [Signal::KILL, Signal::TERM] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let requests = silent_provider(root);
+        let mut server = command(root)
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let inspector = human(root);
+        wait_until("the server to start", || inspector.info().is_ok());
+        let mut ask = RunningAsk::start(root, &requests);
+        rustix::process::kill_process(Pid::from_child(&server), signal).unwrap();
+        exit_of_signalled(&mut server);
+        // a restart would take about 300 ms; the ask gives up only after 30 s.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(inspector.info().is_err(), "a client restarted the server");
+        // any other command starts one, and the ask learns what became of its turn.
+        checked(command(root).arg("sessions").output().unwrap());
+        let (code, stderr) = ask.finish();
+        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(stderr.matches("lost the server").count(), 1, "{stderr}");
+        assert!(stderr.contains("turn interrupted"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("ev resume {}", ask.session)),
+            "{stderr}"
+        );
+    }
 }

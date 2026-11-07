@@ -90,21 +90,6 @@ impl Paths {
         self.start(client)
     }
 
-    /// Restarts a server that died, so a client learns what became of its
-    /// turn. One that was told to stop removed its socket and stays stopped,
-    /// and one still exiting holds the daemon lock.
-    pub fn revive(&self, client: &Client) -> Result<()> {
-        match client.info() {
-            Err(ev_client::Error::Io(error))
-                if error.kind() == io::ErrorKind::ConnectionRefused
-                    && self.daemon_released()? =>
-            {
-                self.start(client)
-            }
-            _ => Ok(()),
-        }
-    }
-
     pub fn start(&self, client: &Client) -> Result<()> {
         fs::create_dir_all(&self.state)
             .and_then(|()| fs::set_permissions(&self.state, fs::Permissions::from_mode(0o700)))

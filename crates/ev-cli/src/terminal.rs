@@ -595,11 +595,12 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
-                let first = !std::mem::replace(&mut self.disconnected, true);
-                if first {
-                    self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
+                if !std::mem::replace(&mut self.disconnected, true) {
+                    let resume = crate::app::resume_command(&self.args, &self.session.id);
+                    self.print(&format!(
+                        "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
+                    ))?;
                 }
-                self.revive_server(first);
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
                 self.state.skip(seq);
@@ -611,22 +612,6 @@ impl<'a> Ui<'a> {
             }
         }
         Ok(Paint::Soon)
-    }
-
-    /// Restarts a local server that died, as any other ev command would. A
-    /// killed server can hold its lock past the first loss, so each loss tries
-    /// again; only the first reports a refusal, so an outage stays one line.
-    fn revive_server(&self, report: bool) {
-        if self.app.local_client(&self.client) {
-            let paths = self.app.paths.clone();
-            self.action(Lane::Normal, move |client, _| {
-                let revived = paths.revive(&client);
-                if report {
-                    revived?;
-                }
-                Ok(None)
-            });
-        }
     }
 
     /// Drops what was folded from the event stream, which replays from the start.

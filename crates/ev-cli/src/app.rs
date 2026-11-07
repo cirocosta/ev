@@ -310,7 +310,7 @@ impl App {
             configure(&client, &session.id, &args)?;
         }
         say!("ev: session {}", session.id);
-        self.run_ask(&client, &args, &session.id, &prompt)
+        run_ask(&client, &args, &session.id, &prompt)
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
@@ -327,7 +327,7 @@ impl App {
         let session = self.create(&client, &args)?;
         say!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        self.run_turn(&client, &args, &session.id, &prompt, |event| {
+        run_turn(&client, &args, &session.id, &prompt, |event| {
             if let Some(text) = transcript.record(event) {
                 say!("{text}");
             }
@@ -558,66 +558,9 @@ impl App {
         };
         if !terminal_available() {
             say!("ev: session {}", session.id);
-            return self.run_ask(&client, &args, &session.id, &prompt);
+            return run_ask(&client, &args, &session.id, &prompt);
         }
         terminal::run(self, client, session, args, prompt)
-    }
-
-    fn run_ask(&self, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
-        self.run_turn(client, args, session, prompt, |event| {
-            if let Some(message) = event.message.as_ref()
-                && message.role == "assistant"
-                && message.tool_calls.is_empty()
-                && !message.text.is_empty()
-            {
-                writeln!(
-                    std::io::stdout(),
-                    "{}",
-                    terminal::unmark(&message.text, &message.marks).trim()
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    /// Runs `prompt` as one input with no person attending, showing
-    /// `observe` each message and code-mode call after it.
-    fn run_turn(
-        &self,
-        client: &Client,
-        args: &Args,
-        session: &str,
-        prompt: &str,
-        observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
-    ) -> Result<()> {
-        let resume = resume_command(args, session);
-        let restart = || {
-            if self.local_client(client) {
-                self.paths.revive(client)
-            } else {
-                Ok(())
-            }
-        };
-        let outage = Outage::new(LOST_SERVER_BOUND, &resume, &restart);
-        let input = Input {
-            id: ev_client::new_input_id(),
-            text: prompt.to_owned(),
-            mode: "queue".into(),
-            ..Input::default()
-        };
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        interrupt_on_signal(
-            client.clone(),
-            session.to_owned(),
-            progress.clone(),
-            resume.clone(),
-        );
-        let result = follow_turn(client, session, &input, &progress, outage, observe);
-        // the signal's watcher owns the exit; this bound outlives only its death.
-        if STOPPING.load(Ordering::Acquire) {
-            std::thread::sleep(2 * STOP_WAIT);
-        }
-        result
     }
 
     fn view(&self, input: &[String]) -> Result<()> {
@@ -683,6 +626,55 @@ impl App {
         })?;
         crate::pod::exited(status)
     }
+}
+
+fn run_ask(client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
+    run_turn(client, args, session, prompt, |event| {
+        if let Some(message) = event.message.as_ref()
+            && message.role == "assistant"
+            && message.tool_calls.is_empty()
+            && !message.text.is_empty()
+        {
+            writeln!(
+                std::io::stdout(),
+                "{}",
+                terminal::unmark(&message.text, &message.marks).trim()
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// Runs `prompt` as one input with no person attending, showing
+/// `observe` each message and code-mode call after it.
+fn run_turn(
+    client: &Client,
+    args: &Args,
+    session: &str,
+    prompt: &str,
+    observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
+) -> Result<()> {
+    let resume = resume_command(args, session);
+    let outage = Outage::new(LOST_SERVER_BOUND, &resume);
+    let input = Input {
+        id: ev_client::new_input_id(),
+        text: prompt.to_owned(),
+        mode: "queue".into(),
+        ..Input::default()
+    };
+    let progress = Arc::new(Mutex::new(Progress::default()));
+    interrupt_on_signal(
+        client.clone(),
+        session.to_owned(),
+        progress.clone(),
+        resume.clone(),
+    );
+    let result = follow_turn(client, session, &input, &progress, outage, observe);
+    // the signal's watcher owns the exit; this bound outlives only its death.
+    if STOPPING.load(Ordering::Acquire) {
+        std::thread::sleep(2 * STOP_WAIT);
+    }
+    result
 }
 
 /// Applies the session flags over the server's defaults.
@@ -1001,24 +993,19 @@ fn stop_turn(client: &Client, session: &str, progress: &Mutex<Progress>, resume:
 /// restart to finish, short enough that a script learns the server is gone.
 const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
 
-/// A follow's loss of its server: said once, with one attempt to restart
-/// it, and given up on after a bound.
+/// A follow's loss of its server: said once, and given up on after a bound.
 struct Outage<'a> {
     bound: Duration,
     resume: &'a str,
-    restart: &'a dyn Fn() -> Result<()>,
-    restartable: bool,
     since: Option<Instant>,
     happened: bool,
 }
 
 impl<'a> Outage<'a> {
-    fn new(bound: Duration, resume: &'a str, restart: &'a dyn Fn() -> Result<()>) -> Self {
+    fn new(bound: Duration, resume: &'a str) -> Self {
         Self {
             bound,
             resume,
-            restart,
-            restartable: true,
             since: None,
             happened: false,
         }
@@ -1039,14 +1026,6 @@ impl<'a> Outage<'a> {
             self.happened = true;
             Instant::now()
         });
-        // a killed server can hold its lock past the first loss, when a restart
-        // does nothing, so keep trying until one is refused.
-        if self.restartable
-            && let Err(error) = (self.restart)()
-        {
-            self.restartable = false;
-            say!("ev: cannot restart the server: {error}");
-        }
         if since.elapsed() < self.bound {
             return Ok(());
         }
@@ -1440,8 +1419,7 @@ mod turn_tests {
                 r#"{"code":"cursor","error":"the log is shorter"}"#,
             ),
         ]);
-        let restart = || Ok(());
-        let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
+        let outage = Outage::new(Duration::from_millis(300), "ev resume abc");
         let error = follow(&client, outage);
         assert!(error.contains("history was reset"), "{error}");
         assert!(error.contains("ev resume abc"), "{error}");
@@ -1451,32 +1429,11 @@ mod turn_tests {
     fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
         // answers the claim, ends the stream, and then the port refuses.
         let (client, server) = scripted(vec![reply("200 OK", ""), reply("200 OK", "")]);
-        let restarts = std::cell::Cell::new(0);
-        let restart = || {
-            restarts.set(restarts.get() + 1);
-            Err(Error::Message("no way to restart".into()))
-        };
-        let outage = Outage::new(Duration::from_millis(300), "ev resume abc", &restart);
+        let outage = Outage::new(Duration::from_millis(300), "ev resume abc");
         let error = follow(&client, outage);
         server.join().unwrap();
         assert!(error.contains("ev resume abc"), "{error}");
         assert!(error.contains("unreachable"), "{error}");
-        assert_eq!(restarts.get(), 1, "a refused restart is not repeated");
-    }
-
-    /// A killed server can hold its lock past the first loss, when a restart
-    /// does nothing: the next loss must try again.
-    #[test]
-    fn a_restart_is_retried_until_it_can_run() {
-        let attempts = std::cell::Cell::new(0);
-        let restart = || {
-            attempts.set(attempts.get() + 1);
-            Ok(())
-        };
-        let mut outage = Outage::new(Duration::from_secs(60), "ev resume abc", &restart);
-        outage.lost("gone").unwrap();
-        outage.lost("gone").unwrap();
-        assert_eq!(attempts.get(), 2);
     }
 
     #[test]
