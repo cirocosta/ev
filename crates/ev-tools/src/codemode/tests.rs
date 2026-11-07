@@ -1763,3 +1763,41 @@ fn scans_stop_at_the_limit_without_a_loop() {
         assert_eq!(failure.message, "cancelled", "{op}");
     }
 }
+
+#[test]
+fn comparing_strings_charges_their_length() {
+    const OPS: [&str; 8] = [
+        "(len (sort-by x xs u))",
+        "(len (keys (group-by x xs u)))",
+        "(contains (map x xs u) v)",
+        "(sum x xs (if (< u v) 1 0))",
+        "(sum x xs (if (has o v) 1 0))",
+        "(sum x xs (get-or o v 1))",
+        "(sum x xs (get o u))",
+        "(len (map x xs (object u 1 v 2)))",
+    ];
+    let setup = |key: &str| {
+        format!(
+            r#"(let s {key:?} u (concat s "a") v (concat s "b") o (object u 1) xs (split "{}" ",") "#,
+            ",".repeat(200)
+        )
+    };
+    // 1000 steps a compare over 201 passes, against 2000 for the setup.
+    let long = setup(&"x".repeat(16_000));
+    let short = setup("x");
+    for op in OPS {
+        let failure = steps_limited(&format!("{long}{op})"), 20_000).unwrap_err();
+        assert!(failure.message.contains("steps"), "{op}: {failure}");
+        steps_limited(&format!("{short}{op})"), 20_000).unwrap();
+    }
+    // strings of different lengths are unequal without a scan.
+    steps_limited(
+        &format!(r#"{long}(contains (map x xs u) (concat u "z")))"#),
+        20_000,
+    )
+    .unwrap();
+    // a typical group-by keeps its short keys free of charge.
+    let rows = format!(r#"(split "{}" ",")"#, "paid,open,void,".repeat(2000));
+    let typical = format!("(len (keys (group-by r {rows} r)))");
+    assert_eq!(steps_limited(&typical, 100_000).unwrap(), "4");
+}

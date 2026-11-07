@@ -167,6 +167,11 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
             }
             Op::Lt | Op::Gt | Op::Le | Op::Ge => {
                 let n = stack.len();
+                if let (Value::Str(x), Value::Str(y)) = (&stack[n - 2], &stack[n - 1]) {
+                    vm.meter
+                        .charge((x.len().min(y.len()) / 16) as u64)
+                        .map_err(|e| (e, Some(pc)))?;
+                }
                 let order = compare(&stack[n - 2], &stack[n - 1]).map_err(|e| (e, Some(pc)))?;
                 let b = match op {
                     Op::Lt => order == Order::Less,
@@ -182,7 +187,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
                 stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
                 vm.meter
-                    .charge(cost(&stack[n - 1]))
+                    .charge(equal_cost(&stack[n - 2], &stack[n - 1]))
                     .map_err(|e| (e, Some(pc)))?;
                 let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
                     (
@@ -201,6 +206,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 let base = stack.len() - n as usize - 1;
                 let mut current = &stack[base];
                 for (segment, key) in stack[base + 1..].iter().enumerate() {
+                    vm.meter.charge(cost(key)).map_err(|e| (e, Some(pc)))?;
                     current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
                 }
                 let found = current.clone();
@@ -273,7 +279,7 @@ impl Vm<'_> {
     fn cold(&mut self, op: Op) -> Result<(), String> {
         // these scan or build data; charge their operands, not what lies beneath.
         let operands = match op {
-            Op::Keys | Op::Json | Op::Str | Op::Reverse | Op::Trim | Op::Flatten => 1,
+            Op::Keys | Op::Json | Op::Str | Op::Reverse | Op::Trim | Op::Flatten | Op::Has => 1,
             Op::Split | Op::Join | Op::Contains | Op::Call | Op::TryCall | Op::Defer => 2,
             Op::Slice | Op::Assoc => 3,
             Op::Concat(n) | Op::Num(n) => n as usize,
@@ -300,6 +306,8 @@ impl Vm<'_> {
                     };
                     entries.push((key, item));
                 }
+                let keys = entries.iter().map(|(k, _)| (k.len() / 16) as u64).sum();
+                self.meter.charge(sort_cost(keys, entries.len()))?;
                 stack.push(Value::object(entries)?);
             }
             Op::Has => {
@@ -443,6 +451,7 @@ impl Vm<'_> {
                     (Value::Arr(a), _) => {
                         let mut found = false;
                         for item in &a.items {
+                            self.meter.charge(equal_cost(item, &needle))?;
                             if value::equal(item, &needle)
                                 .ok_or("contains: values are not comparable; compare scalar fields instead")?
                             {
@@ -520,6 +529,7 @@ impl Vm<'_> {
                 let fallback = pop(stack);
                 let key = pop(stack);
                 let container = pop(stack);
+                self.meter.charge(cost(&key))?;
                 let found = match (&container, &key) {
                     (Value::Obj(o), Value::Str(k)) => o.get(k).cloned(),
                     (Value::Arr(a), Value::Num(i)) => {
@@ -662,9 +672,13 @@ impl Vm<'_> {
                 let frame = self.frames.pop().expect("compiled iteration");
                 let out = match frame.kind {
                     Iter::Reduce => None,
-                    Iter::Sort => Some(sort(frame.out, &frame.keys)?),
+                    Iter::Sort => {
+                        let keys = frame.keys.iter().map(cost).sum();
+                        self.meter.charge(sort_cost(keys, frame.keys.len()))?;
+                        Some(sort(frame.out, &frame.keys)?)
+                    }
                     Iter::Group => {
-                        let groups = group(frame.out, frame.keys)?;
+                        let groups = group(frame.out, frame.keys, &mut self.meter)?;
                         budget.values(groups.len() + 1)?;
                         stack.push(Value::object_sorted(groups)?);
                         None
@@ -699,6 +713,21 @@ fn cost(value: &Value) -> u64 {
         Value::Obj(o) => o.entries.len() as u64,
         _ => 0,
     }
+}
+
+/// Steps `=` owes: strings of different lengths differ without a scan.
+#[inline]
+fn equal_cost(a: &Value, b: &Value) -> u64 {
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) if x.len() == y.len() => (x.len() / 16) as u64,
+        _ => 0,
+    }
+}
+
+/// Steps to sort `n` strings whose lengths cost `keys` in all: a key meets
+/// about log2(n) others, and each meeting scans at most its own length.
+fn sort_cost(keys: u64, n: usize) -> u64 {
+    keys * u64::from(n.bit_width())
 }
 
 #[inline]
@@ -872,7 +901,13 @@ fn sort(items: Vec<Value>, keys: &[Value]) -> Result<Vec<Value>, String> {
 }
 
 /// Groups items by string keys, keeping item order within each group.
-fn group(items: Vec<Value>, keys: Vec<Value>) -> Result<Vec<(Rc<str>, Value)>, String> {
+fn group(
+    items: Vec<Value>,
+    keys: Vec<Value>,
+    meter: &mut Meter,
+) -> Result<Vec<(Rc<str>, Value)>, String> {
+    // hashing scans every key once, then only the distinct ones are sorted.
+    meter.charge(keys.iter().map(cost).sum())?;
     let mut groups: Vec<(Rc<str>, Vec<Value>)> = Vec::new();
     let mut index = std::collections::HashMap::new();
     for (item, key) in items.into_iter().zip(keys) {
@@ -888,6 +923,8 @@ fn group(items: Vec<Value>, keys: Vec<Value>) -> Result<Vec<(Rc<str>, Value)>, S
         });
         groups[at].1.push(item);
     }
+    let distinct = groups.iter().map(|(k, _)| (k.len() / 16) as u64).sum();
+    meter.charge(sort_cost(distinct, groups.len()))?;
     groups.sort_by(|a, b| a.0.cmp(&b.0));
     groups
         .into_iter()
