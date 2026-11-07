@@ -475,6 +475,52 @@ fn matching_answer_after_failure_clears_only_unchanged_recovered_reply_text() {
     }
 }
 #[test]
+fn a_question_the_turn_withdrew_leaves_the_failed_reply_in_the_draft_and_history() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default()],
+        ..Question::default()
+    });
+    ui.send_line("only copy".into(), "queue").unwrap();
+    assert_eq!(ui.history, vec!["only copy"]);
+    ui.failed(
+        &Error::Message("Connection refused".into()),
+        Failure::Reply(RetryDraft {
+            target: "question".into(),
+            draft: "only copy".into(),
+        }),
+    )
+    .unwrap();
+    let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","reason":"the turn ended before an answer"}})).unwrap();
+    ui.apply_history(&event).unwrap();
+    assert_eq!(&*ui.draft, "only copy");
+    assert!(ui.retry_reply.is_none());
+}
+#[test]
+fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.approval = Some(Approval {
+        id: "approval".into(),
+        ..Approval::default()
+    });
+    ui.failed(
+        &Error::Message("Connection refused".into()),
+        Failure::Decision(RetryDraft {
+            target: "approval".into(),
+            draft: "y".into(),
+        }),
+    )
+    .unwrap();
+    let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":false,"reason":"the turn ended before a decision"}})).unwrap();
+    ui.apply_history(&event).unwrap();
+    assert_eq!(&*ui.draft, "");
+    assert!(ui.retry_decision.is_none());
+}
+#[test]
 fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     let app = test_app();
     let mut ui = test_ui(&app);

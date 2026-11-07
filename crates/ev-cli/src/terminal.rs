@@ -687,6 +687,7 @@ impl<'a> Ui<'a> {
                     retry.text
                 })
             }),
+            // a withdrawn approval clears too: its y or n would go out as a prompt.
             "decision" => event.decision.as_ref().and_then(|decision| {
                 Some(
                     self.retry_decision
@@ -694,12 +695,12 @@ impl<'a> Ui<'a> {
                         .draft,
                 )
             }),
+            // a reason means the question was withdrawn and the reply never landed.
             "answer" => event.answer.as_ref().and_then(|answer| {
-                Some(
-                    self.retry_reply
-                        .take_if(|retry| retry.target == answer.question)?
-                        .draft,
-                )
+                let retry = self
+                    .retry_reply
+                    .take_if(|retry| retry.target == answer.question)?;
+                answer.reason.is_empty().then_some(retry.draft)
             }),
             _ => None,
         };

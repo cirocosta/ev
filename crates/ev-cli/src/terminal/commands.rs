@@ -217,6 +217,7 @@ impl Ui<'_> {
         let count = question.questions.len();
         self.replies.push(reply);
         self.draft.clear();
+        self.remember(&text);
         if self.replies.len() < count {
             return self.print_question();
         }
