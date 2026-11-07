@@ -20,10 +20,10 @@ struct Registry {
 pub(crate) struct Observations {
     paths: BTreeSet<PathBuf>,
     require_reads: bool,
-    /// Stale targets read in part, with how many leading lines those reads
-    /// showed whole. An edit matches the saved bytes, so any read lets it
-    /// proceed; a write replaces every line, so it needs them all shown.
-    partial: BTreeMap<PathBuf, u64>,
+    /// Stale targets read only in part. An edit matches the saved bytes, so any
+    /// read lets it proceed; a write replaces every line, so it needs them all
+    /// shown by one read: lines can move between pages, by edit or by shell.
+    partial: BTreeSet<PathBuf>,
 }
 
 impl Observations {
@@ -158,30 +158,21 @@ pub fn human_saved(key: &Path) {
     });
 }
 
-/// Records a read that showed lines `start..=whole` whole, of `total`. It
-/// extends what earlier reads showed only if it continues them, as paging does.
-pub(crate) fn observed_lines(
-    context: &Mutex<Observations>,
-    key: &Path,
-    start: u64,
-    whole: u64,
-    total: u64,
-) {
-    let mut observations = lock(context);
-    let mut seen = observations.partial.get(key).copied().unwrap_or(0);
-    if start <= seen + 1 {
-        seen = seen.max(whole);
-    }
-    if seen >= total || !observations.stale(key) {
-        drop(observations);
+/// Records a read, `complete` if it showed every line whole.
+pub(crate) fn observed_read(context: &Mutex<Observations>, key: &Path, complete: bool) {
+    if complete {
         observed(context, key);
+        return;
+    }
+    let mut observations = lock(context);
+    if !observations.stale(key) {
         return;
     }
     // forgetting a partial read is conservative: it only asks for another.
     if observations.partial.len() == MAX_OBSERVATIONS {
         observations.partial.clear();
     }
-    observations.partial.insert(key.to_path_buf(), seen);
+    observations.partial.insert(key.to_path_buf());
 }
 
 pub(crate) fn observed(context: &Mutex<Observations>, key: &Path) {
@@ -204,17 +195,15 @@ pub(crate) fn check(context: &Mutex<Observations>, key: &Path) -> Result<()> {
     if !context.stale(key) {
         return Ok(());
     }
-    Err(ToolError(match context.partial.get(key) {
-        Some(seen) => format!(
-            "file changed in the native human editor; reads since then showed only its first {seen} lines whole, and write_file replaces them all. read_file from line {}, where a program's read_file shows a long line whole, or use edit_file",
-            seen + 1
-        ),
-        None => "file changed in the native human editor; read_file again and reconcile the saved content before writing".into(),
+    Err(ToolError(if context.partial.contains(key) {
+        "file changed in the native human editor; reads since then showed only part of it, and write_file replaces it all. read it whole in one read_file, as a program's does up to 2 MiB, or use edit_file".into()
+    } else {
+        "file changed in the native human editor; read_file again and reconcile the saved content before writing".into()
     }))
 }
 
 pub(crate) fn check_edit(context: &Mutex<Observations>, key: &Path) -> Result<()> {
-    if lock(context).partial.contains_key(key) {
+    if lock(context).partial.contains(key) {
         return Ok(());
     }
     check(context, key)
@@ -562,17 +551,18 @@ mod tests {
         );
     }
 
+    fn numbered(lines: std::ops::RangeInclusive<u32>) -> String {
+        let lines: Vec<_> = lines.map(|n| format!("line {n}")).collect();
+        lines.join("\n") + "\n"
+    }
+
     #[test]
-    fn a_write_needs_every_line_shown_while_an_edit_needs_any() {
+    fn a_write_needs_one_read_of_every_line_while_an_edit_needs_any() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
         let tools = ToolSet::new(root.path().into(), BTreeMap::new());
-        let saved = (0..300)
-            .map(|n| format!("line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
+        let saved = numbered(1..=300);
         save(&path, &saved);
         let blocked = |tools: &ToolSet| {
             let write = run(
@@ -586,15 +576,15 @@ mod tests {
         blocked(&tools);
         let window =
             |start: u64, count: u64| json!({"path":"file","start_line":start,"line_count":count});
-        // a window away from the start shows nothing that later pages extend.
-        assert!(!run(&tools, "read_file", window(250, 51)).failed);
-        blocked(&tools);
+        // pages do not add up, even when they cover the file.
         assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
         blocked(&tools);
-        assert!(!run(&tools, "read_file", window(201, 49)).failed);
+        assert!(!run(&tools, "read_file", window(201, 100)).failed);
         blocked(&tools);
-        // the last page completes them, as the read's own hints lead.
-        assert!(!run(&tools, "read_file", window(250, 51)).failed);
+        assert!(!run(&tools, "read_file", window(1, 300)).failed);
+        // a whole read holds through the model's own edits.
+        let edit = json!({"path":"file","old_string":"line 1\n","new_string":"one\n"});
+        assert!(!run(&tools, "edit_file", edit).failed);
         assert!(
             !run(
                 &tools,
@@ -611,6 +601,64 @@ mod tests {
         blocked(&tools);
         let edit = json!({"path":"file","old_string":"line 7\n","new_string":"seven\n"});
         assert!(!run(&tools, "edit_file", edit).failed);
+    }
+
+    /// edits and shells both shift lines, and only the first is visible here.
+    #[test]
+    fn lines_moved_between_reads_cannot_hide_a_save_from_a_write() {
+        let delete: [(&str, Value); 2] = [
+            (
+                "edit_file",
+                json!({"path":"file","old_string":numbered(10..=59),"new_string":""}),
+            ),
+            (
+                "shell",
+                json!({"command":"{ head -n 9 file; tail -n +60 file; } > moved; mv moved file"}),
+            ),
+        ];
+        for (tool, arguments) in delete {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("file");
+            std::fs::write(&path, "before").unwrap();
+            let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+            save(&path, &numbered(1..=300).replace("line 220\n", "HUMAN\n"));
+            let page = run(&tools, "read_file", json!({"path":"file"}));
+            assert!(page.text.contains("next start_line=201"), "{}", page.text);
+            let moved = run(&tools, tool, arguments);
+            assert!(!moved.failed, "{tool}: {}", moved.text);
+            let next = run(&tools, "read_file", json!({"path":"file","start_line":201}));
+            assert!(!next.text.contains("HUMAN"), "{}", next.text);
+            let write = run(
+                &tools,
+                "write_file",
+                json!({"path":"file","content":"blind"}),
+            );
+            assert!(write.failed, "{tool}: {}", write.text);
+            assert!(std::fs::read_to_string(&path).unwrap().contains("HUMAN"));
+        }
+    }
+
+    #[test]
+    fn a_shrunk_file_needs_a_whole_read_and_the_refusal_leads_to_one() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        save(&path, &numbered(1..=205));
+        assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
+        let edit = json!({"path":"file","old_string":numbered(100..=199),"new_string":""});
+        assert!(!run(&tools, "edit_file", edit).failed);
+        let write = json!({"path":"file","content":"model"});
+        // one line is not the file, though earlier pages reached past its end.
+        let line = json!({"path":"file","start_line":3,"line_count":1});
+        assert!(!run(&tools, "read_file", line).failed);
+        let refused = run(&tools, "write_file", write.clone());
+        assert!(refused.failed, "{}", refused.text);
+        // nothing it names can lie past the end of the file.
+        assert!(!refused.text.contains("201"), "{}", refused.text);
+        assert!(refused.text.contains("whole"), "{}", refused.text);
+        assert!(!run(&tools, "read_file", json!({"path":"file"})).failed);
+        assert!(!run(&tools, "write_file", write).failed);
     }
 
     #[test]

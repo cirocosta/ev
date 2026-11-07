@@ -104,7 +104,8 @@ pub(crate) fn read_window(
             && let Some(read) = result.facts.as_ref().and_then(|facts| facts.read.as_ref())
             && (read.end > 0 || read.total == 0)
         {
-            coordination::observed_lines(observations, key, read.start, whole, read.total);
+            let complete = read.start == 1 && whole >= read.total;
+            coordination::observed_read(observations, key, complete);
         }
         Ok((result, data))
     });
