@@ -27,6 +27,9 @@ pub struct Health {
     pub status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// At most 16 tools that cannot be offered, and why.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug)]
 pub struct ToolResult {
@@ -47,7 +50,12 @@ struct Peer {
     attempted: bool,
     failure: Option<String>,
     last: Option<String>,
-    tools: Option<BTreeMap<String, ToolDefinition>>,
+    tools: Option<Catalog>,
+}
+struct Catalog {
+    tools: BTreeMap<String, ToolDefinition>,
+    /// Listed tools a model request could not carry, and why.
+    skipped: BTreeMap<String, String>,
 }
 
 /// A session's native turns own this manager in turn. Creation performs no
@@ -169,7 +177,8 @@ impl Manager {
                 check_cancel(cancel)?;
                 continue;
             }
-            for (remote, spec) in self.peers[&name].tools.as_ref().expect("ready catalog") {
+            let catalog = self.peers[&name].tools.as_ref().expect("ready catalog");
+            for (remote, spec) in &catalog.tools {
                 documents.push((
                     Match {
                         server: name.clone(),
@@ -192,12 +201,13 @@ impl Manager {
         self.load()?;
         self.ready(server, cancel)?;
         let peer = &self.peers[server];
-        let spec = peer
-            .tools
-            .as_ref()
-            .and_then(|tools| tools.get(remote))
-            .ok_or_else(|| err("MCP tool not found"))?
-            .clone();
+        let catalog = peer.tools.as_ref().expect("ready catalog");
+        let Some(spec) = catalog.tools.get(remote).cloned() else {
+            return Err(err(catalog.skipped.get(remote).map_or_else(
+                || "MCP tool not found".into(),
+                |why| format!("MCP tool {remote} cannot be offered: {why}"),
+            )));
+        };
         let selection = Selection {
             entry: peer.entry.clone(),
             remote: remote.into(),
@@ -287,10 +297,10 @@ impl Manager {
             .expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
         let server = &selected.entry.name;
-        let tools = catalog(connection, &peer.entry, cancel)
+        let listed = catalog(connection, &peer.entry, cancel)
             .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
-        let valid = tools.get(&selected.remote) == Some(&selected.spec);
-        peer.tools = Some(tools);
+        let valid = listed.tools.get(&selected.remote) == Some(&selected.spec);
+        peer.tools = Some(listed);
         if !valid {
             return Err(err(format!(
                 "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
@@ -343,6 +353,13 @@ impl Manager {
                     .or(peer.last.as_ref())
                     .cloned()
                     .unwrap_or_default(),
+                // a search reply carries this, so a server cannot grow it.
+                skipped: peer
+                    .tools
+                    .iter()
+                    .flat_map(|catalog| catalog.skipped.iter().take(16))
+                    .map(|(name, why)| (name.clone(), why.clone()))
+                    .collect(),
             })
             .collect()
     }
@@ -392,12 +409,9 @@ impl Drop for Manager {
         self.close();
     }
 }
-fn catalog(
-    connection: &mut Connection,
-    entry: &Entry,
-    cancel: &AtomicBool,
-) -> Result<BTreeMap<String, ToolDefinition>> {
+fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> Result<Catalog> {
     let mut tools = BTreeMap::new();
+    let mut skipped = BTreeMap::new();
     let mut stable = BTreeSet::new();
     let mut cursors = BTreeSet::new();
     let mut cursor = None;
@@ -422,39 +436,45 @@ fn catalog(
                 .and_then(Value::as_str)
                 .filter(|n| !n.is_empty() && n.len() <= 1024)
                 .ok_or_else(|| err("invalid MCP tool name"))?;
+            // a skipped tool still counts, so it can neither hide a duplicate
+            // nor grow the catalog without bound.
+            let name = tool_name(&entry.name, remote);
+            if !stable.insert(name.clone()) {
+                return Err(err("duplicate MCP tool"));
+            }
+            if tools.len() + skipped.len() >= 1024 {
+                return Err(err("MCP catalog limit exceeded"));
+            }
             let description = tool
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let parameters = tool
-                .get("inputSchema")
-                .filter(|s| {
-                    s.is_object() && s.get("type").and_then(Value::as_str) == Some("object")
-                })
-                .ok_or_else(|| err("MCP schema must describe an object"))?;
+            let Some(parameters) = tool.get("inputSchema").filter(|s| {
+                s.is_object() && s.get("type").and_then(Value::as_str) == Some("object")
+            }) else {
+                skipped.insert(remote.into(), "its schema must describe an object".into());
+                continue;
+            };
             let schema_size = serde_json::to_vec(parameters)?.len();
             if description.len() > 16 << 10 || schema_size > 128 << 10 {
-                return Err(err("invalid or oversized MCP tool schema"));
+                skipped.insert(
+                    remote.into(),
+                    "its description or schema is too large".into(),
+                );
+                continue;
             }
             total += schema_size + description.len();
-            if tools.len() >= 1024 || total > 1 << 20 {
+            if total > 1 << 20 {
                 return Err(err("MCP catalog limit exceeded"));
             }
-            let name = tool_name(&entry.name, remote);
-            if !stable.insert(name.clone())
-                || tools
-                    .insert(
-                        remote.into(),
-                        ToolDefinition {
-                            name,
-                            description: description.into(),
-                            parameters: parameters.clone(),
-                        },
-                    )
-                    .is_some()
-            {
-                return Err(err("duplicate MCP tool"));
-            }
+            tools.insert(
+                remote.into(),
+                ToolDefinition {
+                    name,
+                    description: description.into(),
+                    parameters: parameters.clone(),
+                },
+            );
         }
         cursor = result
             .get("nextCursor")
@@ -462,7 +482,7 @@ fn catalog(
             .filter(|s| !s.is_empty())
             .map(String::from);
         let Some(next) = &cursor else {
-            return Ok(tools);
+            return Ok(Catalog { tools, skipped });
         };
         if !cursors.insert(next.clone()) {
             return Err(err("repeated MCP catalog cursor"));

@@ -141,6 +141,60 @@ fn duplicate_or_non_object_schemas_do_not_become_model_tools() {
     }
 }
 #[test]
+fn a_malformed_tool_leaves_its_siblings_selectable() {
+    for bad in [
+        json!({"name":"bad","description":"private-remote-detail","inputSchema":{"oneOf":[]}}),
+        json!({"name":"bad","description":"x".repeat(17 << 10),"inputSchema":{"type":"object"}}),
+    ] {
+        let tools = json!([bad, tool("good")]);
+        let fixture = Fixture::new(move |_| json!({"tools":tools}));
+        let mut manager = fixture.manager();
+        let cancel = AtomicBool::new(false);
+        let found = manager.search("", &cancel).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].remote_name, "good");
+        let health = serde_json::to_value(manager.health()).unwrap();
+        assert_eq!(health[0]["status"], "connected");
+        assert!(health[0]["skipped"]["bad"].is_string(), "{health}");
+        assert!(!health.to_string().contains("private-remote-detail"));
+        manager.select("fixture", "good", &cancel).unwrap();
+        let refused = manager.select("fixture", "bad", &cancel).unwrap_err();
+        assert!(
+            refused.to_string().contains("cannot be offered"),
+            "{refused}"
+        );
+    }
+}
+#[test]
+fn a_malformed_tool_still_counts_toward_ambiguity_and_limits() {
+    let bad = |name: String| json!({"name":name,"inputSchema":{"type":"array"}});
+    for tools in [
+        json!([bad("same".into()), tool("same")]),
+        json!([tool("same"), bad("same".into())]),
+    ] {
+        let fixture = Fixture::new(move |_| json!({"tools":tools}));
+        let mut manager = fixture.manager();
+        let found = manager.search("", &AtomicBool::new(false)).unwrap();
+        assert!(found.is_empty());
+        assert!(manager.health()[0].error.contains("duplicate"));
+    }
+    let many = |count: usize| (0..count).map(|i| bad(format!("t{i}"))).collect::<Value>();
+    let tools = many(1500);
+    let fixture = Fixture::new(move |_| json!({"tools":tools}));
+    let mut manager = fixture.manager();
+    manager.search("", &AtomicBool::new(false)).unwrap();
+    assert!(manager.health()[0].error.contains("limit"));
+    let tools = many(100);
+    let fixture = Fixture::new(move |_| json!({"tools":tools}));
+    let mut manager = fixture.manager();
+    manager.search("", &AtomicBool::new(false)).unwrap();
+    let health = serde_json::to_value(manager.health()).unwrap();
+    assert_eq!(
+        health[0]["skipped"].as_object().map(serde_json::Map::len),
+        Some(16)
+    );
+}
+#[test]
 fn repeated_catalog_cursors_fail_without_unbounded_polling() {
     let mut pages = 0;
     let fixture = Fixture::new(move |_| {
