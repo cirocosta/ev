@@ -61,7 +61,7 @@ impl Client {
                     }
                     continue;
                 }
-                Err(err @ Error::Refused { .. }) => return Err(err),
+                Err(err) if refused(&err) => return Err(err),
                 Err(err) => err.to_string(),
             };
             if handle(Signal::Lost(lost)).is_break() {
@@ -413,7 +413,7 @@ impl Client {
                         Err(err) => err,
                     }
                 }
-                Err(err @ Error::Refused { .. }) => return Err(err),
+                Err(err) if refused(&err) => return Err(err),
                 Err(err) => err,
             };
             if handle(lost(err.to_string())).is_break() {
@@ -496,6 +496,16 @@ fn unreadable_seq(line: &[u8]) -> Option<u64> {
     value.get("seq")?.as_u64().filter(|seq| *seq > 0)
 }
 
+/// A status a proxy answers with during a cut, which says nothing of the server.
+fn transient(status: u16) -> bool {
+    matches!(status, 408 | 429 | 502 | 503 | 504)
+}
+
+/// Whether the server itself turned the request down, so a retry cannot help.
+fn refused(error: &Error) -> bool {
+    matches!(error, Error::Refused { status, .. } if !transient(*status))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::BufReader;
@@ -507,6 +517,16 @@ mod tests {
         match signal {
             Signal::Event(e) => format!("{} {}", e.seq, e.kind),
             other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_proxys_answer_during_a_cut_is_not_the_servers_refusal() {
+        for status in [408, 429, 502, 503, 504] {
+            assert!(super::transient(status), "{status}");
+        }
+        for status in [400, 401, 403, 404, 409, 500] {
+            assert!(!super::transient(status), "{status}");
         }
     }
 
