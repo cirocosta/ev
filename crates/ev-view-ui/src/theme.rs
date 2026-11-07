@@ -271,11 +271,7 @@ pub fn terminal(index: u8) -> Rgba {
     if index < 232 {
         let index = u32::from(index) - 16;
         let step = |level: u32| {
-            if level == 0 {
-                0
-            } else {
-                0x37 + level * 0x28
-            }
+            if level == 0 { 0 } else { 0x37 + level * 0x28 }
         };
         let r = step(index / 36);
         let g = step(index % 36 / 6);

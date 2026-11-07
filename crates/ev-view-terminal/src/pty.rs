@@ -50,7 +50,13 @@ pub enum Signal {
 impl From<Event> for Signal {
     fn from(event: Event) -> Self {
         match event {
-            Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => Self::Wakeup,
+            // nothing here changes what the grid says; a redraw is enough.
+            Event::Wakeup
+            | Event::MouseCursorDirty
+            | Event::CursorBlinkingChange
+            | Event::ClipboardLoad(..)
+            | Event::TextAreaSizeRequest(_)
+            | Event::Exit => Self::Wakeup,
             Event::Title(title) => Self::Title(title),
             Event::ResetTitle => Self::ResetTitle,
             Event::Bell => Self::Bell,
@@ -58,10 +64,6 @@ impl From<Event> for Signal {
             Event::ColorRequest(index, format) => Self::ColorRequest(index, format),
             Event::ChildExit(status) => Self::ChildExit(status.code()),
             Event::ClipboardStore(_, text) => Self::ClipboardStore(text),
-            // a clipboard read is not answered: reading the pasteboard on a
-            // program's request is a choice to make deliberately, not by
-            // default, and nothing depends on a reply here.
-            Event::ClipboardLoad(..) | Event::TextAreaSizeRequest(_) | Event::Exit => Self::Wakeup,
         }
     }
 }
@@ -89,7 +91,7 @@ impl ShellSession {
             // a login shell, so the profile a person expects is what runs.
             shell: Some(Shell::new(shell, vec!["-l".to_owned()])),
             working_directory: Some(launch.directory.clone()),
-            drain_on_exit: false,
+            drain_on_exit: true,
             env: launch.env.into_iter().collect::<HashMap<_, _>>(),
         };
         let window = WindowSize {

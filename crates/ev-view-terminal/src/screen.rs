@@ -1,3 +1,6 @@
+// a cell and a grid line are small whole numbers, and a screen is a few
+// thousand of them, so these casts are exact in practice.
+#![allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 //! the screen: alacritty's terminal state, read as rows of styled runs.
 //!
 //! alacritty's event loop owns the parser and mutates the [`Term`] under its
@@ -37,8 +40,9 @@ pub struct Size {
 
 impl Size {
     pub fn new(cols: usize, rows: usize) -> Self {
+        // the parser asserts on a zero column and draws nothing with no rows.
         Self {
-            cols: cols.max(1),
+            cols: cols.max(2),
             rows: rows.max(1),
         }
     }
@@ -126,6 +130,7 @@ impl Run {
 }
 
 /// everything that changes how a run looks.
+#[allow(clippy::struct_excessive_bools)] // one bool per attribute bit the parser sets
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StyleKey {
     pub fg: Color,
@@ -559,4 +564,3 @@ mod tests {
         assert_eq!(rows, 5);
     }
 }
-
