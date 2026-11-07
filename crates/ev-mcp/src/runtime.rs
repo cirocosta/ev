@@ -1,5 +1,5 @@
 use crate::{
-    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err,
+    Config, Entry, MAX_ARGUMENTS, Result, check_cancel, err,
     transport::{Connection, Failure},
 };
 use serde::{Deserialize, Serialize};
@@ -531,9 +531,6 @@ fn restates_wrapped(structured: &Value, parts: &[String]) -> bool {
             }))
 }
 fn project_result(value: &Value) -> Result<ToolResult> {
-    if serde_json::to_vec(value)?.len() > MAX_MESSAGE {
-        return Err(err("MCP result exceeds limit"));
-    }
     let structured = value.get("structuredContent").filter(|s| !s.is_null());
     let content = value.get("content").and_then(Value::as_array);
     if content.is_none() && structured.is_none() {
