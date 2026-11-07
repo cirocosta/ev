@@ -238,6 +238,65 @@ pub fn attention() -> Rgba {
 }
 
 /// Text on an attention fill.
+/// The 256-color palette a terminal program names, on the viewer's ground.
+///
+/// The first sixteen come from the same warm palette as the rest of the
+/// window, so a terminal looks like part of ev rather than a borrowed theme.
+/// Indices 16 to 231 are the usual 6x6x6 cube and 232 to 255 the grayscale
+/// ramp, both computed rather than tabulated.
+pub fn terminal(index: u8) -> Rgba {
+    const ANSI: [(u32, u32); 16] = [
+        (0x0042_3f3a, 0x002a_2926), // black
+        (0x00c0_4a3e, 0x00b0_4136), // red
+        (0x004f_8a5a, 0x003f_7a4a), // green
+        (0x00a8_7a2e, 0x0094_6a22), // yellow
+        (0x003f_6689, 0x0035_5c80), // blue
+        (0x0090_5a94, 0x0080_4c86), // magenta
+        (0x003f_7f86, 0x0033_6f76), // cyan
+        (0x00bf_bab0, 0x00a3_9e95), // white
+        (0x0068_645d, 0x005a_564f), // bright black
+        (0x00dc_5f52, 0x00c9_5146), // bright red
+        (0x006d_ab78, 0x0058_9663), // bright green
+        (0x00dc_a55c, 0x00b0_7426), // bright yellow
+        (0x006f_9ac2, 0x005f_8ab4), // bright blue
+        (0x00c0_8ac4, 0x00a8_72ac), // bright magenta
+        (0x006f_a8b0, 0x005a_96a0), // bright cyan
+        (0x00e8_e6e1, 0x0072_6f68), // bright white
+    ];
+    if let Some((dark, light)) = ANSI.get(usize::from(index.min(15))) {
+        return rgb(if is_dark() { *dark } else { *light });
+    }
+    // the color cube, then the grayscale ramp, both on the dark ground so a
+    // program's own colors stay legible on either appearance.
+    if index < 232 {
+        let index = u32::from(index) - 16;
+        let step = |level: u32| {
+            if level == 0 {
+                0
+            } else {
+                0x37 + level * 0x28
+            }
+        };
+        let r = step(index / 36);
+        let g = step(index % 36 / 6);
+        let b = step(index % 6);
+        return rgb(r << 16 | g << 8 | b);
+    }
+    let level = u32::from(index) - 232;
+    let value = 0x08 + level * 0x0a;
+    rgb(value << 16 | value << 8 | value)
+}
+
+/// The panel a terminal is drawn on, distinct from the transcript's ground.
+pub fn terminal_ground() -> Rgba {
+    pick(|p| p.panel)
+}
+
+/// The terminal's cursor, which marks where typing goes.
+pub fn terminal_cursor() -> Rgba {
+    pick(|p| p.accent)
+}
+
 pub fn on_attention() -> Rgba {
     rgb(0x00ff_ffff)
 }

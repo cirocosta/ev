@@ -1,0 +1,27 @@
+[package]
+name = "ev-view-terminal"
+version = "0.1.0"
+description = "The viewer's interactive terminal"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+# the terminal emulator: parser, grid, modes, and pty, with no ui opinion.
+alacritty_terminal = { version = "0.26", default-features = false }
+ev-view-ui = { path = "../ev-view-ui" }
+ev-gui.workspace = true
+# signalling the shell's process group when a terminal closes.
+nix = { version = "0.31", features = ["signal", "process"] }
+
+[dev-dependencies]
+ev-gui = { workspace = true, features = ["test-support"] }
+ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
+tempfile = "3"
+
+[features]
+test-support = []
+perf = ["ev-view-ui/perf"]
+
+[lints]
+workspace = true
