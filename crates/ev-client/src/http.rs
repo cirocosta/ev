@@ -71,6 +71,7 @@ impl Read for Conn {
             Self::Unix(s) => s.read(buf),
             Self::Tcp(s) => s.read(buf),
         }
+        .map_err(expired)
     }
 }
 
@@ -80,6 +81,7 @@ impl Write for Conn {
             Self::Unix(s) => s.write(buf),
             Self::Tcp(s) => s.write(buf),
         }
+        .map_err(expired)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -840,6 +842,15 @@ fn too_long() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
 }
 
+/// A socket timeout surfaces as EAGAIN, whose text means nothing to a reader.
+fn expired(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        too_long()
+    } else {
+        error
+    }
+}
+
 fn incomplete(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, message.to_owned())
 }
@@ -989,6 +1000,24 @@ mod deadline_tests {
     use std::time::Instant;
 
     #[test]
+    fn a_stalled_server_reads_as_a_timeout_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        // connections wait in the backlog: accepted, in effect, and never served.
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let endpoint = Endpoint::Socket(socket);
+        let wait = Duration::from_millis(50);
+        let reading = get(&endpoint, "/", "test", wait, wait).err().unwrap();
+        let writing = post(&endpoint, "/", "test", &vec![0; 16 << 20], wait)
+            .err()
+            .unwrap();
+        for error in [reading, writing] {
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+            assert_eq!(error.to_string(), "the request took too long");
+        }
+    }
+
+    #[test]
     fn total_deadline_interrupts_trickling_chunk_framing() {
         for prefix in ["1;ext=", "1\r\nx", "0\r\nTrailer: ", "100\r\n"] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1027,10 +1056,7 @@ mod deadline_tests {
             )
             .unwrap();
             let error = response.body.read_to_end(&mut Vec::new()).unwrap_err();
-            assert!(matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ));
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             assert!(
                 start.elapsed() < Duration::from_millis(220),
                 "{prefix:?}: {:?}",

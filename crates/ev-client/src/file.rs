@@ -276,7 +276,7 @@ mod tests {
             let elapsed = start.elapsed();
             server.join().unwrap();
             assert!(
-                matches!(result, Err(Error::Io(ref error)) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)),
+                matches!(result, Err(Error::Io(ref error)) if error.kind() == std::io::ErrorKind::TimedOut),
                 "{route}: {result:?} after {elapsed:?}"
             );
             assert!(elapsed < Duration::from_millis(350), "{elapsed:?}");
