@@ -243,8 +243,7 @@ impl Manager {
         if serde_json::to_vec(&all)?.len() > 256 << 10 {
             return Err(err("MCP selected schema limit exceeded"));
         }
-        self.pending.retain(|s| s.spec.name != selection.spec.name);
-        self.pending.push(selection);
+        place(&mut self.pending, selection);
         Ok(())
     }
     /// Call only when constructing the next model request, after current calls settle.
@@ -252,15 +251,8 @@ impl Manager {
         if self.closed {
             return Vec::new();
         }
-        for selection in self.pending.drain(..) {
-            match self
-                .active
-                .iter_mut()
-                .find(|s| s.spec.name == selection.spec.name)
-            {
-                Some(active) => *active = selection,
-                None => self.active.push(selection),
-            }
+        for selection in std::mem::take(&mut self.pending) {
+            place(&mut self.active, selection);
         }
         // a server that is no longer usable takes its tools away.
         if self.loaded {
@@ -473,6 +465,14 @@ fn catalog(
         }
     }
     Err(err("MCP catalog page limit exceeded"))
+}
+/// Selecting a listed tool again keeps its place, live and after a reload, so
+/// the tool list and the cached prompt prefix after it stay the same.
+fn place(list: &mut Vec<Selection>, selection: Selection) {
+    match list.iter_mut().find(|s| s.spec.name == selection.spec.name) {
+        Some(listed) => *listed = selection,
+        None => list.push(selection),
+    }
 }
 fn project_result(value: &Value) -> Result<ToolResult> {
     if serde_json::to_vec(value)?.len() > MAX_MESSAGE {

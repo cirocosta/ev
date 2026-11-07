@@ -182,8 +182,8 @@ fn mcp_restore_reads_successful_selections_in_log_order() {
         reply("2", schema("alpha")),
         select("3", "refused"),
         reply("3", "error: MCP tool not found".into()),
-        // selecting a listed tool again moves it last, and a reply without
-        // its call selects nothing.
+        // selecting a listed tool again keeps its place, as it does live, and
+        // a reply without its call selects nothing.
         select("4", "zulu"),
         reply("4", schema("zulu")),
         reply("5", schema("orphan")),
@@ -221,7 +221,7 @@ fn mcp_restore_reads_successful_selections_in_log_order() {
         .map(|spec| spec.name)
         .filter(|name| name.starts_with("mcp__"))
         .collect();
-    assert_eq!(added, ["mcp__local__alpha", "mcp__local__zulu"]);
+    assert_eq!(added, ["mcp__local__zulu", "mcp__local__alpha"]);
     assert!(tools.effect(&call("mcp__local__zulu", json!({}))).is_ok());
 }
 
