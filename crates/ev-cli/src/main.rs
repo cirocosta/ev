@@ -50,11 +50,19 @@ impl fmt::Display for Error {
             }
             Self::Child(code) => write!(f, "exit status {code}"),
             Self::Io(error) => error.fmt(f),
+            // a person reading a refusal has no use for its HTTP status.
+            Self::Client(ev_client::Error::Refused { text, .. }) => f.write_str(text),
             Self::Client(error) => error.fmt(f),
         }
     }
 }
 impl std::error::Error for Error {}
+impl Error {
+    /// A filesystem failure naming what it concerns, as the system's text does not.
+    fn at(what: impl fmt::Display, error: impl fmt::Display) -> Self {
+        Self::Message(format!("{what}: {error}"))
+    }
+}
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)

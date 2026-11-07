@@ -103,7 +103,7 @@ impl App {
         let mut config = ev_server::Config::new(
             self.paths.state.clone(),
             self.paths.config.clone(),
-            std::env::current_dir()?,
+            std::env::current_dir().map_err(|error| Error::at("the working directory", error))?,
         );
         BUILD.clone_into(&mut config.build);
         config.tailscale = args.has("tailscale").then(|| args.flag("tailscale"));
@@ -247,11 +247,18 @@ impl App {
     fn cwd(&self, client: &Client, args: &Args) -> Result<String> {
         let path = args.get("cwd");
         if self.local_client(client) {
-            let cwd = std::env::current_dir()?;
-            Ok(if path.is_empty() { cwd } else { cwd.join(path) }
-                .canonicalize()?
-                .to_string_lossy()
-                .into_owned())
+            let (relative, named) = if path.is_empty() {
+                (".", "the working directory".to_owned())
+            } else {
+                (path, format!("--cwd {path}"))
+            };
+            let cwd = Path::new(relative)
+                .canonicalize()
+                .map_err(|error| Error::at(&named, error))?;
+            if !cwd.is_dir() {
+                return Err(Error::Message(format!("{named}: not a directory")));
+            }
+            Ok(cwd.to_string_lossy().into_owned())
         } else if path.is_empty() || Path::new(path).is_absolute() {
             Ok(path.to_owned())
         } else {
@@ -357,7 +364,7 @@ impl App {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,
                 Err(error) if !server.local => {
-                    eprintln!("ev: {}: {error}", server.machine);
+                    eprintln!("ev: {}: {}", server.machine, Error::Client(error));
                     continue;
                 }
                 Err(error) => return Err(error.into()),

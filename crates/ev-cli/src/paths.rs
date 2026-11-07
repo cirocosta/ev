@@ -64,6 +64,9 @@ impl Paths {
                 }
             }
             Err(error) if absent(&error) => self.start(&client)?,
+            Err(ev_client::Error::Io(error)) => {
+                return Err(Error::at(self.state.join("ev.sock").display(), error));
+            }
             Err(error) => return Err(error.into()),
         }
         Ok(client)
@@ -103,13 +106,16 @@ impl Paths {
     }
 
     pub fn start(&self, client: &Client) -> Result<()> {
-        fs::create_dir_all(&self.state)?;
-        fs::set_permissions(&self.state, fs::Permissions::from_mode(0o700))?;
+        fs::create_dir_all(&self.state)
+            .and_then(|()| fs::set_permissions(&self.state, fs::Permissions::from_mode(0o700)))
+            .map_err(|error| Error::at(self.state.display(), error))?;
+        let log_path = self.state.join("server.log");
         let log = OpenOptions::new()
             .append(true)
             .create(true)
             .mode(0o600)
-            .open(self.state.join("server.log"))?;
+            .open(&log_path)
+            .map_err(|error| Error::at(log_path.display(), error))?;
         let child = Command::new(std::env::current_exe()?)
             .arg("serve")
             .env("EV_STATE", &self.state)
@@ -139,13 +145,13 @@ impl Paths {
                 }
                 return Err(Error::Message(format!(
                     "server exited with {status}; inspect {}",
-                    self.state.join("server.log").display()
+                    log_path.display()
                 )));
             }
             if Instant::now() >= until {
                 return Err(Error::Message(format!(
                     "server did not start within 15 seconds; inspect {}",
-                    self.state.join("server.log").display()
+                    log_path.display()
                 )));
             }
             std::thread::sleep(Duration::from_millis(40));

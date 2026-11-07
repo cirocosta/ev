@@ -33,7 +33,8 @@ pub fn directory(input: &[String]) -> Result<Option<Directory>> {
             "--resume requires a lowercase hexadecimal session ID or unique prefix".into(),
         ));
     }
-    let path = std::fs::canonicalize(&args.words[0])?;
+    let path =
+        std::fs::canonicalize(&args.words[0]).map_err(|error| Error::at(&args.words[0], error))?;
     if !path.is_dir() {
         return Err(Error::Usage("view directory must be a directory".into()));
     }

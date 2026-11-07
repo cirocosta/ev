@@ -368,6 +368,86 @@ fn non_utf8_arguments_are_usage_errors() {
 }
 
 #[test]
+fn failures_name_the_path_and_no_http_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let _server = ServerGuard(Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "test-cleanup",
+    ));
+    let file = root.join("plain-file");
+    fs::write(&file, "").unwrap();
+    let file = file.to_str().unwrap();
+    let missing = root.join("missing");
+    let missing = missing.to_str().unwrap();
+    for (args, expected) in [
+        (
+            &["ask", "--cwd", missing, "hi"][..],
+            format!("--cwd {missing}: "),
+        ),
+        (&["ask", "--cwd", file, "hi"], format!("--cwd {file}: ")),
+        (&["view", missing], format!("{missing}: ")),
+        (
+            &["ask", "--provider", "bogus", "hi"],
+            "unknown provider \"bogus\"\n".to_owned(),
+        ),
+    ] {
+        let output = command(root).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(&expected), "{args:?}: {stderr}");
+    }
+    // a state directory that cannot exist, through the file in its way.
+    let inside = format!("{file}/state");
+    for state in [file, inside.as_str()] {
+        let output = command(root)
+            .env("EV_STATE", state)
+            .arg("sessions")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{state}: {stderr}");
+        assert!(stderr.contains(file), "{state}: {stderr}");
+    }
+}
+
+#[test]
+fn a_removed_working_directory_is_named_as_the_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    fs::create_dir(dir.path().join("home")).unwrap();
+    private_json(
+        &dir.path().join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let _server = ServerGuard(Client::new(
+        Endpoint::Socket(dir.path().join("state/ev.sock")),
+        "test-cleanup",
+    ));
+    // a running server: one started from here would inherit the same problem.
+    checked(command(dir.path()).arg("sessions").output().unwrap());
+    let output = Command::new("/bin/sh")
+        .args(["-c", r#"cd "$1" && rmdir "$1" && exec "$0" ask hi"#])
+        .arg(env!("CARGO_BIN_EXE_ev"))
+        .arg(&gone)
+        .env("HOME", dir.path())
+        .env("EV_STATE", dir.path().join("state"))
+        .env("EV_HOME", dir.path().join("home"))
+        .env("CODEX_HOME", dir.path().join("codex"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("working directory"), "{stderr}");
+}
+
+#[test]
 fn absolute_paths_need_no_working_directory() {
     let dir = tempfile::tempdir().unwrap();
     let gone = dir.path().join("gone");
