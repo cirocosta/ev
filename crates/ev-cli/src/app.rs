@@ -829,9 +829,6 @@ pub(crate) fn shells_left(shells: u32, close: &str) -> Option<String> {
 /// sent the signal is waiting.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
-/// How long the last word gets to reach a stderr that may be full.
-const REPORT_WAIT: Duration = Duration::from_millis(100);
-
 /// Set once a signal told this process to stop.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
@@ -841,20 +838,6 @@ static SUBMIT: Once = Once::new();
 
 /// Whether the server holds an input it has yet to deliver, as while a pod saves.
 static UNDELIVERED: AtomicBool = AtomicBool::new(false);
-
-/// Submits the input, unless a signal came first.
-fn submit_once(
-    client: &Client,
-    session: &str,
-    input: &Input,
-) -> std::result::Result<(), ev_client::Error> {
-    let mut sent = Ok(());
-    SUBMIT.call_once(|| {
-        UNDELIVERED.store(true, Ordering::Release);
-        sent = client.submit(session, input);
-    });
-    sent
-}
 
 /// Stopping `ev ask` means stopping its work: a script's Ctrl-C, a supervisor's
 /// SIGTERM, or a dropped ssh should not leave a turn spending tokens unseen. A
@@ -887,7 +870,6 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
                 format!("ev: the input may still be queued or running; {resume} shows it");
             std::thread::spawn(move || {
                 let line = stop_turn(&client, &session, &resume).unwrap_or_else(|error| {
-                    let error = Error::Client(error);
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
                 say!("{line}");
@@ -895,7 +877,8 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
             });
             let _ = tokio::time::timeout(STOP_WAIT, next()).await;
             std::thread::spawn(move || say!("{fallback}"));
-            std::thread::sleep(REPORT_WAIT);
+            // long enough for a stderr that is not full.
+            std::thread::sleep(Duration::from_millis(100));
             std::process::exit(code);
         });
     });
@@ -904,11 +887,7 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
 
 /// Waits out the input's submit and delivery, interrupts until no turn runs,
 /// and says what is left. The watcher bounds how long this takes.
-fn stop_turn(
-    client: &Client,
-    session: &str,
-    resume: &str,
-) -> std::result::Result<String, ev_client::Error> {
+fn stop_turn(client: &Client, session: &str, resume: &str) -> Result<String> {
     SUBMIT.call_once(|| {});
     while UNDELIVERED.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
@@ -924,13 +903,8 @@ fn stop_turn(
             }
             let children = sessions
                 .iter()
-                .filter(|child| {
-                    !child.turn.is_empty()
-                        && child
-                            .parent
-                            .as_ref()
-                            .is_some_and(|parent| parent.session == session)
-                })
+                .filter(|child| matches!(&child.parent, Some(parent) if parent.session == session))
+                .filter(|child| !child.turn.is_empty())
                 .count();
             if children > 0 {
                 report = format!(
@@ -1016,7 +990,12 @@ fn follow_turn(
                         "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
                     )));
                 }
-                submit_once(client, session, input)?;
+                let mut sent = Ok(());
+                SUBMIT.call_once(|| {
+                    UNDELIVERED.store(true, Ordering::Release);
+                    sent = client.submit(session, input);
+                });
+                sent?;
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if let Some(activity) = &event.child_activity {
