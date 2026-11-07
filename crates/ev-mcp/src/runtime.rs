@@ -145,7 +145,7 @@ impl Manager {
                 Ok(connection) => peer.connection = Some(connection),
                 Err(error) => {
                     peer.failure = Some(format!(
-                        "MCP server {name}: {error}; inspect configuration and reselect the tool"
+                        "MCP server {name}: {error}; ev connects again next turn"
                     ));
                 }
             }
@@ -866,9 +866,28 @@ done
         let mut changed = server;
         changed.env.insert("CHANGED".into(), "1".into());
         config.save("local", changed).unwrap();
-        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
+        let error = manager.call(&spec.name, &json!({}), &cancel).unwrap_err();
+        assert!(error.to_string().contains("next turn"), "{error}");
         manager.close();
         assert!(manager.lookup(&spec.name).is_none());
+    }
+    #[test]
+    fn a_failed_connection_is_tried_again_next_turn_as_its_error_says() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let working = fs::read_to_string(&script).unwrap();
+        fs::write(&script, "exit 3\n").unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let first = manager.select("local", "echo", &off).unwrap_err();
+        assert!(first.to_string().contains("next turn"), "{first}");
+        fs::write(&script, working).unwrap();
+        // one attempt each turn, so a selection now cannot help.
+        assert_eq!(manager.select("local", "echo", &off).unwrap_err(), first);
+        manager.renew();
+        manager.select("local", "echo", &off).unwrap();
     }
     #[test]
     fn selections_keep_their_order_across_turns_while_the_server_is_usable() {

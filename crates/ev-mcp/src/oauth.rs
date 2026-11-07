@@ -400,7 +400,7 @@ fn validate_record(entry: &Entry, record: &Record, expected: Option<&str>) -> Re
         return Err(err("MCP OAuth definition changed; sign in again"));
     }
     if expected.is_some_and(|id| !id.is_empty() && id != record.login_id) {
-        return Err(err("MCP OAuth login changed; reselect before calling"));
+        return Err(err("MCP OAuth login changed; ev connects again next turn"));
     }
     let config = entry
         .server
@@ -1096,10 +1096,19 @@ mod integration_tests {
         let selected = manager.select("local", "effect", &off).unwrap();
         manager.definitions();
         let outcome = manager.call(&selected.name, &json!({}), &off);
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+        let error = outcome.unwrap_err().to_string();
+        if matches!(change, Change::NewLogin) {
+            // the error promises the next turn, so the next turn must recover.
+            assert!(error.contains("next turn"), "{error}");
+            manager.renew();
+            let selected = manager.select("local", "effect", &off).unwrap();
+            manager.definitions();
+            manager.call(&selected.name, &json!({}), &off).unwrap();
+            assert_eq!(effects.load(Ordering::SeqCst), 1);
+        }
         stop.store(true, Ordering::Release);
         fixture.join().unwrap();
-        assert!(outcome.is_err());
-        assert_eq!(effects.load(Ordering::SeqCst), 0);
         manager.close();
     }
     #[test]

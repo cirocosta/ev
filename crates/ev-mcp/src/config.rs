@@ -341,7 +341,7 @@ impl Config {
             Ok(())
         } else {
             Err(err(format!(
-                "MCP server {}: configuration or trust changed; inspect configuration and reselect the tool",
+                "MCP server {}: configuration or trust changed; the change applies next turn",
                 entry.name
             )))
         }
