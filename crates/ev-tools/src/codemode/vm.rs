@@ -934,7 +934,9 @@ fn past_safe(x: f64, y: f64, result: f64) -> Result<(), String> {
     if !result.is_finite() {
         Err("arithmetic result is not finite".into())
     } else if exact(x) && exact(y) {
-        Err(BIG_ARITHMETIC.into())
+        Err(format!(
+            "{BIG_ARITHMETIC}; divide first, as in (* (/ a b) 100), or use shell"
+        ))
     } else {
         Ok(())
     }
@@ -1213,7 +1215,14 @@ pub(super) fn envelope(mut reply: super::Reply, budget: &mut Budget) -> Result<V
             v
         }
         Err(_) if attempt.exhausted() => return Err(attempt.exhaustion()),
-        Ok(_) | Err(_) => Value::Null,
+        Ok(_) | Err(_) => {
+            // only the model's copy need stay cut: null data means whole text.
+            if let super::Data::Json(whole) = &mut reply.data {
+                budget.bytes(whole.len())?;
+                reply.text = std::mem::take(whole);
+            }
+            Value::Null
+        }
     };
     budget.values(3)?;
     Value::object(vec![

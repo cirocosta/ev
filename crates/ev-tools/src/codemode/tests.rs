@@ -846,6 +846,30 @@ fn advertised_compute_before_write_example_runs() {
 }
 
 #[test]
+fn json_a_program_cannot_represent_is_still_whole_text() {
+    let whole = format!("[{},1e999]", "1,".repeat(40_000).trim_end_matches(','));
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: "[1,1 [80000 bytes omitted] 1e999]".into(),
+            data: Data::Json(whole.clone()),
+        })],
+        ..Fake::default()
+    };
+    let source = r#"(let r (call "t" {}) [(get r "data") (len (get r "text"))])"#;
+    assert_eq!(
+        eval_with(source, &Limits::default(), &mut host).unwrap(),
+        format!("[null,{}]", whole.len())
+    );
+}
+
+#[test]
+fn a_computed_integer_past_2_53_says_how_to_go_on() {
+    let error = err("(/ (* 100000000000000 100) 250000000000000)");
+    assert!(error.contains("divide first"), "{error}");
+    assert_eq!(ok("(* (/ 100000000000000 250000000000000) 100)"), "40");
+}
+
+#[test]
 fn default_output_limit_is_one_mib() {
     let limits = Limits::default();
     assert_eq!(limits.output, 1 << 20);
