@@ -662,6 +662,36 @@ mod tests {
     }
 
     #[test]
+    fn a_write_creates_a_missing_file_however_stale_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        let write = |name: &str| run(&tools, "write_file", json!({"path":name,"content":"new"}));
+        save(&path, "human");
+        std::fs::remove_file(&path).unwrap();
+        // its own content is no save to read first, so a second write follows.
+        for _ in 0..2 {
+            let written = write("file");
+            assert!(!written.failed, "{}", written.text);
+        }
+        // overflow makes every path stale, including one that does not exist.
+        std::fs::write(root.path().join("kept"), "kept").unwrap();
+        for i in 0..=MAX_OBSERVATIONS {
+            lock(&tools.observations).invalidate(Path::new(&format!("/elsewhere-{i}")));
+        }
+        for _ in 0..2 {
+            let written = write("fresh");
+            assert!(!written.failed, "{}", written.text);
+        }
+        assert!(write("kept").failed);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("kept")).unwrap(),
+            "kept"
+        );
+    }
+
+    #[test]
     fn human_save_after_read_keeps_the_context_stale() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");

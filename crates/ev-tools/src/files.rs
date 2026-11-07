@@ -291,8 +291,12 @@ pub(crate) fn write(
     let path = resolve(directory, &a.path);
     let given = a.path.clone();
     let written = coordination::coordinate(&path, |key| {
-        coordination::check(observations, key)?;
-        write_inner(directory, a)
+        // a missing file has nothing to clobber, and the next write holds what
+        // this one wrote, so neither needs a read.
+        if !fs::symlink_metadata(key).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            coordination::check(observations, key)?;
+        }
+        write_inner(directory, a).inspect(|_| coordination::observed(observations, key))
     });
     naming(&given, &path, written.and_then(|written| written))
 }
