@@ -498,6 +498,30 @@ fn place(list: &mut Vec<Selection>, selection: Selection) {
         None => list.push(selection),
     }
 }
+fn restates(value: &Value, text: &str) -> bool {
+    value.as_str() == Some(text) || serde_json::from_str::<Value>(text).is_ok_and(|t| t == *value)
+}
+/// The official Python SDK sends a plain return as text and as
+/// `{"result":value}`. Emptiness and the boundaries of multi-line items show
+/// only in the structure, so that keeps them.
+fn restates_wrapped(structured: &Value, parts: &[String]) -> bool {
+    let Some(value) = structured
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("result"))
+    else {
+        return false;
+    };
+    let text = parts.join("\n");
+    !text.trim().is_empty()
+        && (restates(value, &text)
+            || value.as_array().is_some_and(|items| {
+                items.len() == parts.len()
+                    && items.iter().zip(parts).all(|(item, part)| {
+                        restates(item, part) && !item.as_str().is_some_and(|s| s.contains('\n'))
+                    })
+            }))
+}
 fn project_result(value: &Value) -> Result<ToolResult> {
     if serde_json::to_vec(value)?.len() > MAX_MESSAGE {
         return Err(err("MCP result exceeds limit"));
@@ -525,6 +549,7 @@ fn project_result(value: &Value) -> Result<ToolResult> {
             );
         }
     }
+    repeated |= structured.is_some_and(|s| restates_wrapped(s, &parts));
     // the model has only the text, so it holds the structure exactly once.
     if let Some(structured) = structured.filter(|_| !repeated) {
         parts.push(serde_json::to_string(structured)?);
@@ -753,6 +778,39 @@ done
             assert_eq!(projected.data.as_ref(), data, "{result}");
         }
         assert!(project_result(&json!({})).is_err());
+    }
+    #[test]
+    fn a_wrapped_plain_return_reaches_the_model_once() {
+        let pretty = "{\n  \"a\": 1\n}";
+        for (value, texts, text) in [
+            // what the official Python SDK sends for a plain return.
+            (json!("ok hi"), vec!["ok hi"], "ok hi".to_owned()),
+            (json!(3), vec!["3"], "3".to_owned()),
+            (json!(["a", "b"]), vec!["a", "b"], "a\nb".to_owned()),
+            (json!([{"a":1}]), vec![pretty], pretty.to_owned()),
+            // item boundaries and emptiness show only in the structure.
+            (
+                json!(["a\nb", "c"]),
+                vec!["a\nb", "c"],
+                "a\nb\nc\n{\"result\":[\"a\\nb\",\"c\"]}".to_owned(),
+            ),
+            (json!([]), vec![], "{\"result\":[]}".to_owned()),
+            (json!(""), vec![""], "\n{\"result\":\"\"}".to_owned()),
+            // text that differs does not stand in for the structure.
+            (json!(4), vec!["3"], "3\n{\"result\":4}".to_owned()),
+        ] {
+            let blocks: Vec<_> = texts
+                .iter()
+                .map(|text| json!({"type":"text","text":text}))
+                .collect();
+            let doc = json!({"result":value});
+            let projected =
+                project_result(&json!({"content":blocks,"structuredContent":doc})).unwrap();
+            assert_eq!(projected.text, text);
+            assert_eq!(projected.data, Some(doc));
+        }
+        let other = json!({"content":[{"type":"text","text":"3"}],"structuredContent":{"result":3,"unit":"s"}});
+        assert_ne!(project_result(&other).unwrap().text, "3");
     }
     #[test]
     fn stray_stdout_lines_leave_the_server_usable() {
