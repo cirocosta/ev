@@ -294,7 +294,7 @@ fn a_long_search_path_or_cwd_leaves_its_reason_in_the_ledger() {
 
 #[test]
 fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
-    let source = r#"(do (call "shell" {"command":"touch made; exit 3"})
+    let source = r#"(do (call "shell" {"command":"touch made; exit 3","id":"stray"})
                          (let c (get (call "read_file" {"path":"secret"}) "data" "content")
                            (call "shell" {"command":(concat "echo " c " > /dev/null")}))
                          (get null "x"))"#;
@@ -305,7 +305,7 @@ fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
     done(&session);
     let message = text(&outer(&session, "outer"), "text").to_owned();
     assert!(
-        message.ends_with("\nexit 3 shell\ncompleted read_file secret\ncompleted shell"),
+        message.ends_with("\nexit 3 shell sh1\ncompleted read_file secret\ncompleted shell sh2"),
         "{message}"
     );
     assert!(!message.contains("sk-NEVERSEEN"), "{message}");

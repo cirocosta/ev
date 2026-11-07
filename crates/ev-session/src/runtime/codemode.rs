@@ -48,9 +48,16 @@ fn ledger_line(call: &ToolCall, result: &ToolResult) -> String {
         None => "completed".to_owned(),
     };
     let mut line = format!("{status} {}", one_line(name));
-    let target = ["path", "id", "ref"]
-        .iter()
-        .find_map(|key| call.arguments.get(*key)?.as_str().filter(|v| !v.is_empty()));
+    // the command's real handle, not an id its arguments merely carry.
+    let target = result
+        .facts
+        .as_ref()
+        .and_then(|facts| Some(facts.shell.as_ref()?.id.as_str()))
+        .or_else(|| {
+            ["path", "id", "ref"]
+                .iter()
+                .find_map(|key| call.arguments.get(*key)?.as_str().filter(|v| !v.is_empty()))
+        });
     if let Some(target) = target {
         // paths often share a long prefix; their ends tell them apart.
         let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_PART));
