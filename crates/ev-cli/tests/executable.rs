@@ -1591,7 +1591,6 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     assert_eq!(exit_of_signalled(&mut ask), Some(143));
     let mut said = String::new();
     stderr.read_to_string(&mut said).unwrap();
-    assert!(!said.contains("interrupted"), "{said}");
     assert!(said.contains("subagents still running: 1"), "{said}");
     assert!(said.contains(&format!("ev resume {id}")), "{said}");
 }

@@ -665,7 +665,8 @@ fn run_turn(
         mode: "queue".into(),
         ..Input::default()
     };
-    stop_on_signal(client.clone(), session.to_owned(), resume.clone());
+    // with no handler the signal's default action still ends ev.
+    let _ = stop_on_signal(client.clone(), session.to_owned(), resume.clone());
     let result = follow_turn(client, session, &input, &resume, LOST_SERVER_BOUND, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
@@ -858,24 +859,17 @@ fn submit_once(
 /// SIGTERM, or a dropped ssh should not leave a turn spending tokens unseen. A
 /// second signal exits without waiting for the server. This thread never
 /// writes to stderr itself, so a blocked stderr cannot keep ev alive.
-fn stop_on_signal(client: Client, session: String, resume: String) {
+fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-    else {
-        return;
-    };
+        .build()?;
     // registered before the caller submits, or a signal would end ev and leave
-    // the turn. with no handler the signal's default action still ends ev.
+    // the turn.
     let entered = runtime.enter();
-    let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)) = (
-        signal(SignalKind::interrupt()),
-        signal(SignalKind::terminate()),
-        signal(SignalKind::hangup()),
-    ) else {
-        return;
-    };
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
     drop(entered);
     std::thread::spawn(move || {
         runtime.block_on(async {
@@ -904,6 +898,7 @@ fn stop_on_signal(client: Client, session: String, resume: String) {
             std::process::exit(code);
         });
     });
+    Ok(())
 }
 
 /// Waits out the input's submit and delivery, interrupts until no turn runs,
@@ -917,22 +912,13 @@ fn stop_turn(
     while UNDELIVERED.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut interrupted = false;
     loop {
         let sessions = client.list()?;
-        let Some(listed) = sessions.iter().find(|listed| listed.id == session) else {
-            return Ok(format!(
-                "ev: the turn may still be running; {resume} shows it"
-            ));
-        };
-        if listed.turn.is_empty() {
-            let outcome = if interrupted {
-                "interrupted the turn"
-            } else {
-                "no turn was running"
-            };
-            let mut report = format!("ev: {outcome}; {resume} continues the session");
-            if let Some(shells) = shells_left(listed.shells, &format!("ev close {session}")) {
+        let listed = sessions.iter().find(|listed| listed.id == session);
+        if listed.is_none_or(|listed| listed.turn.is_empty()) {
+            let mut report = format!("ev: no turn is running; {resume} continues the session");
+            let shells = listed.map_or(0, |listed| listed.shells);
+            if let Some(shells) = shells_left(shells, &format!("ev close {session}")) {
                 report = format!("{report}\n{shells}");
             }
             let children = sessions
@@ -953,7 +939,6 @@ fn stop_turn(
             return Ok(report);
         }
         client.interrupt(session, "")?;
-        interrupted = true;
         std::thread::sleep(Duration::from_millis(50));
     }
 }
