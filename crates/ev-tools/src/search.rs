@@ -68,7 +68,7 @@ pub(crate) fn prepared_glob(
     let matcher = glob_matcher(&a.pattern)?;
     let mut hits = PreparedMatches::new(a.limit);
     walk(
-        &resolve(directory, &a.path),
+        &search_root(directory, &a.path)?,
         cancelled,
         &mut |relative, _| {
             if matcher.matches(relative) {
@@ -97,7 +97,7 @@ pub(crate) fn prepared_grep(
     let mut hits = PreparedMatches::new(a.limit);
     let skipped = Skipped::default();
     walk(
-        &resolve(directory, &a.path),
+        &search_root(directory, &a.path)?,
         cancelled,
         &mut |relative, path| {
             let named = if relative == "." {
@@ -292,7 +292,7 @@ pub(crate) fn glob(
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let matcher = glob_matcher(&a.pattern)?;
     collect(
-        &resolve(directory, &a.path),
+        &search_root(directory, &a.path)?,
         a.limit,
         cancelled,
         returns,
@@ -325,7 +325,7 @@ pub(crate) fn grep(
     };
     let skipped = Skipped::default();
     collect(
-        &resolve(directory, &a.path),
+        &search_root(directory, &a.path)?,
         a.limit,
         cancelled,
         returns,
@@ -556,6 +556,23 @@ fn match_all(
             .collect()
     })
 }
+/// A missing or unreadable root is an error rather than no matches, naming the
+/// path as given so that a long working directory leaves room for the reason.
+/// An explicit root that is a link is followed; links below it are not.
+fn search_root(directory: &Path, given: &str) -> Result<PathBuf> {
+    let root = resolve(directory, given);
+    let given = if given.is_empty() { "." } else { given };
+    let named = |error: std::io::Error| ToolError(format!("{given}: {error}"));
+    if fs::symlink_metadata(&root)
+        .map_err(named)?
+        .file_type()
+        .is_symlink()
+    {
+        fs::canonicalize(&root).map_err(named)
+    } else {
+        Ok(root)
+    }
+}
 /// Visit files under `root` in name order, honoring the repository's ignore
 /// files as Git does, but not hidden files, symlinks, or private trees.
 fn walk(
@@ -563,13 +580,6 @@ fn walk(
     cancelled: &AtomicBool,
     visit: &mut impl FnMut(&str, &Path) -> Result<bool>,
 ) -> Result<()> {
-    // a missing or unreadable root is an error rather than no matches. An
-    // explicit root that is a link is followed; links below it are not.
-    let root = if fs::symlink_metadata(root)?.file_type().is_symlink() {
-        &fs::canonicalize(root)?
-    } else {
-        root
-    };
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
         .git_global(false)

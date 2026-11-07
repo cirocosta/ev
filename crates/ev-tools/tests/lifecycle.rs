@@ -559,6 +559,42 @@ fn a_shell_list_keeps_every_handle_however_long_the_commands() {
 }
 
 #[test]
+fn a_bad_search_path_or_shell_cwd_is_named() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("f"), "").unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let missing = directory.path().join("nope");
+    let missing = missing.display();
+    let file = directory.path().join("f");
+    let file = file.display();
+    for (run, expected) in [
+        (
+            call("grep_files", json!({"query":"x","path":"nope"})),
+            "error: nope: No such file".to_owned(),
+        ),
+        (
+            call("glob_files", json!({"pattern":"*","path":"nope"})),
+            "error: nope: No such file".to_owned(),
+        ),
+        (
+            call("shell", json!({"command":"true","cwd":"nope"})),
+            format!(
+                "error: cannot start bash: No such file or directory (os error 2), cwd {missing}"
+            ),
+        ),
+        (
+            call("shell", json!({"command":"true","cwd":"f"})),
+            format!("error: cannot start bash: Not a directory (os error 20), cwd {file}"),
+        ),
+    ] {
+        let result = tools.execute(&run, &off);
+        assert!(result.failed, "{}", result.text);
+        assert!(result.text.starts_with(&expected), "{}", result.text);
+    }
+}
+
+#[test]
 fn a_file_tools_error_starts_with_the_file() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("a"), "one\none\n").unwrap();

@@ -273,6 +273,26 @@ fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
 }
 
 #[test]
+fn a_long_search_path_or_cwd_leaves_its_reason_in_the_ledger() {
+    let long = "missing/".repeat(12);
+    let source = format!(
+        r#"(do (try-call "grep_files" {{"query":"x","path":"{long}"}})
+               (call "shell" {{"command":"true","cwd":"{long}"}}))"#
+    );
+    let script = Script::new(vec![program("outer", &source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("run")).unwrap();
+    done(&session);
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    for line in ["failed grep_files ", "failed shell: "] {
+        let line = message.lines().find(|l| l.starts_with(line)).unwrap_or("");
+        assert!(line.contains("No such file or directory"), "{message}");
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
     let source = r#"(do (call "shell" {"command":"touch made; exit 3"})
                          (let c (get (call "read_file" {"path":"secret"}) "data" "content")

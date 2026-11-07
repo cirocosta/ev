@@ -456,7 +456,15 @@ impl Process {
             .stdout(writer.try_clone()?)
             .stderr(writer)
             .process_group(0)
-            .spawn()?;
+            .spawn()
+            // a bad directory reads like a missing bash otherwise. The reason
+            // comes first because a ledger line keeps only the start.
+            .map_err(|error| {
+                ToolError(format!(
+                    "cannot start bash: {error}, cwd {}",
+                    directory.display()
+                ))
+            })?;
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("Unix PID fits in pid_t"));
         let state = Arc::new((
             Mutex::new(State {
