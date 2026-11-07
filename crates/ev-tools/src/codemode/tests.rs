@@ -1023,6 +1023,22 @@ fn shared_values_cannot_encode_past_the_limits() {
 }
 
 #[test]
+fn call_arguments_stay_bounded_when_data_is_larger() {
+    // the journal keeps arguments verbatim for the session's whole life.
+    let doubled =
+        "(reduce s \"x\" i (slice (split \",,,,,,,,,,,,,,,,,,,,,,\" \",\") 0 22) (concat s s))";
+    let source = format!(r#"(let s {doubled} (map i [1 2] (call "t" {{"a":s}})))"#);
+    let limits = Limits {
+        bytes: 64 << 20,
+        ..Limits::default()
+    };
+    let mut host = Fake::default();
+    let failure = eval_with(&source, &limits, &mut host).unwrap_err();
+    assert!(failure.message.contains("call argument bytes"), "{failure}");
+    assert_eq!(host.calls.len(), 1, "the second call reached the host");
+}
+
+#[test]
 fn copied_items_count_as_steps() {
     // 2000 keys copy about 2M entries, each dearer than the bytes a step scans.
     let keys: Vec<String> = (0..2000).map(|i| format!("\"k{i}\"")).collect();

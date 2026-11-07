@@ -215,6 +215,9 @@ pub struct ResolvedReply {
 
 /// Each recipe has bounded concrete arguments before host admission.
 pub const MAX_RECIPE_ARGUMENTS: usize = 64 << 10;
+/// A program's call arguments, journaled verbatim, stay within this whatever
+/// the data budget: a session's journal is capped and never shrinks.
+pub const MAX_CALL_ARGUMENTS: usize = 8 << 20;
 /// A batch cannot retain more reply payload than this, before VM decoding.
 pub const MAX_RESOLVED_BYTES: usize = 8 << 20;
 
@@ -419,4 +422,4 @@ Known nested-document example (no tool call): (let doc {"rows":[{"n":2},{"n":5}]
 Example: (let reply (call "read_file" {"path":"rows.json"}) values (json (get reply "data" "content")) {"count":(len values) "sum":(sum value values value)})
 Known numeric-array input [2,4,7] gives {"count":3,"sum":13}. Compute the actual input's answer before an authorized write; write the computed object once, then separately read it back and compare its scalar fields with the computed fields. A reread verifies persistence, not arithmetic. Adapt the example to the observed input shape; ordinary tools or Python remain valid when simpler.
 defer constructs an inert recipe for local builtin read_file, glob_files or grep_files only. Arguments must already be concrete; recipes cannot be arguments to another recipe. resolve demands recipes inside a value and returns the same shape containing {text,data} replies, preserving order. It can overlap at most four reads. Reuse one recipe to execute once across resolves; equal separately constructed recipes stay distinct. Undemanded recipes start nothing. Resolve a first stage before constructing dependent reads. Unresolved content cannot be inspected, eagerly passed or returned. No ref, agent or implicit parallel map. Runner-backed sessions reject deferred reads. For lookup by catalog ID, build an object keyed by unique string IDs before resolving; arrays require numeric indices. For already inspected rows with id and concrete path fields: (let reads (reduce acc {} row rows (assoc acc (get row "id") (defer "read_file" {"path":(get row "path")}))) replies (resolve reads) (map row rows [(get row "id") (len (get replies (get row "id") "data" "content"))])). A failed resolve stops new admissions and drains started reads; no partial aggregate or automatic retry. Deferred search limits above 1000 are rejected; native structured overflow fails explicitly. At most 32 recipes share the existing 32-call budget with eager calls.
-No functions, recursion, mutation, or imports. Limits: 64 KiB source, 1M steps, 1M values, 8 MiB data, 32 calls, 1 MiB result, 64 KiB of it shown."#;
+No functions, recursion, mutation, or imports. Limits: 64 KiB source, 1M steps, 1M values, 8 MiB data, 32 calls, 8 MiB call arguments, 1 MiB result, 64 KiB of it shown."#;

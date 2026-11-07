@@ -3,7 +3,7 @@
 use super::compile::{Iter, Op};
 use super::recipe::Recipes;
 use super::value::{self, Array, Value};
-use super::{Budget, Host, Program, json};
+use super::{Budget, Host, MAX_CALL_ARGUMENTS, Program, json};
 use std::cmp::Ordering as Order;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -29,6 +29,8 @@ struct Vm<'a> {
     frames: Vec<Frame>,
     budget: Budget,
     calls: u32,
+    /// Bytes of call arguments so far; each is journaled verbatim.
+    arguments: usize,
     recipes: Recipes,
     /// Steps owed for work proportional to data size, charged at the next
     /// loop pass or at the end, so one op cannot hide a long scan.
@@ -62,6 +64,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         frames: Vec::new(),
         budget: Budget::new(limits),
         calls: 0,
+        arguments: 0,
         recipes: Recipes::default(),
         work: 0,
         program,
@@ -584,9 +587,18 @@ impl Vm<'_> {
                     return Err("cancelled".into());
                 }
                 self.calls += 1;
+                let room = MAX_CALL_ARGUMENTS - self.arguments;
                 let mut encoded = String::new();
-                value::encode_within(&arguments, &mut encoded, budget.room())
-                    .map_err(|()| budget.overflow())?;
+                value::encode_within(&arguments, &mut encoded, room.min(budget.room())).map_err(
+                    |()| {
+                        if room < budget.room() {
+                            format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes")
+                        } else {
+                            budget.overflow()
+                        }
+                    },
+                )?;
+                self.arguments += encoded.len();
                 budget.bytes(encoded.len())?;
                 stack.push(if op == Op::Call {
                     envelope(self.host.call(&name, &encoded)?, budget)?
