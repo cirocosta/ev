@@ -2,10 +2,10 @@
 use crate::{MAX_OUTPUT, ToolResult};
 use serde_json::Value;
 
-/// A shell observation within `limit`, its output cut rather than its JSON,
-/// so that it still reads as an observation; `None` when `text` is not one.
-/// `written` is what [`cap_output`] counts an omission against.
-pub(crate) fn cap_observation(text: &str, written: u64, limit: usize) -> Option<String> {
+/// A shell observation within [`MAX_OUTPUT`], its output cut rather than its
+/// JSON, so that viewers still read it as an observation; `None` when `text`
+/// is not one. `written` is the bytes the command wrote.
+fn cap_observation(text: &str, written: u64) -> Option<String> {
     let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
     let output = observation.get_mut("output")?.take();
     let output = output.as_str()?;
@@ -13,40 +13,36 @@ pub(crate) fn cap_observation(text: &str, written: u64, limit: usize) -> Option<
     // escaping lengthens the output by an amount known only once written:
     // up to six times, so scale rather than subtract the excess. Each pass
     // must cut more, so a budget starts no larger than the output.
-    let mut budget = limit.min(output.len());
+    let mut budget = MAX_OUTPUT.min(output.len());
     loop {
         let capped = cap_output(output, budget, written);
         observation.insert("output".into(), Value::String(capped));
         let capped = serde_json::to_string(&observation).ok()?;
-        if capped.len() <= limit {
+        if capped.len() <= MAX_OUTPUT {
             return Some(capped);
         }
         if budget == 0 {
             return None;
         }
-        budget = (budget * limit / capped.len()).saturating_sub(64);
+        budget = (budget * MAX_OUTPUT / capped.len()).saturating_sub(64);
     }
 }
 
+/// Only a shell observation carries shell facts: `shell list` has none and is
+/// not one.
 pub(crate) fn cap(mut result: ToolResult) -> ToolResult {
-    if result.text.len() > MAX_OUTPUT {
-        let full = std::mem::take(&mut result.text);
-        cap_text(&mut result, &full);
+    if result.text.len() <= MAX_OUTPUT {
+        return result;
     }
-    result
-}
-
-/// Sets the result's text to `full` within [`MAX_OUTPUT`]. Only a shell
-/// observation carries shell facts: `shell list` has none and is not one.
-pub(crate) fn cap_text(result: &mut ToolResult, full: &str) {
     let shell = result.facts.as_mut().and_then(|f| f.shell.as_mut());
     result.text = shell
         .as_ref()
-        .and_then(|s| cap_observation(full, s.output_bytes, MAX_OUTPUT))
-        .unwrap_or_else(|| cap_at(full, MAX_OUTPUT));
+        .and_then(|s| cap_observation(&result.text, s.output_bytes))
+        .unwrap_or_else(|| cap_at(&result.text, MAX_OUTPUT));
     if let Some(s) = shell {
         s.truncated = true;
     }
+    result
 }
 
 pub fn cap_at(text: &str, limit: usize) -> String {
@@ -68,9 +64,8 @@ pub fn cap_at(text: &str, limit: usize) -> String {
 /// [`cap_at`] for a shell's output, cut at line boundaries where that
 /// keeps at least half of each end. The shell may already have dropped
 /// output; the omission counts against `written`, the bytes the command
-/// wrote, when both kept ends lie within what the shell kept of each end.
-/// A larger cut keeps the shell's marker, so it passes 0 to count only
-/// what it drops from `text`, which replacing invalid bytes can lengthen.
+/// wrote, as both kept ends lie within what the shell kept of each end.
+/// Replacing invalid bytes can make `text` the longer one.
 fn cap_output(text: &str, limit: usize, written: u64) -> String {
     if text.len() <= limit || limit < 64 {
         return cap_at(text, limit);

@@ -220,7 +220,8 @@ pub const MAX_CALL_ARGUMENTS: usize = 8 << 20;
 /// A batch cannot retain more reply payload than this, before VM decoding.
 pub const MAX_RESOLVED_BYTES: usize = 8 << 20;
 
-/// A call whose structured data is larger than this fails.
+/// A call whose structured data is larger than this fails, unless it is a
+/// shell observation, which the shell's buffer bounds.
 pub const MAX_DATA: usize = 2 << 20;
 
 /// What a program reads as a nested result's `data`.
@@ -233,25 +234,6 @@ pub enum Data {
     /// JSON text kept whole, such as a shell observation beyond the text cap.
     Json(String),
     Value(serde_json::Value),
-}
-impl Data {
-    /// Why a program cannot hold this data, if it cannot.
-    pub(crate) fn oversized(&self) -> Option<String> {
-        let size = match self {
-            Data::FromText => 0,
-            Data::Json(text) => text.len(),
-            // a file window's content dominates it; search data is measured whole.
-            Data::Value(v) => v
-                .get("content")
-                .and_then(serde_json::Value::as_str)
-                .map_or_else(|| serde_json::to_string(v).map_or(0, |s| s.len()), str::len),
-        };
-        (size > MAX_DATA).then(|| {
-            format!(
-                "structured data is {size} bytes, over a program's {MAX_DATA} byte limit; the call ran, so check its effects before repeating it"
-            )
-        })
-    }
 }
 
 /// A successful nested result.

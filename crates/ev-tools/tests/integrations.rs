@@ -290,7 +290,7 @@ fn a_program_reads_long_json_text_whole_or_fails_with_the_reason() {
 }
 
 #[test]
-fn only_a_shell_observation_is_cut_to_the_data_limit() {
+fn only_a_shell_observation_passes_the_data_limit() {
     use ev_tools::ToolResult;
     // this shaped like an observation, but its tool made no such promise.
     let reply = json!({"exit_code":0,"output":"x".repeat(ev_tools::codemode::MAX_DATA)});

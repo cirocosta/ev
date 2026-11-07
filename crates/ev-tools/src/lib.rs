@@ -12,7 +12,7 @@ pub mod recording;
 mod schemas;
 mod search;
 pub use cap::cap_at;
-use cap::{cap, cap_observation, cap_text, cut};
+use cap::{cap, cut};
 use plan::plan;
 pub use prepared_read::PreparedRead;
 use schemas::spec;
@@ -405,8 +405,8 @@ impl ToolSet {
     }
 
     /// Executes like [`ToolSet::execute`], also returning the structured data a
-    /// code-mode program reads: an exact file window, or a shell observation
-    /// past the text cap. Presentation text keeps its usual cap. A command
+    /// code-mode program reads: an exact file window, or JSON text past the
+    /// text cap. Presentation text keeps its usual cap. A command
     /// still running fails the call, since later steps may depend on it.
     pub fn execute_structured(
         &self,
@@ -450,7 +450,7 @@ impl ToolSet {
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
-        let (mut result, data) = match call.name.as_str() {
+        let (result, data) = match call.name.as_str() {
             "read_file" => with_data(decode(&call.arguments).and_then(|a| {
                 files::read_window(&self.directory, a, Returns::Data, &self.observations)
             })),
@@ -468,24 +468,12 @@ impl ToolSet {
                     .unwrap_or_else(ToolResult::failure);
                 let data = match result.data.take() {
                     Some(data) => codemode::Data::Value(data),
-                    None if capped_json(&call.name, &result) => {
-                        codemode::Data::Json(result.text.clone())
-                    }
+                    None if capped_json(&result) => codemode::Data::Json(result.text.clone()),
                     None => codemode::Data::FromText,
                 };
                 (result, data)
             }
         };
-        // the program reads a capped observation whole.
-        if matches!(data, codemode::Data::FromText)
-            && !result.failed
-            && result.text.len() > MAX_OUTPUT
-            && matches!(call.name.as_str(), "shell" | "experiment")
-        {
-            let full = std::mem::take(&mut result.text);
-            cap_text(&mut result, &full);
-            return bounded(result, codemode::Data::Json(full));
-        }
         bounded(cap(result), data)
     }
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool, returns: Returns) -> Result<ToolResult> {
@@ -634,32 +622,37 @@ impl Drop for ToolSet {
 }
 
 /// Data a program cannot hold fails its call: anything standing in for the
-/// data would only fail the program's next `get`, and hide the reason. A
-/// shell observation is cut instead: its command acted and its output is
-/// consumed, so failing would lose the exit code and invite a rerun.
+/// data would only fail the program's next `get`, and hide the reason. A shell
+/// observation is exempt: the shell's buffer bounds its output, its command
+/// acted, and failing would lose the exit code and invite a rerun.
 fn bounded(mut result: ToolResult, data: codemode::Data) -> (ToolResult, codemode::Data) {
-    let shell = result.facts.as_ref().is_some_and(|f| f.shell.is_some());
-    let data = match data {
-        codemode::Data::Json(full) if shell && full.len() > codemode::MAX_DATA => {
-            cap_observation(&full, 0, codemode::MAX_DATA)
-                .map_or(codemode::Data::Json(full), codemode::Data::Json)
-        }
-        data => data,
+    use codemode::{Data, MAX_DATA};
+    let size = match &data {
+        Data::FromText => 0,
+        Data::Json(_) if result.facts.as_ref().is_some_and(|f| f.shell.is_some()) => 0,
+        Data::Json(text) => text.len(),
+        // a file window's content dominates it; search data is measured whole.
+        Data::Value(v) => v
+            .get("content")
+            .and_then(Value::as_str)
+            .map_or_else(|| serde_json::to_string(v).map_or(0, |s| s.len()), str::len),
     };
-    let Some(reason) = data.oversized() else {
+    if size <= MAX_DATA {
         return (result, data);
-    };
+    }
     result.failed = true;
-    result.text = format!("error: {reason}\n{}", result.text);
-    (cap(result), codemode::Data::FromText)
+    result.text = format!(
+        "error: structured data is {size} bytes, over a program's {MAX_DATA} byte limit; the call ran, so check its effects before repeating it\n{}",
+        result.text
+    );
+    (cap(result), Data::FromText)
 }
 
 /// Whether the text cap alone would stop a program reading this JSON text as
-/// data, with no error to say so. A shell's observation is kept whole later.
-fn capped_json(name: &str, result: &ToolResult) -> bool {
+/// data, with no error to say so.
+fn capped_json(result: &ToolResult) -> bool {
     !result.failed
         && result.text.len() > MAX_OUTPUT
-        && !matches!(name, "shell" | "experiment")
         && matches!(
             result.text.trim_start().as_bytes().first(),
             Some(b'{' | b'[')

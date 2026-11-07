@@ -396,11 +396,11 @@ fn a_program_step_that_outlives_its_yield_fails_and_keeps_its_output() {
     assert!(!tools.execute(&direct, &off).failed);
 }
 
-fn program_reads(data: ev_tools::codemode::Data) -> (usize, Value) {
+fn program_reads(data: ev_tools::codemode::Data) -> Value {
     let ev_tools::codemode::Data::Json(text) = data else {
         panic!("not an observation kept apart from its text")
     };
-    (text.len(), serde_json::from_str(&text).unwrap())
+    serde_json::from_str(&text).unwrap()
 }
 
 #[test]
@@ -409,14 +409,13 @@ fn a_finished_command_never_fails_for_its_encoded_size() {
     let tools = tools(directory.path());
     let off = AtomicBool::new(false);
     let ran = directory.path().join("ran");
-    // control bytes encode to six bytes, quotes to two, and an invalid byte
-    // to a three-byte U+FFFD.
+    // control bytes encode to six bytes and an invalid byte to a three-byte
+    // U+FFFD, so all of these pass the data limit.
     for (tool, byte, size) in [
         ("shell", r"\001", 600_000),
         ("experiment", r"\001", 600_000),
         ("shell", r"\001", 1 << 20),
         ("shell", r"\377", 1_000_000),
-        ("shell", "\"", 1_100_000),
     ] {
         let _ = std::fs::remove_file(&ran);
         let command = format!("touch ran; head -c {size} /dev/zero | tr '\\0' '{byte}'; exit 3");
@@ -431,40 +430,19 @@ fn a_finished_command_never_fails_for_its_encoded_size() {
         assert!(result.facts.unwrap().shell.unwrap().truncated);
         assert!(result.text.len() <= ev_tools::MAX_OUTPUT);
         let shown: Value = serde_json::from_str(&result.text).unwrap();
-        let (encoded, data) = program_reads(data);
-        assert!(encoded <= ev_tools::codemode::MAX_DATA, "{encoded}");
-        for observation in [shown, data] {
-            assert_eq!(observation["exit_code"], 3, "{tool} {byte}");
-            assert_eq!(observation["truncated"], true);
-            assert!(
-                observation["output"]
-                    .as_str()
-                    .unwrap()
-                    .contains(" bytes omitted]")
-            );
-        }
+        assert_eq!(shown["exit_code"], 3, "{tool} {byte}");
+        assert_eq!(shown["truncated"], true);
+        assert!(
+            shown["output"]
+                .as_str()
+                .unwrap()
+                .contains(" bytes omitted]")
+        );
+        // the program reads all the shell kept, whatever that encodes to.
+        let data = program_reads(data);
+        assert_eq!(data["exit_code"], 3, "{tool} {byte}");
+        assert_eq!(data["output"].as_str().unwrap().chars().count(), size);
     }
-}
-
-#[test]
-fn a_cut_of_encoded_output_counts_each_omitted_byte_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let tools = tools(directory.path());
-    // past the shell's own buffer, so its marker and the cut's both remain.
-    let command = r"head -c 3000000 /dev/zero | tr '\0' '\001'";
-    let run = call("shell", json!({"command":command}));
-    let (result, data) = tools.execute_structured(&run, &AtomicBool::new(false));
-    assert!(!result.failed, "{:.200}", result.text);
-    let (_, data) = program_reads(data);
-    let output = data["output"].as_str().unwrap();
-    let omitted: Vec<u64> = output
-        .split('[')
-        .skip(1)
-        .map(|rest| rest.split(' ').next().unwrap().parse().unwrap())
-        .collect();
-    assert_eq!(omitted.len(), 2, "{omitted:?}");
-    let kept = output.bytes().filter(|byte| *byte == 1).count() as u64;
-    assert_eq!(kept + omitted.iter().sum::<u64>(), 3_000_000);
 }
 
 #[test]
@@ -478,7 +456,7 @@ fn polling_a_finished_command_never_fails_for_its_encoded_size() {
     let poll = call("shell", json!({"action":"poll","id":"sh1","yield_ms":5000}));
     let (result, data) = tools.execute_structured(&poll, &off);
     assert!(!result.failed, "{:.200}", result.text);
-    assert_eq!(program_reads(data).1["exit_code"], 3);
+    assert_eq!(program_reads(data)["exit_code"], 3);
 }
 
 #[test]

@@ -555,7 +555,8 @@ fn a_worker_keeps_a_finished_commands_result_over_its_encoded_size() {
     let (_dir, remote, _) = remote();
     let local = tempfile::tempdir().unwrap();
     let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
-    let command = r"head -c 600000 /dev/zero | tr '\0' '\001'; exit 3";
+    // the shell's whole buffer at its worst escaping still fits a reply frame.
+    let command = r"head -c 1048576 /dev/zero | tr '\0' '\001'; exit 3";
     let (result, data) = tools.execute_structured(
         &call("shell", json!({"command":command})),
         &AtomicBool::new(false),
@@ -564,10 +565,9 @@ fn a_worker_keeps_a_finished_commands_result_over_its_encoded_size() {
     let codemode::Data::Json(text) = data else {
         panic!("not an observation")
     };
-    assert!(text.len() <= codemode::MAX_DATA);
     let observation: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(observation["exit_code"], 3);
-    assert_eq!(observation["truncated"], true);
+    assert_eq!(observation["output"].as_str().unwrap().len(), 1 << 20);
 }
 
 /// Answers as a worker from before steps failed: it waits, then reports the
