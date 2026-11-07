@@ -221,7 +221,7 @@ pub(crate) fn check(context: &Mutex<Observations>, key: &Path) -> Result<()> {
         return Ok(());
     }
     Err(ToolError(if context.partial.contains(key) {
-        "file changed in the native human editor; reads since then showed only part of it, and write_file replaces it all. read it whole in one read_file, as a program's does up to 2 MiB, or use edit_file".into()
+        "file changed in the native human editor; reads since then showed only part of it, and write_file replaces it all. read it whole in one read_file: a direct read shows at most 2000 lines, 64 KiB, and 4 KiB per line; a program's, up to 2 MiB. Above that use edit_file or shell".into()
     } else {
         "file changed in the native human editor; read_file again and reconcile the saved content before writing".into()
     }))
@@ -636,6 +636,29 @@ mod tests {
         blocked(&tools);
         let edit = json!({"path":"file","old_string":"line 7\n","new_string":"seven\n"});
         assert!(!run(&tools, "edit_file", edit).failed);
+    }
+
+    #[test]
+    fn a_refused_write_says_what_a_read_can_show() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "before").unwrap();
+        let tools = ToolSet::new(root.path().into(), BTreeMap::new());
+        save(&path, &"line\n".repeat(2001));
+        // every line shown, yet no direct read can show them all at once.
+        for start in [1, 2001] {
+            let window = json!({"path":"file","start_line":start,"line_count":2000});
+            assert!(!run(&tools, "read_file", window).failed);
+        }
+        let write = run(
+            &tools,
+            "write_file",
+            json!({"path":"file","content":"blind"}),
+        );
+        assert!(write.failed, "{}", write.text);
+        for limit in ["2000 lines", "64 KiB", "4 KiB", "2 MiB", "shell"] {
+            assert!(write.text.contains(limit), "{limit}: {}", write.text);
+        }
     }
 
     #[test]
