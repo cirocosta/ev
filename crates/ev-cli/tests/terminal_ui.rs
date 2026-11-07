@@ -226,6 +226,11 @@ fn a_lost_server_is_one_line_per_outage_and_a_crash_is_restarted() {
     client_notice_case("outage");
 }
 
+#[test]
+fn model_and_effort_changes_are_acknowledged_and_checked_against_the_catalog() {
+    client_notice_case("settings");
+}
+
 const CLIENT_NOTICES: &str = r"
 import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
 import struct, subprocess, sys, termios, threading, time
@@ -407,6 +412,27 @@ def outage():
     # the next ev command brings it back, and the client with it.
     subprocess.run([binary, 'sessions'], cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
     wait(lambda: 'reconnected' in text(start), 'reconnected after a restart')
+    os.write(master, b'/quit\r')
+    ended(process, 'quit')
+
+def settings():
+    start = len(raw)
+    process = client('plain question')
+    wait(lambda: 'fixture-answer' in text(start), 'answer')
+    wait(lambda: session(session_id(start))['status'] == 'idle', 'idle')
+    for line, applied, warning in [('/effort low', 'effort low applies', None),
+                                   ('/effort bogus', 'effort bogus applies', 'minimal, low, medium, high'),
+                                   ('/model fixture-model', 'model fixture-model applies', None),
+                                   ('/model bogus-model', 'model bogus-model applies', 'fixture-model')]:
+        mark = len(raw)
+        os.write(master, (line + '\r').encode())
+        wait(lambda: applied in text(mark), line + ' acknowledged')
+        assert ('may fail' in text(mark)) == (warning is not None), text(mark)
+        assert warning is None or warning in text(mark), text(mark)
+    # a warned value still applies: the catalog does not list all a provider takes.
+    mark = len(raw)
+    os.write(master, b'/model\r')
+    wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
