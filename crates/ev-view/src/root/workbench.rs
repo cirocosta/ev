@@ -918,6 +918,24 @@ mod file_surface_tests {
         assert_eq!(bench.references(), [key("docked")]);
     }
     #[test]
+    #[test]
+    fn a_saved_workbench_never_carries_a_terminal() {
+        // a shell lives in the viewer process, so a restored tab would point at
+        // nothing. the record keeps the session and drops the terminal beside it.
+        let mut bench = Workbench::default();
+        bench.open_terminal(&key("a"), "terminal-1".to_owned());
+        assert!(matches!(bench.focused, Some(Surface::Terminal { .. })));
+        let saved = bench.session_projection();
+        assert!(
+            saved
+                .columns
+                .iter()
+                .flat_map(|column| column.tabs.iter())
+                .all(|surface| surface.session().is_some()),
+            "{saved:#?}"
+        );
+    }
+
     fn legacy_record_round_trip_excludes_transient_files_without_mutating_layout() {
         // the record shape predates surface identities. an old reader must still accept new writes.
         #[derive(Deserialize)]
