@@ -1,13 +1,22 @@
 //! the element that draws a terminal's rows and takes its mouse.
 //!
+//! a grid cell is a small whole number and a window is a few thousand points,
+//! so the casts between them are exact in practice, and are allowed here rather
+//! than scattered through every arithmetic line.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+//!
 //! rows arrive already shaped from [`Terminal::paint_state`], so painting only
 //! places runs on the grid; the background of a styled run is a quad and the
 //! glyphs come from the shaped line, which is the same path the file editor
 //! draws its text with.
 
 use ev_gui::{
-    App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
-    Entity, GlobalElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity,
+    GlobalElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style, TextAlign, Window, fill, point, px,
     relative, size,
 };
@@ -55,8 +64,12 @@ impl Element for TerminalElement {
                 _ => px(fallback),
             };
             size(
-                known.width.unwrap_or_else(|| definite(available.width, 600.)),
-                known.height.unwrap_or_else(|| definite(available.height, 400.)),
+                known
+                    .width
+                    .unwrap_or_else(|| definite(available.width, 600.)),
+                known
+                    .height
+                    .unwrap_or_else(|| definite(available.height, 400.)),
             )
         });
         (id, ())
@@ -71,10 +84,14 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let metrics = measure(window);
-        self.terminal.update(cx, |terminal, cx| {
+        let (handle, requested) = self.terminal.update(cx, |terminal, cx| {
             terminal.set_metrics(metrics, cx);
             terminal.fit(bounds, cx);
+            (terminal.focus().clone(), terminal.take_focus_request())
         });
+        if requested && !handle.is_focused(window) {
+            window.focus(&handle);
+        }
         self.terminal
             .update(cx, |terminal, _| terminal.paint_state(window, bounds))
     }
@@ -109,12 +126,17 @@ impl Element for TerminalElement {
                             color(style.bg),
                         ));
                     }
-                    let _ = line.paint(origin, metrics.line, TextAlign::Left, Some(bounds), window, cx);
+                    let _ = line.paint(
+                        origin,
+                        metrics.line,
+                        TextAlign::Left,
+                        Some(bounds),
+                        window,
+                        cx,
+                    );
                 }
             }
-            if focused
-                && let Some(cursor) = cursor
-            {
+            if focused && let Some(cursor) = cursor {
                 let origin = point(
                     bounds.origin.x + metrics.cell * cursor.column as f32,
                     bounds.origin.y + metrics.line * cursor.line as f32,
@@ -132,7 +154,13 @@ impl Element for TerminalElement {
 
 impl TerminalElement {
     /// turn a pointer position into a cell, for selection and focus.
-    fn cell(at: Point<Pixels>, bounds: Bounds<Pixels>, metrics: Metrics, cols: usize, rows: usize) -> Option<(usize, usize)> {
+    fn cell(
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        metrics: Metrics,
+        cols: usize,
+        rows: usize,
+    ) -> Option<(usize, usize)> {
         if metrics.cell <= px(0.) || metrics.line <= px(0.) {
             return None;
         }
@@ -184,16 +212,15 @@ impl TerminalElement {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            up.update(cx, |terminal, cx| terminal.drag_end(cx));
+            up.update(cx, Terminal::drag_end);
         });
         let wheel = terminal;
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
             if phase != DispatchPhase::Bubble || !bounds.contains(&event.position) {
                 return;
             }
-            let lines = event.delta.pixel_delta(metrics.line).y / metrics.line;
-            #[allow(clippy::cast_possible_truncation)]
-            let lines = -(lines as f32).round() as i32;
+            let pixels = event.delta.pixel_delta(metrics.line).y;
+            let lines = -(pixels / metrics.line).round() as i32;
             if lines != 0 {
                 wheel.update(cx, |terminal, cx| terminal.scroll(lines, cx));
             }

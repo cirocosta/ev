@@ -11,7 +11,7 @@ use crate::{
     theme,
 };
 use ev_gui::{
-    AnyView, Context, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div,
+    AnyView, App, Context, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div,
     prelude::*, px,
 };
 
@@ -155,6 +155,16 @@ impl Root {
         }
     }
 
+    /// a terminal names its own tab; every other surface borrows the session's.
+    fn terminal_title(&self, surface: &Surface, cx: &App) -> Option<String> {
+        let Surface::Terminal { id, .. } = surface else {
+            return None;
+        };
+        self.terminals
+            .get(id)
+            .map(|terminal| terminal.read(cx).title())
+    }
+
     pub(super) fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
         match self.listed(key).map(ev_client::SessionInfo::display_title) {
             Some(title) if !title.trim().is_empty() => title,
@@ -246,12 +256,15 @@ impl Root {
     ) -> ev_gui::AnyElement {
         let key = surface.owner();
         let select = surface.clone();
-        let title = self.tab_title(key).to_owned();
+        let terminal = self.terminal_title(surface, cx);
+        let title = terminal.clone().unwrap_or_else(|| self.tab_title(key).to_owned());
         let file = matches!(surface, Surface::File { .. })
             .then(|| self.file_tabs.get(key).cloned())
             .flatten();
         let hint = tab_hint(&title, key, file.as_ref());
-        let close_hint = if file.is_some() {
+        let close_hint = if terminal.is_some() {
+            "Close terminal"
+        } else if file.is_some() {
             "Close file"
         } else {
             "Close tab (keeps the conversation)"
@@ -265,6 +278,7 @@ impl Root {
         let menu = surface.clone();
         let debug_key = key.1.clone();
         let is_file = matches!(surface, Surface::File { .. });
+        let is_terminal = matches!(surface, Surface::Terminal { .. });
         let dragging = cx
             .active_drag::<super::workbench_ui::PaneTab>()
             .is_some_and(|tab| tab.0 == *surface);
@@ -273,6 +287,8 @@ impl Root {
             .debug_selector(move || {
                 if is_file {
                     format!("file-tab-{debug_key}")
+                } else if is_terminal {
+                    format!("terminal-tab-{debug_key}")
                 } else if peer {
                     format!("peer-tab-{debug_key}")
                 } else {
@@ -403,6 +419,28 @@ impl Root {
     pub(super) fn activate_surface(&mut self, surface: &Surface, cx: &mut Context<Self>) {
         match surface {
             Surface::Session(key) => self.select_tab(key, cx),
+            Surface::Terminal { owner, id } => {
+                if !self.leave_archive_review(cx) {
+                    return;
+                }
+                if let Some(previous) = &self.session {
+                    previous.update(cx, crate::session::SessionView::cancel_dictation);
+                }
+                self.hide_settings(cx);
+                self.clear_page();
+                self.open = None;
+                self.selected = Some(owner.clone());
+                self.session = self.retained.get(owner).cloned();
+                self.workbench.focus(surface);
+                self.tab_reveal = Some(surface.clone());
+                self.reveal_focused_column();
+                self.sync_focus(cx);
+                self.sync_label(cx);
+                // the terminal takes the keys as soon as it is shown.
+                if let Some(terminal) = self.terminals.get(id) {
+                    terminal.update(cx, |terminal, _| terminal.request_focus());
+                }
+            }
             Surface::File { owner } => {
                 if !self.leave_archive_review(cx) {
                     return;
@@ -423,6 +461,16 @@ impl Root {
             }
         }
         self.sync_surface_focus(cx);
+        // only the terminal on screen redraws the window when its shell talks.
+        let showing = match surface {
+            Surface::Terminal { id, .. } => Some(id.as_str()),
+            _ => None,
+        };
+        for (id, terminal) in &self.terminals {
+            terminal.update(cx, |terminal, _| {
+                terminal.watch(showing == Some(id.as_str()));
+            });
+        }
         cx.notify();
     }
 
@@ -430,7 +478,10 @@ impl Root {
         for (key, view) in &self.retained {
             let session = self.workbench.focused_session() == Some(key);
             let focused = self.workbench.focused.as_ref();
-            let file = !session && focused.is_some_and(|surface| surface.owner() == key);
+            let file = !session
+                && focused.is_some_and(|surface| {
+                    matches!(surface, Surface::File { .. }) && surface.owner() == key
+                });
             view.update(cx, |view, cx| {
                 view.workbench_mode(session, cx);
                 view.set_file_focused(file, cx);
@@ -441,6 +492,23 @@ impl Root {
     pub(super) fn close_surface(&mut self, surface: &Surface, cx: &mut Context<Self>) {
         match surface {
             Surface::Session(key) => self.close_tab_by_reader(key, cx),
+            Surface::Terminal { id, .. } => {
+                let focused = self.workbench.focused.as_ref() == Some(surface);
+                // dropping the view ends its shell.
+                self.terminals.remove(id);
+                self.workbench.remove(surface);
+                let next = self.workbench.focused.clone();
+                if focused {
+                    self.selected = None;
+                    self.session = None;
+                    if let Some(next) = next {
+                        self.activate_surface(&next, cx);
+                    }
+                }
+                self.prune_terminals();
+                self.drop_hidden(cx);
+                cx.notify();
+            }
             Surface::File { owner } => {
                 if let Some(view) = self.retained.get(owner).cloned() {
                     view.update(cx, crate::session::SessionView::close_file_view);
@@ -669,7 +737,8 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
-        if !self.settings.visible && (self.close_session_file(cx) || self.close_composer_draft(cx))
+        if !self.settings.visible
+            && (self.close_focused_surface(cx) || self.close_composer_draft(cx))
         {
             return;
         }
@@ -680,9 +749,10 @@ impl Root {
         }
     }
 
-    fn close_session_file(&mut self, cx: &mut Context<Self>) -> bool {
+    fn close_focused_surface(&mut self, cx: &mut Context<Self>) -> bool {
         if self.page.is_none()
-            && let Some(surface @ Surface::File { .. }) = self.workbench.focused.clone()
+            && let Some(surface) = self.workbench.focused.clone()
+            && !matches!(surface, Surface::Session(_))
         {
             self.close_surface(&surface, cx);
             return true;

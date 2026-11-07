@@ -7,19 +7,28 @@ use serde::{Deserialize, Serialize};
 #[serde(untagged)]
 pub(super) enum Surface {
     Session(Key),
-    File { owner: Key },
+    File {
+        owner: Key,
+    },
+    /// a shell the viewer runs, in the column of the session it was opened from.
+    Terminal {
+        owner: Key,
+        id: String,
+    },
 }
 
 impl Surface {
     pub fn owner(&self) -> &Key {
         match self {
-            Self::Session(key) | Self::File { owner: key } => key,
+            Self::Session(key) | Self::File { owner: key } | Self::Terminal { owner: key, .. } => {
+                key
+            }
         }
     }
     pub fn session(&self) -> Option<&Key> {
         match self {
             Self::Session(key) => Some(key),
-            Self::File { .. } => None,
+            Self::File { .. } | Self::Terminal { .. } => None,
         }
     }
 }
@@ -199,9 +208,10 @@ impl Workbench {
             .as_ref()
             .and_then(|focused| {
                 let preferred = match (key, focused) {
-                    (Surface::Session(_), Surface::File { owner }) => {
-                        Surface::Session(owner.clone())
-                    }
+                    (
+                        Surface::Session(_),
+                        Surface::File { owner } | Surface::Terminal { owner, .. },
+                    ) => Surface::Session(owner.clone()),
                     _ => focused.clone(),
                 };
                 self.columns
@@ -348,6 +358,17 @@ impl Workbench {
             column.active = Some(target.clone());
         }
         self.columns.retain(|column| !column.tabs.is_empty());
+    }
+
+    /// A terminal beside its session: a tab in the focused column.
+    pub fn open_terminal(&mut self, owner: &Key, id: String) -> Surface {
+        let terminal = Surface::Terminal {
+            owner: owner.clone(),
+            id,
+        };
+        self.mount(&terminal);
+        self.focus(&terminal);
+        terminal
     }
 
     pub fn open_file(&mut self, owner: &Key) {
