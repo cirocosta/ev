@@ -362,3 +362,36 @@ fn programs_read_whole_files_while_text_keeps_its_page() {
     let plain = tools.execute(&call, &AtomicBool::new(false));
     assert!(plain.text.contains("next start_line=201"));
 }
+
+#[test]
+fn a_program_step_that_outlives_its_yield_fails_and_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let run = call(
+        "shell",
+        serde_json::json!({"command":"printf early; sleep 0.4; printf late","yield_ms":100}),
+    );
+    let (result, _) = tools.execute_structured(&run, &off);
+    assert!(result.failed, "{}", result.text);
+    assert!(
+        result.text.contains("sh1 is still running"),
+        "{}",
+        result.text
+    );
+    // the program saw none of it, so a poll must show all of it.
+    let poll = call(
+        "shell",
+        serde_json::json!({"action":"poll","id":"sh1","yield_ms":5000}),
+    );
+    let observed: serde_json::Value =
+        serde_json::from_str(&tools.execute(&poll, &off).text).unwrap();
+    assert_eq!(observed["output"], "earlylate");
+    assert_eq!(observed["running"], false);
+    // a direct call only observes: the model decides what comes next.
+    let direct = call(
+        "shell",
+        serde_json::json!({"command":"sleep 0.2","yield_ms":0}),
+    );
+    assert!(!tools.execute(&direct, &off).failed);
+}

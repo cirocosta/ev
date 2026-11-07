@@ -215,6 +215,25 @@ fn steering_stops_the_program_at_the_next_call() {
 }
 
 #[test]
+fn a_command_outliving_its_yield_stops_the_program_before_later_steps() {
+    let source = r#"(do (call "shell" (object "command" "sleep 0.5; touch first" "yield_ms" 100))
+                        (call "shell" (object "command" "touch second")))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("run")).unwrap();
+    done(&session);
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    assert!(message.contains("sh1 is still running"), "{message}");
+    assert!(message.contains("started=1 completed=0"), "{message}");
+    assert!(
+        !root.join("second").exists(),
+        "a later step raced: {message}"
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn programs_cannot_reach_forbidden_or_unoffered_tools() {
     let script = Script::new(vec![
         program("nested", r#"(call "codemode" (object "source" "1"))"#),

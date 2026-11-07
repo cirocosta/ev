@@ -398,13 +398,14 @@ impl ToolSet {
         if cancelled.load(Ordering::Acquire) {
             return ToolResult::failure("the turn was interrupted before the tool ran");
         }
-        let result = self.run(call, cancelled);
+        let result = self.run(call, cancelled, Returns::Text);
         cap(result.unwrap_or_else(ToolResult::failure))
     }
 
     /// Executes like [`ToolSet::execute`], also returning the structured data a
-    /// code-mode program reads: an exact file window, or an uncapped shell
-    /// observation. Presentation text keeps its usual cap.
+    /// code-mode program reads: an exact file window, or a shell observation
+    /// past the text cap. Presentation text keeps its usual cap. A command
+    /// still running fails the call, since later steps may depend on it.
     pub fn execute_structured(
         &self,
         call: &ToolCall,
@@ -438,7 +439,7 @@ impl ToolSet {
             ),
             _ => {
                 let mut result = self
-                    .run(call, cancelled)
+                    .run(call, cancelled, Returns::Data)
                     .unwrap_or_else(ToolResult::failure);
                 let data = result.data.take();
                 (
@@ -459,7 +460,7 @@ impl ToolSet {
         }
         bounded(cap(result), data)
     }
-    fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
+    fn run(&self, call: &ToolCall, cancelled: &AtomicBool, returns: Returns) -> Result<ToolResult> {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
@@ -509,7 +510,7 @@ impl ToolSet {
             "shell" => {
                 let a = shell_args(&call.arguments)?;
                 let action = validate_shell(&a)?;
-                self.run_shell(&a, action, cancelled, &call.id)
+                self.run_shell(&a, action, cancelled, &call.id, returns)
             }
             "experiment" => {
                 let a: ExperimentArgs = decode(&call.arguments)?;
@@ -524,6 +525,7 @@ impl ToolSet {
                     ShellAction::Run,
                     cancelled,
                     &call.id,
+                    returns,
                 )
             }
             _ => self
@@ -542,25 +544,50 @@ impl ToolSet {
         action: ShellAction,
         cancelled: &AtomicBool,
         call_id: &str,
+        returns: Returns,
     ) -> Result<ToolResult> {
-        let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(10000).min(30000));
+        // a program's calls are serial, so a step waits as long as one call can.
+        let step = returns == Returns::Data && action == ShellAction::Run;
+        let default = if step { 30000 } else { 10000 };
+        let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(default).min(30000));
         let observation = match action {
             ShellAction::List => {
                 return Ok(ToolResult::text(serde_json::to_string(
                     &self.shells.list(),
                 )?));
             }
-            ShellAction::Run => self.shells.run_with_call(
-                &a.command,
-                &resolve(&self.directory, &a.cwd),
-                wait,
-                cancelled,
-                call_id,
-            )?,
+            ShellAction::Run => {
+                let run = if step {
+                    shell::Manager::run_step
+                } else {
+                    shell::Manager::run_with_call
+                };
+                run(
+                    &self.shells,
+                    &a.command,
+                    &resolve(&self.directory, &a.cwd),
+                    wait,
+                    cancelled,
+                    call_id,
+                )?
+            }
             ShellAction::Poll => self.shells.poll(&a.id, wait, cancelled)?,
             ShellAction::Stop => self.shells.stop(&a.id, a.force, cancelled)?,
         };
         let facts = observation.facts();
+        if step && observation.running {
+            let reason = format!(
+                "{} is still running after {} ms, so the program stops before its later steps; poll it for its output, or stop it",
+                observation.id, facts.duration_ms
+            );
+            return Ok(ToolResult {
+                facts: Some(Facts {
+                    shell: Some(facts),
+                    ..Facts::default()
+                }),
+                ..ToolResult::failure(reason)
+            });
+        }
         let tests = if action == ShellAction::Run && !observation.running && !observation.truncated
         {
             test_runs::parse(&a.command, &observation.output)

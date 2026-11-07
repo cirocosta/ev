@@ -189,6 +189,41 @@ impl Manager {
         cancelled: &AtomicBool,
         call_id: &str,
     ) -> Result<Observation> {
+        let process = self.start(command, directory, cancelled, call_id)?;
+        Ok(process.observe(wait, cancelled))
+    }
+    /// Runs one step of a program. A command that outlives `wait` stops the
+    /// program, which never reads its output, so a poll still can.
+    pub fn run_step(
+        &self,
+        command: &str,
+        directory: &Path,
+        wait: Duration,
+        cancelled: &AtomicBool,
+        call_id: &str,
+    ) -> Result<Observation> {
+        let process = self.start(command, directory, cancelled, call_id)?;
+        if process.await_exit(wait, cancelled).ended.is_some() {
+            return Ok(process.observe(Duration::ZERO, cancelled));
+        }
+        Ok(Observation {
+            id: process.id.clone(),
+            running: true,
+            exit_code: None,
+            output: String::new(),
+            truncated: false,
+            elapsed: process.started.elapsed(),
+            output_bytes: 0,
+            output_lines: 0,
+        })
+    }
+    fn start(
+        &self,
+        command: &str,
+        directory: &Path,
+        cancelled: &AtomicBool,
+        call_id: &str,
+    ) -> Result<Arc<Process>> {
         // eviction cleanup can join a waiter appending through the sink.
         let mut evicted = Vec::new();
         let process = {
@@ -249,7 +284,7 @@ impl Manager {
                 "shell spawned but start recording failed; effects may have occurred: {error}"
             )));
         }
-        Ok(process.observe(wait, cancelled))
+        Ok(process)
     }
     pub fn poll(&self, id: &str, wait: Duration, cancelled: &AtomicBool) -> Result<Observation> {
         Ok(self.get(id)?.observe(wait, cancelled))
@@ -534,8 +569,11 @@ impl Process {
     fn running(&self) -> bool {
         lock(&self.state.0).ended.is_none()
     }
-    fn observe(&self, wait: Duration, cancelled: &AtomicBool) -> Observation {
-        let _observation = lock(&self.observation);
+    fn await_exit(
+        &self,
+        wait: Duration,
+        cancelled: &AtomicBool,
+    ) -> std::sync::MutexGuard<'_, State> {
         let deadline = Instant::now() + wait;
         let mut state = lock(&self.state.0);
         while state.ended.is_none()
@@ -554,6 +592,11 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        state
+    }
+    fn observe(&self, wait: Duration, cancelled: &AtomicBool) -> Observation {
+        let _observation = lock(&self.observation);
+        let mut state = self.await_exit(wait, cancelled);
         if state.ended.is_some() && !state.drained {
             state = self
                 .state
