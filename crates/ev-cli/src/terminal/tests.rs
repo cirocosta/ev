@@ -211,6 +211,18 @@ fn an_observer_reads_locally_whatever_is_pending() {
 }
 
 #[test]
+fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.turn = "turn".into();
+    assert!(ui.departure().contains("keeps running"));
+    ui.disconnected = true;
+    let departure = ui.departure();
+    assert!(departure.contains("unreachable"), "{departure}");
+    assert!(!departure.contains("keeps running"), "{departure}");
+}
+
+#[test]
 fn observer_exit_commands_detach_locally() {
     let app = test_app();
     for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {

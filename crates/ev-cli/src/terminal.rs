@@ -366,6 +366,9 @@ impl<'a> Ui<'a> {
         let resume = crate::app::resume_command(&self.args, id);
         if self.closed {
             String::new()
+        } else if self.disconnected {
+            // what was running is unknown: recovery ends a turn the server lost.
+            format!("ev: detached; the server is unreachable; try {resume} to return")
         } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
             format!(
                 "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts"
