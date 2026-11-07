@@ -1137,6 +1137,13 @@ mod tests {
         );
         let facts = result.facts.unwrap().search.unwrap();
         assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));
+        // the descriptions promise that naming a skipped tree searches it.
+        let result = run(
+            &tools,
+            "glob_files",
+            json!({"pattern":"*.rs","path":".agi.local"}),
+        );
+        assert_eq!(result.text, "secret.rs");
     }
     #[test]
     fn grep_limit_cuts_a_file_with_more_matches_in_line_order() {
