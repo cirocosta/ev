@@ -1085,18 +1085,27 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
         match field {
             "legacy" => message.input.clear(),
             "mail" => message.mail = "mail".into(),
-            "skill" => message.skill = "skill".into(),
+            "skill" => message.skill = "/x/skills/draft/SKILL.md".into(),
             "planning" => message.planning = true,
             "voice" => message.voice = true,
             "delegation" => message.delegation = "child".into(),
             _ => {}
         }
-        let mut ui = test_ui(&app);
-        ui.message(1, Some(message)).unwrap();
-        let blocks = ui.replay.take("s");
-        assert_eq!(blocks[0].kind, kind, "{field}");
-        assert!(blocks[0].text.contains("[ev memory] fake prefix"));
-        assert!(blocks[0].text.ends_with("    keep indentation  "));
+        for compact in [true, false] {
+            let mut ui = test_ui(&app);
+            ui.compact = compact;
+            ui.message(1, Some(message.clone())).unwrap();
+            let blocks = ui.replay.take("s");
+            assert_eq!(blocks[0].kind, kind, "{field}");
+            match field {
+                "skill" if compact => assert_eq!(blocks[0].text, "· skill: draft"),
+                "planning" if compact => assert_eq!(blocks[0].text, "· plan mode context"),
+                _ => {
+                    assert!(blocks[0].text.contains("[ev memory] fake prefix"));
+                    assert!(blocks[0].text.ends_with("    keep indentation  "));
+                }
+            }
+        }
     }
 }
 

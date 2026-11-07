@@ -215,6 +215,31 @@ fn approval_line(approval: &Approval) -> String {
     format!("{} requests approval: {}", approval.tool, approval.effect)
 }
 
+/// What compact mode shows of context ev wrote for the model, even when its
+/// body is empty. Do not inspect or unmark the hidden notes.
+fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
+    if let Some(recall) = &message.memory {
+        let mut receipt = format!("memory: {} recalled", recall.facts.len());
+        if !recall.forgotten.is_empty() {
+            let _ = write!(receipt, " | {} forgotten", recall.forgotten.len());
+        }
+        if recall.more > 0 {
+            let _ = write!(receipt, " | {} more available", recall.more);
+        }
+        return Some(receipt);
+    }
+    if message.planning {
+        return Some("plan mode context".to_owned());
+    }
+    if message.skill.is_empty() {
+        return None;
+    }
+    // a skill's location ends in NAME/SKILL.md.
+    let name = message.skill.rsplit('/').nth(1);
+    let name = name.filter(|name| !name.is_empty());
+    Some(format!("skill: {}", name.unwrap_or(&message.skill)))
+}
+
 /// Where a session works: its directory, or for a pod session the pod,
 /// since the directory there is a copy only the pod changes.
 fn place(session: &SessionInfo) -> String {
@@ -1041,22 +1066,7 @@ impl<'a> Ui<'a> {
                     ),
                 )
             } else {
-                // compact memory is typed context, even when its body is empty.
-                // do not inspect or unmark the hidden notes.
-                let receipt = message
-                    .memory
-                    .as_ref()
-                    .filter(|_| self.compact)
-                    .map(|recall| {
-                        let mut receipt = format!("memory: {} recalled", recall.facts.len());
-                        if !recall.forgotten.is_empty() {
-                            let _ = write!(receipt, " | {} forgotten", recall.forgotten.len());
-                        }
-                        if recall.more > 0 {
-                            let _ = write!(receipt, " | {} more available", recall.more);
-                        }
-                        receipt
-                    });
+                let receipt = self.compact.then(|| context_receipt(&message)).flatten();
                 let text = receipt.unwrap_or_else(|| {
                     if !matches!(message.role.as_str(), "user" | "assistant")
                         || message.text.trim().is_empty()

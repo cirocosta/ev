@@ -92,7 +92,8 @@ question prompts remain interactive.
 Conversation blocks share a content margin and one blank line between them;
 tool and context rows stay grouped. Submissions have a neutral background when
 color is enabled. Compact memory notices show recall counts instead of note
-bodies. Committed output stays in scrollback; only the active bottom rows update.
+bodies, and plan mode and skill context show one line instead of their text.
+Committed output stays in scrollback; only the active bottom rows update.
 
 At the `>` prompt, `/model`, `/provider`, and `/effort` show current values. Add
 arguments to change them. A `/` line that is no command stays in the draft.
