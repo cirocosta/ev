@@ -32,12 +32,48 @@ struct Vm<'a> {
     /// Bytes of call arguments so far; each is journaled verbatim.
     arguments: usize,
     recipes: Recipes,
-    /// Steps owed for work proportional to data size, charged at the next
-    /// loop pass or at the end, so one op cannot hide a long scan.
-    work: u64,
+    meter: Meter<'a>,
     program: &'a Program,
     host: &'a mut dyn Host,
+}
+
+/// Steps spent by a run. Every charge can stop it, so neither a straight run
+/// of scans nor one long op outlives the step limit or a cancel request.
+pub(super) struct Meter<'a> {
+    steps: u64,
+    /// The step count that next looks at the limit and cancel: an interval
+    /// away, or the first count over the limit.
+    check_at: u64,
+    limit: u64,
     cancel: &'a AtomicBool,
+}
+
+impl Meter<'_> {
+    #[inline]
+    pub(super) fn charge(&mut self, steps: u64) -> Result<(), String> {
+        self.steps += steps;
+        if self.steps >= self.check_at {
+            self.check()
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cold]
+    fn check(&mut self) -> Result<(), String> {
+        if self.steps > self.limit {
+            return Err(super::steps_exceeded(self.limit));
+        }
+        if self.cancelled() {
+            return Err("cancelled".into());
+        }
+        self.check_at = (self.steps + CANCEL_INTERVAL).min(self.limit.saturating_add(1));
+        Ok(())
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
 }
 
 /// Drops a value without calling drop glue for variants that own nothing.
@@ -66,14 +102,15 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         calls: 0,
         arguments: 0,
         recipes: Recipes::default(),
-        work: 0,
+        meter: Meter {
+            steps: 0,
+            check_at: CANCEL_INTERVAL.min(limits.steps.saturating_add(1)),
+            limit: limits.steps,
+            cancel,
+        },
         program,
         host,
-        cancel,
     };
-    // loops charge their passes at back edges; other code runs at most once.
-    let mut steps: u64 = 0;
-    let mut poll: u64 = CANCEL_INTERVAL;
     let mut pc = 0;
     let ops = &program.ops[..];
     while let Some(&op) = ops.get(pc) {
@@ -89,16 +126,10 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 continue;
             }
             Op::Loop(target, cost) => {
-                steps += u64::from(cost) + std::mem::take(&mut vm.work);
-                if steps >= poll {
-                    poll = steps + CANCEL_INTERVAL;
-                    if steps > limits.steps {
-                        return Err((super::steps_exceeded(limits.steps), Some(pc)));
-                    }
-                    if cancel.load(Ordering::Acquire) {
-                        return Err(("cancelled".into(), Some(pc)));
-                    }
-                }
+                // loops charge their passes here; other code runs at most once.
+                vm.meter
+                    .charge(u64::from(cost))
+                    .map_err(|e| (e, Some(pc)))?;
                 pc = target as usize;
                 continue;
             }
@@ -150,7 +181,9 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 let n = stack.len();
                 stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
                 stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
-                vm.work += cost(&stack[n - 1]);
+                vm.meter
+                    .charge(cost(&stack[n - 1]))
+                    .map_err(|e| (e, Some(pc)))?;
                 let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
                     (
                         format!("= compares scalars; arrays and objects are not comparable; got {} and {}. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe", stack[n - 2].kind(), stack[n - 1].kind()),
@@ -190,9 +223,6 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
             op => vm.cold(op).map_err(|e| (e, Some(pc)))?,
         }
         pc += 1;
-    }
-    if steps + vm.work > limits.steps {
-        return Err((super::steps_exceeded(limits.steps), None));
     }
     let result = pop(&mut vm.stack);
     result.concrete().map_err(|e| (e, None))?;
@@ -249,13 +279,8 @@ impl Vm<'_> {
             Op::Concat(n) | Op::Num(n) => n as usize,
             _ => 0,
         };
-        self.work += self
-            .stack
-            .iter()
-            .rev()
-            .take(operands)
-            .map(cost)
-            .sum::<u64>();
+        self.meter
+            .charge(self.stack.iter().rev().take(operands).map(cost).sum())?;
         let stack = &mut self.stack;
         let budget = &mut self.budget;
         match op {
@@ -393,7 +418,7 @@ impl Vm<'_> {
                 let size = parts.iter().map(|part| part.len()).sum::<usize>()
                     + sep.len() * parts.len().saturating_sub(1);
                 // the operand charge above sees only the item count.
-                self.work += (size / 16) as u64;
+                self.meter.charge((size / 16) as u64)?;
                 budget.bytes(size)?;
                 budget.values(1)?;
                 stack.push(Value::Str(Rc::from(parts.join(&**sep))));
@@ -466,7 +491,7 @@ impl Vm<'_> {
                     })
                     .sum();
                 // the operand charge above sees only the outer array.
-                self.work += size as u64;
+                self.meter.charge(size as u64)?;
                 budget.values(size + 1)?;
                 let mut out = Vec::with_capacity(size);
                 for item in &array.items {
@@ -559,12 +584,10 @@ impl Vm<'_> {
                 let resolved = self.recipes.resolve(
                     &value,
                     self.host,
-                    self.cancel,
                     budget,
                     &mut self.calls,
                     self.program.limits.calls,
-                    &mut self.work,
-                    self.program.limits.steps,
+                    &mut self.meter,
                 )?;
                 stack.push(resolved);
             }
@@ -583,7 +606,7 @@ impl Vm<'_> {
                 if self.calls >= limit {
                     return Err(super::calls_exceeded(limit, "tool calls"));
                 }
-                if self.cancel.load(Ordering::Acquire) {
+                if self.meter.cancelled() {
                     return Err("cancelled".into());
                 }
                 self.calls += 1;

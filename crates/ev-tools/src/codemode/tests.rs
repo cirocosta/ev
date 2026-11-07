@@ -1740,3 +1740,26 @@ fn variables_may_share_a_new_form_name() {
     let error = err("(let rows [[1]] (flatten rows (len rows)");
     assert!(error.contains("(flatten ...) has 2 arguments"), "{error}");
 }
+
+#[test]
+fn scans_stop_at_the_limit_without_a_loop() {
+    // each scan charges 1250 steps, past the poll interval.
+    let long = "x".repeat(20_000);
+    let scans =
+        format!(r#"(let s {long:?} (do (contains s "y") (contains s "y") (call "t" {{}}) 1))"#);
+    let mut host = Fake::default();
+    let limits = limited(|l| l.steps = 2000);
+    let failure = eval_with(&scans, &limits, &mut host).unwrap_err();
+    assert!(failure.message.contains("steps"), "{failure}");
+    assert!(host.calls.is_empty(), "a call ran on a spent budget");
+
+    // no back edge follows these, so only the charge itself can notice cancel.
+    for op in [r#"(contains s "y")"#, "(= s t)", "(len (concat s t))"] {
+        let source = format!("(let s {long:?} t {long:?} {op})");
+        let program = Program::compile(&source, &Limits::default()).unwrap();
+        let failure = program
+            .run(&mut Fake::default(), &AtomicBool::new(true))
+            .unwrap_err();
+        assert_eq!(failure.message, "cancelled", "{op}");
+    }
+}

@@ -1,9 +1,9 @@
 //! Run-local recipes stay inert until explicit demand.
 
 use super::value::Value;
-use super::{Budget, DeferredCall, Host, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES, vm};
+use super::vm::{self, Meter};
+use super::{Budget, DeferredCall, Host, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES};
 use ev_protocol::{CODEMODE_MAX_RECIPES, READ_ONLY_TOOLS};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(super) struct Recipes {
@@ -60,23 +60,17 @@ impl Recipes {
         Ok(Value::Recipe(recipe))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one synchronous demand uses the VM's existing budgets"
-    )]
     pub(super) fn resolve(
         &mut self,
         value: &Value,
         host: &mut dyn Host,
-        cancel: &AtomicBool,
         budget: &mut Budget,
         calls: &mut u32,
         call_limit: u32,
-        work: &mut u64,
-        step_limit: u64,
+        meter: &mut Meter,
     ) -> Result<Value, String> {
         let mut demanded = vec![false; self.entries.len()];
-        collect(value, &mut demanded, budget, work, step_limit, cancel)?;
+        collect(value, &mut demanded, budget, meter)?;
         let requests: Vec<_> = self
             .entries
             .iter()
@@ -89,7 +83,7 @@ impl Recipes {
             return Err(super::calls_exceeded(call_limit, "tool calls"));
         }
         if !requests.is_empty() {
-            if cancel.load(Ordering::Acquire) {
+            if meter.cancelled() {
                 return Err("cancelled".into());
             }
             *calls += count;
@@ -121,35 +115,18 @@ impl Recipes {
                 self.entries[id].reply = Some(vm::envelope(result.reply, budget)?);
             }
         }
-        rebuild(value, &self.entries, budget, work, step_limit, cancel)
+        rebuild(value, &self.entries, budget, meter)
     }
-}
-
-fn charge(
-    budget: &mut Budget,
-    work: &mut u64,
-    step_limit: u64,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
-    *work = work.saturating_add(1);
-    if *work > step_limit {
-        return Err(super::steps_exceeded(step_limit));
-    }
-    budget.values(1)
 }
 
 fn collect(
     value: &Value,
     demanded: &mut [bool],
     budget: &mut Budget,
-    work: &mut u64,
-    step_limit: u64,
-    cancel: &AtomicBool,
+    meter: &mut Meter,
 ) -> Result<(), String> {
-    charge(budget, work, step_limit, cancel)?;
+    meter.charge(1)?;
+    budget.values(1)?;
     match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;
@@ -157,12 +134,12 @@ fn collect(
         }
         Value::Arr(array) => {
             for item in &array.items {
-                collect(item, demanded, budget, work, step_limit, cancel)?;
+                collect(item, demanded, budget, meter)?;
             }
         }
         Value::Obj(object) => {
             for (_, item) in &object.entries {
-                collect(item, demanded, budget, work, step_limit, cancel)?;
+                collect(item, demanded, budget, meter)?;
             }
         }
         _ => {}
@@ -174,11 +151,10 @@ fn rebuild(
     value: &Value,
     entries: &[Recipe],
     budget: &mut Budget,
-    work: &mut u64,
-    step_limit: u64,
-    cancel: &AtomicBool,
+    meter: &mut Meter,
 ) -> Result<Value, String> {
-    charge(budget, work, step_limit, cancel)?;
+    meter.charge(1)?;
+    budget.values(1)?;
     Ok(match value {
         Value::Recipe(id) => {
             let id = usize::try_from(*id).map_err(|_| "invalid recipe identity")?;
@@ -186,25 +162,20 @@ fn rebuild(
                 .get(id)
                 .and_then(|entry| entry.reply.as_ref())
                 .ok_or("missing resolved recipe reply")?;
-            rebuild(reply, entries, budget, work, step_limit, cancel)?
+            rebuild(reply, entries, budget, meter)?
         }
         Value::Arr(array) => Value::array(
             array
                 .items
                 .iter()
-                .map(|item| rebuild(item, entries, budget, work, step_limit, cancel))
+                .map(|item| rebuild(item, entries, budget, meter))
                 .collect::<Result<_, _>>()?,
         )?,
         Value::Obj(object) => Value::object_sorted(
             object
                 .entries
                 .iter()
-                .map(|(key, item)| {
-                    Ok((
-                        key.clone(),
-                        rebuild(item, entries, budget, work, step_limit, cancel)?,
-                    ))
-                })
+                .map(|(key, item)| Ok((key.clone(), rebuild(item, entries, budget, meter)?)))
                 .collect::<Result<_, String>>()?,
         )?,
         // strings share their allocation; admission already charged the bytes.
