@@ -1681,6 +1681,7 @@ dependencies = [
  "ev-tools",
  "ev-vm",
  "ev-voice",
+ "libc",
  "mimalloc",
  "nix 0.31.3",
  "rustix",

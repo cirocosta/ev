@@ -858,11 +858,11 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
         runtime.block_on(async {
             let mut next = async || {
                 tokio::select! {
-                    _ = interrupt.recv() => 130,
-                    _ = terminate.recv() => 143,
+                    _ = interrupt.recv() => libc::SIGINT,
+                    _ = terminate.recv() => libc::SIGTERM,
                 }
             };
-            let code = next().await;
+            let signal = next().await;
             STOPPING.store(true, Ordering::Release);
             let fallback =
                 format!("ev: the input may still be queued or running; {resume} shows it");
@@ -871,16 +871,29 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
                 say!("{line}");
-                std::process::exit(code);
+                die_of(signal);
             });
             let _ = tokio::time::timeout(STOP_WAIT, next()).await;
             std::thread::spawn(move || say!("{fallback}"));
             // long enough for a stderr that is not full.
             std::thread::sleep(Duration::from_millis(100));
-            std::process::exit(code);
+            die_of(signal);
         });
     });
     Ok(())
+}
+
+/// Ends ev as `signal`'s default action would: a shell stops a script only for
+/// a child the signal killed, and takes an exit 130 as handled and goes on to
+/// the next paid turn.
+#[allow(unsafe_code)]
+fn die_of(signal: libc::c_int) -> ! {
+    // SAFETY: neither call reads or writes memory of this process.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+    std::process::exit(128 + signal)
 }
 
 /// Waits out the input's submit and delivery, interrupts until no turn runs,

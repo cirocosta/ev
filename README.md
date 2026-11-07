@@ -119,8 +119,9 @@ on that server). It takes control from any client that holds the session, and
 A session with a running turn, queued input, or a pending approval or question
 is refused with its status and exit 1; `ev resume ID` attends to it.
 
-SIGINT or SIGTERM to `ev ask` interrupts its turn. A hangup ends only the client,
-so the turn outlives a logout, and `nohup` works as usual. A lost server ends it
+SIGINT or SIGTERM to `ev ask` interrupts its turn, then kills `ev` with that
+signal, so a script around it stops too. A hangup ends only the client, so the
+turn outlives a logout, and `nohup` works as usual. A lost server ends it
 after 30 seconds with how to resume, and `ev resume ID` starts a local server again.
 
 Run `ev --help` for a summary of commands and flags.

@@ -2,8 +2,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, ChildStderr, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -569,7 +570,7 @@ impl RunningAsk {
     }
 
     /// Its exit status and the rest of what it wrote to stderr.
-    fn finish(&mut self) -> (Option<i32>, String) {
+    fn finish(&mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.child.try_wait().unwrap().is_none() {
             if Instant::now() >= deadline {
@@ -583,7 +584,7 @@ impl RunningAsk {
         }
         let mut stderr = String::new();
         self.stderr.read_to_string(&mut stderr).unwrap();
-        (self.child.wait().unwrap().code(), stderr)
+        (self.child.wait().unwrap(), stderr)
     }
 }
 
@@ -602,21 +603,21 @@ fn a_turn_ended_elsewhere_reports_no_dangling_colon() {
         String::from_utf8_lossy(&closed.stderr),
         format!("ev: closed {}\n", ask.session)
     );
-    let (code, stderr) = ask.finish();
-    assert_eq!(code, Some(1), "{stderr}");
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
     assert_eq!(stderr, "ev: turn interrupted\n");
 }
 
 #[test]
 fn a_signalled_ask_interrupts_its_turn() {
-    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {
+    for signal in [Signal::TERM, Signal::INT] {
         let dir = tempfile::tempdir().unwrap();
         let requests = silent_provider(dir.path());
         let mut ask = RunningAsk::start(dir.path(), &requests);
         let pid = Pid::from_child(&ask.child);
         rustix::process::kill_process(pid, signal).unwrap();
-        let (exit, stderr) = ask.finish();
-        assert_eq!(exit, Some(code), "{stderr}");
+        let (status, stderr) = ask.finish();
+        assert_eq!(status.signal(), Some(signal.as_raw()), "{stderr}");
         assert!(stderr.contains(&ask.session), "{stderr}");
         assert!(
             stderr.contains(&format!("ev resume {}", ask.session)),
@@ -627,6 +628,37 @@ fn a_signalled_ask_interrupts_its_turn() {
         assert_eq!(session.status, "idle", "{stderr}");
         assert!(session.turn.is_empty(), "{stderr}");
     }
+}
+
+/// Bash goes on with a script unless its child died of the SIGINT, so an exit
+/// status of 130 would start the next paid turn.
+#[test]
+fn a_signal_stops_the_script_around_an_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let server = guard(root);
+    let mut script = Command::new("bash");
+    script
+        .args(["-c", r#"for i in 1 2 3; do "$0" ask "test prompt"; done"#])
+        .arg(env!("CARGO_BIN_EXE_ev"))
+        .current_dir(root)
+        .env("HOME", root)
+        .env("EV_STATE", root.join("state"))
+        .env("EV_HOME", root.join("home"))
+        .env("CODEX_HOME", root.join("codex"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut script = script.spawn().unwrap();
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process_group(Pid::from_child(&script), Signal::INT).unwrap();
+    let status = exit_of_signalled(&mut script);
+    assert_eq!(status.signal(), Some(Signal::INT.as_raw()), "{status}");
+    let sessions = server.0.list().unwrap();
+    assert_eq!(sessions.len(), 1, "the script went on to another ask");
+    assert_eq!(sessions[0].turn, "");
 }
 
 /// A chat provider for `turns` requests; `reply` checks each request's
@@ -1371,11 +1403,11 @@ fn journal(root: &Path, session: &str) -> String {
 
 /// The exit status of a signalled process, which must not keep it long.
 #[track_caller]
-fn exit_of_signalled(child: &mut Child) -> Option<i32> {
+fn exit_of_signalled(child: &mut Child) -> ExitStatus {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            return status.code();
+            return status;
         }
         if Instant::now() >= until {
             child.kill().unwrap();
@@ -1512,7 +1544,11 @@ fn a_signal_ends_an_ask_whatever_became_of_stderr() {
             drop((reader, writer));
         }
         rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
-        assert_eq!(exit_of_signalled(&mut ask), Some(143), "full: {full}");
+        assert_eq!(
+            exit_of_signalled(&mut ask).signal(),
+            Some(Signal::TERM.as_raw()),
+            "full: {full}"
+        );
         drop(held);
     }
 }
@@ -1588,7 +1624,10 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ask, mut stderr, id, _server) = ask_waiting_on_a_subagent(dir.path());
     rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
-    assert_eq!(exit_of_signalled(&mut ask), Some(143));
+    assert_eq!(
+        exit_of_signalled(&mut ask).signal(),
+        Some(Signal::TERM.as_raw())
+    );
     let mut said = String::new();
     stderr.read_to_string(&mut said).unwrap();
     assert!(said.contains("subagents still running: 1"), "{said}");
@@ -1604,7 +1643,7 @@ fn another_clients_input_ends_the_ask_it_interrupts() {
     let client = human(root);
     client.claim(&id).unwrap();
     submit(&client, &id, "from a person");
-    assert_eq!(exit_of_signalled(&mut ask), Some(1));
+    assert_eq!(exit_of_signalled(&mut ask).code(), Some(1));
     let mut said = String::new();
     stderr.read_to_string(&mut said).unwrap();
     assert!(said.contains("another input"), "{said}");
@@ -1672,8 +1711,8 @@ fn a_following_client_does_not_replace_a_lost_server() {
         assert!(inspector.info().is_err(), "a client restarted the server");
         // any other command starts one, and the ask learns what became of its turn.
         checked(command(root).arg("sessions").output().unwrap());
-        let (code, stderr) = ask.finish();
-        assert_eq!(code, Some(1), "{stderr}");
+        let (status, stderr) = ask.finish();
+        assert_eq!(status.code(), Some(1), "{stderr}");
         assert_eq!(stderr.matches("lost the server").count(), 1, "{stderr}");
         assert!(stderr.contains("turn interrupted"), "{stderr}");
         assert!(
