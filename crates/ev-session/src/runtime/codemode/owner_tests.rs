@@ -441,7 +441,7 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
     assert!(
         !host
             .status()
-            .contains("all started nested tool calls have recorded successful results")
+            .contains("all started nested tool calls have recorded results")
     );
     let results: Vec<_> = fixture
         .session
@@ -489,7 +489,7 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
         let status = host.status();
         assert!(status.contains(&format!("started={started} completed={completed}")));
         assert_eq!(
-            status.contains("all started nested tool calls have recorded successful results"),
+            status.contains("all started nested tool calls have recorded results"),
             success,
             "{status}"
         );
@@ -514,7 +514,7 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
     assert_eq!((host.started, host.completed), (1, 1));
     assert!(
         host.status()
-            .contains("all started nested tool calls have recorded successful results")
+            .contains("all started nested tool calls have recorded results")
     );
     drop(host);
     fixture.finish();
@@ -572,14 +572,15 @@ fn try_call_stops_when_cancellation_fails_the_tool() {
 
 #[test]
 fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
+    let action = "a".repeat(4096);
     let call = ToolCall {
         id: "bounded".into(),
         name: "t".repeat(4096),
-        arguments: json!({"path":format!("{}/line\nbreak/é-end.rs", "d".repeat(4096))}),
+        arguments: json!({"action":action,"path":format!("{}/line\nbreak/é-end.rs", "d".repeat(4096))}),
     };
-    let reason = format!("error: {}\nsecond line", "r".repeat(4096));
-    let line = ledger_line(&call, Some(&reason));
-    assert!(line.len() <= 220, "{}", line.len());
+    let failure = ToolResult::failure(format!("{}\nsecond line", "r".repeat(4096)));
+    let line = ledger_line(&call, &failure, &action);
+    assert!(line.len() <= 250, "{}", line.len());
     assert!(!line.contains('\n'), "{line}");
     assert!(line.starts_with("failed "), "{line}");
     assert!(line.contains("line?break/é-end.rs: "), "{line}");
@@ -590,5 +591,8 @@ fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
         name: "mcp_tool".into(),
         arguments: json!({"other":"not a target"}),
     };
-    assert_eq!(ledger_line(&call, None), "completed mcp_tool");
+    assert_eq!(
+        ledger_line(&call, &ToolResult::default(), ""),
+        "completed mcp_tool"
+    );
 }

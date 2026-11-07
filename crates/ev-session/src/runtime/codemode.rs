@@ -1,6 +1,7 @@
 //! Runs a code-mode program on the turn's thread. Each nested call is
 //! journaled before its approval or execution, and its result is journaled
-//! before the program continues. Nested results never enter model context.
+//! before the program continues. Nested results enter model context only
+//! through what the program returns and a failure's reason.
 
 #[cfg(test)]
 mod attachment_tests;
@@ -22,37 +23,57 @@ use std::time::Instant;
 const MAX_ATTACHMENTS: usize = 32;
 const MAX_ATTACHMENT_BYTES: i64 = 8 << 20;
 
-/// Parts of one ledger line keep at most these bytes: 220 per line, and the
-/// call budget allows 32 lines, so a failure message grows by at most 7 KiB.
+/// Parts of one ledger line keep at most these bytes: 250 per line, and the
+/// call budget allows 32 lines, so a failure message grows by at most 8 KiB.
 const LEDGER_TOOL: usize = 40;
+const LEDGER_ACTION: usize = 16;
 const LEDGER_TARGET: usize = 64;
 const LEDGER_REASON: usize = 100;
 
-/// Names one finished nested call, so recovery needs no arithmetic. The target
-/// comes from its arguments; only a failure's reason comes from its result.
-fn ledger_line(call: &ToolCall, failure: Option<&str>) -> String {
+/// Names one finished nested call, so recovery needs no arithmetic. A program
+/// can compute arguments from data the model never saw, so a line repeats only
+/// locations and handles, and values that its source spells out. Only a
+/// failure's reason comes from the result.
+fn ledger_line(call: &ToolCall, result: &ToolResult, source: &str) -> String {
     let one_line = |text: &str| -> String {
         text.chars()
             .map(|c| if c.is_control() { '?' } else { c })
             .collect()
     };
     let name = &call.name[..call.name.floor_char_boundary(LEDGER_TOOL)];
-    let status = if failure.is_some() {
-        "failed"
-    } else {
-        "completed"
+    let exit = result
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.shell.as_ref()?.exit_code)
+        .filter(|code| *code != 0);
+    let status = match exit {
+        _ if result.failed => "failed".to_owned(),
+        Some(code) => format!("exit {code}"),
+        None => "completed".to_owned(),
     };
     let mut line = format!("{status} {}", one_line(name));
-    let target = ["path", "command", "action", "url", "query", "pattern", "id"]
-        .iter()
-        .find_map(|key| call.arguments.get(key)?.as_str());
+    let shown = |key: &&str| {
+        let value = call.arguments.get(*key)?.as_str()?;
+        let known = matches!(*key, "path" | "id" | "ref") || source.contains(value);
+        (!value.is_empty()).then_some(if known { value } else { "(computed)" })
+    };
+    if let Some(action) = shown(&"action") {
+        let end = action.floor_char_boundary(LEDGER_ACTION);
+        let _ = write!(line, " {}", one_line(&action[..end]));
+    }
+    let target = [
+        "path", "id", "ref", "command", "url", "query", "pattern", "selector",
+    ]
+    .iter()
+    .find_map(shown);
     if let Some(target) = target {
         // paths often share a long prefix; their ends tell them apart.
         let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_TARGET));
         let cut = if start > 0 { "..." } else { "" };
         let _ = write!(line, " {cut}{}", one_line(&target[start..]));
     }
-    if let Some(failure) = failure {
+    if result.failed {
+        let failure = result.text.as_str();
         let reason = failure.strip_prefix("error: ").unwrap_or(failure);
         let reason = reason.lines().next().unwrap_or_default();
         let end = reason.floor_char_boundary(LEDGER_REASON);
@@ -97,6 +118,7 @@ impl Session {
             .map_err(codemode::Error::from)
             .and_then(|arguments| {
                 host.attachments.policy = arguments.attachments;
+                host.source = arguments.source;
                 Program::compile(arguments.source, &Limits::default())
             })
             .and_then(|program| program.run(&mut host, cancel));
@@ -196,6 +218,8 @@ struct Host<'a> {
     offered: &'a [ToolSpec],
     settings: &'a Settings,
     cancel: &'a AtomicBool,
+    /// The program's text, which the model wrote and so has already seen.
+    source: &'a str,
     started: usize,
     completed: usize,
     /// Whether a call other than a pure read reached execution. Approval's
@@ -227,7 +251,9 @@ impl Host<'_> {
             );
         }
         if self.started > 0 && self.completed == self.started && self.stopped.is_none() {
-            status.push_str("; all started nested tool calls have recorded successful results; the codemode program failed");
+            status.push_str(
+                "; all started nested tool calls have recorded results; the codemode program failed",
+            );
         }
         if self.started == 0 {
             status.push_str("; no nested tools were started");
@@ -358,6 +384,7 @@ impl<'a> Host<'a> {
             offered,
             settings,
             cancel,
+            source: "",
             started: 0,
             completed: 0,
             effects: false,
@@ -430,6 +457,7 @@ impl<'a> Host<'a> {
                 }
             }
         };
+        let line = ledger_line(&call, &result, self.source);
         let ToolResult {
             text,
             failed,
@@ -443,8 +471,7 @@ impl<'a> Host<'a> {
             json!({"parent":self.parent,"call":call.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}),
         )?;
         drop(publication);
-        self.ledger
-            .push(ledger_line(&call, failed.then_some(text.as_str())));
+        self.ledger.push(line);
         if failed {
             let failure = ev_tools::cap_at(&text, 2048);
             // cancellation can be why the tool failed, so check after it ran.
@@ -526,10 +553,8 @@ impl coordinator::Owner for Host<'_> {
             "codemode_result",
             json!({"parent":self.parent,"call":admission.call.id,"text":result.text,"failed":result.failed,"facts":result.facts,"attachments":result.attachments,"run":observation.run,"execution":observation.execution,"interrupted":observation.interrupted}),
         )?;
-        self.ledger.push(ledger_line(
-            &admission.call,
-            result.failed.then_some(result.text.as_str()),
-        ));
+        self.ledger
+            .push(ledger_line(&admission.call, result, self.source));
         if !observation.result.failed {
             self.completed += 1;
             self.attachments

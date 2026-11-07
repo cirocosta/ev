@@ -199,22 +199,6 @@ fn a_program_that_starts_nothing_lists_nothing() {
 }
 
 #[test]
-fn a_program_edit_is_a_change_of_the_session() {
-    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
-                         (try-call "edit_file" {"path":"b","old_string":"absent","new_string":"new"})
-                         "done")"#;
-    let (root, manager, session, result) = run(source, &["a", "b"]);
-    assert_eq!(result["failed"], false);
-    let changes = session.changes().unwrap();
-    let files = changes["files"].as_array().unwrap();
-    assert_eq!(files.len(), 1, "{changes}");
-    assert!(text(&files[0], "path").ends_with("/a"), "{changes}");
-    assert_eq!(files[0]["added"], 1, "{changes}");
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn a_shell_poll_keeps_the_warning_and_names_its_shell() {
     let poll = r#"(let id (get (call "shell" {"action":"list"}) "data" 0 "id")
                         r (call "shell" {"action":"poll","id":id,"yield_ms":5000})
@@ -236,6 +220,48 @@ fn a_shell_poll_keeps_the_warning_and_names_its_shell() {
     let polled = text(&outer(&session, "poll"), "text").to_owned();
     assert!(polled.contains("earlier effects may remain"), "{polled}");
     assert!(!polled.contains("nothing to check"), "{polled}");
+    // the ledger says which shell, though its id came from a result.
+    assert!(polled.contains("\ncompleted shell poll sh"), "{polled}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_program_edit_is_a_change_of_the_session() {
+    let source = r#"(do (try-call "edit_file" {"path":"a","old_string":"old","new_string":"new"})
+                         (try-call "edit_file" {"path":"b","old_string":"absent","new_string":"new"})
+                         "done")"#;
+    let (root, manager, session, result) = run(source, &["a", "b"]);
+    assert_eq!(result["failed"], false);
+    let changes = session.changes().unwrap();
+    let files = changes["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{changes}");
+    assert!(text(&files[0], "path").ends_with("/a"), "{changes}");
+    assert_eq!(files[0]["added"], 1, "{changes}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
+    let source = r#"(do (call "shell" {"command":"touch made; exit 3"})
+                         (let c (get (call "read_file" {"path":"secret"}) "data" "content")
+                           (call "shell" {"command":(concat "echo " c " > /dev/null")}))
+                         (get null "x"))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("secret"), "sk-NEVERSEEN").unwrap();
+    session.submit("client", input("run")).unwrap();
+    done(&session);
+    let message = text(&outer(&session, "outer"), "text").to_owned();
+    assert!(
+        message.ends_with(
+            "\nexit 3 shell touch made; exit 3\ncompleted read_file secret\ncompleted shell (computed)"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("sk-NEVERSEEN"), "{message}");
+    assert!(!message.contains("successful"), "{message}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
