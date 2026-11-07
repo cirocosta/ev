@@ -619,7 +619,7 @@ fn limits_bound_work() {
     let spin = "(map a (list 1 2 3 4 5 6 7 8 9 10) (map b (list 1 2 3 4 5 6 7 8 9 10) (map c (list 1 2 3 4 5 6 7 8 9 10) (+ a (+ b c)))))";
     assert!(run(spin, tight(|l| l.steps = 5000)).contains("steps"));
     assert!(run(spin, tight(|l| l.values = 500)).contains("values"));
-    let blowup = r#"(reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20) (concat s s))"#;
+    let blowup = r#"(reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24) (concat s s))"#;
     assert!(run(blowup, Limits::default()).contains("data bytes"));
     let calls = r#"(map i (list 1 2 3) (call "t" (object)))"#;
     assert!(run(calls, tight(|l| l.calls = 2)).contains("2 tool calls"));
@@ -977,6 +977,15 @@ fn advertised_compute_before_write_example_runs() {
 }
 
 #[test]
+fn description_states_the_default_step_and_data_budgets() {
+    let limits = Limits::default();
+    assert_eq!(limits.steps, 16_000_000);
+    assert_eq!(limits.bytes, 64 << 20);
+    assert_eq!(limits.calls, 32);
+    assert!(DESCRIPTION.contains("16M steps, 1M values, 64 MiB data, 32 calls"));
+}
+
+#[test]
 fn default_output_limit_is_one_mib() {
     let limits = Limits::default();
     assert_eq!(limits.output, 1 << 20);
@@ -1015,10 +1024,10 @@ fn shared_values_cannot_encode_past_the_limits() {
         &mut host,
     )
     .unwrap_err();
-    assert!(failure.message.contains("data bytes"), "{failure}");
+    assert!(failure.message.contains("call argument bytes"), "{failure}");
     assert_eq!(host.calls.len(), 0);
     // concat charges its result before building it.
-    let big = r#"(let s (reduce s "x" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24) (concat s s)) (len s))"#;
+    let big = r#"(let s (reduce s "x" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28) (concat s s)) (len s))"#;
     assert!(err(big).contains("data bytes"));
 }
 
@@ -1069,7 +1078,7 @@ fn copied_items_count_as_steps() {
 fn scans_count_as_steps() {
     // a 1 MiB string scanned in a short loop must hit the step limit.
     let source = r#"(let s (reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16) (concat s s))
-        (reduce n 0 a (map i (list 1 2 3 4 5 6 7 8 9 10) i)
+        (reduce n 0 a (map i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15) i)
           (reduce m n b (map i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20) i)
             (if (contains s "y") (+ m 1) m))))"#;
     assert!(err(source).contains("steps"), "{}", err(source));
