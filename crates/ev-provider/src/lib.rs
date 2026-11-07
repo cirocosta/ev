@@ -315,7 +315,7 @@ impl Factory {
             }
         };
         let fallback = if captured.adapter == "router" {
-            "zai-org/GLM-5.3-Flash"
+            "Smart"
         } else {
             "z-ai/glm-5.3-flash"
         };

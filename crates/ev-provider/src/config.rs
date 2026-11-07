@@ -665,6 +665,32 @@ mod tests {
         )
     }
     #[test]
+    fn router_offers_three_tiers_and_defaults_to_smart() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
+        let (mut config, revision) = store.config().unwrap();
+        let router = config
+            .connections
+            .iter_mut()
+            .find(|c| c.adapter == "router")
+            .unwrap();
+        assert_eq!(router.models, ["Smart", "Fast", "Heavy"]);
+        router.models.clear();
+        config.defaults.work.connection = "ai-model-router".into();
+        config.defaults.work.model.clear();
+        store.save(&revision, config).unwrap();
+        assert_eq!(store.defaults().unwrap().model, "Smart");
+        let catalog = store.catalog().unwrap();
+        let router = catalog["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "ai-model-router")
+            .unwrap();
+        assert_eq!(router["models"], json!(["Smart", "Fast", "Heavy"]));
+    }
+
+    #[test]
     fn claude_picker_aliases_are_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = seed();
