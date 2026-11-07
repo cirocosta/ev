@@ -179,8 +179,10 @@ impl Manager {
         wait: Duration,
         cancelled: &AtomicBool,
     ) -> Result<Observation> {
-        self.run_with_call(command, directory, wait, cancelled, "unattributed")
+        self.run_with_call(command, directory, wait, cancelled, "unattributed", false)
     }
+    /// A `step` is one of a program's: a command that outlives `wait` stops the
+    /// program, which never reads its output, so a poll still can.
     pub fn run_with_call(
         &self,
         command: &str,
@@ -188,38 +190,8 @@ impl Manager {
         wait: Duration,
         cancelled: &AtomicBool,
         call_id: &str,
+        step: bool,
     ) -> Result<Observation> {
-        let process = self.start(command, directory, cancelled, call_id)?;
-        Ok(process.observe(wait, cancelled))
-    }
-    /// Runs one step of a program. A command that outlives `wait` stops the
-    /// program, which never reads its output, so a poll still can.
-    pub fn run_step(
-        &self,
-        command: &str,
-        directory: &Path,
-        wait: Duration,
-        cancelled: &AtomicBool,
-        call_id: &str,
-    ) -> Result<Observation> {
-        let process = self.start(command, directory, cancelled, call_id)?;
-        if process.await_exit(wait, cancelled).ended.is_some() {
-            return Ok(process.observe(Duration::ZERO, cancelled));
-        }
-        Ok(Observation {
-            id: process.id.clone(),
-            running: true,
-            elapsed: process.started.elapsed(),
-            ..Observation::default()
-        })
-    }
-    fn start(
-        &self,
-        command: &str,
-        directory: &Path,
-        cancelled: &AtomicBool,
-        call_id: &str,
-    ) -> Result<Arc<Process>> {
         // eviction cleanup can join a waiter appending through the sink.
         let mut evicted = Vec::new();
         let process = {
@@ -280,7 +252,15 @@ impl Manager {
                 "shell spawned but start recording failed; effects may have occurred: {error}"
             )));
         }
-        Ok(process)
+        if step && process.await_exit(wait, cancelled).ended.is_none() {
+            return Ok(Observation {
+                id: process.id.clone(),
+                running: true,
+                elapsed: process.started.elapsed(),
+                ..Observation::default()
+            });
+        }
+        Ok(process.observe(wait, cancelled))
     }
     pub fn poll(&self, id: &str, wait: Duration, cancelled: &AtomicBool) -> Result<Observation> {
         Ok(self.get(id)?.observe(wait, cancelled))
@@ -779,7 +759,14 @@ mod construction_tests {
         let cancel = AtomicBool::new(false);
         for _ in 0..20 {
             manager
-                .run_with_call("exit 7", Path::new("/"), Duration::ZERO, &cancel, "origin")
+                .run_with_call(
+                    "exit 7",
+                    Path::new("/"),
+                    Duration::ZERO,
+                    &cancel,
+                    "origin",
+                    false,
+                )
                 .unwrap();
             // no poll causes publication: wait solely on the recording sink.
             let until = Instant::now() + Duration::from_secs(3);

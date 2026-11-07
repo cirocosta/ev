@@ -572,21 +572,14 @@ impl ToolSet {
                     &self.shells.list(),
                 )?));
             }
-            ShellAction::Run => {
-                let run = if step {
-                    shell::Manager::run_step
-                } else {
-                    shell::Manager::run_with_call
-                };
-                run(
-                    &self.shells,
-                    &a.command,
-                    &resolve(&self.directory, &a.cwd),
-                    wait,
-                    cancelled,
-                    call_id,
-                )?
-            }
+            ShellAction::Run => self.shells.run_with_call(
+                &a.command,
+                &resolve(&self.directory, &a.cwd),
+                wait,
+                cancelled,
+                call_id,
+                step,
+            )?,
             ShellAction::Poll => self.shells.poll(&a.id, wait, cancelled)?,
             ShellAction::Stop => self.shells.stop(&a.id, a.force, cancelled)?,
         };
