@@ -242,6 +242,14 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         // a typo must not start a paid turn.
         (&["sesions"], "did you mean ev sessions?"),
         (&["--model", "m", "sesions"], "did you mean ev sessions?"),
+        (&["clsoe", "abc123"], "did you mean ev close?"),
+        (&["resmue", "last"], "did you mean ev resume?"),
+        // run reads the command from the first argument only.
+        (&["--cwd", "/tmp", "sessions"], "flags go after the command"),
+        (
+            &["--remote", "r", "close", "abc123"],
+            "flags go after the command",
+        ),
         // the server cannot change them, so a flag would be silently ignored.
         (
             &["resume", "--permissions", "ask", "x"],
@@ -336,6 +344,8 @@ fn prompt_text_is_never_answered_with_help() {
         &["help", "me", "fix", "this"][..],
         &["version", "of", "node"],
         &["ask", "--", "-h"],
+        &["remove"],
+        &["clsoe", "the", "door"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");

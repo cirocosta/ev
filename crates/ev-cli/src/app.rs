@@ -528,13 +528,10 @@ impl App {
             args.check_retry()?;
             // a misspelled command must not start a paid turn; ev ask and
             // -- say the word is meant.
-            if let [word] = args.words.as_slice()
-                && !input.iter().any(|word| word == "--")
-                && let Some(command) = near_command(word)
+            if !input.iter().any(|word| word == "--")
+                && let Some(refusal) = misspelled(&args.words)
             {
-                return Err(Error::Usage(format!(
-                    "{word:?} is not a command; did you mean ev {command}? ev -- {word} sends it as a prompt"
-                )));
+                return Err(Error::Usage(refusal));
             }
             let prompt = words_or_stdin(&args)?;
             if !terminal_available() && prompt.is_empty() {
@@ -1239,42 +1236,50 @@ fn prompt_from(input: impl Read) -> Result<String> {
     String::from_utf8(prompt).map_err(|_| Error::Usage("prompt is not valid UTF-8".into()))
 }
 
-/// The command a lone word is likely a typo of. One edit is the limit for
-/// all but the longest commands, so words like review, hello, or code
-/// stay prompts.
-fn near_command(word: &str) -> Option<&'static str> {
-    if word.len() > 10 || word.contains(char::is_whitespace) {
-        return None;
-    }
-    COMMANDS
-        .iter()
-        .map(|command| (edits(word, command), *command))
-        .filter(|(edits, command)| *edits <= if command.len() > 7 { 2 } else { 1 })
-        .min()
-        .map(|(_, command)| command)
+/// Why words that begin with a command, or nearly, are no prompt. An exact
+/// command gets here only behind a flag: run reads the first argument.
+fn misspelled(words: &[String]) -> Option<String> {
+    let command = match words {
+        [word] => near_command(word),
+        // the usual form of the commands that take a session.
+        [word, id] if id == "last" || id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            near_command(word).filter(|command| matches!(*command, "close" | "resume" | "pod"))
+        }
+        _ => None,
+    }?;
+    let prompt = words.join(" ");
+    Some(if words[0] == command {
+        format!(
+            "flags go after the command: ev {prompt} [flags]; ev -- {prompt} sends it as a prompt"
+        )
+    } else {
+        format!(
+            "{:?} is not a command; did you mean ev {command}? ev -- {prompt} sends it as a prompt",
+            words[0]
+        )
+    })
 }
 
-/// The edits between two words, a swap of neighbours counting as one.
-fn edits(from: &str, to: &str) -> usize {
-    let (from, to): (Vec<_>, Vec<_>) = (from.chars().collect(), to.chars().collect());
-    let mut table = vec![vec![0; to.len() + 1]; from.len() + 1];
-    for i in 0..=from.len() {
-        for j in 0..=to.len() {
-            table[i][j] = if i == 0 || j == 0 {
-                i + j
-            } else {
-                let swap = i > 1 && j > 1 && from[i - 1] == to[j - 2] && from[i - 2] == to[j - 1];
-                let replace = table[i - 1][j - 1] + usize::from(from[i - 1] != to[j - 1]);
-                let edit = replace.min(table[i - 1][j] + 1).min(table[i][j - 1] + 1);
-                if swap {
-                    edit.min(table[i - 2][j - 2] + 1)
-                } else {
-                    edit
-                }
-            };
-        }
-    }
-    table[from.len()][to.len()]
+/// The command a word is, or is likely a typo of: neighbouring letters
+/// swapped, or at most two letters dropped from a long command. Other edits
+/// reach real words, such as remove, server, clone, and step.
+fn near_command(word: &str) -> Option<&'static str> {
+    COMMANDS.iter().copied().find(|command| {
+        let swapped = (1..command.len()).any(|index| {
+            let mut letters = command.as_bytes().to_vec();
+            letters.swap(index - 1, index);
+            letters == word.as_bytes()
+        });
+        let mut letters = command.chars();
+        // the first letter stays: restart less two letters is start.
+        let dropped = command.len() >= 7
+            && word.len() + 2 >= command.len()
+            && word.as_bytes().first() == command.as_bytes().first()
+            && word
+                .chars()
+                .all(|letter| letters.any(|next| next == letter));
+        word == *command || swapped || dropped
+    })
 }
 
 fn terminal_available() -> bool {
@@ -1301,6 +1306,8 @@ mod prompt_tests {
         for (word, command) in [
             ("sesions", "sessions"),
             ("sesion", "sessions"),
+            ("sessoins", "sessions"),
+            ("volume", "volumes"),
             ("clsoe", "close"),
             ("resmue", "resume"),
             ("mpc", "mcp"),
@@ -1325,6 +1332,25 @@ mod prompt_tests {
             "continue",
             "clos e",
             "sessionsessions",
+            "remove",
+            "server",
+            "clone",
+            "step",
+            "top",
+            "pop",
+            "map",
+            "task",
+            "computer",
+            "decode",
+            "lessons",
+            "missions",
+            "versions",
+            "vim",
+            "am",
+            "cp",
+            "tcp",
+            "versión",
+            "stöp",
         ] {
             assert_eq!(near_command(word), None, "{word}");
         }
