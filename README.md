@@ -97,19 +97,20 @@ Committed output stays in scrollback; only the active bottom rows update.
 
 At the `>` prompt, `/model`, `/provider`, and `/effort` show current values. Add
 arguments to change them. A `/` line that is no command stays in the draft.
-`/help` lists commands and editing keys. A pending
-approval or question takes the line first: `approve [y/N]>` takes y or n, and
-`answer [blank skips]>` runs what only reads, such as `/help`, and refuses any
-other line opening with a command. A leading space sends a line as text, and a
-path is an answer.
+`/help` lists commands and editing keys. A pending approval or question takes
+the line first: `approve [y/N]>` takes y or n, and `answer [blank skips]>` runs
+`/quit` and what only reads, such as `/help`, and refuses any other line opening
+with a command. `/fork` leaves for a new session at either prompt; the request
+stays pending in the source, and `ev resume` returns to it. A leading space
+sends a line as text, and a path is an answer.
 
 One client controls a session at a time. `ev resume` takes control, and a
 terminal that loses it shows `observing` in its status line. Whatever is
 pending, an observer can read settings and `/help`, list sessions with
-`/resume`, read `/voice status`, and `/quit` without taking control, and `/new`
-or `/resume ID` claims only the session it goes to. Enter on any other draft
-takes control back and keeps the draft, so a second Enter sends it. Enter on an
-empty draft leaves control where it is.
+`/resume`, read `/voice status`, and `/quit` without taking control, and `/new`,
+`/resume ID`, or `/fork` claims only the session it goes to. Enter on any other
+draft takes control back and keeps the draft, so a second Enter sends it. Enter
+on an empty draft leaves control where it is.
 
 For scripts, `ev ask "PROMPT"` prints a session's answer and names the session
 on stderr, and `ev decide "QUESTION"` prints a yes or no verdict from Jev as
