@@ -664,7 +664,8 @@ fn run_turn(
         ..Input::default()
     };
     // with no handler the signal's default action still ends ev.
-    let _ = stop_on_signal(client.clone(), session.to_owned(), resume.clone());
+    let close = session_command("close", args, session);
+    let _ = stop_on_signal(client.clone(), session.to_owned(), resume.clone(), close);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let result = follow_turn(client, session, &input, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
@@ -804,9 +805,14 @@ fn unattended_response(
 
 /// The command that returns to `session`.
 pub(crate) fn resume_command(args: &Args, session: &str) -> String {
+    session_command("resume", args, session)
+}
+
+/// `ev VERB` on `session`, naming the remote that holds it.
+fn session_command(verb: &str, args: &Args, session: &str) -> String {
     match args.get("remote") {
-        "" => format!("ev resume {session}"),
-        remote => format!("ev resume --remote {remote} {session}"),
+        "" => format!("ev {verb} {session}"),
+        remote => format!("ev {verb} --remote {remote} {session}"),
     }
 }
 
@@ -841,7 +847,12 @@ static UNDELIVERED: AtomicBool = AtomicBool::new(false);
 /// SIGTERM, or a dropped ssh should not leave a turn spending tokens unseen. A
 /// second signal exits without waiting for the server. This thread never
 /// writes to stderr itself, so a blocked stderr cannot keep ev alive.
-fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::Result<()> {
+fn stop_on_signal(
+    client: Client,
+    session: String,
+    resume: String,
+    close: String,
+) -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -871,7 +882,7 @@ fn stop_on_signal(client: Client, session: String, resume: String) -> std::io::R
             let fallback =
                 format!("ev: the input may still be queued or running; {resume} shows it");
             std::thread::spawn(move || {
-                let line = stop_turn(&client, &session, &resume).unwrap_or_else(|error| {
+                let line = stop_turn(&client, &session, &resume, &close).unwrap_or_else(|error| {
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
                 say!("{line}");
@@ -923,7 +934,7 @@ fn die_of(signal: libc::c_int) -> ! {
 
 /// Waits out the input's submit and delivery, interrupts until no turn runs,
 /// and says what is left. The watcher bounds how long this takes.
-fn stop_turn(client: &Client, session: &str, resume: &str) -> Result<String> {
+fn stop_turn(client: &Client, session: &str, resume: &str, close: &str) -> Result<String> {
     SUBMIT.call_once(|| {});
     while UNDELIVERED.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
@@ -934,7 +945,7 @@ fn stop_turn(client: &Client, session: &str, resume: &str) -> Result<String> {
         if listed.is_none_or(|listed| listed.turn.is_empty()) {
             let mut report = format!("ev: no turn is running; {resume} continues the session");
             let shells = listed.map_or(0, |listed| listed.shells);
-            if let Some(shells) = shells_left(shells, &format!("ev close {session}")) {
+            if let Some(shells) = shells_left(shells, close) {
                 report = format!("{report}\n{shells}");
             }
             let children = sessions

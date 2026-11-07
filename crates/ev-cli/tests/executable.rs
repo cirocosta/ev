@@ -1712,6 +1712,39 @@ fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     assert!(said.contains(&format!("ev resume {id}")), "{said}");
 }
 
+/// A hint without the ask's --remote finds no such session.
+#[test]
+fn a_signal_says_how_to_close_the_session_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    fixture_chat(root, 1, |_| {
+        tool_call("shell", &json!({"command":"sleep 20"}))
+    });
+    let server = guard(root);
+    let mut ask = command(root)
+        .args(["ask", "--permissions", "full-access", "--remote", "local"])
+        .arg("test prompt")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(ask.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let id = line.trim().strip_prefix("ev: session ").unwrap().to_owned();
+    wait_until("the shell to run", || listed(&server.0, &id).shells == 1);
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+    exit_of_signalled(&mut ask);
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert!(
+        said.contains(&format!("ev close --remote local {id} ends")),
+        "{said}"
+    );
+}
+
 /// A script's stdout is for the answer it asked for, not a person's.
 #[test]
 fn another_clients_input_ends_the_ask_it_interrupts() {
