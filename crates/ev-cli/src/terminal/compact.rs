@@ -94,14 +94,18 @@ impl Tools {
         }
     }
 
-    /// The newest open nested call; a row prints only once its call finishes.
+    /// The newest open call; a row prints only once its call finishes, which
+    /// for a shell is up to its yield. A program already has its opening row.
     pub fn running(&self) -> Option<String> {
         let call = self
             .pending
             .iter()
             .rev()
-            .find(|call| !call.parent.is_empty())?;
-        let mut text = format!("program: {}", verb(&call.name, &call.action));
+            .find(|call| !call.parent.is_empty() || call.name != ev_protocol::CODEMODE_TOOL)?;
+        let mut text = verb(&call.name, &call.action).to_string();
+        if !call.parent.is_empty() {
+            text.insert_str(0, "program: ");
+        }
         if !call.hint.is_empty() {
             text.push(' ');
             text.push_str(&call.hint);

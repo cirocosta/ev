@@ -298,6 +298,8 @@ def interrupt():
     start = len(raw)
     process = client('RUN-SHELL')
     wait(lambda: 'ev session' in text(start) and session(session_id(start)).get('shells') == 1, 'running shell')
+    # no row prints until the shell's yield, so the status has to show it.
+    wait(lambda: '[run sleep 20' in text(start), 'running shell in the status')
     # the shell call is still waiting: the turn has not moved on.
     assert session(session_id(start))['status'] == 'running'
     os.write(master, b'\x1b')

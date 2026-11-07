@@ -900,6 +900,22 @@ fn program_call() -> ToolCall {
 }
 
 #[test]
+fn an_open_direct_call_shows_in_the_status_until_its_row_prints() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("a", "shell", json!({"command":"sleep 9"})), 80);
+    assert_eq!(tools.running().as_deref(), Some("run sleep 9"));
+    tools.finish(
+        "",
+        Outcome {
+            id: "a",
+            ..outcome(r#"{"id":"sh1","running":true,"output":""}"#)
+        },
+        80,
+    );
+    assert_eq!(tools.running(), None);
+}
+
+#[test]
 fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
     let mut tools = Tools::new(true);
     assert_eq!(tools.start("", &program_call(), 80), "λ program");
