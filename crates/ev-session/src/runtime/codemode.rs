@@ -75,6 +75,12 @@ fn ledger_line(call: &ToolCall, result: &ToolResult, source: &str) -> String {
     if result.failed {
         let failure = result.text.as_str();
         let reason = failure.strip_prefix("error: ").unwrap_or(failure);
+        // the line names the path already, and a long one would spend the reason.
+        let reason = call
+            .arguments
+            .get("path")
+            .and_then(|path| reason.strip_prefix(path.as_str()?)?.strip_prefix(": "))
+            .unwrap_or(reason);
         let reason = reason.lines().next().unwrap_or_default();
         let end = reason.floor_char_boundary(LEDGER_REASON);
         let cut = if end < reason.len() { "..." } else { "" };

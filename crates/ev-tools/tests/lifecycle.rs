@@ -554,3 +554,43 @@ fn file_tools_refuse_a_read_only_file_before_any_effect() {
     let new = call("write_file", json!({"path":"sub/new.py","content":"x"}));
     assert!(!tools.execute(&new, &off).failed);
 }
+
+#[test]
+fn a_file_tools_error_starts_with_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("a"), "one\none\n").unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let edit = |path: &str, old: &str| {
+        call(
+            "edit_file",
+            json!({"path":path,"old_string":old,"new_string":"new"}),
+        )
+    };
+    for (run, path, reason) in [
+        (edit("zephyr.py", "x"), "zephyr.py", "No such file"),
+        (edit("a", "absent"), "a", "old_string was not found"),
+        (edit("a", "one"), "a", "occurs 2 times"),
+        (
+            call("read_file", json!({"path":"zephyr.py"})),
+            "zephyr.py",
+            "No such file",
+        ),
+        (
+            call("write_file", json!({"path":"a/under","content":"x"})),
+            "a/under",
+            "File exists",
+        ),
+    ] {
+        let result = tools.execute(&run, &off);
+        assert!(result.failed, "{}", result.text);
+        let start = format!("error: {path}: ");
+        assert!(result.text.starts_with(&start), "{}", result.text);
+        assert!(result.text.contains(reason), "{}", result.text);
+    }
+    // an error that names the whole path already has no need of a second.
+    std::fs::create_dir(directory.path().join("nested_dir")).unwrap();
+    let read = tools.execute(&call("read_file", json!({"path":"nested_dir"})), &off);
+    assert!(read.failed);
+    assert_eq!(read.text.matches("nested_dir").count(), 1, "{}", read.text);
+}

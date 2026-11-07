@@ -72,7 +72,7 @@ fn try_call_reports_a_failed_edit_and_continues() {
     assert!(value[0][2].as_str().unwrap().contains("edited"), "{value}");
     assert_eq!(
         value[1],
-        json!(["b", false, "error: old_string was not found", null])
+        json!(["b", false, "error: b: old_string was not found", null])
     );
     assert_eq!(value[2][1], true, "{value}");
     assert_eq!(

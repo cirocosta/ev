@@ -91,8 +91,9 @@ pub(crate) fn read_window(
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, &a.path);
+    let given = a.path.clone();
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    coordination::coordinate(&target, |key| {
+    let read = coordination::coordinate(&target, |key| {
         let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
         // a failed/oversized deferred delivery is not a fresh observation.
         let delivered = !deferred
@@ -106,7 +107,20 @@ pub(crate) fn read_window(
             coordination::observed_lines(observations, key, read.start, whole, read.total);
         }
         Ok((result, data))
-    })?
+    });
+    naming(&given, &path, read.and_then(|read| read))
+}
+
+/// Puts the file as the caller gave it first in an error, so that a failed
+/// row or batch says which file. An error naming its whole path needs no more.
+fn naming<T>(given: &str, path: &Path, result: Result<T>) -> Result<T> {
+    result.map_err(|ToolError(error)| {
+        if error.contains(&*path.to_string_lossy()) {
+            ToolError(error)
+        } else {
+            ToolError(format!("{given}: {error}"))
+        }
+    })
 }
 
 /// Also returns the last line the read showed whole with all before it.
@@ -274,10 +288,12 @@ pub(crate) fn write(
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
     let path = resolve(directory, &a.path);
-    coordination::coordinate(&path, |key| {
+    let given = a.path.clone();
+    let written = coordination::coordinate(&path, |key| {
         coordination::check(observations, key)?;
         write_inner(directory, a)
-    })?
+    });
+    naming(&given, &path, written.and_then(|written| written))
 }
 
 fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
@@ -306,11 +322,16 @@ pub(crate) fn edit(
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
     let path = resolve(directory, &a.path);
-    let target = fs::canonicalize(&path)?;
-    coordination::coordinate(&target, |key| {
-        coordination::check_edit(observations, key)?;
-        edit_inner(directory, key, a)
-    })?
+    let given = a.path.clone();
+    let edited = fs::canonicalize(&path)
+        .map_err(ToolError::from)
+        .and_then(|target| {
+            coordination::coordinate(&target, |key| {
+                coordination::check_edit(observations, key)?;
+                edit_inner(directory, key, a)
+            })?
+        });
+    naming(&given, &path, edited)
 }
 
 fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult> {
@@ -367,8 +388,7 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
         && nix::unistd::access(path, nix::unistd::AccessFlags::W_OK).is_err()
     {
         return Err(ToolError(format!(
-            "{} is read-only (mode {:04o})",
-            path.display(),
+            "read-only (mode {:04o})",
             metadata.permissions().mode() & 0o7777
         )));
     }
