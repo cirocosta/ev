@@ -12,9 +12,6 @@ use std::fmt;
 
 pub(crate) const MAX_MESSAGE: usize = 2 << 20;
 pub(crate) const MAX_ARGUMENTS: usize = 128 << 10;
-/// A selection's reply is what a restart restores from, and a tool's reply
-/// is cut at this size (`MAX_OUTPUT` in ev-tools).
-pub(crate) const MAX_SELECTION: usize = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);

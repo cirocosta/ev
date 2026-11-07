@@ -1,6 +1,5 @@
 use crate::{
-    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, MAX_SELECTION, Result, check_cancel, err,
-    transport::Connection,
+    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err, transport::Connection,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -198,12 +197,6 @@ impl Manager {
             .and_then(|tools| tools.get(remote))
             .ok_or_else(|| err("MCP tool not found"))?
             .clone();
-        let size = serde_json::to_vec(&spec)?.len();
-        if size > MAX_SELECTION {
-            return Err(err(format!(
-                "MCP tool {remote} cannot be selected: its definition is {size} bytes, over the {MAX_SELECTION} byte limit"
-            )));
-        }
         let selection = Selection {
             entry: peer.entry.clone(),
             remote: remote.into(),

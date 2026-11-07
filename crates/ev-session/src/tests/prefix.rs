@@ -645,35 +645,53 @@ fn nested_mcp_selections_survive_reload_and_fork_after_outer_failure() {
 }
 
 #[test]
-fn a_selection_is_refused_unless_a_restart_can_restore_it() {
-    let mut scene = Scene::new();
-    mcp_server(&scene.root);
-    let tool = |name: &str, reply: usize| {
-        let empty = json!({"name":format!("mcp__local__{name}"),"description":"","parameters":{"type":"object","pad":""}});
-        let pad = "x".repeat(reply - empty.to_string().len());
-        json!({"name":name,"inputSchema":{"type":"object","pad":pad}})
-    };
-    let limit = ev_tools::MAX_OUTPUT;
-    let catalog = json!([tool("fits", limit), tool("over", limit + 1)]);
-    fs::write(scene.root.join("mcp.sh.tools"), catalog.to_string()).unwrap();
-    let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
-    scene.turn(
-        input("select"),
-        vec![calls(&[select("fits"), select("over")]), reply("selected")],
-    );
-    assert_eq!(scene.offered(), ["mcp__local__fits"]);
-    assert!(mentions(
-        scene.requests().last().unwrap(),
-        "cannot be selected"
-    ));
-    scene = scene.reload();
-    scene.turn(
-        input("use after restart"),
-        vec![calls(&[("mcp__local__fits", json!({}))]), reply("used")],
-    );
-    assert_eq!(scene.offered(), ["mcp__local__fits"]);
-    assert!(mentions(scene.requests().last().unwrap(), "found"));
-    scene.end();
+fn a_selection_too_large_for_the_log_lasts_until_a_reload_and_says_so() {
+    for nested in [false, true] {
+        let mut scene = Scene::new();
+        mcp_server(&scene.root);
+        let tool = |name: &str, reply: usize| {
+            let empty = json!({"name":format!("mcp__local__{name}"),"description":"","parameters":{"type":"object","pad":""}});
+            let pad = "x".repeat(reply - empty.to_string().len());
+            json!({"name":name,"inputSchema":{"type":"object","pad":pad}})
+        };
+        let limit = ev_tools::MAX_OUTPUT;
+        let catalog = json!([tool("fits", limit), tool("over", limit + 1)]);
+        fs::write(scene.root.join("mcp.sh.tools"), catalog.to_string()).unwrap();
+        let select = |tool: &str| {
+            let arguments = json!({"server":"local","tool":tool});
+            if nested {
+                let source = format!(r#"(get (call "mcp_select_tool" {arguments}) "text")"#);
+                ("codemode", json!({"source":source}))
+            } else {
+                ("mcp_select_tool", arguments)
+            }
+        };
+        let last_tool_text = |scene: &Scene| -> String {
+            let requests = scene.requests();
+            let messages = &requests.last().unwrap().messages;
+            let tool = messages.iter().rfind(|m| m.role == "tool").unwrap();
+            tool.text.clone()
+        };
+        scene.turn(
+            input("select"),
+            vec![calls(&[select("fits"), select("over")]), reply("selected")],
+        );
+        assert_eq!(scene.offered(), ["mcp__local__fits", "mcp__local__over"]);
+        assert!(last_tool_text(&scene).contains("select it again"));
+        scene.turn(
+            input("use"),
+            vec![calls(&[("mcp__local__over", json!({}))]), reply("used")],
+        );
+        assert_eq!(last_tool_text(&scene), "found");
+        scene = scene.reload();
+        scene.turn(
+            input("use after reload"),
+            vec![calls(&[("mcp__local__fits", json!({}))]), reply("used")],
+        );
+        assert_eq!(scene.offered(), ["mcp__local__fits"]);
+        assert_eq!(last_tool_text(&scene), "found");
+        scene.end();
+    }
 }
 
 #[test]

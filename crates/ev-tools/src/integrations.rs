@@ -414,7 +414,7 @@ impl ToolExtension for McpTools {
             ),
             spec(
                 "mcp_select_tool",
-                "Select a discovered MCP tool; its schema becomes callable on the next model request and stays callable for this session while its server is usable. Every remote call follows effect approval policy, including tools described as read-only.",
+                "Select a discovered MCP tool; its schema becomes callable on the next model request and stays callable for this session while its server is usable, unless the reply says a reload drops it. Every remote call follows effect approval policy, including tools described as read-only.",
                 json!({"server":{"type":"string"},"tool":{"type":"string"}}),
                 &["server", "tool"],
             ),
@@ -477,7 +477,21 @@ impl ToolExtension for McpTools {
                         let selection = manager
                             .select(&args.server, &args.tool, cancelled)
                             .map_err(|e| ToolError(e.to_string()))?;
-                        Ok(ToolResult::text(serde_json::to_string(&selection)?))
+                        let text = serde_json::to_string(&selection)?;
+                        if text.len() <= crate::MAX_OUTPUT {
+                            return Ok(ToolResult::text(text));
+                        }
+                        // a reload restores from this reply, and the log keeps it capped.
+                        Ok(ToolResult {
+                            text: format!(
+                                "selected {}, callable from the next model request; its {} byte definition is over the {} byte limit of this session's log, so a reload or fork of the session drops it: select it again then",
+                                selection.name,
+                                text.len(),
+                                crate::MAX_OUTPUT
+                            ),
+                            data: Some(serde_json::to_value(&selection)?),
+                            ..ToolResult::default()
+                        })
                     }
                     _ => {
                         let result = manager

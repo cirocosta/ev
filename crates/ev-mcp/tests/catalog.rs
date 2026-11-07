@@ -159,21 +159,21 @@ fn repeated_catalog_cursors_fail_without_unbounded_polling() {
 }
 #[test]
 fn selected_schema_budget_keeps_the_already_advertised_set_intact() {
-    let tools = (0..5).map(|index| json!({"name":format!("tool{index}"),"description":"Bounded","inputSchema":{"type":"object","description":"x".repeat(60<<10)}})).collect::<Vec<_>>();
+    let tools = (0..4).map(|index| json!({"name":format!("tool{index}"),"description":"Bounded","inputSchema":{"type":"object","description":"x".repeat(80<<10)}})).collect::<Vec<_>>();
     let fixture = Fixture::new(move |_| json!({"tools":tools}));
     let mut manager = fixture.manager();
     let cancel = AtomicBool::new(false);
-    for index in 0..4 {
+    for index in 0..3 {
         manager
             .select("fixture", &format!("tool{index}"), &cancel)
             .unwrap();
     }
     assert!(
         manager
-            .select("fixture", "tool4", &cancel)
+            .select("fixture", "tool3", &cancel)
             .unwrap_err()
             .to_string()
             .contains("selected schema limit")
     );
-    assert_eq!(manager.definitions().len(), 4);
+    assert_eq!(manager.definitions().len(), 3);
 }
