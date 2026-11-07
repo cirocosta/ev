@@ -271,6 +271,14 @@ mod tests {
         Finished(std::result::Result<(), String>),
     }
 
+    fn in_dir(root: &std::path::Path) -> Paths {
+        Paths {
+            state: root.into(),
+            config: root.join("home"),
+            codex: root.join("codex"),
+        }
+    }
+
     fn accept(listener: &UnixListener, expected: &str) -> BufReader<UnixStream> {
         let until = Instant::now() + Duration::from_secs(3);
         let socket = loop {
@@ -305,11 +313,7 @@ mod tests {
     #[test]
     fn viewer_connection_keeps_a_compatible_different_build() {
         let root = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            state: root.path().into(),
-            config: root.path().join("home"),
-            codex: root.path().join("codex"),
-        };
+        let paths = in_dir(root.path());
         let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let fixture = std::thread::spawn(move || {
@@ -402,11 +406,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n",
         ] {
             let root = tempfile::tempdir().unwrap();
-            let paths = Paths {
-                state: root.path().into(),
-                config: root.path().join("home"),
-                codex: root.path().join("codex"),
-            };
+            let paths = in_dir(root.path());
             let lock = OpenOptions::new()
                 .create_new(true)
                 .read(true)
@@ -468,11 +468,7 @@ mod tests {
     #[test]
     fn shutdown_whose_server_exits_before_answering_still_stops() {
         let root = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            state: root.path().into(),
-            config: root.path().join("home"),
-            codex: root.path().join("codex"),
-        };
+        let paths = in_dir(root.path());
         let socket = root.path().join("ev.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -496,11 +492,7 @@ mod tests {
     #[test]
     fn a_shutdown_failure_other_than_an_exit_is_reported() {
         let root = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            state: root.path().into(),
-            config: root.path().join("home"),
-            codex: root.path().join("codex"),
-        };
+        let paths = in_dir(root.path());
         let socket = root.path().join("ev.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();

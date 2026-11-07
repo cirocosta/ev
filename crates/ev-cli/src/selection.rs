@@ -93,55 +93,34 @@ pub fn single_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
-    fn session(id: &str, cwd: &str, status: &str, time: &str, parent: &Value) -> SessionInfo {
-        serde_json::from_value(
-            json!({"id":id,"cwd":cwd,"status":status,"updated":time,"parent":parent}),
-        )
-        .unwrap()
+    use serde_json::json;
+    fn session(id: &str, cwd: &str, status: &str, time: &str) -> SessionInfo {
+        serde_json::from_value(json!({"id":id,"cwd":cwd,"status":status,"updated":time})).unwrap()
     }
     #[test]
     fn last_is_directory_specific_and_skips_closed_or_child_sessions() {
+        let mut child = session("child", "/here", "idle", "2026-10-23T10:00:00Z");
+        child.parent = serde_json::from_value(json!({"session":"parent","call":"call"})).unwrap();
         let rows = vec![
-            session(
-                "new-other",
-                "/other",
-                "idle",
-                "2026-10-23T12:00:00Z",
-                &Value::Null,
-            ),
-            session(
-                "closed",
-                "/here",
-                "closed",
-                "2026-10-23T11:00:00Z",
-                &Value::Null,
-            ),
-            session(
-                "child",
-                "/here",
-                "idle",
-                "2026-10-23T10:00:00Z",
-                &json!({"session":"parent","call":"call"}),
-            ),
-            session(
-                "wanted",
-                "/here",
-                "idle",
-                "2026-10-23T09:00:00Z",
-                &Value::Null,
-            ),
+            session("new-other", "/other", "idle", "2026-10-23T12:00:00Z"),
+            session("closed", "/here", "closed", "2026-10-23T11:00:00Z"),
+            child,
+            session("wanted", "/here", "idle", "2026-10-23T09:00:00Z"),
         ];
         assert_eq!(
-            select(rows, "last", Some("/here")).unwrap().unwrap().id,
+            select(rows.clone(), "last", Some("/here"))
+                .unwrap()
+                .unwrap()
+                .id,
             "wanted"
         );
+        assert_eq!(select(rows, "last", None).unwrap().unwrap().id, "new-other");
     }
     #[test]
     fn prefixes_are_unique_and_missing_sessions_are_distinct_from_errors() {
         let rows = vec![
-            session("abc2", "/b", "closed", "2026-10-23T11:00:00Z", &Value::Null),
-            session("abc1", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+            session("abc2", "/b", "closed", "2026-10-23T11:00:00Z"),
+            session("abc1", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
         assert!(select(rows.clone(), "abc", None).is_err());
         assert!(select(rows.clone(), "missing", None).unwrap().is_none());
@@ -151,22 +130,11 @@ mod tests {
         );
     }
     #[test]
-    fn last_without_a_directory_matches_any_directory() {
-        let rows = vec![session(
-            "wanted",
-            "/here",
-            "idle",
-            "2026-10-23T12:00:00Z",
-            &Value::Null,
-        )];
-        assert_eq!(select(rows, "last", None).unwrap().unwrap().id, "wanted");
-    }
-    #[test]
     fn last_keeps_input_order_when_timestamps_tie() {
         let rows = vec![
-            session("older", "/a", "idle", "2026-10-23T11:00:00Z", &Value::Null),
-            session("first", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
-            session("second", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+            session("older", "/a", "idle", "2026-10-23T11:00:00Z"),
+            session("first", "/a", "idle", "2026-10-23T12:00:00Z"),
+            session("second", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
         assert_eq!(
             select(rows, "last", Some("/a")).unwrap().unwrap().id,

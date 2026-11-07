@@ -477,6 +477,13 @@ fn pid(pid: u32) -> Option<rustix::process::Pid> {
 mod tests {
     use super::*;
 
+    /// This test binary, running only `test`.
+    fn test_process(test: &str) -> std::process::Command {
+        let mut process = std::process::Command::new(std::env::current_exe().unwrap());
+        process.args(["--exact", test, "--nocapture"]);
+        process
+    }
+
     #[test]
     fn waiting_for_the_worker_needs_it_to_listen() {
         let directory = tempfile::tempdir().unwrap();
@@ -517,15 +524,11 @@ mod tests {
             if packing {
                 std::fs::write(&marker, b"").unwrap();
             }
-            let mut supervisor = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "worker::tests::supervisor_forwards_sigterm_even_after_a_pack",
-                    "--nocapture",
-                ])
-                .env(CHILD, directory.path())
-                .spawn()
-                .unwrap();
+            let mut supervisor =
+                test_process("worker::tests::supervisor_forwards_sigterm_even_after_a_pack")
+                    .env(CHILD, directory.path())
+                    .spawn()
+                    .unwrap();
             let pid = rustix::process::Pid::from_child(&supervisor);
             let deadline = Instant::now() + Duration::from_secs(3);
             while !directory.path().join("ready").exists() {
@@ -562,15 +565,11 @@ mod tests {
         }
         let directory = tempfile::tempdir().unwrap();
         let started = Instant::now();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "worker::tests::supervisor_ends_with_a_worker_that_exits_outside_a_pack",
-                "--nocapture",
-            ])
-            .env(CHILD, directory.path())
-            .status()
-            .unwrap();
+        let status =
+            test_process("worker::tests::supervisor_ends_with_a_worker_that_exits_outside_a_pack")
+                .env(CHILD, directory.path())
+                .status()
+                .unwrap();
         assert_eq!(status.code(), Some(7));
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -620,12 +619,7 @@ mod tests {
             );
             return;
         }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "worker::tests::reaper_preserves_descendant_status",
-                "--nocapture",
-            ])
+        let status = test_process("worker::tests::reaper_preserves_descendant_status")
             .env(CHILD, "1")
             .status()
             .unwrap();
@@ -662,9 +656,8 @@ mod tests {
             let directory = Path::new(&directory);
             let socket = directory.join("sock");
             let socket = socket.to_str().unwrap();
-            let mut worker = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut worker = test_process(test);
             worker
-                .args(["--exact", test, "--nocapture"])
                 .env_remove(TREE_SUPERVISOR)
                 .env(TREE_WORKER, directory);
             let listener = adopt(socket).unwrap();
@@ -680,8 +673,7 @@ mod tests {
 
     /// Run `role` on `socket` in a child test process, for its exit code.
     fn in_child(test: &str, role: &str, socket: &str) -> Option<i32> {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
+        test_process(test)
             .env(role, socket)
             .status()
             .unwrap()
@@ -700,8 +692,7 @@ mod tests {
     impl Session {
         fn start(test: &str) -> Self {
             let directory = tempfile::tempdir().unwrap();
-            let supervisor = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", test, "--nocapture"])
+            let supervisor = test_process(test)
                 .env(TREE_SUPERVISOR, directory.path())
                 .spawn()
                 .unwrap();
