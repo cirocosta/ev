@@ -161,6 +161,7 @@ struct Ui<'a> {
     initial: Option<String>,
     live: bool,
     done: bool,
+    closed: bool,
     generation: u64,
     stream: stream::Stream,
     sender: mpsc::SyncSender<Envelope>,
@@ -264,7 +265,7 @@ pub fn run(
         Ok(())
     })();
 
-    let _ = ui.print("");
+    let _ = ui.print(&ui.departure());
     drop(receiver);
     drop(reader);
     drop(raw);
@@ -311,6 +312,7 @@ impl<'a> Ui<'a> {
             initial: (!prompt.trim().is_empty()).then_some(prompt),
             live: false,
             done: false,
+            closed: false,
             generation: 0,
             stream,
             sender,
@@ -342,6 +344,22 @@ impl<'a> Ui<'a> {
             tools: compact::Tools::new(compact),
             grouping: std::cell::RefCell::new(feed::Grouping::default()),
             compact,
+        }
+    }
+
+    /// The last line as this client leaves. Stopping a client stops no
+    /// work, which is not what stopping a program usually means.
+    fn departure(&self) -> String {
+        let id = &self.session.id;
+        let resume = crate::app::resume_command(&self.args, id);
+        if self.closed {
+            String::new()
+        } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
+            format!(
+                "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts"
+            )
+        } else {
+            format!("ev: detached; {resume} returns")
         }
     }
 
@@ -515,7 +533,10 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
-            Update::Closed => self.done = true,
+            Update::Closed => {
+                self.closed = true;
+                self.done = true;
+            }
             Update::WatchVoice(client) => self.watch_voice(client),
             Update::VoiceEnded => self.voice_following = false,
             Update::Voice(signal) => match *signal {
@@ -777,6 +798,7 @@ impl<'a> Ui<'a> {
                     self.print_block(&line)?;
                 }
                 self.print("ev: session closed")?;
+                self.closed = true;
                 self.done = true;
             }
             _ => {}

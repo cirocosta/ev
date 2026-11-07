@@ -182,6 +182,174 @@ for name, stdout, term in (('pipe', subprocess.PIPE, 'xterm-256color'), ('dumb',
 assert not os.path.exists(root+'/state'), 'no server is needed to refuse'
 ";
 
+/// Runs one case of `CLIENT_NOTICES` against a private server and provider.
+fn client_notice_case(case: &str) {
+    let root = tempfile::Builder::new()
+        .prefix("ev-pty-")
+        .tempdir()
+        .unwrap();
+    let _server = ServerGuard(Client::new(
+        Endpoint::Socket(root.path().join("state/ev.sock")),
+        "pty-test-cleanup",
+    ));
+    let output = Command::new("python3")
+        .args(["-c", CLIENT_NOTICES, env!("CARGO_BIN_EXE_ev")])
+        .arg(root.path())
+        .arg(case)
+        .output()
+        .expect("terminal integration tests require python3");
+    assert!(
+        output.status.success(),
+        "PTY test failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn detaching_says_what_keeps_running_and_how_to_return() {
+    client_notice_case("detach");
+}
+
+const CLIENT_NOTICES: &str = r"
+import fcntl, http.client, http.server, json, os, pty, re, select, signal, socket
+import struct, subprocess, sys, termios, threading, time
+
+binary, root, case = sys.argv[1:]
+for name in ('home', 'codex', 'config', 'data', 'state'):
+    os.mkdir(os.path.join(root, name), 0o700)
+def private_json(name, value):
+    fd = os.open(os.path.join(root, 'home', name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as file:
+        json.dump(value, file)
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def stream(self, delta, finish):
+        first = {'choices':[{'index':0,'delta':dict(delta, role='assistant'),'finish_reason':None}]}
+        last = {'choices':[{'index':0,'delta':{},'finish_reason':finish}]}
+        for chunk in (first, last):
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+        self.wfile.flush()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        text = json.dumps(body['messages'])
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            arguments = json.dumps({'command':'sleep 20'})
+            self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
+        elif 'HANG' in text:
+            time.sleep(60)
+        else:
+            self.stream({'content':'fixture-answer'}, 'stop')
+provider = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+threading.Thread(target=provider.serve_forever, daemon=True).start()
+url = 'http://127.0.0.1:%d/v1' % provider.server_port
+private_json('settings.json', {'tailscale':False})
+private_json('providers.json', {
+    'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']}],
+    'defaults':{'work':{'connection':'fixture','model':'fixture-model','enabled':True}}})
+private_json('provider-fixture-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
+env = {key: value for key, value in os.environ.items() if not key.startswith(('EV_', 'OPENAI_', 'ANTHROPIC_', 'CODEX_'))}
+env.update(HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex',
+           XDG_CONFIG_HOME=root+'/config', XDG_DATA_HOME=root+'/data', TERM='xterm-256color', NO_COLOR='1')
+
+class UnixHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect(root+'/state/ev.sock')
+def request(method, path):
+    connection = UnixHTTP('localhost')
+    try:
+        connection.request(method, path, b'', {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
+        response = connection.getresponse()
+        body = response.read()
+        assert response.status == 200, (response.status, body)
+        return json.loads(body) if method == 'GET' else None
+    finally:
+        connection.close()
+def serve():
+    return subprocess.Popen([binary, 'serve'], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def wait(predicate, label, limit=15):
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        pump(0.05)
+        try:
+            if predicate(): return
+        except OSError:
+            pass
+    raise AssertionError(label + '\n' + text())
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 200, 0, 0))
+raw = bytearray()
+def pump(timeout):
+    ready, _, _ = select.select([master], [], [], timeout)
+    if ready:
+        try: raw.extend(os.read(master, 65536))
+        except OSError: pass
+def text(start=0):
+    return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw[start:])).decode(errors='replace')
+def client(*args):
+    return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+def session_id(start=0):
+    return re.search(r'ev session ([a-f0-9]+)', text(start)).group(1)
+def session(id):
+    return next(s for s in request('GET', '/v1/sessions') if s['id'] == id)
+def ended(process, label):
+    wait(lambda: process.poll() is not None, label + ' exits')
+    assert process.returncode == 0, (label, process.returncode)
+    pump(0.1)
+
+def detach():
+    # a running turn: the notice must say it goes on, and how to reach it.
+    start = len(raw)
+    process = client('HANG')
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
+    id = session_id(start)
+    os.write(master, b'/help\r')
+    wait(lambda: 'Commands:' in text(start), 'help')
+    assert 'Ctrl-C clears the draft' in text(start) and 'keeps running' in text(start), text(start)
+    os.write(master, b'\x03')
+    ended(process, 'ctrl-c')
+    assert re.search(r'ev: detached; session %s keeps running; ev resume %s returns' % (id, id), text(start)), text(start)
+    assert session(id)['status'] == 'running', 'detaching must not stop the turn'
+    # an idle session has nothing running to warn of.
+    start = len(raw)
+    process = client('plain question')
+    wait(lambda: 'fixture-answer' in text(start), 'answer')
+    id = session_id(start)
+    wait(lambda: session(id)['status'] == 'idle', 'idle')
+    os.write(master, b'\x04')
+    ended(process, 'ctrl-d')
+    assert 'ev: detached; ev resume %s returns' % id in text(start), text(start)
+    assert 'keeps running' not in text(start), text(start)
+    # a closed session cannot be returned to.
+    start = len(raw)
+    process = client()
+    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
+    time.sleep(0.2)
+    os.write(master, b'/close\r')
+    ended(process, 'close')
+    assert 'detached' not in text(start) and 'ev resume' not in text(start), text(start)
+
+server = serve()
+try:
+    wait(lambda: request('GET', '/v1/info') is not None, 'server')
+    globals()[case]()
+finally:
+    server.kill()
+    server.wait()
+    os.close(master)
+    os.close(slave)
+    provider.shutdown()
+";
+
 const PTY_TEST: &str = r#"
 import codecs, errno, fcntl, http.client, http.server, json, os, pty, re, select, struct
 import signal, socket, subprocess, sys, termios, threading, time
