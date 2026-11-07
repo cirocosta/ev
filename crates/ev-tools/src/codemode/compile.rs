@@ -57,6 +57,8 @@ pub enum Op {
     Resolve,
     Concat(u32),
     Split,
+    Join,
+    Trim,
     Contains,
     Slice,
     Str,
@@ -408,9 +410,9 @@ impl Reader<'_> {
 fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
         "not" | "len" | "type" | "keys" | "json" | "str" | "reverse" | "resolve" | "floor"
-        | "ceil" | "flatten" => 1,
+        | "ceil" | "flatten" | "trim" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
-        | "-" | "/" | "round" | "defer" | "num" => 2,
+        | "-" | "/" | "round" | "defer" | "num" | "join" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
             3
         }
@@ -754,6 +756,8 @@ impl Compiler {
             "defer" => (Op::Defer, Some((2, "\"tool_name\" argument_object"))),
             "resolve" => (Op::Resolve, Some((1, "value"))),
             "split" => (Op::Split, Some((2, "string separator"))),
+            "join" => (Op::Join, Some((2, "strings separator"))),
+            "trim" => (Op::Trim, Some((1, "string"))),
             "contains" => (Op::Contains, Some((2, "haystack needle"))),
             "slice" if n == 2 => {
                 // (slice v start) runs to the end; end is clamped.

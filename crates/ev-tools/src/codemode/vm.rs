@@ -246,6 +246,8 @@ impl Vm<'_> {
                 | Op::Str
                 | Op::Concat(_)
                 | Op::Split
+                | Op::Join
+                | Op::Trim
                 | Op::Contains
                 | Op::Slice
                 | Op::Assoc
@@ -374,6 +376,47 @@ impl Vm<'_> {
                 budget.bytes(text.len())?;
                 let parts: Vec<Value> = text.split(&*sep).map(Value::str).collect();
                 stack.push(Value::array(parts)?);
+            }
+            Op::Join => {
+                let sep = pop(stack);
+                let items = pop(stack);
+                items.concrete()?;
+                let (Value::Arr(items), Value::Str(sep)) = (&items, &sep) else {
+                    return Err(format!(
+                        "join needs an array of strings and a string separator; got {} and {}",
+                        items.kind(),
+                        sep.kind()
+                    ));
+                };
+                let parts = items
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| match item {
+                        Value::Str(s) => Ok(&**s),
+                        other => Err(format!(
+                            "join needs strings, but item {i} is {}; convert it with (str v)",
+                            other.kind()
+                        )),
+                    })
+                    .collect::<Result<Vec<&str>, String>>()?;
+                let size = parts.iter().map(|part| part.len()).sum::<usize>()
+                    + sep.len() * parts.len().saturating_sub(1);
+                // the operand charge above sees only the item count.
+                self.work += cost(size);
+                budget.bytes(size)?;
+                budget.values(1)?;
+                stack.push(Value::Str(Rc::from(parts.join(&**sep))));
+            }
+            Op::Trim => {
+                let v = pop(stack);
+                let Value::Str(text) = &v else {
+                    return Err(format!("trim needs a string, not {}", v.kind()));
+                };
+                let part = text.trim();
+                budget.bytes(part.len())?;
+                budget.values(1)?;
+                stack.push(Value::str(part));
             }
             Op::Contains => {
                 let needle = pop(stack);

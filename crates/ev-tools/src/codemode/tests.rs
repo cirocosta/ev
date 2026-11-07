@@ -1665,3 +1665,96 @@ fn flatten_charges_inner_items_to_the_budgets() {
     let error = eval_with(shared, &limits, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("values"), "{error}");
 }
+
+#[test]
+fn join_builds_strings_and_rejects_everything_else() {
+    for (source, want) in [
+        (r#"(join ["a" "b" "c"] ", ")"#, r#""a, b, c""#),
+        (r#"(join ["a" "b"] "")"#, r#""ab""#),
+        (r#"(join ["北" "" "京"] "-")"#, r#""北--京""#),
+        (r#"(join ["a"] ",")"#, r#""a""#),
+        (r#"(join [] ",")"#, r#""""#),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+    for (source, message) in [
+        (r#"(join ["a" 1] ",")"#, "item 1 is number"),
+        (r#"(join [null] ",")"#, "item 0 is null"),
+        (r#"(join [["a"]] ",")"#, "item 0 is array"),
+        (r#"(join ["a" 9007199254740993] ",")"#, "item 1 is number"),
+        (
+            r#"(join [(defer "read_file" {"path":"a"})] ",")"#,
+            "unresolved recipe",
+        ),
+        (r#"(join "abc" ",")"#, "got string and string"),
+        (r#"(join ["a"] 1)"#, "got array and number"),
+        (r#"(join ["a"])"#, "(join strings separator)"),
+    ] {
+        let error = err(source);
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn join_is_linear_and_charges_what_it_builds() {
+    let parts = format!(r#"(split "{}" ",")"#, vec!["x"; 16_000].join(","));
+    let fold = format!(r#"(reduce acc "" part {parts} (concat acc part))"#);
+    assert!(err(&fold).contains("data bytes"));
+    assert_eq!(ok(&format!(r#"(len (join {parts} ""))"#)), "16000");
+
+    let tight = Limits {
+        bytes: 4,
+        ..Limits::default()
+    };
+    let error = eval_with(r#"(join ["ab" "cd"] "-")"#, &tight, &mut Fake::default()).unwrap_err();
+    assert!(error.message.contains("data bytes"), "{error}");
+
+    // a one-item array holding a long string: only the bytes can charge steps.
+    let long = "x".repeat(32_000);
+    assert_eq!(
+        steps_limited(&format!("(len {long:?})"), 100).unwrap(),
+        "32000"
+    );
+    let error = steps_limited(&format!(r#"(let s {long:?} (len (join [s s s] "")))"#), 100);
+    assert!(error.unwrap_err().message.contains("steps"));
+}
+
+#[test]
+fn trim_removes_surrounding_whitespace() {
+    for (source, want) in [
+        (r#"(trim "  a b \n")"#, r#""a b""#),
+        (r#"(trim "\tx")"#, r#""x""#),
+        (r#"(trim "x")"#, r#""x""#),
+        (r#"(trim "   ")"#, r#""""#),
+        (r#"(trim "")"#, r#""""#),
+    ] {
+        assert_eq!(ok(source), want, "{source}");
+    }
+    assert!(err("(trim 1)").contains("trim needs a string, not number"));
+    assert!(err("(trim null)").contains("trim needs a string, not null"));
+    assert!(err(r#"(trim "a" "b")"#).contains("(trim string)"));
+
+    let tight = Limits {
+        bytes: 1,
+        ..Limits::default()
+    };
+    let error = eval_with(r#"(trim " ab ")"#, &tight, &mut Fake::default()).unwrap_err();
+    assert!(error.message.contains("data bytes"), "{error}");
+}
+
+#[test]
+fn variables_may_share_a_new_form_name() {
+    assert_eq!(
+        ok(
+            r"(let num 1 floor 2 ceil 3 flatten 4 join 5 trim 6 (+ num floor ceil flatten join trim))"
+        ),
+        "21"
+    );
+    assert_eq!(ok("(map num [1 2] (* num 2))"), "[2,4]");
+    // heads always name forms, so the variable does not hide the form.
+    assert_eq!(ok(r#"(let num "4" (num num))"#), "4");
+    assert_eq!(ok(r#"(let trim " x " (trim trim))"#), r#""x""#);
+    // a missing ) names the real mistake, as for other fixed-arity forms.
+    let error = err("(let rows [[1]] (flatten rows (len rows)");
+    assert!(error.contains("(flatten ...) has 2 arguments"), "{error}");
+}
