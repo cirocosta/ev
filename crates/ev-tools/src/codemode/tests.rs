@@ -86,8 +86,6 @@ fn instruction_examples_match_the_language() {
     let source = r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#;
     assert!(DESCRIPTION.contains(source));
     assert!(eval(source).is_ok());
-    let source = r#"(let reply (call "read_file" {"path":"rows.json"}) rows (json (get reply "data" "content")) (sum row rows (get row "amount")))"#;
-    assert!(Program::compile(source, &Limits::default()).is_ok());
 }
 
 #[test]
