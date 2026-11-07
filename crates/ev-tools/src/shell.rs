@@ -52,7 +52,7 @@ const MAX_BUFFERED: usize = 1 << 20;
 /// covers the head a capped result shows, so that head is the command's.
 const HEAD: usize = crate::MAX_OUTPUT / 2;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Observation {
     pub id: String,
     pub running: bool,
@@ -209,12 +209,8 @@ impl Manager {
         Ok(Observation {
             id: process.id.clone(),
             running: true,
-            exit_code: None,
-            output: String::new(),
-            truncated: false,
             elapsed: process.started.elapsed(),
-            output_bytes: 0,
-            output_lines: 0,
+            ..Observation::default()
         })
     }
     fn start(

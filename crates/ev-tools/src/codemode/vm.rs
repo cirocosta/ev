@@ -895,41 +895,21 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
     }
 }
 
-/// Reads an optional sign, digits, an optional decimal point, and an optional
-/// exponent. Data often holds "+1", "05" and ".5", which JSON rejects, so this
-/// rewrites them first. A real number never falls through to a default.
+/// Reads what data holds as a number, which `f64` parses and JSON rejects, such
+/// as "+1", "05" and ".5". Words and overflow come back non-finite.
 fn numeric(text: &str) -> Option<Value> {
     let text = text.trim();
-    let (sign, unsigned) = match text.as_bytes().first()? {
-        b'-' => ("-", &text[1..]),
-        b'+' => ("", &text[1..]),
-        _ => ("", text),
-    };
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => {
-            let power = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            if power.is_empty() || !power.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            (mantissa, format!("e{exponent}"))
-        }
-        None => (unsigned, String::new()),
-    };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    if (whole.is_empty() && fraction.is_empty()) || !digits(whole) || !digits(fraction) {
-        return None;
+    let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let digits = text
+        .trim_start_matches(['+', '-'])
+        .trim_start_matches('0')
+        .trim_end_matches('.');
+    // an integer past 2^53 keeps its exact token.
+    if n.abs() > value::MAX_SAFE && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let sign = if n < 0.0 { "-" } else { "" };
+        return Some(Value::Big(Rc::from(format!("{sign}{digits}"))));
     }
-    let whole = match whole.trim_start_matches('0') {
-        "" => "0",
-        significant => significant,
-    };
-    let token = if fraction.is_empty() {
-        format!("{sign}{whole}{exponent}")
-    } else {
-        format!("{sign}{whole}.{fraction}{exponent}")
-    };
-    json::number_value(&token).ok()
+    Some(Value::Num(n))
 }
 
 fn not_numeric(got: &Value) -> String {

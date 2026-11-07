@@ -24,6 +24,12 @@ impl Host for Fake {
     }
 }
 
+fn limited(set: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = Limits::default();
+    set(&mut limits);
+    limits
+}
+
 fn eval_with(source: &str, limits: &Limits, host: &mut Fake) -> std::result::Result<String, Error> {
     Program::compile(source, limits)?.run(host, &AtomicBool::new(false))
 }
@@ -229,25 +235,16 @@ fn type_inspects_json_without_comparing_collections() {
         assert!(error.message.contains("unresolved recipe"), "{error}");
         assert_eq!(host.calls, []);
     }
-    let limits = Limits {
-        bytes: 5,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 5);
     assert!(eval_with("(type null)", &limits, &mut Fake::default()).is_ok());
-    let limits = Limits {
-        bytes: 3,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 3);
     assert!(
         eval_with("(type null)", &limits, &mut Fake::default())
             .unwrap_err()
             .message
             .contains("data bytes")
     );
-    let limits = Limits {
-        values: 0,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.values = 0);
     assert!(
         eval_with("(type null)", &limits, &mut Fake::default())
             .unwrap_err()
@@ -492,10 +489,7 @@ fn try_call_spends_the_same_budgets_as_call() {
         replies: (0..n).map(|_| Err("error: absent".into())).collect(),
         ..Fake::default()
     };
-    let limits = Limits {
-        calls: 2,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.calls = 2);
     let mut host = failing(3);
     let error = eval_with(
         r#"(map x [1 2 3] (try-call "edit_file" {}))"#,
@@ -505,10 +499,7 @@ fn try_call_spends_the_same_budgets_as_call() {
     .unwrap_err();
     assert!(error.message.contains("exceeds 2 tool calls"), "{error}");
     assert_eq!(host.calls.len(), 2, "failed tries used the budget");
-    let limits = Limits {
-        bytes: 8,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 8);
     let error = eval_with(r#"(try-call "e" {})"#, &limits, &mut failing(1)).unwrap_err();
     assert!(error.message.contains("data bytes"), "{error}");
     assert!(err(r#"(try-call "x" 1)"#).contains("try-call needs an argument object"));
@@ -1037,10 +1028,7 @@ fn call_arguments_stay_bounded_when_data_is_larger() {
     let doubled =
         "(reduce s \"x\" i (slice (split \",,,,,,,,,,,,,,,,,,,,,,\" \",\") 0 22) (concat s s))";
     let source = format!(r#"(let s {doubled} (map i [1 2] (call "t" {{"a":s}})))"#);
-    let limits = Limits {
-        bytes: 64 << 20,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 64 << 20);
     let mut host = Fake::default();
     let failure = eval_with(&source, &limits, &mut host).unwrap_err();
     assert!(failure.message.contains("call argument bytes"), "{failure}");
@@ -1052,10 +1040,7 @@ fn copied_items_count_as_steps() {
     // 2000 keys copy about 2M entries, each dearer than the bytes a step scans.
     let keys: Vec<String> = (0..2000).map(|i| format!("\"k{i}\"")).collect();
     let source = format!("(len (reduce a {{}} k [{}] (assoc a k 1)))", keys.join(" "));
-    let limits = Limits {
-        steps: 1_000_000,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.steps = 1_000_000);
     let failure = eval_with(&source, &limits, &mut Fake::default()).unwrap_err();
     assert!(failure.message.contains("steps"), "{failure}");
     // an array waiting beneath a per-line op owes nothing until it is an operand.
@@ -1064,10 +1049,7 @@ fn copied_items_count_as_steps() {
         ",".repeat(20_000),
         ",".repeat(200)
     );
-    let limits = Limits {
-        steps: 100_000,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.steps = 100_000);
     assert_eq!(
         eval_with(&source, &limits, &mut Fake::default()).unwrap(),
         "20101"
@@ -1372,10 +1354,7 @@ fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
     );
     assert_eq!(host.calls.len(), 0);
 
-    let limits = Limits {
-        calls: 2,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.calls = 2);
     let source =
         r#"(do (call "read_file" {}) (resolve [(defer "read_file" {}) (defer "read_file" {})]))"#;
     let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
@@ -1387,10 +1366,7 @@ fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
 #[test]
 fn successful_recipe_reuse_does_not_spend_another_call() {
     let mut host = DeferredFake::default();
-    let limits = Limits {
-        calls: 1,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.calls = 1);
     let source =
         r#"(let a (defer "read_file" {}) first (resolve a) (get (resolve a) "data" "id"))"#;
     assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "0");
@@ -1445,10 +1421,7 @@ fn retained_reply_accounting_counts_escaped_text_and_all_tagged_data() {
 
 #[test]
 fn host_capture_budget_and_cached_expansion_remain_bounded() {
-    let limits = Limits {
-        bytes: 1024,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 1024);
     let mut host = DeferredFake {
         reply_text: "x".repeat(1024),
         ..DeferredFake::default()
@@ -1462,10 +1435,7 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
     );
 
     let mut host = DeferredFake::default();
-    let limits = Limits {
-        values: 70,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.values = 70);
     let source = r#"(let a (defer "read_file" {}) b (resolve a) (resolve [a a a a a a a a]))"#;
     let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("values"), "{failure}");
@@ -1474,10 +1444,7 @@ fn host_capture_budget_and_cached_expansion_remain_bounded() {
 
 #[test]
 fn resolve_spends_the_data_budget_like_serial_calls() {
-    let limits = Limits {
-        bytes: 8000,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 8000);
     let reply = || Reply {
         text: "x".repeat(3000),
         data: Data::Value(serde_json::json!({"id":0,"matches":["a","b"]})),
@@ -1499,10 +1466,7 @@ fn resolve_spends_the_data_budget_like_serial_calls() {
     assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "1");
 
     // earlier stages still leave less room for later ones.
-    let limits = Limits {
-        bytes: 5000,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 5000);
     let mut host = DeferredFake {
         reply_text: "x".repeat(3000),
         ..DeferredFake::default()
@@ -1516,10 +1480,7 @@ fn resolve_spends_the_data_budget_like_serial_calls() {
 #[test]
 fn resolve_traversal_is_bounded_before_requesting_work() {
     let mut host = DeferredFake::default();
-    let limits = Limits {
-        steps: 5,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.steps = 5);
     let source = r#"(let a (defer "read_file" {}) (resolve [a a a a a a a a]))"#;
     let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
     assert!(failure.to_string().contains("steps"), "{failure}");
@@ -1796,10 +1757,7 @@ fn num_keeps_integers_beyond_two_to_the_53_exact() {
 #[test]
 fn num_default_covers_bad_input_only() {
     // exhausting a budget still stops, and a recipe is not bad input.
-    let limits = Limits {
-        bytes: 3,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.bytes = 3);
     let error = eval_with(r#"(num "12345" 0)"#, &limits, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("data bytes"), "{error}");
     let error = err(r#"(num (defer "read_file" {"path":"a"}) 0)"#);
@@ -1882,10 +1840,7 @@ fn flatten_charges_inner_items_to_the_budgets() {
     let error = steps_limited(&program, 3000).unwrap_err();
     assert!(error.message.contains("steps"), "{error}");
 
-    let limits = Limits {
-        values: 40,
-        ..Limits::default()
-    };
+    let limits = limited(|l| l.values = 40);
     let shared = "(let a [1 2 3 4 5 6 7 8] (flatten [a a a a a a a a]))";
     let error = eval_with(shared, &limits, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("values"), "{error}");
@@ -1927,10 +1882,7 @@ fn join_is_linear_and_charges_what_it_builds() {
     assert!(err(&fold).contains("data bytes"));
     assert_eq!(ok(&format!(r#"(len (join {parts} ""))"#)), "16000");
 
-    let tight = Limits {
-        bytes: 4,
-        ..Limits::default()
-    };
+    let tight = limited(|l| l.bytes = 4);
     let error = eval_with(r#"(join ["ab" "cd"] "-")"#, &tight, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("data bytes"), "{error}");
 
@@ -1959,10 +1911,7 @@ fn trim_removes_surrounding_whitespace() {
     assert!(err("(trim null)").contains("trim needs a string, not null"));
     assert!(err(r#"(trim "a" "b")"#).contains("(trim string)"));
 
-    let tight = Limits {
-        bytes: 1,
-        ..Limits::default()
-    };
+    let tight = limited(|l| l.bytes = 1);
     let error = eval_with(r#"(trim " ab ")"#, &tight, &mut Fake::default()).unwrap_err();
     assert!(error.message.contains("data bytes"), "{error}");
 }

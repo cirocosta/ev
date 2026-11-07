@@ -185,25 +185,8 @@ fn run_reads(fixture: &Fixture) -> Running {
             permissions: "ask".into(),
             ..Settings::default()
         };
-        let mut host = Host {
-            session: &session,
-            tools: &tools,
-            parent: "outer",
-            offered: &offered,
-            settings: &settings,
-            cancel: &cancel,
-            started: 0,
-            completed: 0,
-            effects: false,
-            stopped: None,
-            ledger: Vec::new(),
-            fatal: None,
-            attachments: Attachments {
-                policy: codemode::AttachmentPolicy::Last,
-                ..Attachments::default()
-            },
-            stage: 0,
-        };
+        let mut host = Host::new(&session, &tools, "outer", &offered, &settings, &cancel);
+        host.attachments.policy = codemode::AttachmentPolicy::Last;
         let result = host.resolve_prepared(requests, coordinator::Demand::new(0, 8 << 20));
         (result, host.fatal, host.attachments.items)
     });
@@ -441,22 +424,14 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
             }
         })
         .collect();
-    let mut host = Host {
-        session: &fixture.session,
-        tools: &tools,
-        parent: "outer",
-        offered: &offered,
-        settings: &settings,
-        cancel: &fixture.cancel,
-        started: 0,
-        completed: 0,
-        effects: false,
-        stopped: None,
-        ledger: Vec::new(),
-        fatal: None,
-        attachments: Attachments::default(),
-        stage: 0,
-    };
+    let mut host = Host::new(
+        &fixture.session,
+        &tools,
+        "outer",
+        &offered,
+        &settings,
+        &fixture.cancel,
+    );
     assert!(
         host.resolve_prepared(requests, coordinator::Demand::new(1, usize::MAX))
             .is_err()
@@ -492,22 +467,14 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
     let settings = Settings::default();
-    let mut host = Host {
-        session: &fixture.session,
-        tools: &tools,
-        parent: "outer",
-        offered: &offered,
-        settings: &settings,
-        cancel: &fixture.cancel,
-        started: 0,
-        completed: 0,
-        effects: false,
-        stopped: None,
-        ledger: Vec::new(),
-        fatal: None,
-        attachments: Attachments::default(),
-        stage: 0,
-    };
+    let mut host = Host::new(
+        &fixture.session,
+        &tools,
+        "outer",
+        &offered,
+        &settings,
+        &fixture.cancel,
+    );
     for (started, completed, stopped, success, effects) in [
         (0, 0, None, false, false),
         (1, 0, Some("read_file"), false, false),
@@ -570,22 +537,7 @@ fn try_call_stops_when_cancellation_fails_the_tool() {
                 permissions: "ask".into(),
                 ..Settings::default()
             };
-            let mut host = Host {
-                session: &session,
-                tools: &tools,
-                parent: "outer",
-                offered: &offered,
-                settings: &settings,
-                cancel: &cancel,
-                started: 0,
-                completed: 0,
-                effects: false,
-                stopped: None,
-                ledger: Vec::new(),
-                fatal: None,
-                attachments: Attachments::default(),
-                stage: 0,
-            };
+            let mut host = Host::new(&session, &tools, "outer", &offered, &settings, &cancel);
             codemode::Host::try_call(
                 &mut host,
                 "edit_file",

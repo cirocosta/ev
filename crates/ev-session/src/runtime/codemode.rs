@@ -92,22 +92,7 @@ impl Session {
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<ToolResult> {
-        let mut host = Host {
-            session: self,
-            tools,
-            parent: &outer.id,
-            offered,
-            settings,
-            cancel,
-            started: 0,
-            completed: 0,
-            effects: false,
-            stopped: None,
-            ledger: Vec::new(),
-            fatal: None,
-            attachments: Attachments::default(),
-            stage: 0,
-        };
+        let mut host = Host::new(self, tools, &outer.id, offered, settings, cancel);
         let outcome = codemode::arguments(&outer.arguments)
             .map_err(codemode::Error::from)
             .and_then(|arguments| {
@@ -351,17 +336,37 @@ impl codemode::Host for Host<'_> {
         name: &str,
         arguments: &str,
     ) -> std::result::Result<std::result::Result<Reply, String>, String> {
-        if !self.tools.failure_is_definite(name) {
-            self.stopped = Some(name.into());
-            return Err(format!(
-                "try-call supports only local edit_file, write_file, read_file, glob_files and grep_files, not {name:?} here, because its failure could leave effects unknown; use call"
-            ));
-        }
         self.nested(name, arguments, true)
     }
 }
 
-impl Host<'_> {
+impl<'a> Host<'a> {
+    fn new(
+        session: &'a Arc<Session>,
+        tools: &'a ToolSet,
+        parent: &'a str,
+        offered: &'a [ToolSpec],
+        settings: &'a Settings,
+        cancel: &'a AtomicBool,
+    ) -> Self {
+        Self {
+            session,
+            tools,
+            parent,
+            offered,
+            settings,
+            cancel,
+            started: 0,
+            completed: 0,
+            effects: false,
+            stopped: None,
+            ledger: Vec::new(),
+            fatal: None,
+            attachments: Attachments::default(),
+            stage: 0,
+        }
+    }
+
     /// Runs one journaled call. The outer error stops the program; `tolerant`
     /// makes a tool failure the inner error, unless the user declined or the
     /// turn was cancelled, which only a stop may answer.
@@ -372,6 +377,11 @@ impl Host<'_> {
         tolerant: bool,
     ) -> std::result::Result<std::result::Result<Reply, String>, String> {
         self.stopped = Some(name.into());
+        if tolerant && !self.tools.failure_is_definite(name) {
+            return Err(format!(
+                "try-call supports only local edit_file, write_file, read_file, glob_files and grep_files, not {name:?} here, because its failure could leave effects unknown; use call"
+            ));
+        }
         self.admit(name)?;
         let call = ToolCall {
             id: new_id(),

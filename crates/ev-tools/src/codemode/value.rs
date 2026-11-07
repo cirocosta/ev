@@ -109,16 +109,7 @@ impl Value {
                 return Err(format!("duplicate object key {:?}", &*w[0].0));
             }
         }
-        let depth = entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0) + 1;
-        if depth > MAX_DEPTH {
-            return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
-        }
-        let unresolved = entries.iter().any(|(_, value)| value.unresolved());
-        Ok(Value::Obj(Rc::new(Object {
-            depth,
-            unresolved,
-            entries,
-        })))
+        Value::object_sorted(entries)
     }
     /// Builds an object from entries already sorted without duplicates.
     pub fn object_sorted(entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {

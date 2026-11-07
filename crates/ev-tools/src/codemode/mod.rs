@@ -265,27 +265,11 @@ pub struct Reply {
 impl Reply {
     /// Counts the complete JSON representation without allocating an encoding.
     pub fn retained_bytes(&self, limit: usize) -> Result<usize, String> {
-        struct Count {
-            bytes: usize,
-            limit: usize,
-        }
-        impl std::io::Write for Count {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if bytes.len() > self.limit.saturating_sub(self.bytes) {
-                    return Err(std::io::Error::other(format!(
-                        "resolved replies exceed the byte limit for this resolve; read less, {WAY_FORWARD}"
-                    )));
-                }
-                self.bytes += bytes.len();
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut count = Count { bytes: 0, limit };
-        serde_json::to_writer(&mut count, self).map_err(|error| error.to_string())?;
-        Ok(count.bytes)
+        crate::prepared_read::encoded_size(self, limit).map_err(|_| {
+            format!(
+                "resolved replies exceed the byte limit for this resolve; read less, {WAY_FORWARD}"
+            )
+        })
     }
 }
 

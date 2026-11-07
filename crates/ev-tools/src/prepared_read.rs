@@ -248,12 +248,18 @@ mod tests {
         .unwrap();
         let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
         let off = AtomicBool::new(false);
+        let read = |path| call("read_file", json!({"path":path}));
         for (request, deferred_only, says, avoids) in [
-            (json!({"path":"line"}), false, "shell", "start_line"),
-            (json!({"path":"lines"}), false, "start_line", "shell"),
-            (json!({"path":"escaped"}), true, "byte limit", "window"),
+            (read("line"), false, "shell", "start_line"),
+            (read("lines"), false, "start_line", "shell"),
+            (read("escaped"), true, "byte limit", "window"),
+            (
+                call("grep_files", json!({"query":"x","path":"line"})),
+                false,
+                "byte limit",
+                "window",
+            ),
         ] {
-            let request = call("read_file", request);
             let deferred = tools.prepare_read(&request).unwrap().execute(&off);
             let eager = tools.execute_structured(&request, &off);
             let outcomes = if deferred_only {
@@ -268,28 +274,6 @@ mod tests {
                 assert!(!result.text.contains(avoids), "{}", result.text);
                 assert!(matches!(data, codemode::Data::FromText));
             }
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn search_data_over_the_limit_fails_the_call() {
-        let root = std::env::temp_dir().join(format!(
-            "ev-prepared-oversized-search-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("large"), "x".repeat(codemode::MAX_DATA + 1)).unwrap();
-        let tools = ToolSet::new(root.clone(), std::collections::BTreeMap::default());
-        let off = AtomicBool::new(false);
-        let request = call("grep_files", json!({"query":"x","path":"large"}));
-        let deferred = tools.prepare_read(&request).unwrap().execute(&off);
-        let eager = tools.execute_structured(&request, &off);
-        for (result, data) in [deferred, eager] {
-            assert!(result.failed, "{}", result.text);
-            assert!(result.text.contains("byte limit"), "{}", result.text);
-            assert!(!result.text.contains("window"), "{}", result.text);
-            assert!(matches!(data, codemode::Data::FromText));
         }
         std::fs::remove_dir_all(root).unwrap();
     }
