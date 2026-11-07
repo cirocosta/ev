@@ -23,24 +23,20 @@ use std::time::Instant;
 const MAX_ATTACHMENTS: usize = 32;
 const MAX_ATTACHMENT_BYTES: i64 = 8 << 20;
 
-/// Parts of one ledger line keep at most these bytes: 250 per line, and the
-/// call budget allows 32 lines, so a failure message grows by at most 8 KiB.
-const LEDGER_TOOL: usize = 40;
-const LEDGER_ACTION: usize = 16;
-const LEDGER_TARGET: usize = 64;
-const LEDGER_REASON: usize = 100;
+/// Each part of a ledger line keeps at most this many bytes: 256 per line, and
+/// the call budget allows 32 lines, so a failure message grows by at most 8 KiB.
+const LEDGER_PART: usize = 80;
 
 /// Names one finished nested call, so recovery needs no arithmetic. A program
 /// can compute arguments from data the model never saw, so a line repeats only
-/// locations and handles, and values that its source spells out. Only a
-/// failure's reason comes from the result.
-fn ledger_line(call: &ToolCall, result: &ToolResult, source: &str) -> String {
+/// a location or handle. Only a failure's reason comes from the result.
+fn ledger_line(call: &ToolCall, result: &ToolResult) -> String {
     let one_line = |text: &str| -> String {
         text.chars()
             .map(|c| if c.is_control() { '?' } else { c })
             .collect()
     };
-    let name = &call.name[..call.name.floor_char_boundary(LEDGER_TOOL)];
+    let name = &call.name[..call.name.floor_char_boundary(LEDGER_PART)];
     let exit = result
         .facts
         .as_ref()
@@ -52,23 +48,12 @@ fn ledger_line(call: &ToolCall, result: &ToolResult, source: &str) -> String {
         None => "completed".to_owned(),
     };
     let mut line = format!("{status} {}", one_line(name));
-    let shown = |key: &&str| {
-        let value = call.arguments.get(*key)?.as_str()?;
-        let known = matches!(*key, "path" | "id" | "ref") || source.contains(value);
-        (!value.is_empty()).then_some(if known { value } else { "(computed)" })
-    };
-    if let Some(action) = shown(&"action") {
-        let end = action.floor_char_boundary(LEDGER_ACTION);
-        let _ = write!(line, " {}", one_line(&action[..end]));
-    }
-    let target = [
-        "path", "id", "ref", "command", "url", "query", "pattern", "selector",
-    ]
-    .iter()
-    .find_map(shown);
+    let target = ["path", "id", "ref"]
+        .iter()
+        .find_map(|key| call.arguments.get(*key)?.as_str().filter(|v| !v.is_empty()));
     if let Some(target) = target {
         // paths often share a long prefix; their ends tell them apart.
-        let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_TARGET));
+        let start = target.ceil_char_boundary(target.len().saturating_sub(LEDGER_PART));
         let cut = if start > 0 { "..." } else { "" };
         let _ = write!(line, " {cut}{}", one_line(&target[start..]));
     }
@@ -76,13 +61,11 @@ fn ledger_line(call: &ToolCall, result: &ToolResult, source: &str) -> String {
         let failure = result.text.as_str();
         let reason = failure.strip_prefix("error: ").unwrap_or(failure);
         // the line names the path already, and a long one would spend the reason.
-        let reason = call
-            .arguments
-            .get("path")
-            .and_then(|path| reason.strip_prefix(path.as_str()?)?.strip_prefix(": "))
+        let reason = target
+            .and_then(|target| reason.strip_prefix(target)?.strip_prefix(": "))
             .unwrap_or(reason);
         let reason = reason.lines().next().unwrap_or_default();
-        let end = reason.floor_char_boundary(LEDGER_REASON);
+        let end = reason.floor_char_boundary(LEDGER_PART);
         let cut = if end < reason.len() { "..." } else { "" };
         let _ = write!(line, ": {}{cut}", one_line(&reason[..end]));
     }
@@ -124,7 +107,6 @@ impl Session {
             .map_err(codemode::Error::from)
             .and_then(|arguments| {
                 host.attachments.policy = arguments.attachments;
-                host.source = arguments.source;
                 Program::compile(arguments.source, &Limits::default())
             })
             .and_then(|program| program.run(&mut host, cancel));
@@ -141,12 +123,6 @@ impl Session {
                 host.status()
             )),
         };
-        if result.failed {
-            for line in &host.ledger {
-                result.text.push('\n');
-                result.text.push_str(line);
-            }
-        }
         host.attachments.notices(&mut result.text);
         result.attachments = host.attachments.items;
         Ok(result)
@@ -224,16 +200,12 @@ struct Host<'a> {
     offered: &'a [ToolSpec],
     settings: &'a Settings,
     cancel: &'a AtomicBool,
-    /// The program's text, which the model wrote and so has already seen.
-    source: &'a str,
     started: usize,
     completed: usize,
     /// Whether a call other than a pure read reached execution. Approval's
     /// effect is too narrow: a shell poll consumes output, and a selection
     /// changes the next request's tools.
     effects: bool,
-    /// The tool that stopped the program, if a call did.
-    stopped: Option<String>,
     /// One line per recorded nested result, in completion order.
     ledger: Vec<String>,
     /// A journal failure; the turn cannot continue.
@@ -243,30 +215,23 @@ struct Host<'a> {
 }
 
 impl Host<'_> {
-    /// Reports progress, never nested outputs or evaluator values.
+    /// Reports progress and names each finished call, never nested outputs or
+    /// evaluator values.
     fn status(&self) -> String {
+        let advice = if self.started == 0 {
+            "no nested tools were started"
+        } else if self.effects {
+            "earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying."
+        } else {
+            "no started call could have had an effect, so there is nothing to check before rerunning"
+        };
         let mut status = format!(
-            "codemode failed: started={} completed={}",
+            "codemode failed: started={} completed={}; {advice}",
             self.started, self.completed
         );
-        if let Some(tool) = &self.stopped {
-            let _ = write!(
-                status,
-                "; stopped at tool {:?}",
-                ev_tools::cap_at(tool, 128)
-            );
-        }
-        if self.started > 0 && self.completed == self.started && self.stopped.is_none() {
-            status.push_str(
-                "; all started nested tool calls have recorded results; the codemode program failed",
-            );
-        }
-        if self.started == 0 {
-            status.push_str("; no nested tools were started");
-        } else if self.effects {
-            status.push_str("; earlier effects may remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying.");
-        } else {
-            status.push_str("; no started call could have had an effect, so there is nothing to check before rerunning");
+        for line in &self.ledger {
+            status.push('\n');
+            status.push_str(line);
         }
         status
     }
@@ -390,11 +355,9 @@ impl<'a> Host<'a> {
             offered,
             settings,
             cancel,
-            source: "",
             started: 0,
             completed: 0,
             effects: false,
-            stopped: None,
             ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
@@ -411,7 +374,6 @@ impl<'a> Host<'a> {
         arguments: &str,
         tolerant: bool,
     ) -> std::result::Result<std::result::Result<Reply, String>, String> {
-        self.stopped = Some(name.into());
         if tolerant && !self.tools.failure_is_definite(name) {
             return Err(format!(
                 "try-call supports only local edit_file, write_file, read_file, glob_files and grep_files, not {name:?} here, because its failure could leave effects unknown; use call"
@@ -463,7 +425,7 @@ impl<'a> Host<'a> {
                 }
             }
         };
-        let line = ledger_line(&call, &result, self.source);
+        let line = ledger_line(&call, &result);
         let ToolResult {
             text,
             failed,
@@ -484,12 +446,10 @@ impl<'a> Host<'a> {
             if !tolerant || declined || self.cancel.load(Ordering::Acquire) {
                 return Err(format!("{name} failed: {failure}"));
             }
-            self.stopped = None;
             return Ok(Err(failure));
         }
         self.completed += 1;
         self.attachments.keep(attachments);
-        self.stopped = None;
         Ok(Ok(Reply { text, data }))
     }
 
@@ -537,7 +497,6 @@ impl coordinator::Owner for Host<'_> {
     }
 
     fn admit(&mut self, admission: &coordinator::Admission) -> std::result::Result<(), String> {
-        self.stopped = Some(admission.call.name.clone());
         Host::admit(self, &admission.call.name)?;
         self.append(
             "codemode.call",
@@ -559,14 +518,12 @@ impl coordinator::Owner for Host<'_> {
             "codemode_result",
             json!({"parent":self.parent,"call":admission.call.id,"text":result.text,"failed":result.failed,"facts":result.facts,"attachments":result.attachments,"run":observation.run,"execution":observation.execution,"interrupted":observation.interrupted}),
         )?;
-        self.ledger
-            .push(ledger_line(&admission.call, result, self.source));
+        self.ledger.push(ledger_line(&admission.call, result));
         if !observation.result.failed {
             self.completed += 1;
             self.attachments
                 .keep(std::mem::take(&mut observation.result.attachments));
         }
-        self.stopped = None;
         Ok(())
     }
 }

@@ -201,7 +201,7 @@ fn a_shell_poll_keeps_the_warning_and_names_its_shell() {
     assert!(polled.contains("earlier effects may remain"), "{polled}");
     assert!(!polled.contains("nothing to check"), "{polled}");
     // the ledger says which shell, though its id came from a result.
-    assert!(polled.contains("\ncompleted shell poll sh"), "{polled}");
+    assert!(polled.contains("\ncompleted shell sh"), "{polled}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -285,9 +285,7 @@ fn the_ledger_marks_a_nonzero_exit_and_shows_no_computed_argument() {
     done(&session);
     let message = text(&outer(&session, "outer"), "text").to_owned();
     assert!(
-        message.ends_with(
-            "\nexit 3 shell touch made; exit 3\ncompleted read_file secret\ncompleted shell (computed)"
-        ),
+        message.ends_with("\nexit 3 shell\ncompleted read_file secret\ncompleted shell"),
         "{message}"
     );
     assert!(!message.contains("sk-NEVERSEEN"), "{message}");

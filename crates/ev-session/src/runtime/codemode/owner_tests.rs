@@ -437,12 +437,6 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
             .is_err()
     );
     assert_eq!((host.started, host.completed), (2, 1));
-    assert!(host.stopped.is_none());
-    assert!(
-        !host
-            .status()
-            .contains("all started nested tool calls have recorded results")
-    );
     let results: Vec<_> = fixture
         .session
         .events()
@@ -462,7 +456,7 @@ fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
 }
 
 #[test]
-fn status_requires_all_started_results_and_no_stopped_tool() {
+fn status_reports_progress_and_warns_only_after_effects() {
     let fixture = Fixture::new();
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
@@ -475,30 +469,23 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
         &settings,
         &fixture.cancel,
     );
-    for (started, completed, stopped, success, effects) in [
-        (0, 0, None, false, false),
-        (1, 0, Some("read_file"), false, false),
-        (2, 1, None, false, false), // deferred completion can clear stopped after a failed observation.
-        (1, 1, Some("session_list"), false, true),
-        (2, 2, None, true, true),
+    for (started, completed, effects) in [
+        (0, 0, false),
+        (1, 0, false),
+        (2, 1, false),
+        (1, 1, true),
+        (2, 2, true),
     ] {
         host.started = started;
         host.completed = completed;
-        host.stopped = stopped.map(str::to_owned);
         host.effects = effects;
         let status = host.status();
         assert!(status.contains(&format!("started={started} completed={completed}")));
-        assert_eq!(
-            status.contains("all started nested tool calls have recorded results"),
-            success,
-            "{status}"
-        );
         assert_eq!(status.contains("earlier effects may remain"), effects);
         assert_eq!(status.contains("no started call"), started > 0 && !effects);
     }
     host.started = 0;
     host.completed = 0;
-    host.stopped = None;
     host.effects = false;
     let limits = Limits {
         output: 1,
@@ -512,10 +499,6 @@ fn status_requires_all_started_results_and_no_stopped_tool() {
     let failure = program.run(&mut host, &fixture.cancel).unwrap_err();
     assert!(failure.message.contains("smaller summary"), "{failure}");
     assert_eq!((host.started, host.completed), (1, 1));
-    assert!(
-        host.status()
-            .contains("all started nested tool calls have recorded results")
-    );
     drop(host);
     fixture.finish();
 }
@@ -572,15 +555,14 @@ fn try_call_stops_when_cancellation_fails_the_tool() {
 
 #[test]
 fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
-    let action = "a".repeat(4096);
     let call = ToolCall {
         id: "bounded".into(),
         name: "t".repeat(4096),
-        arguments: json!({"action":action,"path":format!("{}/line\nbreak/é-end.rs", "d".repeat(4096))}),
+        arguments: json!({"path":format!("{}/line\nbreak/é-end.rs", "d".repeat(4096))}),
     };
     let failure = ToolResult::failure(format!("{}\nsecond line", "r".repeat(4096)));
-    let line = ledger_line(&call, &failure, &action);
-    assert!(line.len() <= 250, "{}", line.len());
+    let line = ledger_line(&call, &failure);
+    assert!(line.len() <= 256, "{}", line.len());
     assert!(!line.contains('\n'), "{line}");
     assert!(line.starts_with("failed "), "{line}");
     assert!(line.contains("line?break/é-end.rs: "), "{line}");
@@ -592,7 +574,7 @@ fn ledger_lines_are_bounded_single_lines_keeping_the_path_tail() {
         arguments: json!({"other":"not a target"}),
     };
     assert_eq!(
-        ledger_line(&call, &ToolResult::default(), ""),
+        ledger_line(&call, &ToolResult::default()),
         "completed mcp_tool"
     );
 }

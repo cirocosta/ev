@@ -283,7 +283,6 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
     ] {
         let result = outer(&session, id);
         assert_eq!(result["failed"], true);
-        assert!(!text(&result, "text").contains("all started nested"));
         assert!(text(&result, "text").contains(expected), "{id}: {result}");
         assert!(
             text(&result, "text").contains("no nested tools were started"),
@@ -884,12 +883,6 @@ fn successful_write_then_local_failure_keeps_recorded_success() {
         let result = outer(&session, "outer");
         assert_eq!(result["failed"], true);
         let message = text(&result, "text");
-        assert!(
-            message.contains(
-                "all started nested tool calls have recorded results; the codemode program failed"
-            ),
-            "{message}"
-        );
         assert!(message.contains("earlier effects may remain"));
         let count = if tail.starts_with("(do") { 2 } else { 1 };
         assert!(message.contains(&format!("started={count} completed={count}")));
