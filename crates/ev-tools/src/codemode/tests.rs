@@ -133,6 +133,13 @@ fn iteration_forms_preserve_order() {
         r#"[{"k":1,"n":"a"},{"k":2,"n":"b"},{"k":2,"n":"c"}]"#
     );
     assert_eq!(ok(r#"(sort-by s (list "b" "a") s)"#), r#"["a","b"]"#);
+    // the description promises stability; sorting twice breaks ties.
+    assert_eq!(
+        ok(
+            r#"(map r (sort-by r (sort-by r [["b" 1] ["c" 2] ["a" 1] ["d" 2]] (get r 0)) (- (get r 1))) (get r 0))"#
+        ),
+        r#"["c","d","a","b"]"#
+    );
     assert!(err(r#"(sort-by s (list "b" 1) s)"#).contains("all numbers or all strings"));
     assert!(err("(filter x (list 1) 1)").contains("booleans"));
     assert!(err("(map x 1 x)").contains("iteration needs an array, not number"));
