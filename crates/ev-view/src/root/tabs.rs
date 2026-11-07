@@ -156,17 +156,17 @@ impl Root {
     }
 
     /// what the close button promises to do to this tab.
-fn close_hint(terminal: bool, file: bool) -> &'static str {
-    if terminal {
-        "Close terminal"
-    } else if file {
-        "Close file"
-    } else {
-        "Close tab (keeps the conversation)"
+    fn close_hint(terminal: bool, file: bool) -> &'static str {
+        if terminal {
+            "Close terminal"
+        } else if file {
+            "Close file"
+        } else {
+            "Close tab (keeps the conversation)"
+        }
     }
-}
 
-/// a terminal names its own tab; every other surface borrows the session's.
+    /// a terminal names its own tab; every other surface borrows the session's.
     fn terminal_title(&self, surface: &Surface, cx: &App) -> Option<String> {
         let Surface::Terminal { id, .. } = surface else {
             return None;
@@ -275,7 +275,7 @@ fn close_hint(terminal: bool, file: bool) -> &'static str {
             .then(|| self.file_tabs.get(key).cloned())
             .flatten();
         let hint = tab_hint(&title, key, file.as_ref());
-        let close_hint = close_hint(terminal.is_some(), file.is_some());
+        let close_hint = Self::close_hint(terminal.is_some(), file.is_some());
         let mark = self.tab_mark(key);
         let preview = TabPreview {
             title: title.clone(),
