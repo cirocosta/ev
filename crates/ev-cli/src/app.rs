@@ -607,9 +607,14 @@ impl App {
             .env("CODEX_HOME", &self.paths.codex)
             .env("EV_BIN", &executable)
             .env_remove("EV_VIEW_EXEC");
+        let unstarted = |error: std::io::Error| {
+            Error::Message(format!(
+                "cannot start {VIEWER}: {error}; install it beside ev, as make install does on macOS only"
+            ))
+        };
         if replace {
             command.env("EV_VIEW_EXEC", "1");
-            return Err(command.exec().into());
+            return Err(unstarted(command.exec()));
         }
         if crate::view::window(args) {
             command
@@ -617,15 +622,11 @@ impl App {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .process_group(0)
-                .spawn()?;
+                .spawn()
+                .map_err(unstarted)?;
             return Ok(());
         }
-        let status = command.status().map_err(|error| {
-            Error::Message(format!(
-                "cannot start {VIEWER}: {error}; install it beside ev"
-            ))
-        })?;
-        crate::pod::exited(status)
+        crate::pod::exited(command.status().map_err(unstarted)?)
     }
 }
 

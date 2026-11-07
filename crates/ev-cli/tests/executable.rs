@@ -383,6 +383,35 @@ fn mcp_remote_naming_this_machine_works_in_the_callers_directory() {
 }
 
 #[test]
+fn a_missing_viewer_is_named_however_it_would_start() {
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    // a link in the target directory: a viewer built beside ev must not count.
+    let alone = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ev = alone.path().join("ev");
+    fs::hard_link(env!("CARGO_BIN_EXE_ev"), &ev).unwrap();
+    let _guard = guard(dir.path());
+    for args in [&["view"][..], &["view", "--exec"], &["view", "sessions"]] {
+        let output = Command::new(&ev)
+            .args(args)
+            .current_dir(dir.path())
+            .env("PATH", alone.path())
+            .env("HOME", dir.path())
+            .env("EV_STATE", dir.path().join("state"))
+            .env("EV_HOME", dir.path().join("home"))
+            .env("CODEX_HOME", dir.path().join("codex"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot start ev-view"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn prompt_text_is_never_answered_with_help() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("state"), "").unwrap();
