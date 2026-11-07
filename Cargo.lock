@@ -1965,6 +1965,7 @@ dependencies = [
  "ev-mcp",
  "ev-protocol",
  "ev-tools",
+ "globset",
  "ignore",
  "image",
  "memchr",

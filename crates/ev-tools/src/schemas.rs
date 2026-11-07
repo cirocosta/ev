@@ -36,7 +36,7 @@ pub(crate) fn core() -> Vec<Tool> {
         ),
         spec(
             "glob_files",
-            "List relative file paths matching a glob; ** crosses directories. Patterns without / match file names. Skips files the repository ignores; give an ignored directory as path to search it.",
+            "List relative file paths matching a glob; a path segment of ** crosses directories, as in **/x or src/**. Patterns without / match file names. Skips files the repository ignores; give an ignored directory as path to search it.",
             json!({"pattern":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
             &["pattern"],
         ),

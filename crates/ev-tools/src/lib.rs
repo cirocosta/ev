@@ -873,6 +873,68 @@ mod tests {
     }
 
     #[test]
+    fn globs_take_groups_and_classes_and_still_find_their_own_literal_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        for file in [
+            "src/a.rs",
+            "src/b.toml",
+            "c.c",
+            "d.h",
+            "top.rs",
+            "app/[id].tsx",
+            "app/{{slug}}/x.py",
+            "app/[id]/page.tsx",
+            "routes/[slug]/+page.svelte",
+            "br{ace}.txt",
+            "deep/nested/e.txt",
+            "un\\esc.txt",
+        ] {
+            let file = directory.path().join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "needle").unwrap();
+        }
+        let glob = |pattern: &str| run(&tools, "glob_files", json!({"pattern":pattern})).text;
+        assert_eq!(glob("**/*.{rs,toml}"), "src/a.rs\nsrc/b.toml\ntop.rs");
+        assert_eq!(glob("*.[ch]"), "c.c\nd.h");
+        assert_eq!(glob("./src/*.rs"), "src/a.rs");
+        // a leading ./ anchors the pattern; it is not a file name pattern.
+        assert_eq!(glob("./*.rs"), "top.rs");
+        // a name holding glob characters still finds itself.
+        assert_eq!(glob("[id].tsx"), "app/[id].tsx");
+        assert_eq!(glob("app/[id].tsx"), "app/[id].tsx");
+        assert_eq!(glob("app/{{slug}}/x.py"), "app/{{slug}}/x.py");
+        assert_eq!(glob("un\\esc.txt"), "un\\esc.txt");
+        // so does one that also holds a wildcard.
+        assert_eq!(glob("app/[id]/*.tsx"), "app/[id]/page.tsx");
+        assert_eq!(glob("**/[id]/page.tsx"), "app/[id]/page.tsx");
+        assert_eq!(glob("**/[id].tsx"), "app/[id].tsx");
+        assert_eq!(glob("**/[id]/*"), "app/[id]/page.tsx");
+        assert_eq!(glob("routes/[slug]/*.svelte"), "routes/[slug]/+page.svelte");
+        assert_eq!(glob("br{ace}*"), "br{ace}.txt");
+        // only a whole path segment of ** crosses directories.
+        assert_eq!(glob("deep/**"), "deep/nested/e.txt");
+        assert_eq!(glob("deep/**.txt"), "no matches");
+        let found = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","include":"*.{rs,toml}"}),
+        );
+        assert_eq!(
+            found.text,
+            "src/a.rs:1: needle\nsrc/b.toml:1: needle\ntop.rs:1: needle"
+        );
+        // an unusable pattern says so rather than answering no matches.
+        for (pattern, reason) in [
+            ("*.{", "unclosed alternate group"),
+            ("/src/*.rs", "a pattern is relative to path"),
+        ] {
+            let failed = run(&tools, "glob_files", json!({"pattern":pattern}));
+            assert!(failed.failed && failed.text.contains(reason), "{failed:?}");
+        }
+    }
+
+    #[test]
     fn edit_rejects_overlapping_occurrences() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());

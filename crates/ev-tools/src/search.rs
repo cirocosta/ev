@@ -1,5 +1,6 @@
 use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
+use globset::{GlobBuilder, GlobMatcher};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -390,44 +391,51 @@ fn whole_file(query: &str) -> Option<Regex> {
     RegexBuilder::new(query).multi_line(true).build().ok()
 }
 struct Matcher {
-    regex: Regex,
+    glob: GlobMatcher,
+    literal: GlobMatcher,
     basename: bool,
 }
 impl Matcher {
     fn matches(&self, path: &str) -> bool {
-        self.regex.is_match(if self.basename {
+        let path = if self.basename {
             path.rsplit('/').next().unwrap_or(path)
         } else {
             path
-        })
+        };
+        self.glob.is_match(path) || self.literal.is_match(path)
     }
 }
 fn glob_matcher(pattern: &str) -> Result<Matcher> {
-    if pattern.is_empty() {
+    if pattern.starts_with('/') {
+        return Err(ToolError(
+            "a pattern is relative to path; give the directory as path".into(),
+        ));
+    }
+    let relative = pattern.strip_prefix("./").unwrap_or(pattern);
+    if relative.is_empty() {
         return Err(ToolError("empty pattern".into()));
     }
-    // dot-all: `**` crosses directories whose names hold a newline.
-    let mut expression = String::from("(?s)^");
-    let mut characters = pattern.chars().peekable();
-    while let Some(c) = characters.next() {
-        match c {
-            '*' if characters.peek() == Some(&'*') => {
-                characters.next();
-                if characters.peek() == Some(&'/') {
-                    characters.next();
-                    expression.push_str("(.*/)?");
-                } else {
-                    expression.push_str(".*");
-                }
-            }
-            '*' => expression.push_str("[^/]*"),
-            '?' => expression.push_str("[^/]"),
-            c => expression.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    expression.push('$');
+    let build = |glob: &str, backslash_escape| {
+        GlobBuilder::new(glob)
+            .literal_separator(true)
+            .backslash_escape(backslash_escape)
+            .build()
+            .map(|glob| glob.compile_matcher())
+            .map_err(|e| ToolError(e.to_string()))
+    };
+    // a path such as app/[id]/*.tsx also finds itself: these characters are
+    // read as themselves, and only * and ? stay live.
+    let literal: String = relative
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect();
     Ok(Matcher {
-        regex: Regex::new(&expression).map_err(|e| ToolError(e.to_string()))?,
+        glob: build(relative, true)?,
+        literal: build(&literal, false)?,
+        // ./*.rs names the top level, not every file name.
         basename: !pattern.contains('/'),
     })
 }
