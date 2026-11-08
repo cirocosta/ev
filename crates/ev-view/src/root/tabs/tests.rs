@@ -791,3 +791,23 @@ fn the_strip_and_a_lone_tab_never_split(cx: &mut TestAppContext) {
         assert_eq!(ids, [1, 2], "no column was renumbered");
     });
 }
+
+#[test]
+fn closing_terminal_returns_keyboard_focus_to_session() {
+    let mut cx = TestAppContext::single();
+    let root = tabs_root(&mut cx, 5..6);
+    root.update(&mut cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        let surface = root.workbench.open_terminal(&key, "test-terminal".into());
+        root.activate_surface(&surface, cx);
+        root.composer_focus = None;
+        root.close_surface(&surface, cx);
+        assert_eq!(root.workbench.focused, Some(Surface::Session(key)));
+        assert_eq!(
+            root.composer_focus,
+            root.session.as_ref().map(ev_gui::Entity::entity_id)
+        );
+        assert!(root.composer_focus.is_some());
+    });
+}
