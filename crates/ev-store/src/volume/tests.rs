@@ -439,6 +439,13 @@ fn export_and_import_round_trip() {
     )
     .unwrap();
     symlink("b/run.sh", source.path.join("a/link")).unwrap();
+    stdfs::write(source.path.join("a/shared"), "x").unwrap();
+    stdfs::set_permissions(
+        source.path.join("a/shared"),
+        stdfs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    stdfs::set_permissions(source.path.join("a"), stdfs::Permissions::from_mode(0o2775)).unwrap();
     let mut archive = Vec::new();
     volumes
         .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
@@ -452,6 +459,9 @@ fn export_and_import_round_trip() {
     );
     // execute bits survive; setuid does not.
     assert_eq!(mode(&imported.path.join("a/b/run.sh")), 0o755);
+    // group and world write survive; setgid does not.
+    assert_eq!(mode(&imported.path.join("a/shared")), 0o666);
+    assert_eq!(mode(&imported.path.join("a")), 0o775);
     assert_eq!(
         stdfs::read_link(imported.path.join("a/link")).unwrap(),
         Path::new("b/run.sh")
