@@ -675,7 +675,10 @@ struct Source {
     #[serde(rename = "type")]
     kind: String,
     content: String,
-    truncated: bool,
+    /// The event's size when `content` shows only its start: the recorded
+    /// event is complete, and only this view of it is shortened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excerpt_of_bytes: Option<usize>,
     #[serde(skip_serializing_if = "String::is_empty")]
     outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -736,13 +739,13 @@ fn companion_batch(owner: &Inner) -> Result<Batch> {
             kind: text(event, "type").into(),
             content: if bytes.len() > 4096 {
                 format!(
-                    "{}\n[explicitly truncated source event]",
+                    "{}\n[excerpt for the companion; the recorded event is complete]",
                     clip(&bytes, 4096)
                 )
             } else {
                 bytes.clone()
             },
-            truncated: bytes.len() > 4096,
+            excerpt_of_bytes: (bytes.len() > 4096).then_some(bytes.len()),
             outcome: if text(message, "role") == "tool" {
                 format!(
                     "recorded tool {}",
@@ -764,7 +767,10 @@ fn companion_batch(owner: &Inner) -> Result<Batch> {
                 .as_bool()
                 .unwrap_or(false),
             calls: if calls.len() > 1024 {
-                format!("{} [explicitly truncated tool calls]", clip(&calls, 1024))
+                format!(
+                    "{} [excerpt of the recorded tool calls]",
+                    clip(&calls, 1024)
+                )
             } else {
                 calls
             },
@@ -941,11 +947,28 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
         milestones.push(json!({"id":if m.id.is_empty(){format!("{exchange}:{index}")}else{m.id},"seq":m.seq,"time":source.time,"title":m.title,"detail":m.detail}));
     }
     let owner = lock(&root.inner);
+    let mut label = proposal.label;
+    label.state = grounded_state(
+        label.state,
+        owner.state.question.is_some() || owner.state.approval.is_some(),
+        owner.state.turn.is_some(),
+    );
     let id = text(&owner.state.session, "id");
-    let observation = json!({"companion":ev_protocol::companion_id(id),"exchange":exchange,"base":batch.base,"through":batch.through,"label":proposal.label,"milestones":milestones});
+    let observation = json!({"companion":ev_protocol::companion_id(id),"exchange":exchange,"base":batch.base,"through":batch.through,"label":label,"milestones":milestones});
     let event = json!({"seq":owner.state.last_seq+1,"time":Utc::now().fixed_offset(),"type":"observation","observation":observation});
     owner.state.validate_event(&event)?;
     Ok(observation)
+}
+/// The label's state, with `waiting` decided by the session rather than by
+/// the companion's reading of a batch that may lag it: a session waits only
+/// on an open question or approval.
+fn grounded_state(proposed: String, pending: bool, turn: bool) -> String {
+    match proposed.as_str() {
+        _ if pending => "waiting".into(),
+        "waiting" if turn => "working".into(),
+        "waiting" => "done".into(),
+        _ => proposed,
+    }
 }
 fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
     let mut owner = lock(&root.inner);

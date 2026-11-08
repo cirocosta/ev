@@ -415,13 +415,13 @@ fn companion_batches_bound_truncated_evidence_and_keep_shell_outcomes_explicit()
         session.append(&mut owner,"message","message",json!({"role":"tool","text":"é".repeat(5000),"tool_call_id":"c","facts":{"shell":{"exit_code":7,"background":false}}}),AppendClass::Normal).unwrap();
         let batch = companion_batch(&owner).unwrap();
         let source = batch.sources.last().unwrap();
-        assert!(source.truncated);
+        assert!(source.excerpt_of_bytes.is_some_and(|n| n > 10_000));
         assert_eq!(source.exit_code, Some(7));
         assert_eq!(source.outcome, "recorded tool success");
         assert!(
             source
                 .content
-                .ends_with("[explicitly truncated source event]")
+                .ends_with("[excerpt for the companion; the recorded event is complete]")
         );
         assert!(serde_json::to_vec(&batch).unwrap().len() <= BATCH_BYTES);
     }
@@ -875,7 +875,7 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
         .iter()
         .zip(before.iter().filter(|e| source_kind(text(e, "type"))))
     {
-        assert_eq!(source["truncated"], false);
+        assert!(source.get("excerpt_of_bytes").is_none());
         let mut expected = original.clone();
         if expected["message"]["replay"]["provider"] == "codex-output" {
             expected["message"]["replay"]["items"][0]
@@ -931,9 +931,16 @@ fn assert_legacy_batch_excludes_outcome(batch: &Value, originals: &[Value]) {
         .zip(originals.iter().filter(|e| source_kind(text(e, "type"))))
     {
         let raw = serde_json::to_string(original).unwrap();
-        source["truncated"] = json!(raw.len() > 4096);
+        if raw.len() > 4096 {
+            source["excerpt_of_bytes"] = json!(raw.len());
+        } else {
+            source.as_object_mut().unwrap().remove("excerpt_of_bytes");
+        }
         source["content"] = json!(if raw.len() > 4096 {
-            format!("{}\n[explicitly truncated source event]", clip(&raw, 4096))
+            format!(
+                "{}\n[excerpt for the companion; the recorded event is complete]",
+                clip(&raw, 4096)
+            )
         } else {
             raw
         });
@@ -1059,11 +1066,11 @@ fn companion_request_keeps_utf8_clipping_after_native_projection() {
     assert!(input.len() <= BATCH_BYTES);
     let batch: Value = serde_json::from_str(input).unwrap();
     let source = batch["sources"].as_array().unwrap().last().unwrap();
-    assert_eq!(source["truncated"], true);
+    assert!(source["excerpt_of_bytes"].as_u64().unwrap() > 4096);
     let clipped = source["content"]
         .as_str()
         .unwrap()
-        .strip_suffix("\n[explicitly truncated source event]")
+        .strip_suffix("\n[excerpt for the companion; the recorded event is complete]")
         .unwrap();
     assert!(bytes.starts_with(clipped));
     assert!(clipped.len() <= 4096);
@@ -1168,4 +1175,22 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
     }
     assert_eq!(lock(&script.requests).len(), requests);
     cleanup(root, manager, background);
+}
+
+#[test]
+fn only_an_open_question_or_approval_is_waiting() {
+    for (proposed, pending, turn, state) in [
+        ("waiting", false, false, "done"),
+        ("waiting", false, true, "working"),
+        ("done", true, false, "waiting"),
+        ("working", true, true, "waiting"),
+        ("blocked", false, false, "blocked"),
+        ("done", false, false, "done"),
+    ] {
+        assert_eq!(
+            grounded_state(proposed.into(), pending, turn),
+            state,
+            "{proposed} {pending} {turn}"
+        );
+    }
 }
