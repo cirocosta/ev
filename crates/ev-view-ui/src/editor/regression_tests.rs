@@ -442,3 +442,82 @@ fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
         "one revision, one copy"
     );
 }
+
+#[ev_gui::test]
+fn native_unmark_notifies_the_owner(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).single_line());
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|window, cx| {
+        let observed = observed.clone();
+        cx.observe(&editor, move |editor, cx| {
+            observed.borrow_mut().push(editor.read(cx).is_composing());
+        })
+        .detach();
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "語", None, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(*observed.borrow(), [true]);
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.unmark_text(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(*observed.borrow(), [true, false]);
+}
+
+#[ev_gui::test]
+fn byte_cap_rejects_committed_edits_but_preserves_provisional_input(
+    cx: &mut ev_gui::TestAppContext,
+) {
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(bindings());
+        let mut editor = Editor::new("", cx).single_line().max_bytes(6);
+        editor.set_text("界界", cx);
+        window.focus(&editor.focus);
+        editor
+    });
+    cx.simulate_input("x");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "界界"));
+    cx.simulate_keystrokes("cmd-a");
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("1234567".into())));
+    cx.simulate_keystrokes("cmd-v");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "界界");
+        assert_eq!(editor.selected, 0..6, "rejection preserves selection");
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "provisional", None, window, cx);
+            assert_eq!(editor.text(), "provisional");
+            assert!(editor.is_composing());
+            editor.unmark_text(window, cx);
+            assert_eq!(editor.text(), "界界");
+            assert_eq!(editor.selected, 0..6);
+            assert!(!editor.is_composing());
+            editor.replace_and_mark_text_in_range(None, "provisional", None, window, cx);
+            editor.replace_text_in_range(None, "語", window, cx);
+            assert_eq!(editor.text(), "語");
+            assert!(!editor.is_composing());
+            editor.set_text("too long", cx);
+            assert_eq!(editor.text(), "語");
+        });
+    });
+}
+
+#[ev_gui::test]
+fn single_line_rejects_controls_on_every_input_path(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).single_line());
+    for text in ["a\nb", "a\rb", "a\tb", "a\0b", "a\u{2028}b", "a\u{2029}b"] {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_text("original", cx);
+                editor.set_text(text, cx);
+                assert_eq!(editor.text(), "original");
+                editor.replace_text_in_range(Some(0..8), text, window, cx);
+                assert_eq!(editor.text(), "original");
+                editor.replace_and_mark_text_in_range(Some(0..8), text, None, window, cx);
+                assert_eq!(editor.text(), "original");
+                assert!(!editor.is_composing());
+            });
+        });
+    }
+}

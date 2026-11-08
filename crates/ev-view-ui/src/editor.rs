@@ -189,6 +189,8 @@ pub struct Editor {
     reversed: bool,
     /// Text an input method is composing.
     marked: Option<Range<usize>>,
+    composition_origin: Option<CompositionOrigin>,
+    max_bytes: Option<usize>,
     shaped: Option<Shaped>,
     horizontal_scroll: Pixels,
     /// Counts changes to the text, so a layout of older text is not used.
@@ -204,6 +206,14 @@ pub struct Editor {
     /// Images pasted and not yet taken; `None` when the owner takes no
     /// images.
     pasted: Option<Vec<ev_gui::Image>>,
+}
+
+// a rejected native unmark must restore the text replaced by composition.
+struct CompositionOrigin {
+    text: String,
+    selected: Range<usize>,
+    reversed: bool,
+    mentions: Vec<Mention>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -229,6 +239,8 @@ impl Editor {
             selected: 0..0,
             reversed: false,
             marked: None,
+            composition_origin: None,
+            max_bytes: None,
             shaped: None,
             horizontal_scroll: px(0.),
             revision: 0,
@@ -324,6 +336,13 @@ impl Editor {
         self
     }
 
+    /// rejects committed edits that exceed this UTF-8 byte budget. provisional
+    /// input remains intact until it commits; an invalid unmark restores its origin.
+    pub fn max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = Some(bytes);
+        self
+    }
+
     /// includes this editor in its owner's keyboard traversal.
     pub fn set_tab_stop(&mut self, enabled: bool) {
         self.focus = self.focus.clone().tab_stop(enabled);
@@ -408,7 +427,18 @@ impl Editor {
     /// a single line.
     fn refuses(&self, text: &str) -> bool {
         matches!(self.editing, Editing::Disabled)
-            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
+            || (matches!(self.lines, Lines::Single)
+                && text
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')))
+    }
+
+    fn accepts_committed(&self, text: &str) -> bool {
+        self.max_bytes.is_none_or(|limit| text.len() <= limit)
+            && !(matches!(self.lines, Lines::Single)
+                && text
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')))
     }
 
     pub fn mentions(&self) -> &[Mention] {
@@ -464,12 +494,16 @@ impl Editor {
 
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.accepts_committed(text) {
+            return;
+        }
         self.text = text.to_string();
         self.mentions.clear();
         self.revision += 1;
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
+        self.composition_origin = None;
         cx.notify();
     }
 
@@ -873,8 +907,19 @@ impl EntityInputHandler for Editor {
         self.marked.as_ref().map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_committed(&self.text)
+            && let Some(origin) = self.composition_origin.take()
+        {
+            self.text = origin.text;
+            self.selected = origin.selected;
+            self.reversed = origin.reversed;
+            self.mentions = origin.mentions;
+            self.revision += 1;
+        }
+        self.composition_origin = None;
         self.marked = None;
+        cx.notify();
     }
 
     fn replace_text_in_range(
@@ -888,8 +933,15 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replaced_range(range.as_ref());
+        if self
+            .max_bytes
+            .is_some_and(|limit| self.text.len() - range.len() + text.len() > limit)
+        {
+            return;
+        }
         self.splice(&range, text);
         self.marked = None;
+        self.composition_origin = None;
         self.goal = None;
         cx.notify();
     }
@@ -906,6 +958,14 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replaced_range(range.as_ref());
+        if self.marked.is_none() && self.max_bytes.is_some() {
+            self.composition_origin = Some(CompositionOrigin {
+                text: self.text.clone(),
+                selected: self.selected.clone(),
+                reversed: self.reversed,
+                mentions: self.mentions.clone(),
+            });
+        }
         let end = self.splice(&range, text);
         self.marked = (!text.is_empty()).then_some(range.start..end);
         // the input method places the selection within the marked text.
