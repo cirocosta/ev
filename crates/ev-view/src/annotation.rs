@@ -374,6 +374,7 @@ impl Editor {
         self.validate_scene(&marks)?;
         self.abandon_drag();
         (self.ids, self.shapes) = marks.into_iter().unzip();
+        self.preview.clear();
         self.history.clear();
         self.undone.clear();
         self.selected = None;

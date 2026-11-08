@@ -1288,6 +1288,18 @@ fn preview_does_not_change_scene_selection_export_or_history(cx: &mut TestAppCon
 }
 
 #[ev_gui::test]
+fn loading_another_scene_clears_the_previous_proposal_preview(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor
+            .preview_additions(vec![arrow((10., 20.), (80., 90.), Color::Green)], cx)
+            .unwrap();
+        editor.load_scene(vec![], cx).unwrap();
+        assert!(editor.preview.is_empty());
+    });
+}
+
+#[ev_gui::test]
 fn scene_additions_are_one_undo_step_and_invalid_batches_are_atomic(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let initial = arrow((10., 20.), (80., 90.), Color::Red);
