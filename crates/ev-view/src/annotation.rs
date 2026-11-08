@@ -413,13 +413,18 @@ impl Editor {
         self.shapes.iter().rposition(|shape| shape.hit(at, reach))
     }
 
-    /// `delta` moved no further than the sheet allows.
+    /// `delta` moved no further than the sheet allows. A mark wider than
+    /// the sheet has no room to move along that axis.
     fn inside(&self, shape: &Shape, delta: Position) -> Position {
         let (low, high) = shape.bounds();
         let (w, h) = (self.width as f32, self.height as f32);
+        let room = |delta: f32, low: f32, high: f32| {
+            let (a, b) = (-low, high);
+            if a <= b { delta.clamp(a, b) } else { 0. }
+        };
         Position {
-            x: delta.x.clamp(-low.x, w - high.x),
-            y: delta.y.clamp(-low.y, h - high.y),
+            x: room(delta.x, low.x, w - high.x),
+            y: room(delta.y, low.y, h - high.y),
         }
     }
 
@@ -641,10 +646,16 @@ impl Editor {
                         | Mark::Ellipse(stroke) => stroke.end = at,
                         Mark::Text(_) => {}
                     }
-                    if shape.valid() {
+                    let fits =
+                        self.segments().saturating_add(shape.segment_count()) <= MAX_SEGMENTS;
+                    if shape.valid() && fits {
                         self.record(Step::Add(shape.clone()));
                         self.shapes.push(shape);
                         self.error = None;
+                    } else if shape.valid() {
+                        self.error = Some(
+                            "This drawing is full. Remove a mark before adding another.".into(),
+                        );
                     }
                     cx.notify();
                 }
@@ -708,6 +719,8 @@ impl Editor {
         }
         let shape = self.shapes.remove(index);
         self.record(Step::Remove { index, shape });
+        self.drag = None;
+        self.live = None;
     }
 
     fn wheel(&mut self, event: &ev_gui::ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -942,6 +955,11 @@ impl Editor {
         if !self.enabled(control) {
             return;
         }
+        if matches!(control, Control::Undo | Control::Redo) {
+            // the label being typed is not a step yet: undo would take
+            // something else away.
+            self.commit_text();
+        }
         match control {
             Control::Tool(tool) => self.tool = tool,
             Control::Color(color) => {
@@ -1045,9 +1063,11 @@ impl Editor {
 
     /// Applies `change` to the selected mark as one undoable step.
     fn restyle(&mut self, change: impl FnOnce(&mut Shape)) {
+        self.commit_text();
         let Some(index) = self.selected else {
             return;
         };
+        self.drag = None;
         let Some(before) = self.shapes.get(index).cloned() else {
             return;
         };
@@ -1392,7 +1412,7 @@ fn text_layer(
                     .flex()
                     .items_start()
                     .text_size(px(size))
-                    .line_height(px(size * 1.2))
+                    .line_height(px(size * geometry::LABEL_LINE))
                     .text_color(rgb(color.rgb()))
                     .child(text.body.to_string())
                     .children(

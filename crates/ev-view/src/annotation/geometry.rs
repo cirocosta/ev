@@ -17,6 +17,9 @@ pub const MAX_SEGMENTS: usize = 24_000;
 pub const MAX_POINTS: usize = 1024;
 /// The bytes one label keeps.
 pub const MAX_TEXT: usize = 512;
+/// How tall a label's box is per pixel of size: the face's ascent and
+/// descent reach past its em square, and a press must reach them too.
+pub const LABEL_LINE: f32 = 1.3;
 /// The closest two kept points of a stroke may be, in image pixels.
 pub const POINT_GAP: f32 = 1.5;
 const MAX_BYTES: usize = 8 << 20;
@@ -243,7 +246,7 @@ impl Shape {
                 text.at,
                 Position {
                     x: text.at.x + text.width,
-                    y: text.at.y + text.size,
+                    y: text.at.y + text.size * LABEL_LINE,
                 },
             ),
             Mark::Freehand(_, points) => points.iter().fold(

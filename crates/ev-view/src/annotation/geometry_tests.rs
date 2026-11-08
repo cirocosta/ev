@@ -123,7 +123,10 @@ fn text_marks_have_a_box_but_no_segments() {
     assert_eq!(mark.stroke_width(), None);
     assert_eq!(mark.weight(), None);
     let (low, high) = mark.bounds();
-    assert_eq!((low.x, low.y, high.x, high.y), (20., 30., 55., 54.));
+    // the box is the label's line, not its em square: the face's descent
+    // sits below it and a press has to reach that far.
+    assert_eq!((low.x, low.y, high.x), (20., 30., 55.));
+    assert!((high.y - (30. + 24. * LABEL_LINE)).abs() < 0.01);
     assert!(mark.hit(Position { x: 30., y: 40. }, 0.));
     assert!(!mark.hit(Position { x: 10., y: 40. }, 2.));
     assert!(mark.hit(Position { x: 10., y: 40. }, 12.));
@@ -131,7 +134,8 @@ fn text_marks_have_a_box_but_no_segments() {
     let mut moved = mark.clone();
     moved.translate(-5., 5.);
     let (low, high) = moved.bounds();
-    assert_eq!((low.x, low.y, high.x, high.y), (15., 35., 50., 59.));
+    assert_eq!((low.x, low.y, high.x), (15., 35., 50.));
+    assert!((high.y - (35. + 24. * LABEL_LINE)).abs() < 0.01);
 
     let mut empty = mark;
     if let Mark::Text(text) = &mut empty.mark {

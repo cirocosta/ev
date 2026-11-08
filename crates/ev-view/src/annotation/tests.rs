@@ -121,16 +121,18 @@ fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppCo
         cx.run_until_parked();
         let (bounds, sheet, area) =
             editor.read_with(cx, |editor, _| (editor.bounds, editor.sheet(), editor.area));
-        // the sheet is painted, not laid out, so the editor answers where
-        // it lands: at fit zoom it is the fitted rect, inside the element.
-        // fit zoom shows the whole sheet, to within the pixel rounding
-        // the fitted rect and the painted sheet each do.
+        // the sheet is painted, not laid out, so the editor answers where it
+        // lands: a press at the middle of the drawing element lands on the
+        // middle of the image, which a double-counted origin would miss.
+        let middle = editor.read_with(cx, |editor, _| editor.position(area.center()));
         assert!(
-            (f32::from(sheet.origin.x) - f32::from(bounds.origin.x)).abs() < 0.01
-                && (f32::from(sheet.origin.y) - f32::from(bounds.origin.y)).abs() < 0.01
-                && (f32::from(sheet.size.width) - f32::from(bounds.size.width)).abs() < 0.01
+            (middle.x - 700.).abs() < 3. && (middle.y - 450.).abs() < 3.,
+            "{middle:?} {area:?}"
+        );
+        assert!(
+            (f32::from(sheet.size.width) - f32::from(bounds.size.width)).abs() < 0.01
                 && (f32::from(sheet.size.height) - f32::from(bounds.size.height)).abs() < 0.01,
-            "{sheet:?} vs {bounds:?}"
+            "fit zoom shows the whole fitted sheet: {sheet:?} vs {bounds:?}"
         );
         assert!(area.left() >= -px(0.01) && area.right() <= viewport.width + px(0.01));
         assert!(sheet.bottom() <= viewport.height + px(0.01), "{sheet:?}");
@@ -335,6 +337,128 @@ fn select_moves_a_mark_and_undo_puts_it_back(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| {
         let (low, _) = editor.shapes[0].bounds();
         assert!((low.x - 1600. * 0.2).abs() < 8., "{low:?}");
+    });
+}
+
+#[ev_gui::test]
+fn undo_while_a_label_is_open_takes_the_step_before_it(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.3, 0.3), cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.5, 0.5), Modifiers::default());
+    cx.simulate_keystrokes("hi");
+    // the label is not a step until it is finished, so undo must finish it
+    // and then take that step: no step may describe another mark, and redo
+    // must bring the label back once, not a copy beside it.
+    click(cx, "annotation-Undo");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, None, "the label is finished, not stranded");
+        assert_eq!(editor.shapes.len(), 1);
+        assert!(editor.shapes[0].label().is_none(), "the rectangle is left");
+    });
+    click(cx, "annotation-Redo");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 2, "redo brings the label back once");
+        let labels = editor
+            .shapes
+            .iter()
+            .filter_map(Shape::label)
+            .map(|text| text.body.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["hi"]);
+    });
+}
+
+#[ev_gui::test]
+fn delete_during_a_drag_does_not_move_the_mark_that_takes_its_place(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.3, 0.3), cx);
+    drag_from(at(&editor, cx, 0.6, 0.6), at(&editor, cx, 0.8, 0.8), cx);
+    let second = editor.read_with(cx, |editor, _| editor.shapes[1].bounds());
+    cx.simulate_keystrokes("v");
+    let grabbed = at(&editor, cx, 0.1, 0.1);
+    cx.simulate_mouse_down(grabbed, MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("delete");
+    cx.simulate_mouse_move(
+        at(&editor, cx, 0.35, 0.35),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        at(&editor, cx, 0.35, 0.35),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert_eq!(editor.shapes[0].bounds(), second, "the survivor stays put");
+    });
+}
+
+#[ev_gui::test]
+fn moving_a_label_wider_than_the_sheet_does_not_panic(cx: &mut TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let image = Arc::new(RenderImage::new(image::RgbaImage::new(100, 150)));
+        let editor = Editor::new(image, 100, 150, cx);
+        editor.focus(window);
+        editor
+    });
+    cx.run_until_parked();
+    editor.update(cx, |editor, cx| {
+        editor.shapes = vec![Shape::text(
+            Color::Black,
+            Position { x: 2., y: 20. },
+            32.,
+            "hello world".into(),
+            crate::annotation::text::width("hello world", 32.),
+        )];
+        editor.selected = Some(0);
+        editor.tool = Tool::Select;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = at(&editor, cx, 0.3, 0.4);
+    let moved = at(&editor, cx, 0.35, 0.45);
+    drag_from(start, moved, cx);
+    editor.read_with(cx, |editor, _| {
+        let (low, high) = editor.shapes[0].bounds();
+        assert!(high.x > 100., "the label is wider than the sheet");
+        assert!(low.x.is_finite() && low.y.is_finite());
+    });
+}
+
+#[ev_gui::test]
+fn a_stroke_that_would_pass_the_segment_budget_is_not_kept(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        // one point short of the budget leaves no room for another stroke.
+        let points: Arc<Vec<Position>> = Arc::new(vec![
+            Position { x: 10., y: 10. };
+            crate::annotation::geometry::MAX_SEGMENTS
+                - 1
+        ]);
+        editor.shapes = vec![Shape {
+            color: Color::Red,
+            mark: Mark::Freehand(
+                Stroke {
+                    start: Position { x: 10., y: 10. },
+                    end: Position { x: 10., y: 10. },
+                    width: 2.,
+                },
+                points,
+            ),
+        }];
+        editor.history = vec![Step::Add(editor.shapes[0].clone())];
+        cx.notify();
+    });
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.2, 0.2), at(&editor, cx, 0.6, 0.6), cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1, "the budget refuses the box");
+        assert!(editor.error.is_some(), "and says why");
     });
 }
 
