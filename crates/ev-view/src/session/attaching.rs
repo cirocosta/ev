@@ -1194,6 +1194,15 @@ impl SessionView {
             .items_center()
             .bg(ev_gui::black().opacity(0.72))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if keys
+                    .read(cx)
+                    .attaching
+                    .markup
+                    .as_ref()
+                    .is_some_and(|markup| markup.editor.read(cx).is_editing_label())
+                {
+                    return;
+                }
                 if e.keystroke.key == "escape" || e.keystroke.key == "space" {
                     keys.update(cx, |v, cx| v.close_preview(window, cx));
                     cx.stop_propagation();

@@ -1436,3 +1436,32 @@ fn applying_a_local_canvas_retires_its_painted_placeholder(cx: &mut TestAppConte
         "ready thumbnails remain owned by the attachment cache"
     );
 }
+
+#[ev_gui::test]
+async fn native_label_space_does_not_close_the_image_preview(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    cx.simulate_keystrokes("t");
+    let sheet = cx.debug_bounds("preview-image").unwrap();
+    cx.simulate_click(sheet.center(), ev_gui::Modifiers::default());
+    cx.simulate_keystrokes("hello");
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let markup = view
+            .attaching
+            .markup
+            .as_ref()
+            .expect("typing must keep the preview open");
+        assert!(markup.editor.read(cx).is_editing_label());
+        assert_eq!(
+            markup.editor.read(cx).shapes()[0]
+                .label()
+                .unwrap()
+                .body
+                .as_ref(),
+            "hello "
+        );
+    });
+}
