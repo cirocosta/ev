@@ -1824,14 +1824,6 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(true, cx)))
-            .children(self.error.clone().filter(|_| !self.inline).map(|error| {
-                div()
-                    .id("annotation-error")
-                    .debug_selector(|| "annotation-error".into())
-                    .px_2()
-                    .text_color(theme::danger())
-                    .child(error)
-            }))
             .child(self.drawing(cx, selection, &labels))
     }
 }

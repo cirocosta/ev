@@ -581,7 +581,11 @@ fn a_stroke_that_would_pass_the_segment_budget_is_not_kept(cx: &mut TestAppConte
                 points,
             ),
         }];
-        editor.history = vec![Step::Add(editor.shapes[0].clone())];
+        editor.seed_ids();
+        editor.history = vec![Step::Add {
+            shape: editor.shapes[0].clone(),
+            id: editor.ids[0].clone(),
+        }];
         cx.notify();
     });
     cx.simulate_keystrokes("r");
@@ -1166,7 +1170,6 @@ fn zoomed_labels_stay_clipped_to_the_drawing_viewport(cx: &mut TestAppContext) {
     editor.update(cx, |editor, cx| {
         editor.zoom = 4.;
         editor.pan = Position { x: 0., y: 250. };
-        editor.editing = Some(0);
         editor.shapes = vec![Shape::text(
             Color::Red,
             Position { x: 200., y: 235. },
@@ -1176,12 +1179,18 @@ fn zoomed_labels_stay_clipped_to_the_drawing_viewport(cx: &mut TestAppContext) {
         )];
         cx.notify();
     });
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.start_label(0, true, window, cx);
+            editor.set_selection(Vec::new());
+        });
+        window.draw(cx).clear();
+    });
     let area = editor.read_with(cx, |editor, _| editor.area);
     assert!(area.size.height > px(0.));
     cx.update(|window, _| {
         let area = area.scale(window.scale_factor());
-        // headless glyph rasters are empty; the caret shares their label layer.
+        // headless glyph rasters are empty; probe the focused native caret clip.
         let carets = window.quad_paints();
         assert!(
             !carets.is_empty(),
@@ -1200,7 +1209,7 @@ fn zoomed_labels_stay_clipped_to_the_drawing_viewport(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContext) {
+fn native_label_input_paints_above_completed_strokes(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     editor.update(cx, |editor, cx| {
         editor.inline = true;
@@ -1227,18 +1236,22 @@ fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContex
             ),
             line(Color::Blue),
         ];
-        // the caret paints in its label layer even with headless empty glyph rasters.
-        editor.editing = Some(1);
         cx.notify();
     });
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.start_label(1, true, window, cx);
+            editor.set_selection(Vec::new());
+        });
+        window.draw(cx).clear();
+    });
     cx.update(|window, _| {
         let strokes = window.path_draw_orders();
         let labels = window.quad_paints();
         assert_eq!(strokes.len(), 2);
         assert_eq!(labels.len(), 1);
         assert!(
-            strokes[0] < labels[0].0 && labels[0].0 < strokes[1],
+            strokes[0] < strokes[1] && strokes[1] < labels[0].0,
             "stroke orders {strokes:?}, label layer {labels:?}"
         );
     });
