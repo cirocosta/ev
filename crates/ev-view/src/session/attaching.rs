@@ -28,6 +28,8 @@ pub struct Attaching {
     pub pending: Vec<Pending>,
     /// Counts pasted images, which are named `Screenshot N`.
     pasted: usize,
+    /// Counts drawings, which are named `Canvas N`.
+    pub(super) canvases: usize,
     next_key: u64,
     /// Thumbnails of the images of the session, by ref.
     thumbs: HashMap<String, Loaded>,
@@ -51,6 +53,7 @@ impl Attaching {
         Self {
             pending: Vec::new(),
             pasted: 0,
+            canvases: 0,
             next_key: 0,
             thumbs: HashMap::new(),
             wanted: Vec::new(),
@@ -96,8 +99,54 @@ impl Attaching {
             state,
             source,
             prepared: None,
+            canvas: false,
+            applied: false,
         });
         key
+    }
+
+    /// Adds the chip a drawing starts from: local until Apply replaces it, so
+    /// canceling the canvas leaves nothing behind and a new session uploads
+    /// the sheet it ends with, never the blank one.
+    pub(super) fn add_canvas(
+        &mut self,
+        name: String,
+        prepared: Arc<Prepared>,
+        bytes: Arc<Vec<u8>>,
+    ) -> u64 {
+        let size = prepared.bytes.len() as u64;
+        let icon = prepared.thumb.icon.clone();
+        let key = self.add(
+            name,
+            size,
+            Some(icon),
+            Upload::Local,
+            Some(Source::Bytes(bytes)),
+        );
+        if let Some(pending) = self.pending.iter_mut().find(|p| p.key == key) {
+            pending.canvas = true;
+            pending.applied = false;
+            pending.prepared = Some(prepared);
+        }
+        key
+    }
+
+    /// Drops a canvas chip that Apply never replaced, with its textures.
+    fn drop_canvas(&mut self, key: u64, cx: &mut ev_gui::App) {
+        let Some(at) = self.pending.iter().position(|p| p.key == key && p.canvas) else {
+            return;
+        };
+        let removed = self.pending.remove(at);
+        if matches!(removed.state, Upload::Local)
+            && let Some(prepared) = &removed.prepared
+        {
+            cx.drop_image(prepared.thumb.image.clone());
+        }
+        if let Some(icon) = removed.icon
+            && !matches!(removed.state, Upload::Ready(_))
+        {
+            cx.drop_image(icon);
+        }
     }
 
     pub(super) fn restore(&mut self, attachments: &[Attachment]) {
@@ -141,7 +190,13 @@ impl Attaching {
     }
 
     pub(super) fn free_preview(&mut self, cx: &mut ev_gui::App) {
-        self.markup = None;
+        if let Some(markup) = self.markup.take()
+            && markup.canvas
+            && !markup.applied
+            && let Some(key) = markup.target
+        {
+            self.drop_canvas(key, cx);
+        }
         if let Some(preview) = self.preview.take()
             && let Some(image) = preview.image
         {
@@ -188,6 +243,14 @@ impl Attaching {
                 Upload::Failed(_) => {
                     return Err(format!("{} did not upload. Retry it or remove it.", p.name));
                 }
+                Upload::Local | Upload::Preparing | Upload::Uploading(_)
+                    if p.canvas && !p.applied =>
+                {
+                    return Err(format!(
+                        "{} is not saved yet. Apply the drawing or remove it.",
+                        p.name
+                    ));
+                }
                 Upload::Local | Upload::Preparing | Upload::Uploading(_) => {
                     return Err(format!("{} is still uploading", p.name));
                 }
@@ -214,6 +277,11 @@ pub struct Pending {
     /// Empty when an interrupted upload left nothing to retry from.
     source: Option<Source>,
     prepared: Option<Arc<Prepared>>,
+    /// A drawing that Apply replaces in place, saved or not yet.
+    pub(super) canvas: bool,
+    /// Whether Apply replaced a canvas chip: until then it holds a blank
+    /// sheet, not what the reader drew.
+    pub(super) applied: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,7 +305,7 @@ enum Source {
 /// An image shown over the window.
 pub struct Preview {
     /// Tells this preview from one opened later.
-    id: u64,
+    pub(super) id: u64,
     pub name: String,
     pub size: u64,
     pub width: u32,
@@ -265,10 +333,11 @@ impl SessionView {
                 });
         }
         target.is_none_or(|key| {
-            self.attaching
-                .pending
-                .iter()
-                .any(|p| p.key == key && matches!(p.state, Upload::Ready(_)))
+            self.attaching.pending.iter().any(|p| {
+                p.key == key
+                    && (matches!(p.state, Upload::Ready(_))
+                        || (p.canvas && matches!(p.state, Upload::Local)))
+            })
         })
     }
 
@@ -293,6 +362,7 @@ impl SessionView {
             }
             pending.size = prepared.bytes.len() as u64;
             pending.source = Some(Source::Bytes(bytes));
+            pending.applied = true;
             return true;
         }
         let attachment = attachment.unwrap();
@@ -310,6 +380,7 @@ impl SessionView {
         pending.icon = Some(prepared.thumb.icon.clone());
         pending.source = Some(Source::Bytes(bytes));
         pending.prepared = Some(prepared.clone());
+        pending.applied = true;
         pending.state = Upload::Ready(attachment.clone());
         self.attaching
             .thumbs
@@ -320,6 +391,14 @@ impl SessionView {
     pub(crate) fn initial_images(&self) -> Result<Vec<super::initial::Image>, String> {
         if self.draft.is_some() || self.attaching.markup.is_some() {
             return Err("Finish editing the draft before sending".into());
+        }
+        if let Some(blank) = self
+            .attaching
+            .pending
+            .iter()
+            .find(|pending| pending.canvas && !pending.applied)
+        {
+            return Err(format!("{} is not saved yet", blank.name));
         }
         self.attaching
             .pending
@@ -746,9 +825,9 @@ impl SessionView {
                 target: None,
                 error: None,
             },
-            window,
             cx,
         );
+        self.attaching.focus.focus(window);
         let reference = a.reference.clone();
         Self::decode_preview(id, cx, move || {
             client.blob(&session, &reference).map_err(|e| e.to_string())
@@ -777,9 +856,9 @@ impl SessionView {
                         target: Some(key),
                         error: None,
                     },
-                    window,
                     cx,
                 );
+                self.attaching.focus.focus(window);
                 Self::decode_preview(id, cx, move || Ok(prepared.bytes.clone()));
             }
             (Upload::Ready(a), None) => {
@@ -795,22 +874,11 @@ impl SessionView {
     }
 
     /// Shows a preview and answers its id, which its decode checks.
-    fn open_preview(
-        &mut self,
-        mut preview: Preview,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> u64 {
-        self.attaching.markup = None;
-        if let Some(old) = self.attaching.preview.take()
-            && let Some(image) = old.image
-        {
-            cx.drop_image(image);
-        }
+    pub(super) fn open_preview(&mut self, mut preview: Preview, cx: &mut Context<Self>) -> u64 {
+        self.attaching.free_preview(cx);
         self.attaching.opened += 1;
         preview.id = self.attaching.opened;
         self.attaching.preview = Some(preview);
-        self.attaching.focus.focus(window);
         self.attaching.opened
     }
 
@@ -852,6 +920,23 @@ impl SessionView {
     }
 
     pub fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // a canvas is the only copy of what the reader drew: closing keeps
+        // it by applying it, where closing an image's markup loses nothing
+        // that the image does not still have.
+        if let Some(markup) = &self.attaching.markup
+            && markup.canvas
+            && !markup.applied
+        {
+            // a save in flight closes the preview when it lands.
+            if markup.saving.is_some() {
+                return;
+            }
+            let editor = markup.editor.clone();
+            if editor.read(cx).has_marks() {
+                editor.update(cx, crate::annotation::Editor::done);
+                return;
+            }
+        }
         self.attaching.free_preview(cx);
         self.focus_box(window, cx);
         cx.notify();

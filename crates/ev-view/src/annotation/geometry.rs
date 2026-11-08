@@ -8,7 +8,7 @@ use resvg::tiny_skia;
 pub const MAX_SHAPES: usize = 256;
 const MAX_BYTES: usize = 8 << 20;
 const MAX_PIXELS: u64 = 16_000_000;
-const MAX_SIDE: u32 = 2048;
+pub const MAX_SIDE: u32 = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -127,6 +127,14 @@ pub struct Source {
 }
 
 impl Source {
+    /// An empty white sheet, for a canvas that starts with no image.
+    pub fn blank(width: u32, height: u32) -> Self {
+        let (width, height) = (width.clamp(1, MAX_SIDE), height.clamp(1, MAX_SIDE));
+        Self {
+            pixels: RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255])),
+        }
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_BYTES {
             return Err("Image exceeds 8 MiB; choose a smaller image".into());

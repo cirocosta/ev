@@ -204,7 +204,8 @@ impl Editor {
         }
     }
 
-    fn done(&mut self, cx: &mut Context<Self>) {
+    /// Applies the marks, as the Apply button does.
+    pub fn done(&mut self, cx: &mut Context<Self>) {
         if !self.enabled(Control::Done) {
             return;
         }
