@@ -11,6 +11,9 @@ pub fn bindings() -> Vec<KeyBinding> {
     let context = Some("Terminal");
     vec![
         KeyBinding::new("cmd-c", Copy, context),
+        // what a terminal app calls copy, so the gesture a reader reaches for
+        // does not toggle a view behind the grid.
+        KeyBinding::new("cmd-shift-c", Copy, context),
         KeyBinding::new("cmd-v", Paste, context),
     ]
 }

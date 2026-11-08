@@ -16,14 +16,12 @@ use ev_gui::Keystroke;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Keys {
     pub application_cursor: bool,
-    pub application_keypad: bool,
 }
 
 impl Keys {
     pub fn from_mode(mode: TermMode) -> Self {
         Self {
             application_cursor: mode.contains(TermMode::APP_CURSOR),
-            application_keypad: mode.contains(TermMode::APP_KEYPAD),
         }
     }
 }
@@ -229,7 +227,6 @@ mod tests {
         let normal = Keys::default();
         let application = Keys {
             application_cursor: true,
-            application_keypad: true,
         };
         let bytes = |k: &Keystroke, keys: Keys| {
             String::from_utf8_lossy(&encode(k, keys).unwrap()).into_owned()

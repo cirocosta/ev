@@ -2096,7 +2096,6 @@ dependencies = [
  "ev-gui",
  "ev-view-ui",
  "nix 0.31.3",
- "tempfile",
 ]
 
 [[package]]

@@ -1,28 +1,30 @@
 //! the element that draws a terminal's rows and takes its mouse.
 //!
-//! a grid cell is a small whole number and a window is a few thousand points,
-//! so the casts between them are exact in practice, and are allowed here rather
-//! than scattered through every arithmetic line.
+//! rows arrive already shaped from [`Terminal::paint_state`], so painting only
+//! places runs on the grid; the background of a styled run is a quad and the
+//! glyphs come from the shaped line, which is the same path the file editor
+//! draws its text with. a frame with nothing new in it reuses the last one.
+
+// a cell is a small whole number and a window is a few thousand points, so the
+// casts between them are exact in practice.
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-//!
-//! rows arrive already shaped from [`Terminal::paint_state`], so painting only
-//! places runs on the grid; the background of a styled run is a quad and the
-//! glyphs come from the shaped line, which is the same path the file editor
-//! draws its text with.
 
+use std::rc::Rc;
+
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use ev_gui::{
-    App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity,
-    GlobalElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style, TextAlign, Window, fill, point, px,
-    relative, size,
+    App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
+    ElementInputHandler, Entity, GlobalElementId, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style,
+    TextAlign, Window, fill, point, px, relative, size,
 };
 use ev_view_ui::theme;
 
-use crate::{Metrics, Painted, Terminal, color};
+use crate::{Metrics, Painted, Shaped, Terminal, palette::color};
 
 pub struct TerminalElement {
     pub terminal: Entity<Terminal>,
@@ -85,6 +87,9 @@ impl Element for TerminalElement {
     ) -> Self::PrepaintState {
         let metrics = measure(window);
         let (handle, requested) = self.terminal.update(cx, |terminal, cx| {
+            // being drawn is what makes output worth a frame, so a shell in a
+            // tab nobody is looking at never wakes the window.
+            terminal.watch(true);
             terminal.set_metrics(metrics, cx);
             terminal.fit(bounds, cx);
             (terminal.focus().clone(), terminal.take_focus_request())
@@ -106,26 +111,35 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let metrics = painted.metrics;
+        let rows: Rc<Vec<Vec<Shaped>>> = painted.rows.clone();
         let cols = painted.cols();
-        let rows = painted.rows.len();
-        let focused = painted.focused;
-        let cursor = painted.cursor;
+        let visible = rows.len();
+        let cursor = painted.cursor.filter(|_| painted.focused);
 
         // a row scrolled partly out of view must not draw past the edges.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for (index, runs) in painted.rows.iter().enumerate() {
+            for (index, runs) in rows.iter().enumerate() {
                 let top = bounds.origin.y + metrics.line * index as f32;
-                for (x, width, line, style) in runs {
-                    let left = bounds.origin.x + metrics.cell * *x as f32;
-                    let origin = point(left, top);
-                    // the panel is the default background, so only runs that
-                    // differ from it need a quad of their own.
+                // backgrounds first, so the cursor sits above them and below
+                // the glyphs it is drawn under.
+                for (x, width, _, style) in runs {
                     if !default_background(style.bg) {
                         window.paint_quad(fill(
-                            Bounds::new(origin, size(metrics.cell * *width as f32, metrics.line)),
+                            Bounds::new(
+                                point(bounds.origin.x + metrics.cell * *x as f32, top),
+                                size(metrics.cell * *width as f32, metrics.line),
+                            ),
                             color(style.bg),
                         ));
                     }
+                }
+                if let Some(cursor) = cursor
+                    && cursor.line == index
+                {
+                    paint_cursor(window, cursor.column as f32, top, metrics, cursor.shape);
+                }
+                for (x, _, line, _) in runs {
+                    let origin = point(bounds.origin.x + metrics.cell * *x as f32, top);
                     let _ = line.paint(
                         origin,
                         metrics.line,
@@ -136,19 +150,16 @@ impl Element for TerminalElement {
                     );
                 }
             }
-            if focused && let Some(cursor) = cursor {
-                let origin = point(
-                    bounds.origin.x + metrics.cell * cursor.column as f32,
-                    bounds.origin.y + metrics.line * cursor.line as f32,
-                );
-                window.paint_quad(fill(
-                    Bounds::new(origin, size(px(2.), metrics.line)),
-                    theme::terminal_cursor(),
-                ));
-            }
         });
 
-        self.mouse(bounds, metrics, cols, rows, window);
+        // text the platform resolves itself lands in the same pty as keys do.
+        let focus = self.terminal.read(cx).focus().clone();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.terminal.clone()),
+            cx,
+        );
+        self.mouse(bounds, metrics, cols, visible, window);
     }
 }
 
@@ -184,10 +195,12 @@ impl TerminalElement {
         rows: usize,
         window: &mut Window,
     ) {
-        let terminal = self.terminal.clone();
-        let down = terminal.clone();
+        let down = self.terminal.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !bounds.contains(&event.position)
+            {
                 return;
             }
             if let Some((line, column)) = Self::cell(event.position, bounds, metrics, cols, rows) {
@@ -198,29 +211,36 @@ impl TerminalElement {
                 window.prevent_default();
             }
         });
-        let mv = terminal.clone();
+        let moving = self.terminal.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-            if phase != DispatchPhase::Capture || event.pressed_button != Some(MouseButton::Left) {
+            if phase != DispatchPhase::Capture
+                || event.pressed_button != Some(MouseButton::Left)
+                || !bounds.contains(&event.position)
+            {
                 return;
             }
             if let Some((line, column)) = Self::cell(event.position, bounds, metrics, cols, rows) {
-                mv.update(cx, |terminal, cx| terminal.drag_move(line, column, cx));
+                moving.update(cx, |terminal, cx| terminal.drag_move(line, column, cx));
             }
         });
-        let up = terminal.clone();
+        let up = self.terminal.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+            if phase != DispatchPhase::Capture
+                || event.button != MouseButton::Left
+                || !bounds.contains(&event.position)
+            {
                 return;
             }
             up.update(cx, Terminal::drag_end);
         });
-        let wheel = terminal;
+        let wheel = self.terminal.clone();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
             if phase != DispatchPhase::Bubble || !bounds.contains(&event.position) {
                 return;
             }
             let pixels = event.delta.pixel_delta(metrics.line).y;
-            let lines = -(pixels / metrics.line).round() as i32;
+            // positive delta walks up the screen, which is into the history.
+            let lines = (pixels / metrics.line).round() as i32;
             if lines != 0 {
                 wheel.update(cx, |terminal, cx| terminal.scroll(lines, cx));
             }
@@ -228,9 +248,44 @@ impl TerminalElement {
     }
 }
 
+/// the mark that shows where typing goes, in the shape the program asked for.
+fn paint_cursor(
+    window: &mut Window,
+    column: f32,
+    top: Pixels,
+    metrics: Metrics,
+    shape: CursorShape,
+) {
+    let left = metrics.cell * column;
+    let color = theme::accent();
+    let origin = point(left, top);
+    match shape {
+        // a tint under the glyph keeps the character it sits on readable.
+        CursorShape::Block => window.paint_quad(fill(
+            Bounds::new(origin, size(metrics.cell, metrics.line)),
+            ev_gui::Hsla::from(color).opacity(0.45),
+        )),
+        CursorShape::HollowBlock => window.paint_quad(fill(
+            Bounds::new(origin, size(metrics.cell, metrics.line)),
+            ev_gui::Hsla::from(color).opacity(0.2),
+        )),
+        CursorShape::Underline => window.paint_quad(fill(
+            Bounds::new(
+                origin + point(px(0.), metrics.line - px(2.)),
+                size(metrics.cell, px(2.)),
+            ),
+            color,
+        )),
+        CursorShape::Beam | CursorShape::Hidden => {
+            if shape == CursorShape::Beam {
+                window.paint_quad(fill(Bounds::new(origin, size(px(2.), metrics.line)), color));
+            }
+        }
+    }
+}
+
 /// whether a background is the panel's own, which needs no quad.
-fn default_background(background: alacritty_terminal::vte::ansi::Color) -> bool {
-    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+fn default_background(background: Color) -> bool {
     matches!(background, Color::Named(NamedColor::Background))
 }
 

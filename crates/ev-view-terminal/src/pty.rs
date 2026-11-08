@@ -35,7 +35,6 @@ pub enum Signal {
     Wakeup,
     Title(String),
     ResetTitle,
-    Bell,
     /// bytes a program asked the terminal to send back, such as a cursor
     /// position report; they must reach the pty or the program waits.
     PtyWrite(String),
@@ -47,19 +46,34 @@ pub enum Signal {
     ClipboardStore(String),
 }
 
+impl Signal {
+    /// whether losing this would leave a program waiting for an answer.
+    pub(crate) fn must_arrive(&self) -> bool {
+        matches!(
+            self,
+            Self::PtyWrite(_)
+                | Self::ColorRequest(..)
+                | Self::ChildExit(_)
+                | Self::ClipboardStore(_)
+        )
+    }
+}
+
 impl From<Event> for Signal {
     fn from(event: Event) -> Self {
         match event {
+            // the loop reports this right after the child exits, and it is the
+            // last chance to stop pressing keys into a pty with no reader.
+            Event::Exit => Self::ChildExit(None),
             // nothing here changes what the grid says; a redraw is enough.
             Event::Wakeup
             | Event::MouseCursorDirty
             | Event::CursorBlinkingChange
             | Event::ClipboardLoad(..)
-            | Event::TextAreaSizeRequest(_)
-            | Event::Exit => Self::Wakeup,
+            | Event::Bell
+            | Event::TextAreaSizeRequest(_) => Self::Wakeup,
             Event::Title(title) => Self::Title(title),
             Event::ResetTitle => Self::ResetTitle,
-            Event::Bell => Self::Bell,
             Event::PtyWrite(text) => Self::PtyWrite(text),
             Event::ColorRequest(index, format) => Self::ColorRequest(index, format),
             Event::ChildExit(status) => Self::ChildExit(status.code()),
@@ -108,7 +122,8 @@ impl ShellSession {
         })?;
         let pid = i32::try_from(pty.child().id()).unwrap_or(0);
 
-        let event_loop = EventLoop::new(screen.handle(), screen.proxy(), pty, false, false)
+        // drain what the shell wrote last, so its final word reaches the grid.
+        let event_loop = EventLoop::new(screen.handle(), screen.proxy(), pty, true, false)
             .map_err(|error| {
                 format!(
                     "could not read from the terminal in {}: {error}",
@@ -119,10 +134,6 @@ impl ShellSession {
         // the loop parses on its own thread and ends when the shell exits.
         event_loop.spawn();
         Ok(Self { sender, pid })
-    }
-
-    pub fn pid(&self) -> i32 {
-        self.pid
     }
 
     pub fn write(&self, bytes: &[u8]) {
