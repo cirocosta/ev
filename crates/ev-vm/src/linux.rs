@@ -144,7 +144,12 @@ impl Manager {
         match fs::DirBuilder::new().mode(0o700).create(root) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
+            // the system's text names no path; callers still match on the kind.
+            Err(error) => {
+                return Err(
+                    io::Error::new(error.kind(), format!("{}: {error}", root.display())).into(),
+                );
+            }
         }
         check_private(root, true)?;
         let root = fs::canonicalize(root)?;

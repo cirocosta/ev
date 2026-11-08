@@ -2136,3 +2136,21 @@ fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
     server.0.shutdown().unwrap();
     serve.wait().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vm_run_names_a_malformed_config_file() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("vm.json");
+    fs::write(&config, "{bad").unwrap();
+    let output = command(root.path())
+        .args(["vm", "run", "--state"])
+        .arg(root.path().join("vm"))
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&*config.to_string_lossy()), "{stderr}");
+}
