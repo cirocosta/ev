@@ -334,9 +334,7 @@ impl Journal {
     /// Write and sync `record`, then hand back the bytes written: one JSON
     /// line that subscribers can forward without encoding it again.
     pub(crate) fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
-        self.check_pending()?;
-        self.check_capacity(record.bytes.len(), record.class)?;
-        let mut lines = self.commit(vec![record.bytes])?;
+        let mut lines = self.append_lines(vec![record.bytes], record.class)?;
         Ok(lines.pop().expect("one record"))
     }
     /// Write `lines`, records [`encode`] encoded that one step admits
