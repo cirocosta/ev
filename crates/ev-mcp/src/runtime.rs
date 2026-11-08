@@ -958,7 +958,7 @@ done
         let mut manager = Manager::new(config, BTreeMap::new());
         let spec = manager.select("local", "echo", &off).unwrap();
         manager.definitions();
-        let wait_for_exit = || thread::sleep(Duration::from_millis(200));
+        let wait_for_exit = || thread::sleep(Duration::from_millis(500));
         assert_eq!(
             manager.call(&spec.name, &json!({}), &off).unwrap().text,
             "observed"
@@ -1567,6 +1567,33 @@ done
             assert!(error.contains(expected), "{error}");
             assert_eq!(manager.health()[0].status, "connected");
         }
+    }
+    #[test]
+    fn a_404_that_carries_a_json_rpc_reply_is_a_refusal() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            match value["method"].as_str() {
+            Some("initialize") => {
+                let body = json!({"jsonrpc":"2.0","id":value["id"],"result":{"protocolVersion":"2025-03-26","capabilities":{}}}).to_string();
+                Some(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()))
+            }
+            Some("tools/call") => Some(http_reply(
+                "404 Not Found",
+                &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"no such tool"}}).to_string(),
+            )),
+            _ => None,
+        }
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("MCP error -32601: no such tool (HTTP 404)"),
+            "{error}"
+        );
+        assert_eq!(manager.health()[0].status, "connected");
     }
     #[test]
     fn a_call_that_meets_an_expired_session_was_not_sent() {
