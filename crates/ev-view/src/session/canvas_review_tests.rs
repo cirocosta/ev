@@ -1044,3 +1044,77 @@ fn cross_canvas_pending_decision_blocks_restore(cx: &mut TestAppContext) {
         "restore must wait for the exact pending decision"
     );
 }
+
+#[ev_gui::test]
+fn observer_proposal_does_not_claim_hidden_preview(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    view.update(cx, |view, cx| {
+        view.discard_canvas(cx);
+        view.steering.set_controller("another-client".into());
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_canvas_draft(super::super::Draft::from_scene(scene()), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-proposal-0");
+    assert!(cx.debug_bounds("canvas-preview-unavailable").is_some());
+    assert!(cx.debug_bounds("canvas-proposal-accept").is_none());
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.canvas_marks(cx), scene().marks);
+        assert_eq!(view.steering.controller, "another-client");
+    });
+}
+
+#[ev_gui::test]
+fn losing_control_preserves_visible_dirty_draft(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    select_original(&view, cx);
+    let controller = view.read_with(cx, |view, _| view.steering.controller.clone());
+    view.update(cx, |view, cx| {
+        let editor = view.canvases.editor.as_ref().unwrap().editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor
+                .append_additions(crate::canvas_adapter::into_shapes(vec![mark('f', 90.)]), cx)
+                .unwrap();
+        });
+        view.steering.set_controller("another-client".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("canvas-readonly-draft").is_some());
+    assert!(cx.debug_bounds("annotation-editor").is_none());
+    assert!(cx.debug_bounds("canvas-save").is_none());
+    cx.simulate_keystrokes("backspace");
+    view.update(cx, |view, cx| {
+        view.transcript.state.closed = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("canvas-readonly-draft").is_some());
+    view.update(cx, |view, cx| {
+        assert_eq!(view.canvas_marks(cx).len(), 2);
+        assert!(view.canvas_dirty(cx));
+        view.close_canvas(cx);
+        assert!(view.canvases.confirm_close);
+        view.canvases.confirm_close = false;
+        view.transcript.state.closed = false;
+        view.steering.set_controller(controller);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.read(cx).canvases.focus(window, cx);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.canvas_marks(cx),
+            scene().marks,
+            "undo history survives control loss"
+        );
+    });
+}

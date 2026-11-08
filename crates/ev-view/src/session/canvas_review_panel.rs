@@ -220,16 +220,28 @@ impl SessionView {
             );
         }
         actions = actions.child(
-            button("canvas-proposal-dismiss", "Dismiss preview")
+            button("canvas-proposal-dismiss", "Dismiss details")
                 .on_click(cx.listener(|view, _, _, cx| view.dismiss_canvas_proposal(cx))),
         );
         review
             .child(actions)
-            .child(if proposal.decision.is_none() {
-                "Ghost additions are a preview only; originals and export are unchanged."
-            } else {
-                "Decision recorded. No local preview is active."
-            })
+            .when(
+                self.canvas_preview_unavailable() && proposal.decision.is_none(),
+                |review| {
+                    review.child(div().debug_selector(|| "canvas-preview-unavailable".into()).child(
+                    "Proposal preview unavailable in read-only mode. No ghost additions are shown.",
+                ))
+                },
+            )
+            .child(
+                if self.canvas_preview_unavailable() && proposal.decision.is_none() {
+                    "An editable canvas is required to preview additions."
+                } else if proposal.decision.is_none() {
+                    "Ghost additions are a preview only; originals and export are unchanged."
+                } else {
+                    "Decision recorded. No local preview is active."
+                },
+            )
             .child(format!(
                 "Selected object IDs: {}",
                 proposal.selected.join(", ")

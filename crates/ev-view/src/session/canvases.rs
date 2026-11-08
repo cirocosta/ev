@@ -59,6 +59,7 @@ struct Surface {
     toolbar: Entity<Toolbar>,
     image: Arc<ev_gui::RenderImage>,
     readonly_image: Option<Arc<ev_gui::RenderImage>>,
+    frozen_draft: Option<Arc<ev_gui::RenderImage>>,
     _events: Subscription,
     _changes: Subscription,
 }
@@ -90,6 +91,9 @@ impl Library {
     fn free(&mut self, cx: &mut ev_gui::App) {
         if let Some(surface) = self.editor.take() {
             cx.drop_image(surface.image);
+            if let Some(image) = surface.frozen_draft {
+                cx.drop_image(image);
+            }
             if let Some(image) = surface.readonly_image {
                 cx.drop_image(image);
             }
@@ -265,6 +269,7 @@ impl SessionView {
             toolbar,
             image,
             readonly_image,
+            frozen_draft: None,
             _events: events,
             _changes: changes,
         });
@@ -641,10 +646,28 @@ impl SessionView {
         reason = "one modal owns the document controls, confirmations, and drawing surface"
     )]
     pub(super) fn canvas_overlay(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let frozen = self.transcript.state.closed || self.takes().is_some();
+        let surface = self.canvases.editor.as_mut()?;
+        if frozen && surface.readonly_image.is_none() && surface.frozen_draft.is_none() {
+            // freeze presentation only; the editor retains selection, gestures and undo.
+            let editor = surface.editor.read(cx);
+            let draft = self.canvases.draft.as_ref()?;
+            let source = Source::blank(draft.width, draft.height);
+            match source.export(editor.shapes()).and_then(|bytes| {
+                image::load_from_memory(&bytes)
+                    .map(|image| crate::images::texture(image.to_rgba8()))
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(image) => surface.frozen_draft = Some(image),
+                Err(error) => self.canvases.error = Some(error),
+            }
+        } else if !frozen && let Some(image) = surface.frozen_draft.take() {
+            cx.drop_image(image);
+        }
         let surface = self.canvases.editor.as_ref()?;
         let draft = self.canvases.draft.as_ref()?;
         let dirty = self.canvas_dirty(cx);
@@ -653,8 +676,10 @@ impl SessionView {
             || surface.readonly_image.is_some();
         let status = if self.transcript.state.closed {
             "read-only: session closed"
-        } else if read_only {
+        } else if self.takes().is_some() {
             "read-only: another client controls the session"
+        } else if read_only {
+            "read-only: reopen after taking control"
         } else if self.canvases.loading {
             "saving or loading"
         } else if draft.pending.is_some() {
@@ -920,14 +945,24 @@ impl SessionView {
             }
             panel = panel.child(list);
         }
-        let content = if let Some(image) = &surface.readonly_image {
-            div().flex().flex_1().min_w_0().min_h_0().child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(ev_gui::img(image.clone()).w_full().h_full()),
-            )
+        let content = if let Some(image) = surface
+            .readonly_image
+            .as_ref()
+            .or(surface.frozen_draft.as_ref())
+        {
+            div()
+                .debug_selector(|| "canvas-readonly-draft".into())
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(ev_gui::img(image.clone()).w_full().h_full()),
+                )
         } else if read_only {
             div()
                 .flex()
@@ -935,7 +970,7 @@ impl SessionView {
                 .min_w_0()
                 .min_h_0()
                 .child(div().flex_1().child(
-                    "Session closed. The local draft is retained but cannot be edited or saved.",
+                    "Read-only draft preview unavailable. The local draft is retained but cannot be edited or saved.",
                 ))
         } else {
             div().flex().flex_1().min_w_0().min_h_0().child(

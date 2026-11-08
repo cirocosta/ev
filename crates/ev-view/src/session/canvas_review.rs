@@ -321,7 +321,22 @@ impl SessionView {
         None
     }
 
+    fn canvas_preview_unavailable(&self) -> bool {
+        self.transcript.state.closed
+            || self.takes().is_some()
+            || self
+                .canvases
+                .editor
+                .as_ref()
+                .is_some_and(|s| s.readonly_image.is_some())
+    }
+
     pub(super) fn show_canvas_proposal(&mut self, request: String, cx: &mut Context<Self>) {
+        if self.canvas_preview_unavailable() {
+            self.canvases.review.showing = Some(request);
+            cx.notify();
+            return;
+        }
         if !self.finish_canvas_edit(cx) {
             return;
         }
