@@ -1678,9 +1678,14 @@ mod tests {
         let started = observation(&run(
             &tools,
             "shell",
-            json!({"command":"bash -c 'trap \"touch cleaned; exit 0\" TERM; while :; do sleep 0.05; done'; echo after","yield_ms":300}),
+            json!({"command":"bash -c 'trap \"touch cleaned; exit 0\" TERM; touch ready; while :; do sleep 0.05; done'; echo after","yield_ms":0}),
         ));
         assert_eq!(started["running"], true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !directory.path().join("ready").exists() {
+            assert!(Instant::now() < deadline, "the trap was never set");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let stopped = observation(&run(
             &tools,
             "shell",
@@ -1704,7 +1709,7 @@ mod tests {
         ));
         assert_eq!(job["running"], false);
         let note = job["background"].as_str().unwrap_or_default();
-        assert!(note.contains("1 process"), "{job}");
+        assert!(note.starts_with("1 process it started"), "{job}");
         assert!(note.contains("without &"), "{job}");
         let plain = observation(&run(
             &tools,

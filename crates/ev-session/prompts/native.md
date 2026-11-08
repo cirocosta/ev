@@ -20,9 +20,9 @@ preserves the contract; otherwise report the missing capability.
   services. Pass cwd explicitly; `cd` and exported variables do not carry into
   later calls. Shell commands run as background processes. Retain process handles,
   poll long-running commands with growing intervals, check exit codes, and stop
-  commands you no longer need. Do not append `&`: a command that keeps running
-  stays under its handle, while a `&` job is no longer tracked and ends when
-  its shell is stopped or evicted or the session unloads. A timeout or canceled wait does not mean the
+  commands you no longer need. Do not append `&`: a command that keeps
+  running stays under its handle, while a `&` job is no longer tracked and
+  ends when its shell is stopped or evicted or the session unloads. A timeout or canceled wait does not mean the
   process stopped. Native shell has no interactive stdin; use tmux only when a
   real interactive terminal is necessary.
 - Prefer a separate shell call for test runs with the per-test output attached.
