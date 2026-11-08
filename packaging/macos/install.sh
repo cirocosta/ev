@@ -47,6 +47,23 @@ cleanup() {
     if [ -n "$wrapper" ]; then rm -f "$wrapper"; fi
 }
 
+# signing_identity ROOT: the certificate to sign with. A configured identity must
+# exist before anything is replaced; without one, sign ad hoc and warn, so a plain
+# make install keeps working. The check prints the pinned certificate hash.
+signing_identity() {
+    case "${SIGN_IDENTITY-}" in
+    '' | -)
+        echo 'warning: signing ad hoc; Accessibility and Microphone grants can be lost after a rebuild.' >&2
+        echo 'warning: run make signing-setup once to keep them across installs.' >&2
+        printf '%s' '-'
+        ;;
+    *)
+        "$1/packaging/macos/signing.sh" check "$SIGN_IDENTITY" ||
+            die "configured signing identity is unavailable: $SIGN_IDENTITY"
+        ;;
+    esac
+}
+
 # stage_app ROOT APP CLI: assemble and sign the bundle without touching the install.
 stage_app() {
     local root="$1" app="$2" cli="$3"
@@ -56,8 +73,10 @@ stage_app() {
     cp "$root/packaging/macos/ev.icns" "$app/Contents/Resources/"
     write_launcher "$cli" >"$app/Contents/MacOS/ev-launch"
     chmod 755 "$app/Contents/MacOS/ev-launch"
-    codesign --force --sign - "$app/Contents/MacOS/ev-view"
-    codesign --force --sign - "$app"
+    # the final image after the launcher's execs is ev-view, so it carries the
+    # bundle identifier; a privacy grant then binds to one identity, not two.
+    codesign --force --sign "$sign" --identifier dev.ev.view "$app/Contents/MacOS/ev-view"
+    codesign --force --sign "$sign" "$app"
     codesign --verify --deep --strict "$app"
 }
 
@@ -81,6 +100,7 @@ main() {
     bin=$(CDPATH= cd -- "$bin" && pwd)
     apps=$(CDPATH= cd -- "$apps" && pwd)
     [ -x "$bin/ev" ] || die 'install the standalone ev first'
+    sign=$(signing_identity "$root")
     stage=$(mktemp -d "$apps/.ev-install.XXXXXX")
     wrapper=
     trap cleanup EXIT

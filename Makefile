@@ -1,10 +1,15 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
-	install dev-install local-app-install workers server-perf server-scale \
-	macos-app macos-icon macos-test
+	install dev-install local-app-install signing-setup workers server-perf server-scale \
+	macos-app macos-icon macos-test dictation-e2e
 
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
+# a stable local identity keeps Accessibility and Microphone grants across
+# rebuilds. Without one, app installs sign ad hoc and macOS may ask again;
+# packaging/macos/signing.sh setup writes this file.
+-include .signing.local.mk
+SIGN_IDENTITY ?=
 CARGO_TARGET_DIR ?= target
 # cargo config must not move the outputs that recipes and scripts read from here.
 export CARGO_TARGET_DIR
@@ -30,13 +35,19 @@ install:
 	scripts/install.sh
 	$(if $(INSTALL_VIEW),$(MAKE) $(INSTALL_VIEW))
 
+# creating a signing identity changes your login Keychain and user code-signing
+# trust. Normal builds and installs never create or replace certificates.
+signing-setup:
+	packaging/macos/signing.sh setup
+
 workers:
 	scripts/build-workers.sh
 
 fmt:
 	cargo fmt --all
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh
+SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh \
+	crates/ev-dictation/tests/support/e2e.sh
 
 shell-fmt:
 	shfmt -i 4 -w $(SHELL_SCRIPTS)
@@ -46,7 +57,8 @@ shell-check:
 
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
-COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift crates/ev-tools/tests/support/strand.swift
+COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift crates/ev-tools/tests/support/strand.swift \
+	crates/ev-dictation/tests/support/keys.swift
 
 swift-format-version:
 	@test "$$("$(SWIFTFORMAT)" --version)" = "$(SWIFTFORMAT_VERSION)" || { \
@@ -83,6 +95,7 @@ test-install:
 view:
 	cargo build --profile $(VIEW_PROFILE) -p ev-view
 
+local-app-install: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
 local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),$(value APPDIR),$(APPDIR))
 local-app-install: export VIEW_BIN := $(VIEW_BIN)
@@ -122,6 +135,7 @@ server-scale:
 macos-app: VIEW_PROFILE = dist
 # the bundle script installs ev through its own make.
 macos-app: export CLI_PROFILE = dist
+macos-app: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 macos-app: view
 	VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
 
@@ -130,3 +144,8 @@ macos-icon:
 
 macos-test:
 	packaging/macos/test.sh
+
+# drives TextEdit and ev-view on this desktop, so it needs Accessibility, a
+# network and a codex login; read tests/support/e2e.sh before running it.
+dictation-e2e: view
+	crates/ev-dictation/tests/support/e2e.sh "$(VIEW_BIN)"

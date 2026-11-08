@@ -1,3 +1,4 @@
 /.agi.local/
+/.signing.local.mk
 /dist/
 /target/

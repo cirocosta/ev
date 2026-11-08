@@ -2,9 +2,11 @@
 
 The composer is the message box under a session's feed. You use it to send
 messages, run slash commands, attach images, answer the model's questions,
-write review comments, dictate, and talk by voice. This page explains the
-building blocks and their rules: a draft is never lost, nothing sends while
-a dictation holds the box, and control never changes hands silently.
+write review comments, and talk by voice. This page explains the building
+blocks and their rules: a draft is never lost, nothing sends while a voice
+holds the box, and control never changes hands silently.
+Computer-wide dictation is separate from the box, see
+[dictation](dictation.md).
 For the feed, see [feed.md](feed.md); for key bindings, see
 [commands.md](commands.md).
 
@@ -64,7 +66,7 @@ From top to bottom, `Composer::render` draws:
 - A "Resume answering" link after you left a question form.
 - Command chips while the box holds a `/` command, or a "Send review" chip
   while review comments wait (see [feed.md](feed.md)).
-- The field: attachment chips, the voice or dictation bar, and the editor.
+- The field: attachment chips, the voice bar, and the editor.
 - A footer with model and effort pickers, hints, control status, Stop, and Send. Controls wrap.
 
 The border color follows `Mode`: `Compose` ("Message"), `Search`,
@@ -73,9 +75,7 @@ The border color follows `Mode`: `Compose` ("Message"), `Search`,
 or a one-line `/plan ...`) and from whether Plan mode or a goal is active.
 The hint follows your bindings: `shortcuts::hints::composer` says "Enter to
 send, Cmd-Enter to queue, Ctrl-G to edit" with the defaults
-([shortcuts/hints.rs](../../crates/ev-view/src/shortcuts/hints.rs)). On
-macOS, unless a voice is on or command chips show, a microphone button takes
-the hint's place ("Click to dictate, or hold left Option-Space").
+([shortcuts/hints.rs](../../crates/ev-view/src/shortcuts/hints.rs)).
 
 ## Sending and control
 
@@ -83,8 +83,8 @@ the hint's place ("Click to dictate, or hold left Option-Space").
 [session/composing.rs](../../crates/ev-view/src/session/composing.rs) is
 the one path for a message. In order, it:
 
-1. Refuses while an image annotation is open, a dictation runs, or a
-   previous submit is in flight.
+1. Refuses while an image annotation is open or a previous submit is in
+   flight.
 2. Lets a `/` command run instead (`send_slash`).
 3. Trims the text, attaches waiting review comments as a review, and
    collects attachments with `Attaching::ready`, which fails with a notice
@@ -244,29 +244,6 @@ it. Only one project may organize a session. On submit, `freeze` turns the
 mentions into a project id and `VolumeInput`s with unique, filesystem-safe
 names. Images pasted before the session exists stay `Local` until it does.
 
-## Dictation
-
-Hold left Option-Space, or click the microphone in the footer, to dictate
-(macOS). The key handler in
-[session/dictating.rs](../../crates/ev-view/src/session/dictating.rs) reads
-the left Option key from the current event's device bits
-(`dictation::left_option`), because class-level modifier flags drop them.
-
-[dictation.rs](../../crates/ev-view/src/dictation.rs) calls `ev-voice` in-process.
-A lazy audio worker owns AVAudioEngine and pauses it between attempts; it never
-records while idle. Provider policy precedes capture; credentials and network
-cannot delay first-PCM readiness. Typed updates coalesce into one pending view
-wake. `ev dictate --stdio` remains an alternate frontend to the same backend.
-
-In the box, a dictation is one reversible transaction
-([editor/dictating.rs](../../crates/ev-view-ui/src/editor/dictating.rs)):
-`begin_dictation` keeps the original text, previews replace a provisional
-range, `finish_dictation` commits the final text, and `cancel_dictation`
-restores the original. While it runs (`Starting`, `Recording`,
-`Finishing`) every editor action, Send and slash commands included, is
-frozen; Esc, losing focus, or deactivating the window cancels it. On an
-error the captured text stays, marked as possibly incomplete.
-
 ## Voice and sound
 
 Voice is a spoken conversation the local server attaches to one session
@@ -279,20 +256,19 @@ Listening, Speaking, Muted, or "Voice stopped", and dictation is refused
 while a voice is on. The level meter
 ([voice/meter.rs](../../crates/ev-view/src/voice/meter.rs)) draws over the
 window in a slot the box leaves for it, so level frames redraw neither the
-feed nor the sidebar; dictation feeds the same meter.
+feed nor the sidebar.
 
 [sound.rs](../../crates/ev-view/src/sound.rs) plays cues on macOS through
 System Sound Services ([sound/macos.rs](../../crates/ev-view/src/sound/macos.rs)):
-`Ready`, `Success`, `Attention`, `Error` for raised notifications, and
-`DictationStart`/`DictationStop` when the microphone opens and closes. One
-cue plays at a time with at most one pending, and the higher-priority cue
-wins. `EV_VIEW_SOUNDS=0` turns them off.
+`Ready`, `Success`, `Attention` and `Error` for raised notifications. One cue
+plays at a time with at most one pending, and the higher-priority cue wins.
+`EV_VIEW_SOUNDS=0` turns them off. Dictation's own cues come from
+[dictation](dictation.md).
 
 ## Invariants and pitfalls
 
 - Keep composer state in `SessionView`; `Composer` is rebuilt per render.
 - Clear a draft only through `apply_draft` with the revision you sent.
-- Check `self.dictation` before acting on editor events.
 - Box edits call `panes.box_changed()`, which redraws the session view and
   leaves the feed pane as drawn. Do not redraw the feed per keystroke.
 - Composer keys come from the shortcut table under `Editor && Composer`

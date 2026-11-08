@@ -21,8 +21,8 @@ account's access.
   designed for long sessions and *many* long horizon sessions at once.
 - Configured projects that give each task its own Git workspace.
 - Remote machines and pods for running sessions somewhere else.
-- Skills, MCP servers, browser and desktop tools, subagents, and voice
-  dictation.
+- Skills, MCP servers, browser and desktop tools, subagents, voice input, and
+  computer-wide dictation into any app.
 
 ## Platforms
 

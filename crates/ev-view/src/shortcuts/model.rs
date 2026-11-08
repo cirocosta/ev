@@ -73,7 +73,8 @@ pub const CATALOG: &[Entry] = &[
         "cmd-r",
         crate::layout::ToggleInspector
     ),
-    // voice has no default key; /voice starts it.
+    // voice has no default key; /voice starts it. dictation's held left
+    // Option-Space belongs to the system-wide tap in ev-dictation, not here.
     Entry {
         id: "app.voice",
         name: "Start or End Voice",
