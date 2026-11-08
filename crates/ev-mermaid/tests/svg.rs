@@ -120,3 +120,12 @@ fn converts_every_example() {
         assert!(!out.contains("NaN"), "{}", path.display());
     }
 }
+
+#[test]
+fn escaped_tags_survive_edge_labels() {
+    for edge in ["A -->|\"&lt;b&gt;\"| B", "A -- \"&lt;b&gt;\" --> B"] {
+        let source = format!("flowchart LR\n{edge}\nN[\"&lt;b&gt;\"]");
+        let out = svg(&ev_mermaid::render(&source, &FixedWidth(0.56)).unwrap());
+        assert_eq!(out.matches("&lt;b&gt;").count(), 2, "{edge}: {out}");
+    }
+}
