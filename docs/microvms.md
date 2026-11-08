@@ -1,30 +1,75 @@
-# Native Firecracker lifecycle (experimental)
+# MicroVMs
 
-`ev vm up` prepares a minimal Linux x86_64 image containing ev, starts
-Firecracker, and waits for the guest server to answer its API. It is a local
-trusted-user prototype, not yet a cluster compute pool. The low-level `run`
-command remains available for explicitly supplied kernels and root images.
+The experimental `ev vm` commands supervise microVMs: small Linux guests run
+by [Firecracker](https://firecracker-microvm.github.io/), a virtual machine
+monitor (VMM). `ev vm up` boots its own ev server for isolated testing. It has
+no external network and cannot run model turns. It serves requests and event
+streams to the host via `--remote vm:DIR`, where `DIR` holds guest state.
+Read [Getting started](getting-started.md) and [Sessions](sessions.md) first.
 
-No host credentials, settings, journals, directories, or external network are
-inherited. The guest runs as root inside its own VM with loopback enabled. It
-includes basic Alpine utilities and real Bash, not a development toolchain. Model access needs a later explicit
-network and credential setup; booting the server does not supply either.
+For low-level `ev vm run`, supply a Firecracker binary, kernel, and root
+image. It adds no ev server. `ev vm doctor` checks what `up` needs.
+`status`, `shutdown`, `stop`, and `recover` work on guests from `up` or `run`.
 
-## Quick start
+Run only workloads you trust: `ev vm` is not hardened against a hostile guest.
+No Firecracker jailer drops privileges or confines the VMM; no control groups
+(cgroups) cap resources. It sets up no external network or dedicated account.
 
-Run on the Linux machine that will host the VMs. Install `curl`, `ldd` (usually
-`libc-bin`), Bash, and `mkfs.ext4` (`e2fsprogs`). An administrator must grant the account
-running ev access to `/dev/kvm`, normally through the `kvm` group:
+Pass `--state DIR` for the microVM's disk, logs, and launch record. Only `up`
+creates `DIR/client.sock`, the private proxy socket clients reach with
+`--remote vm:DIR`; see [Remote servers](remote.md#remote-servers). Anyone who
+can open it has guest administrator access because it has no authentication.
+Never expose it to other users or the network. `proxy::host` in
+[proxy.rs](../crates/ev-vm/src/proxy.rs) implements the proxy.
+
+Requests and event streams travel over vsock, a host-to-guest socket
+transport. In a guest that `up` prepared, `ev vm guest-bridge` relays these
+connections to `/data/state/ev.sock`, the server socket. `run` starts no bridge.
+
+```mermaid
+flowchart LR
+    C["Client: --remote vm:DIR"] -->|"DIR/client.sock"| P["proxy in ev vm up"]
+    P -->|"Firecracker vsock, DIR/vsock-N.sock"| B["ev vm guest-bridge"]
+    B -->|"/data/state/ev.sock"| G["Guest ev server"]
+```
+
+The `up` guest server keeps journals (durable session records) and runs child
+sessions itself. It does not use `ev worker`, the process the server runs
+inside a pod to execute a pod session's tools; see [Pods](remote.md#pods).
+It runs as root and inherits no host credentials, settings, journals, or
+directories. Its only network interface is loopback.
+
+## Requirements
+
+Both `up` and low-level `run` require:
+
+- Linux with read and write access to `/dev/kvm`, the Kernel-based Virtual
+  Machine (KVM) device, and support for process file descriptors (`pidfd`).
+- A private state directory on persistent storage, owned by you with no group
+  or other permission bits, under a trusted parent. The command creates it
+  with mode `0700`. Its resolved absolute path must be at most 80 bytes.
+
+Automatic guest preparation with `up` also requires an x86_64 host and `curl`,
+`ldd` (usually from `libc-bin`), Bash, and `mkfs.ext4` (from `e2fsprogs`).
+Install ev using the [build instructions](../README.md#build-and-install).
+
+An administrator can grant KVM access through the `kvm` group:
 
 ```sh
 sudo usermod -aG kvm "$(id -un)"
 ```
 
-Log in again or restart the ev service after its work finishes so the process
-inherits its new group. A temporary device ACL can be reset by host services;
-prefer group membership. For a current terminal whose account is already in the
-group, `sg kvm -c 'ev vm doctor'` can check access without restarting the server.
-Ev never invokes sudo or changes host permissions itself.
+Log in again so new shells pick up the group, or use `sg kvm -c 'ev vm doctor'`.
+Session shells inherit the host ev server's groups. Restart the host server
+after its sessions finish to run `ev vm` in a session's shell tool.
+Prefer the group to `/dev/kvm` permissions, which host services can reset.
+The command never invokes sudo or changes host permissions itself.
+
+`doctor` in [image.rs](../crates/ev-vm/src/linux/image.rs) checks what `up`
+needs: x86_64, KVM access, and preparation tools, not boot compatibility. It
+fails on other architectures even though `run` may work.
+
+## Quick start
 
 ```sh
 ev vm doctor
@@ -34,55 +79,88 @@ ev sessions --remote vm:./my-vm
 ev vm shutdown --state ./my-vm
 ```
 
-`up` stays in the foreground as the VM supervisor. Guest init executes a Bash
-runtime self-check before starting ev. The host announces readiness only after
-an actual ev API response and prints the guest connection argument. Use
-`--cwd /work` for guest sessions. `vm:DIR` connects only to that VM's private
-proxy; failures never start a host server or execute guest work on the host.
-Both ordinary requests and raw event following use the same proxy.
+`up` stays in the foreground as the supervisor: the host process that runs
+Firecracker and records its exit (`run` does the same). Guest init for `up`
+checks Bash and starts the server. The supervisor announces readiness after
+an application programming interface (API) response with the expected version.
+`up` prints the guest-session flags, `--remote vm:DIR --cwd /work`, where
+`/work` is the guest's working directory.
+Connection failures never start a host server or run guest work on the host.
 
-The first launch downloads SHA-256-pinned Firecracker 1.17.0, Linux 6.18.51,
-and Alpine 3.24.2 assets over HTTPS, then builds an ext4 image without root mounts.
-Downloads and extracted contents are bounded. The kernel pin is from the official
-Firecracker CI bucket, not a publisher signature. The current trusted ev binary
-and installed Bash, with their `ldd`-resolved runtime libraries, are copied; no
-arbitrary image binary is executed on the host. Runtime assembly is validated on
-glibc-based Ubuntu 26.04 x86_64; other libc combinations remain unverified. This
-is a minimal runtime image, not a promise that every optional tool, provider, or
-native integration is installed.
+After image preparation, readiness has a 60 s deadline. Each probe has a 2 s
+timeout; the supervisor retries after a 200 ms pause following a failed probe.
+It checks the deadline after failed probes, so a probe can extend the wait
+past 60 s. An API-version mismatch or timeout cancels the run, kills the
+VMM, and returns an error. Guest exit before readiness also fails. Inspect
+`DIR/vmm-GENERATION.log`; `GENERATION` is the launch number. Image preparation
+commands (downloads, `ldd`, and `mkfs.ext4`) write to `DIR/setup.log` instead.
+See `managed` and `ready` in [vm.rs](../crates/ev-cli/src/vm.rs).
 
-Assets and images are cached under `$XDG_CACHE_HOME/ev/microvm/v1`, or
-`$HOME/.cache/ev/microvm/v1`. `--cache DIR` selects a private cache, including one
-prepopulated with the exact pinned assets. Initial guest defaults are one vCPU,
-512 MiB RAM and a 512 MiB writable root disk. The base image contains no generated
-server identity or sessions. Each private disk creates those at first boot.
+```mermaid
+sequenceDiagram
+    participant U as ev vm up
+    participant F as Firecracker
+    participant G as Guest ev server
+    U->>U: First launch: fetch and verify assets, then prepare image
+    U->>F: Boot with private root disk
+    F->>G: Init checks Bash and starts server
+    loop Until response, guest exit, or 60 s deadline
+        U->>G: Probe API through proxy (2 s timeout)
+    end
+    alt Response with expected API version
+        U->>U: Announce ready and connection argument
+    else Timeout or API-version mismatch
+        U->>F: Cancel run, kill VMM, and reap process
+    else Guest exits before readiness
+        U->>U: Report failure and name VMM log
+    end
+```
 
-Restart with the same `up --state DIR`: it reuses the stored configuration, private
-disk, identity and sessions. It does not silently upgrade an existing guest when
-the host executable changes. New automatic guests retain the kernel and VMM
-in private state. After the first successful launch, an evicted image cache does
-not prevent restart: the private disk is reused without reopening or hashing its
-original base image. Retained boot assets are hash-verified on each launch. Use a
-new state directory to try a new build. A missing established private disk is an
-error, never a request to clone a fresh base. Recovery can finish a first
-preparation only when durable history proves that safe. Disks and logs are not
-automatically deleted.
+## Guest images and persistent state
 
-## Requirements
+`Manager::prepare_guest` in [image.rs](../crates/ev-vm/src/linux/image.rs)
+fetches Firecracker 1.17.0, Linux 6.18.51, and Alpine 3.24.2 on first launch.
+It checks 256-bit Secure Hash Algorithm (SHA-256) digests and fills an ext4
+image with `mkfs.ext4 -d`, without mounting it or needing root. The kernel pin
+is a digest from Firecracker's continuous integration bucket, not a signature.
 
-- Linux with read/write access to `/dev/kvm` and kernel pidfd support.
-- A compatible Firecracker executable, guest kernel, and bootable ext4 root image.
-- Trusted, stable asset files with independently verified SHA-256 digests.
-- A private state directory on persistent storage, with a path of at most 80 bytes.
+Downloads use HTTPS only, with a 10 s connection timeout, a 120 s total
+limit, and a 64 MiB size ceiling per download. The Alpine archive has ceilings
+of 20,000 entries and 256 MiB expanded content. The extracted Firecracker
+executable has a 32 MiB ceiling.
 
-KVM presence alone is insufficient. This initial runner does not configure the
-Firecracker jailer, cgroups, networking, or a dedicated host account. Do not treat
-it as a hardened service for hostile workloads. CPU and guest RAM are configured;
-the command does not enforce aggregate host budgets or writable disk growth limits.
+Image preparation copies trusted ev and Bash executables and their
+`ldd`-resolved libraries, never running arbitrary image binaries on the host.
+The image includes basic Alpine utilities, not a development toolchain or
+every ev integration. Do not assume every host libc combination works.
+
+The cache is `$XDG_CACHE_HOME/ev/microvm/v1`, or `$HOME/.cache/ev/microvm/v1` if
+`XDG_CACHE_HOME` is unset. If both are unset, it uses `DIR/cache/ev/microvm/v1`.
+Select another cache with `--cache CACHE`; it can hold the exact pinned assets.
+The command creates it with mode `0700` if missing. It must be owned by you
+with no group or other permission bits.
+
+`up` gives a guest 1 virtual processor, 512 MiB of memory, and a 512 MiB
+writable root disk, `DIR/rootfs.ext4`, holding identity and sessions. Restart
+with `ev vm up --state DIR` to reuse that disk. It keeps the ev executable
+copied at first launch, even after a host rebuild; use a new state directory
+for a different build. Each launch verifies retained kernel and VMM hashes.
+Restart neither reopens nor hashes the base image once the private disk
+exists, so it needs no cache.
+
+If `DIR/rootfs.ext4` is missing, ev refuses to recreate it from a fresh base
+image when the launch record (`DIR/state.json`) shows completed disk
+preparation, unknown disk history, or a launch in `starting` or `running`.
+See [Launch phases](#status-shutdown-forced-stop-and-recovery). Only a first
+disk preparation interrupted before Firecracker started permits creation
+after `ev vm recover`. `Record::requires_disk` in
+[linux.rs](../crates/ev-vm/src/linux.rs) makes this check.
 
 ## Low-level run with supplied assets
 
-Prepare a JSON configuration using absolute paths and actual SHA-256 digests:
+Supply compatible, trusted Firecracker, kernel, and bootable ext4 root image
+files with independently verified SHA-256 digests. Keep them stable during
+use. Replace `REPLACE_WITH_DIGEST` in this JSON with each file's actual digest:
 
 ```json
 {
@@ -95,123 +173,128 @@ Prepare a JSON configuration using absolute paths and actual SHA-256 digests:
 }
 ```
 
-The root image supplies init and guest services. No credentials or host directories
-are injected. The generated manifest has a root drive and vsock device, but no
-network device. Vsock does not supply Internet access or an ev protocol bridge.
+`cpus` must be 1 to 32 and `memory_mib` 128 to 65536, inclusive. Unknown fields
+are rejected. Asset paths must be absolute regular files with matching hashes.
+The root image supplies init and services. The manifest adds a root drive and
+vsock, but no network device. Vsock alone supplies neither Internet access
+nor an ev protocol bridge. `run` creates no client proxy or readiness checks.
 
 ```sh
-cargo build -p ev-cli
-# choose a NEW private directory; do not use personal ev server state.
-target/debug/ev vm run --state /tmp/ev-vm-example --config /absolute/vm.json
+# choose a new private directory, not personal ev server state.
+ev vm run --state ~/ev-vm-example --config /absolute/vm.json
 ```
 
-Run stays in the foreground until Firecracker exits. The source disk is cloned
-with FICLONE where supported, otherwise byte-copied, into private staging. Only
-complete, synchronized copies are renamed to `rootfs.ext4`. Subsequent runs reuse
-that private disk and require the identical configuration. Kernel and VMM hashes
-are verified before each run; the source root image is needed only to prepare a
-private disk. Low-level runs do not copy their supplied boot assets into state.
-Changes require a new state directory in this first version.
-
-Console output is retained in `vmm-GENERATION.log`. A `running` record means the
-host observed a spawned process, not that Linux booted or a guest ev server is
-healthy. A zero VMM exit code is not proof of clean guest filesystem shutdown.
+`run` supervises Firecracker until exit. It uses `FICLONE` for an independent
+copy sharing unchanged disk blocks at `DIR/rootfs.partial`, or copies bytes if
+unsupported. Only a complete, synchronized copy becomes `rootfs.ext4`. Restart
+requires identical settings, rechecks kernel and VMM hashes, and needs no base
+image. Unlike `up`, `run` retains no boot assets. Use new state for changed
+settings. A zero VMM exit alone does not prove clean filesystem shutdown.
 
 ## Status, shutdown, forced stop, and recovery
 
-For automatic guests, `ev vm shutdown --state DIR` asks Firecracker to send
-CtrlAltDel to guest PID 1. Guest init requests the ev shutdown API, waits for the
-server, stops the bridge, syncs and remounts the root read-only. It then requests
-guest reboot, which terminates this pinned Firecracker configuration; its kernel
-does not provide a poweroff device.
-A failed graceful shutdown does not silently become a forced kill. API acceptance
-is not completion: inspect the supervisor outcome and serial log. The guest's
-`EV_GUEST_SHUTDOWN_SYNCED` report is not a power-loss durability proof, and a
-compromised guest can forge it. `up` rejects a zero VMM exit without that report.
-
-From another terminal:
-
 ```sh
-target/debug/ev vm status --state /tmp/ev-vm-example
-target/debug/ev vm stop --state /tmp/ev-vm-example
+ev vm status --state DIR
+ev vm shutdown --state DIR
 ```
 
-Status prints the last durable record; it is not a live health probe. Stop and
-Ctrl-C request **forced termination**, not graceful guest shutdown. Stop checks the
-recorded host boot ID, then opens a pidfd before checking process start time and
-signaling that specific process. A reused PID is never signaled. The foreground
-supervisor reaps its child and publishes the exit record. Stop does not wait or
-publish an outcome; inspect status afterward.
+`ev vm status` prints the launch record as JSON, not a live health probe.
+`Phase` in [linux.rs](../crates/ev-vm/src/linux.rs) defines these values:
 
-If the supervisor dies, a VMM can outlive it. A new run refuses unresolved state,
-even if it acquired the directory lock. Stop can terminate an orphan with a
-recorded identity. Then explicitly reconcile:
+| `phase` | Meaning |
+| --- | --- |
+| `preparing` | Disk setup. Interrupted or failed setup needs `ev vm recover`. |
+| `starting` | The launch is about to spawn the VMM. |
+| `running` | A VMM process was spawned and recorded, not proof of guest health. |
+| `exited` | VMM reaped, launch canceled after disk setup, or spawn failed. |
+| `recovered` | Recovery reconciled an interrupted launch. |
+
+A new launch refuses an existing record unless its phase is `exited` or
+`recovered`. `ev vm shutdown` sends Firecracker the `SendCtrlAltDel` action for
+either guest type. A supplied `run` image must handle it through its own init.
+In a guest that `up` prepared, it signals guest process ID (PID) 1. Init runs
+`ev stop` to request server shutdown, waits for it, stops the guest bridge,
+syncs, and remounts the root read-only. It then reboots to exit Firecracker;
+the pinned kernel has no poweroff device. See `shutdown` in
+[linux.rs](../crates/ev-vm/src/linux.rs) and
+[init.sh](../crates/ev-vm/src/linux/init.sh).
+
+A failed graceful shutdown does not become a forced kill. If the guest's
+`ev stop` fails or exceeds 30 s, or the root remount fails, the serial console
+log (`DIR/vmm-GENERATION.log`) shows `EV_GUEST_SHUTDOWN_FAILED`. If the server
+does not exit within 10 s after `ev stop`, it instead shows
+`EV_GUEST_SHUTDOWN_FAILED_SERVER_TIMEOUT`. The guest and `up` keep running.
+Inspect the log, then explicitly force termination if needed:
 
 ```sh
-target/debug/ev vm recover --state /tmp/ev-vm-example
+ev vm stop --state DIR
 ```
 
-Recovery requires exclusive ownership. It resolves pre-spawn preparation, a
-recorded process that is absent, or a previous host boot. It never adopts a live
-VMM or claims an orphan was reaped. The spawn-to-identity-publication crash window
-is deliberately fail-closed: on the same boot, a launch without a recorded process
-identity cannot be automatically recovered. Preserve its evidence and establish
-manual termination before considering reuse; a host reboot resolves that ambiguity.
+`ev vm shutdown` returns when Firecracker accepts the request (a 204 reply
+within 3 s), not when the guest stops. Check the `up` supervisor's result or
+`ev vm status`, and read the serial log. The guest's `EV_GUEST_SHUTDOWN_SYNCED`
+report does not prove power-loss durability, and a compromised guest can forge
+it. For guests that `up` prepared, a zero VMM exit without that report fails.
 
-Choose a state path under a trusted parent directory. State transitions use
-synchronized temporary files and atomic rename. Keep the
-state directory and its lock inode intact. Never unlink/replace the directory or
-lock while a VMM may exist. This is cooperative ownership among trusted processes,
-not protection against another process with the same account. Disks and logs are
-retained; there is no automatic deletion or disk-fork command.
+Both `ev vm stop` and Ctrl-C request forced termination, not graceful shutdown.
+`ev vm stop` checks the host boot ID, opens a pidfd, and checks process start
+time before signaling that process, never a reused PID. The supervisor reaps
+its child and records the exit. `ev vm stop` neither waits nor records an
+outcome; run `ev vm status` afterward.
 
-## Verification and next boundary
+A VMM can outlive its supervisor. A new launch refuses unresolved state even
+after acquiring the exclusive lock on `DIR/lock`. `ev vm stop` can terminate
+an orphan with a recorded identity. Then reconcile the state explicitly:
+
+```sh
+ev vm recover --state DIR
+```
+
+`Manager::recover` in [linux.rs](../crates/ev-vm/src/linux.rs) requires
+exclusive access. It resolves pre-spawn preparation, an absent process, or a
+previous host boot, but never adopts a live VMM or claims an orphan was reaped.
+On the same host boot, recovery refuses a launch that reached `starting`
+without recording the VMM's PID. Identify and terminate only that launch's
+leftover Firecracker process, and keep the logs. Only a host reboot makes
+that directory recoverable; use a new state directory until then.
+
+Transitions synchronize temporary files before atomic rename. Never unlink
+or replace the state directory or `DIR/lock` while a VMM may exist. The lock
+does not protect against another process using the same account. Disks and
+logs are kept; there is no automatic deletion or disk-fork command. Processor
+and memory settings enforce neither aggregate budgets nor disk growth limits.
+
+## Verification
+
+Fixtures test supervision, not KVM boot, compatibility, or guest readiness:
 
 ```sh
 cargo test -p ev-vm -- --nocapture
 cargo test -p ev-cli --test vm -- --nocapture
 ```
 
-Unit fixtures use small executable stand-ins for process supervision; they do not
-prove KVM boot, Firecracker configuration compatibility, or guest readiness. A
-real boot requires explicit assets and accessible KVM. Keep that result separate
-from fixture tests.
-
-The opt-in KVM smoke expects a trusted guest init that writes
-`EV_VM_SMOKE_READY` to its serial console and powers off. It asserts the marker
-and a zero VMM exit within 120 seconds; it does not establish guest ev readiness.
-Supply the pinned configuration above and a **new**, short private state path:
+The [kvm.rs](../crates/ev-vm/tests/kvm.rs) smoke test requires trusted init
+that prints `EV_VM_SMOKE_READY` to serial and exits Firecracker with code 0
+within 120 s (`reboot -f` under `reboot=k`). It does not test ev readiness:
 
 ```sh
 EV_VM_SMOKE_CONFIG=/absolute/vm.json \
-EV_VM_SMOKE_STATE="$PWD/.agi.local/kvm-smoke-1" \
+EV_VM_SMOKE_STATE=/tmp/ev-kvm-smoke-new \
 cargo test -p ev-vm --test kvm -- --ignored --nocapture
 ```
 
-Smoke disks and logs remain at that path, including on failure. The test refuses
-an existing path and does not delete evidence. It is ignored in the default suite.
-
-The CLI also has an opt-in full guest-server journey. It creates two guests,
-uses both client transports, checks independent writes, moves only its own cache
-out of the way, and checks restart, forced stop, and supervisor-crash recovery.
-It uses no model provider and retains its evidence directory. The caller's cache
-is read only as a source of pinned downloads; missing assets are fetched into the
-test's own cache.
+The [vm_live.rs](../crates/ev-cli/tests/vm_live.rs) journey checks 2 guests,
+requests, event streams, independent writes, cache-free restart, forced stop,
+and supervisor-crash recovery without a model provider. It copies pinned
+downloads from the caller's cache and fetches missing assets into its own:
 
 ```sh
 cargo build --release -p ev-cli
 EV_VM_TEST_BINARY="$PWD/target/release/ev" \
-EV_VM_LIVE_DIR="$PWD/.agi.local/vm-live-new" \
+EV_VM_LIVE_DIR=/tmp/ev-vm-live-new \
 EV_VM_LIVE_CACHE="$HOME/.cache/ev/microvm/v1" \
 cargo test -p ev-cli --test vm_live -- --ignored --nocapture
 ```
 
-Use a new, short evidence directory on every run. These tests require actual KVM
-access; a compile or a default-suite ignore is not a live pass.
-
-The guest server owns its journals and native subagents independently of the
-existing worker-only pod lifecycle. The private host proxy intentionally grants
-guest-local administrator access to its owning host account. It is not an
-authenticated cluster route: never expose it to untrusted peers. Cluster routing,
-scoped credentials and egress, guest upgrades, development images, aggregate
-resource admission, and host hardening remain separate work.
+Both tests need KVM and a new, short evidence path, kept after every run.
+They are ignored by default; compilation or an ignored test is not a live pass.

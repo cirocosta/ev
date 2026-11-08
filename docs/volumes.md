@@ -1,82 +1,274 @@
-# Raw volume preparation and transfer
+# Volumes
 
-Volume storage operates on filesystem trees, not Git repositories. Git acquisition
-prepares a version volume; the store then copies its files like any other source.
-A session's workspace is its own volume, with inputs in named subdirectories.
-New inputs cannot occupy the root. Historical root layouts still replay and
-resume under their original request identity, without relocation or reset.
+A volume is a directory tree that the ev server owns and names with an ID,
+the volume handle. A session is one unit of agent work. Starting one from
+the command-line interface (CLI) with `--input`, `--pod`, or `--on POOL`
+creates a volume session. The server prepares its working directory, the
+session volume. Plain `ev` and `--cwd` use existing directories and create
+no volume. The server keeps a session volume after you archive its session
+and removes it when you delete the session with `ev sessions delete`.
+Until then, it is the session's output: you can copy its files into another
+session, export them as a tar archive, or pull them to another machine.
+Read [Sessions](sessions.md) first for command-line use.
+
+## Mental model
+
+A pod is the isolated place where a pod session's file and shell tools
+run (see [Pods](remote.md#pods)). `--on POOL` selects a compute pool, a named
+pod configuration in settings (see [Compute pools](remote.md#compute-pools)).
+
+An input is a named source of files that the server copies into the
+session volume. Each input to a new session gets its own subdirectory
+named after it. For a Git input, the server resolves a commit and prepares
+a version volume, a cached checkout of that commit. It copies the checkout
+into the session volume. A volume input copies an existing volume or one
+of its subdirectories. A server-directory input copies straight from a
+directory on the server, without an intermediate source volume.
+
+The server fills a new session volume in a staging area, then publishes
+it, making the completed volume visible as the session's working directory.
+See [Preparation and publication](#preparation-and-publication).
 
 ```mermaid
 flowchart LR
-    G[Git acquisition] --> V[Prepared volume]
-    D[Other filesystem data] --> V
-    V -->|bounded file workers| W[Session workspace]
-    V -->|raw tar stream| N[Another server]
-    N --> I[Validate and stage]
-    I --> P[Sync and publish]
+    G["Git input"] -->|prepares checkout| V["Version volume"]
+    V -->|copies checkout| S["Staged session volume"]
+    E["Existing volume"] -->|copies all or a subdirectory| S
+    D["Server directory"] -->|copies files directly| S
+    S -->|syncs and publishes| W["Session working directory"]
 ```
+
+Labels are key-value metadata that record where a volume came from. A
+session volume carries `session=<id>`; transferred volumes carry an
+`origin` label.
+
+A session owns a volume when the volume's `session` label names it. A
+session works in a volume when its working directory is inside it, for
+example one started with `--cwd` pointing there. Each volume a session
+copies from is a source volume. Before copying or exporting it, settle it:
+archive every session that owns or works in it with `ev close ID`.
+Archiving a pod session also copies the pod's working directory back into
+the volume (copy-back). If copy-back is still pending, run `ev close ID`
+again. See [Archive and delete](sessions.md#archive-and-delete) for pod
+cleanup options.
+
+Choose sources using [Inputs](sessions.md#inputs). For the `ev volumes`
+subcommands and their in-use refusals, read [Volumes](sessions.md#volumes)
+in Sessions.
+
+## Preparation and publication
+
+The volume store, in the `ev-store` crate, keeps volumes under
+`$EV_STATE/volumes/`. The server's state directory, `$EV_STATE`, defaults to
+`~/.local/state/ev` (`Paths::find` in
+[paths.rs](../crates/ev-cli/src/paths.rs)). A session volume's published
+`live/<handle>/data/` directory is its working directory on the server.
+
+The store builds each volume under `init/<handle>/data/`. Publication writes
+its metadata, flushes the staged data, renames `init/<handle>` to
+`live/<handle>`, and syncs both parent directories. Readers of the live
+store do not see a partially prepared volume. On Linux, flushing uses
+`syncfs`; on macOS, it syncs files and directories in child-before-parent
+order. If preparation fails or is abandoned before publication, the store
+tries to remove the staged directory.
+
+The server journals resolved inputs in the session's journal, its
+append-only, durable record. It then fills the volume and journals that it
+is ready; the session cannot execute before then.
+`POST /v1/volume-sessions` creates a volume session. Sending it again with
+the same session ID, inputs, pod request, and `project_id` resumes
+preparation. From the CLI, rerun the same command with `--id ID`. The server
+finishes what is missing without following a newer commit or resetting a
+ready volume. `fill` in
+[ev-session/volumes.rs](../crates/ev-session/src/volumes.rs) composes the
+inputs; `Staged::publish` in
+[volume.rs](../crates/ev-store/src/volume.rs) publishes the result.
+
+When a volume input's source is not settled, the route reports the refusal
+in a preparation stream: a streamed response with progress frames followed by a
+result or error frame (see [Streams](http-api.md#streams)). Its error frame
+has code `conflict` and arrives after the HTTP 200 response starts.
+`check_settled` in
+[ev-session/volumes.rs](../crates/ev-session/src/volumes.rs) enforces these
+checks; `prepared` in [stream.rs](../crates/ev-server/src/stream.rs) sends
+preparation errors as frames.
 
 ## Local copying
 
-The coordinator creates directories and symlinks. A scoped pool copies regular
-files, with at most twice the worker count queued as paths. Open descriptors and
-file-copy buffers stay worker-bounded. Workers drain queued paths after failure,
-then join before staging cleanup or source-lock release. Cancellation stops
-queued work between files; an active blocking file copy may finish first.
+Local copying fills a staged session volume on the server's own machine
+from a version volume, a volume input, or a server directory.
+[Transfer between servers](#transfer-between-servers) uses archives instead.
 
-The worker count is bounded by available parallelism and four, or two on Linux
-Btrfs destinations. Core count is not a throughput promise. The Btrfs limit
-reflects contention in the small-filesystem experiment below, not a universal
-hardware optimum. File cloning still probes the actual operation; filesystem
-identity does not establish reflink support.
+One thread walks the source, creates directories and symbolic links
+(symlinks), and queues regular files for copy threads. The pool uses the
+smaller of available parallelism and 4 threads. On Linux, the ceiling is
+2 threads when the destination's parent is on Btrfs. With 1 thread, the
+traversal thread copies files itself. The queue holds at most 2 paths per
+copy thread; regular-file descriptors and copy buffers scale with the
+thread count, not the tree size.
 
-- macOS tries `fclonefileat` for regular files at least 1 MiB with no filesystem
-  flags or extended attributes. It clones from the already-open source descriptor,
-  does not copy source ownership or ACLs, and finishes mode/mtime through a
-  read-only, no-follow descriptor. Other files use byte copying.
-- Linux attempts FICLONE per worker, falling back to `io::copy` and disabling
-  further clone attempts in that worker after a failure.
-- Existing destinations are never removed or truncated for fallback. Sources
-  must be regular files; no-follow/nonblocking opens also reject raced symlinks
-  and special files rather than cloning a directory or waiting on a FIFO.
+Copy threads drain queued paths after a failure and join before the store
+cleans up the staged volume or releases the shared lock that keeps the
+source volume from being deleted during the copy. Cancellation stops
+queued work between files; a blocking file copy already in progress may
+finish first. These rules live in `Copier::tree` in
+[volume.rs](../crates/ev-store/src/volume.rs).
 
-Regular-file modes and modification times retain the existing copy contract.
-Directory modes retain owner access and are applied after file workers join;
-directory mtimes are not explicitly restored by local copying. This is not a
-general ACL/xattr-preserving filesystem clone. Source
-volumes must be settled; copying a live host directory is not an application
-snapshot. Private file copies are not process or credential sandboxes.
+Copying includes these filtering and metadata rules:
 
-Publication still writes metadata, flushes data, renames staging into `live`,
-and syncs both parent directories. Linux uses `syncfs`; macOS syncs every file
-and directory in child-before-parent order. These boundaries were not weakened
-to improve benchmark results.
+- Server-directory inputs leave out paths reported by
+  `git ls-files --others --ignored --exclude-standard --directory` in the
+  source directory. Nothing is skipped for Git ignores outside a checkout
+  or when Git fails.
+- Traversal silently skips sockets, named pipes (first-in, first-out
+  special files, or FIFOs), and devices. A regular file that becomes a
+  symlink or special file before it is opened fails the copy. The open does
+  not follow symlinks or block waiting for a FIFO writer.
+- Symlinks are recreated with their literal targets. A copied link can
+  still point outside the working directory.
+- Regular files take the source's permission bits and modification time.
+  Directories take the source's permission bits plus owner read, write,
+  and execute access. Directory modes are finalized after file work ends;
+  local copying does not explicitly restore directory modification times.
 
-## Portable server-to-server transfer
+The copier can use a reflink, a filesystem clone that shares file data
+until either copy changes. Regular-file copies remain independent of their
+sources, whether cloned or byte-copied. Cloning probes the actual operation
+rather than assuming support from a filesystem name:
 
-Export/import uses raw tar bytes plus ev's end marker, not Git fetch, bundles,
-server commands, or repository negotiation. It preserves portable file content,
-modes, mtimes, empty directories, and accepted symlinks under the archive policy.
-There is no compression, live mount, or background synchronization.
+- macOS tries `fclonefileat` for regular files of at least 1 MiB with no
+  filesystem flags or extended attributes. It clones from the open source
+  descriptor without copying ownership or access control lists (ACLs).
+  Other files use byte copying.
+- Linux tries `FICLONE` in each copy thread. After a clone failure, that
+  thread uses `io::copy` and stops trying clones for subsequent files.
+- Existing destinations are not removed or truncated to make fallback
+  succeed.
 
-One producer streams export through four queued chunks of at most 256 KiB.
-Backpressure stops production when the consumer is slower. Archive validation and
-extraction remain ordered. Upload read-ahead was measured but not selected: it
-did not consistently improve complete readiness. Independent transfers can run
-concurrently without buffering a whole volume in memory.
+`GET /v1/volumes/{handle}` returns `copy_mode`; the `ev volumes` listing
+prints the same value. It describes local copying performed during
+preparation, not ongoing writes or transfer throughput:
 
-A canceled pull returns a terminal read error, not `Interrupted`, which standard
-read loops can retry indefinitely. This does not interrupt an already-blocked
-network read: its transport timeout still applies. Cancellation after download
-is also not rollback of publication; retry the same handle after an uncertain
-response. Uploads retain the 16 GiB limit and one-minute idle timeout. Failed
-exports do not emit a valid end marker; incomplete imports cannot publish.
+| Value | Meaning |
+| --- | --- |
+| `reflink` | Every locally copied regular file was cloned, with at least one file cloned. |
+| `copy` | At least one regular file used byte copying, even if others were cloned. |
+| `none` | No regular file passed through the local copier. Uploads and pulls also report this value. |
 
-## Reproduce production-path measurements
+`Copier::result` in [volume.rs](../crates/ev-store/src/volume.rs) records the
+mode, and `describe` in
+[ev-server/volumes.rs](../crates/ev-server/src/volumes.rs) exposes it.
 
-Run from the repository root. These ignored tests use bounded temporary fixtures,
-verify contents outside the timed copy/readiness phases, and remove their own
-volumes. Do not run competing builds or benchmarks for comparable results.
+## Transfer between servers
+
+You can move files to another server by exporting a volume and uploading
+the archive there, or by asking the destination server to pull the volume
+from the source. A client, such as the CLI, sends the request; for a pull,
+the destination server contacts the source server itself.
+
+Transfers carry uncompressed tar bytes followed by ev's end marker,
+`ev-archive-end\n`. They copy files only. They do not use Git's fetch
+protocol, keep a live mount, or keep the two copies in sync afterward. A
+plain tar archive without that marker is not a complete ev volume archive.
+See [Reach the server](http-api.md#reach-the-server) for access setup and
+[HTTP API routes](http-api-routes.md) for the route reference.
+
+| Route | Purpose and constraints |
+| --- | --- |
+| `GET /v1/volumes/{handle}/archive` | Export a settled volume as an archive stream; returns 409 `conflict` while the volume is not settled. |
+| `PUT /v1/volumes/{handle}` | Upload an archive, with a 16 GiB ceiling and a 60 s idle timeout. |
+| `POST /v1/volumes/pull` | Pull the handle in `volume` from `machine`, a name from the destination server's [Machines](remote.md#machines) list or a saved server profile. Requires `local` access; preparation has a 1 h deadline. |
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant D as Destination server
+    participant S as Source server
+    C->>D: POST /v1/volumes/pull
+    D->>S: GET /v1/volumes/{handle}
+    D->>S: GET /v1/volumes/{handle}/archive
+    S-->>D: tar stream and end marker
+    D->>D: import, check links, publish
+    D-->>C: result or error frame
+```
+
+The pull route's `local` access rule requires the trusted Unix socket and
+a nonempty `X-Ev-Client` header. Network callers receive 403 `forbidden`. A
+pull uses the destination server's credentials to contact the source. The
+handlers are in
+[ev-server/volumes.rs](../crates/ev-server/src/volumes.rs).
+
+The CLI uploads your current directory, minus what Git ignores, when it
+starts a pod session without inputs on a server that cannot see that
+directory. It uses the session ID as the upload handle. Once the session
+holds its own copy, the CLI attempts to remove the temporary upload. See
+`send` in [ev-cli/volumes.rs](../crates/ev-cli/src/volumes.rs).
+
+Export uses one producer with 4 queued chunks of at most 256 KiB each. A
+slower consumer blocks the producer instead of buffering a whole volume.
+An export fails if a file ends before its recorded size or its final size
+differs from its size when opened. This check does not detect every
+concurrent edit or make the export an application snapshot.
+
+## Archive contents and links
+
+Import extracts entries in archive order and checks each entry's type and
+path as it goes. It checks symlink targets only after the whole archive and
+its end marker arrive.
+
+An import accepts only regular files, directories, and symlinks. Any other
+entry type, including a hard-link entry, fails the import. It keeps file
+content, permission bits, file modification times, empty directories, and
+accepted symlinks. It drops ownership, extended attributes, and setuid,
+setgid, and sticky bits. Directories also gain owner read, write, and
+execute access.
+
+Export rewrites absolute links that point inside the exported tree as
+relative links, so they can resolve in the destination. Import checks that
+entry paths stay inside the volume and checks symlink targets through
+other links:
+
+- An upload drops links that cannot be verified to stay inside the volume.
+- A pull rejects the whole archive if any link cannot be verified to stay
+  inside, with the error `volume archive links must stay inside the volume`.
+
+The check treats a link target that needs more than 40 symlink hops to
+resolve as unsafe, which also catches symlink loops.
+
+`append_symlink` and `unpack` in
+[volume.rs](../crates/ev-store/src/volume.rs) implement these rules.
+
+## Failed transfers and retries
+
+A failed export does not emit a valid end marker, and an incomplete import
+cannot publish a new volume. Canceling a pull makes its next read fail, so
+the import stops instead of retrying the read. Cancellation cannot
+interrupt an already-blocked archive-body read; its idle timeout is 45 s.
+Canceling a pull after its download finishes does not undo it: if the
+import has already published, the volume stays.
+
+After an uncertain response, repeat the same upload or pull with the same
+handle. The server chooses the labels: an upload gets `origin=upload`, and
+a pull gets the source's labels with `origin` set to the source machine. If
+the handle is live with the same labels, the store returns that volume
+without replacing its files or reading the new archive.
+
+Different labels, for example a pull into a handle that was first uploaded,
+fail with `volume handle belongs to a different spec`. An upload returns
+this as 409 `conflict`; a pull returns it as an error frame with code
+`conflict` in its preparation stream, not an HTTP error status.
+
+A retried pull still contacts the source and requests an export before the
+destination checks its live handle. The source must remain reachable and
+exportable even if the destination already holds the volume. `Volumes::stage`
+in [volume.rs](../crates/ev-store/src/volume.rs) checks labels; `pull` in
+[ev-server/volumes.rs](../crates/ev-server/src/volumes.rs) performs the source
+requests.
+
+## Measure copy and transfer preparation
+
+Install the [build prerequisites](../README.md#build-and-install), then run
+these ignored benchmarks from the repository root without competing work:
 
 ```sh
 cargo test -p ev-store --release volume_copy_benchmark -- --ignored --nocapture
@@ -84,113 +276,25 @@ cargo test -p ev-store --release volume_repository_benchmark -- --ignored --noca
 cargo test -p ev-server --release --lib volume_transfer_benchmark -- --ignored --nocapture
 ```
 
-The store benchmark compares serial byte copying, serial automatic cloning, and
-2/4/8 workers. It reports copy and copy-plus-publication separately. The repository
-fixture contains tracked regular files from the checkout, not `.git` history,
-untracked work, or ignored build output. Fixture contents therefore vary by
-revision. The HTTP benchmark uses actual loopback TCP and production handlers,
-comparing bridge buffer sizes with one and four concurrent upload/export/import
-roundtrips. Individual upload and pull timings exclude content verification;
-batch totals include verification and must not be read as wire-only throughput.
+Store benchmarks compare serial byte copying, serial cloning, and 2, 4,
+and 8 copy threads. They report copy time and time until publication. See
+[volume/perf.rs](../crates/ev-store/src/volume/perf.rs).
 
-### Observed macOS results
+The loopback TCP benchmark uses production handlers to compare 0, 64 KiB,
+256 KiB, and 1 MiB upload read-ahead at 1 or 4 concurrent transfers. Batch
+totals include verification; individual upload and import timings exclude
+it. Loopback does not establish cross-host throughput. See
+[volumes/perf.rs](../crates/ev-server/src/volumes/perf.rs).
 
-Base `04c281a66717d951a9937d007edcfb8fa443f9ec` plus this implementation,
-Darwin arm64 25.6.0, APFS/internal SSD, 12 logical CPUs. Release store tests,
-three interleaved repetitions, warm/uncontrolled caches and host activity.
-Times are milliseconds, median [min, max]. No power-loss test was performed.
+## Pitfalls and invariants
 
-| Fixture | Serial byte-copy phase | Four-worker automatic copy phase |
-| --- | ---: | ---: |
-| 1,024 x 8 KiB | 130.322 [119.359, 146.695] | 92.959 [91.833, 95.923] |
-| 32 x 1 MiB | 26.923 [25.616, 34.327] | 3.770 [3.539, 3.798] |
-| 4 x 16 MiB | 45.426 [43.013, 51.508] | 0.738 [0.732, 0.754] |
-| 1,109 tracked source files | 162.033 [156.277, 326.723] | 106.644 [104.632, 107.194] |
-
-For the tracked-source fixture, copy-plus-publication medians were 280.720 ms
-[278.285, 460.382] serial byte-copy and 226.432 ms [224.480, 233.165]
-with four workers. Eight workers had a slower copy median of 150.112 ms.
-This supports the bounded pool; it does not establish an optimum on every disk.
-Synthetic medium/large fixtures used repeated payload bytes. Mixed trees report
-`copy` if any file used bytes, so that label alone does not count cloned files.
-Per-entry synchronization remains material and noisy; faster copy time is not
-a proportional end-to-end session-start speedup. `/usr/bin/time -l` on the
-compiled release test binary (excluding compilation) measured the complete
-synthetic run at 0.13 s user / 6.33 s system CPU and 41.9 MiB maximum RSS;
-the repository run used 0.15 s / 8.88 s and 10.1 MiB. These totals include
-all configurations, fixture creation, verification and cleanup, not just copying.
-
-### Observed HTTP results
-
-The release loopback benchmark used 512 x 8 KiB files or 4 x 8 MiB files,
-three interleaved repetitions per buffer/transfer-count cell. Single-upload
-readiness includes extraction, validation and publication. Milliseconds:
-
-| Fixture | No read-ahead, median [min, max] | 1 MiB read-ahead, median [min, max] |
-| --- | ---: | ---: |
-| 512 small files | 147.665 [122.927, 157.771] | 145.808 [144.026, 150.645] |
-| 4 large files | 47.013 [46.194, 74.254] | 51.235 [44.557, 52.456] |
-
-64 KiB and 256 KiB candidates also failed to establish a consistent improvement.
-The four-transfer byte-verified batch, including upload and exported-stream
-import/publication, had medians of 1,204.411 ms for small files and 378.151 ms
-for large files without read-ahead. This checks bounded overlapping transfers,
-not saturation of an external link. No network bandwidth, packet-loss, idle-read
-cancellation or cross-host throughput guarantee follows from loopback.
-
-### Linux primitive comparison
-
-The separate disposable Lima experiment used Ubuntu 26.04.1, Linux
-7.0.0-34-generic aarch64, four CPUs, a 12 GiB virtual disk, and three owned
-768 MiB loopback images. Tools: e2fsprogs 1.47.2, xfsprogs 6.18.0,
-btrfs-progs 6.17.1. This is a Python/syscall experiment, not an ev benchmark.
-
-Each file method included data/metadata fsync; totals below include final
-`syncfs`. Three interleaved method repetitions, warm caches. Single-worker
-median milliseconds:
-
-| Filesystem/method | 512 x 4 KiB | Mixed 17 MiB | 4 x 8 MiB |
-| --- | ---: | ---: | ---: |
-| ext4 read/write | 552.458 | 247.653 | 20.613 |
-| ext4 copy_file_range | 598.042 | 255.387 | 22.542 |
-| XFS read/write | 466.116 | 181.345 | 16.672 |
-| XFS FICLONE | 297.721 | 143.933 | 2.786 |
-| Btrfs read/write | 513.719 | 291.359 | 25.220 |
-| Btrfs FICLONE | 483.943 | 265.858 | 4.257 |
-| Btrfs writable snapshot | 1.590 | 1.661 | 1.562 |
-
-ext4 rejected FICLONE with errno 95. `copy_file_range` did not justify a new
-ext4-specific path in these trials; Rust's existing copy path remains the
-baseline. On reflink filesystems `copy_file_range` can share extents, so it is
-not an independent byte-copy control.
-
-XFS small-file FICLONE improved from 297.721 ms at one worker to 182.360 ms
-at four. Btrfs instead regressed from 483.943 ms at one worker and 438.976 ms
-at two to 1,361.129 ms at four. File methods verified hashes, modes, nanosecond
-mtimes, source/sibling write independence, and survival after source deletion.
-
-Btrfs snapshots require prepared subvolumes, exclude nested subvolume contents,
-and change lifecycle/composition semantics. They are not implemented as a store
-backend here. Three final delete calls returned in 1.752 ms; waiting for eleven
-accumulated pending deletions and syncing took 26.162 seconds. Data Used fell to
-zero, but allocated chunks did not shrink. This is internal cleanup, not host
-reclamation timing or an isolated per-snapshot deletion cost.
-
-The lab that produced these samples is no longer in the tree; find it with
-`git log --diff-filter=D -- scripts/volume-linux-lab.sh`.
-
-The lab emits JSON samples and checks nested-subvolume and deletion behavior.
-Worker order and filesystem order are not randomized. Per-file fsync, Python,
-virtual storage and shared host caches affect results. It does not test sparse
-files, ACLs, crashes, real-device throughput, or physical exclusive allocation.
-No filesystem conversion or privileged host mount is required by ev.
-
-## Decision
-
-Keep native directory volumes, bounded file workers and capability-probed file
-cloning. Preserve portable ordered tar transfer and bounded chunks; retain the
-unbuffered upload path because read-ahead did not establish a readiness win. Do not
-add a Git-specific transfer protocol, speculative extraction pool, ext4-specific
-syscall path, or Btrfs snapshot backend from these measurements alone. A future
-snapshot backend needs explicit subvolume ownership, composition, quiescence,
-recovery, and reclaim policy, plus representative production readiness evidence.
+- A session volume is a private copy of files, not a process or credential
+  sandbox. Tools can reach files and credentials outside it if their
+  execution environment permits it. Local copying is not a general ACL- or
+  extended-attribute-preserving filesystem clone.
+- Copying a live server directory is not an application snapshot. Settle
+  external writers yourself before copying data that needs consistency.
+- Local copying and archive transfer apply different symlink policies.
+  A link kept by a local copy can be dropped by an upload or reject a pull.
+- Publication protects readers from partial preparation. It does not make
+  a published session volume immutable.
