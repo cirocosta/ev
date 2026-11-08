@@ -83,6 +83,21 @@ fn payloads(text: &str) -> Vec<Vec<u16>> {
     payloads
 }
 
+/// Stops a revision at the first rejected keystroke, including erasure.
+fn apply(edit: &Edit<'_>, mut post: impl FnMut(u16, &[u16]) -> bool) -> bool {
+    for _ in 0..edit.backspaces {
+        if !post(sys::KEY_DELETE, &[]) {
+            return false;
+        }
+    }
+    for payload in payloads(edit.insert) {
+        if !post(0, &payload) {
+            return false;
+        }
+    }
+    true
+}
+
 pub struct Typist {
     source: sys::CGEventSourceRef,
     /// What this dictation has typed so far, as the field now shows it.
@@ -98,26 +113,30 @@ impl Typist {
     }
 
     /// Makes the dictated span read `transcript`.
-    pub fn show(&mut self, transcript: &str) {
+    pub fn show(&mut self, transcript: &str, target_pid: Option<i32>) -> bool {
         let wanted = single_line(transcript);
         let edit = diff(&self.on_screen, &wanted);
-        for _ in 0..edit.backspaces {
-            self.post(sys::KEY_DELETE, &[]);
-        }
-        for payload in payloads(edit.insert) {
-            self.post(0, &payload);
+        if !apply(&edit, |keycode, text| {
+            if target_pid.is_none() || sys::focused_pid() != target_pid {
+                return false;
+            }
+            self.post(target_pid.expect("verified target"), keycode, text);
+            true
+        }) {
+            return false;
         }
         self.on_screen = wanted;
+        true
     }
 
-    fn post(&self, keycode: u16, text: &[u16]) {
-        sys::post_key(self.source, keycode, text, EVENT_MARK);
+    fn post(&self, target_pid: i32, keycode: u16, text: &[u16]) {
+        sys::post_key(self.source, target_pid, keycode, text, EVENT_MARK);
         thread::sleep(KEY_INTERVAL);
     }
 
     /// Removes everything this dictation typed.
-    pub fn erase(&mut self) {
-        self.show("");
+    pub fn erase(&mut self, target_pid: Option<i32>) -> bool {
+        self.show("", target_pid)
     }
 
     /// Forgets the span; the next dictation starts fresh at the caret.
@@ -196,14 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_stops_at_the_first_rejected_keystroke() {
+        for edit in [edit(500, "replacement"), edit(0, &"x".repeat(100))] {
+            let mut attempted = 0;
+            assert!(!apply(&edit, |_, _| {
+                attempted += 1;
+                attempted < 3
+            }));
+            assert_eq!(attempted, 3, "no edits after focus is lost");
+        }
+    }
+
+    #[test]
     fn a_fresh_typist_has_typed_nothing() {
         let mut typist = Typist::new();
         assert_eq!(typist.on_screen(), "");
-        typist.show("hello");
-        assert_eq!(typist.on_screen(), "hello");
-        typist.erase();
+        assert!(!typist.show("hello", None), "unknown focus posts nothing");
         assert_eq!(typist.on_screen(), "");
-        typist.show("again");
+        typist.on_screen = "previous capture".into();
         typist.reset();
         assert_eq!(typist.on_screen(), "");
     }

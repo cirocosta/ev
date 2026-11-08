@@ -159,7 +159,7 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
         dictation.abandon();
         (self.show)(self.generation, Status::Idle);
         if still_focused(dictation.target_pid) {
-            self.typist.erase();
+            self.typist.erase(dictation.target_pid);
         }
     }
 
@@ -181,9 +181,9 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
                 (self.show)(self.generation, Status::Transcribing);
             }
             Update::Preview(transcript) | Update::Final(transcript) => {
-                if still_focused(dictation.target_pid) {
-                    self.typist.show(&transcript);
-                } else {
+                if !still_focused(dictation.target_pid)
+                    || !self.typist.show(&transcript, dictation.target_pid)
+                {
                     dictation.abandon();
                     dictation.reported_error = true;
                     self.fail("focus moved to another app; dictation stopped");
@@ -245,12 +245,9 @@ fn trace(update: &Update) {
     log::write(&message);
 }
 
-/// Unknown focus is trusted; a known, different app is not.
+/// Unknown focus cannot authorize editing a globally focused field.
 fn still_focused(target_pid: Option<i32>) -> bool {
-    match (target_pid, sys::focused_pid()) {
-        (Some(target), Some(focused)) => target == focused,
-        _ => true,
-    }
+    target_pid.is_some() && target_pid == sys::focused_pid()
 }
 
 #[cfg(test)]
@@ -276,6 +273,28 @@ mod tests {
             }),
             generation: 7,
         }
+    }
+
+    #[test]
+    fn unknown_focus_abandons_typing_and_ignores_later_updates() {
+        let statuses = RefCell::new(Vec::new());
+        let mut coordinator = coordinator(&statuses, Phase::Recording);
+        coordinator.on_update(7, Update::Preview("do not type".into()));
+        assert!(matches!(
+            coordinator.current.as_ref().unwrap().phase,
+            Phase::Abandoned
+        ));
+        assert_eq!(coordinator.typist.on_screen(), "");
+        coordinator.on_update(7, Update::Final("also ignored".into()));
+        coordinator.cancel();
+        coordinator.on_ended(7);
+        assert_eq!(
+            *statuses.borrow(),
+            vec![Status::Error(
+                "focus moved to another app; dictation stopped".into()
+            )]
+        );
+        assert!(coordinator.current.is_none());
     }
 
     #[test]

@@ -101,16 +101,21 @@ fn start_coordinator() {
 /// Turns computer-wide dictation on or off. Off by default: with it off ev
 /// creates no tap and shows no permission prompt.
 pub fn set_enabled(enabled: bool) {
-    EPOCH.fetch_add(1, Ordering::SeqCst);
-    // the flag settles first, so a gesture that slips past the tap's check
-    // cannot start a session after the coordinator was told to stop.
-    ENABLED.store(enabled, Ordering::SeqCst);
+    update_enabled(&ENABLED, &EPOCH, enabled);
     #[cfg(target_os = "macos")]
     menu_bar::set_visible(enabled);
     if enabled {
         enable();
     } else {
         stop();
+    }
+}
+
+fn update_enabled(flag: &AtomicBool, epoch: &AtomicU64, enabled: bool) {
+    // settle the flag before invalidating held keys. Reapplying a saved
+    // setting must not forget a hold whose release is still on its way.
+    if flag.swap(enabled, Ordering::SeqCst) != enabled {
+        epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -192,6 +197,24 @@ fn show(generation: u64, status: Status) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reapplying_the_setting_preserves_the_hotkey_epoch() {
+        use super::{AtomicBool, AtomicU64, Ordering, update_enabled};
+
+        let flag = AtomicBool::new(false);
+        let epoch = AtomicU64::new(0);
+        update_enabled(&flag, &epoch, false);
+        assert_eq!(epoch.load(Ordering::SeqCst), 0);
+        update_enabled(&flag, &epoch, true);
+        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(epoch.load(Ordering::SeqCst), 1);
+        update_enabled(&flag, &epoch, true);
+        assert_eq!(epoch.load(Ordering::SeqCst), 1, "a live hold stays tracked");
+        update_enabled(&flag, &epoch, false);
+        assert!(!flag.load(Ordering::SeqCst));
+        assert_eq!(epoch.load(Ordering::SeqCst), 2);
+    }
+
     // macOS would prompt for the microphone and Accessibility here, so the
     // switch is only driven where enabling has nothing to install.
     #[cfg(not(target_os = "macos"))]
