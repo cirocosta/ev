@@ -30,7 +30,10 @@ pub(crate) struct Image {
     pub prepared: Arc<Prepared>,
 }
 
+pub(crate) use super::canvases::Transfer as Canvas;
+
 pub(crate) struct Origin {
+    pub canvases: Vec<Canvas>,
     pub view: Entity<SessionView>,
     pub images: Vec<Image>,
     pub uploaded: Vec<ev_protocol::Attachment>,
@@ -115,7 +118,6 @@ impl SessionView {
         let initial = self.initial.as_mut().expect("empty session");
         initial.pending = true;
         initial.frozen = images.iter().map(|image| image.key).collect();
-        self.attaching.building = None;
         self.editor.update(cx, |editor, cx| {
             editor.set_text("", cx);
             editor.set_suggesting(false);
@@ -130,8 +132,7 @@ impl SessionView {
         id: &str,
         client: Client,
         clients: super::Clients,
-        images: &[Image],
-        uploaded: &[ev_protocol::Attachment],
+        origin: &Origin,
         cx: &mut Context<Self>,
     ) {
         let Some(initial) = self.initial.take() else {
@@ -140,7 +141,8 @@ impl SessionView {
         self.id = id.into();
         self.client = client;
         self.clients = clients;
-        self.bind_initial_images(&initial.frozen, images, uploaded, cx);
+        self.bind_initial_images(&initial.frozen, &origin.images, &origin.uploaded, cx);
+        self.bind_initial_canvases(&origin.canvases);
         self.reviewing = super::reviewing::Reviewing::new(&self.machine, &self.id, cx);
         self.connection = super::Connection::Connecting;
         self.follow_task = Self::follow_session(self.client.clone(), self.id.clone(), cx);
@@ -199,6 +201,7 @@ impl SessionView {
                 view.attach_paths(paths.paths(), cx);
             }))
             .children(self.preview_overlay(window, &view, cx))
+            .children(self.canvas_overlay(window, cx))
             .child(body)
             .into_any_element()
     }

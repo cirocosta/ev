@@ -28,11 +28,6 @@ pub struct Attaching {
     pub pending: Vec<Pending>,
     /// Counts pasted images, which are named `Screenshot N`.
     pasted: usize,
-    /// Counts drawings, which are named `Canvas N`.
-    pub(super) canvases: usize,
-    /// the request that owns the canvas build, if any.
-    pub(super) building: Option<u64>,
-    pub(super) next_canvas: u64,
     next_key: u64,
     /// Thumbnails of the images of the session, by ref.
     thumbs: HashMap<String, Loaded>,
@@ -56,9 +51,6 @@ impl Attaching {
         Self {
             pending: Vec::new(),
             pasted: 0,
-            canvases: 0,
-            building: None,
-            next_canvas: 0,
             next_key: 0,
             thumbs: HashMap::new(),
             wanted: Vec::new(),
@@ -110,9 +102,8 @@ impl Attaching {
         key
     }
 
-    /// Adds the chip a drawing starts from: local until Apply replaces it, so
-    /// canceling the canvas leaves nothing behind and a new session uploads
-    /// the sheet it ends with, never the blank one.
+    /// Adds a local preview pin. The scene owner retains the editable drawing
+    /// separately; this chip contains only the exact PNG selected to attach.
     pub(super) fn add_canvas(
         &mut self,
         name: String,
@@ -295,6 +286,14 @@ pub struct Pending {
     pub(super) applied: bool,
 }
 
+impl Pending {
+    pub(super) fn preview_matches(&self, prepared: &Prepared) -> bool {
+        self.prepared
+            .as_ref()
+            .is_some_and(|current| current.bytes == prepared.bytes)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Upload {
     Preparing,
@@ -410,6 +409,9 @@ impl SessionView {
     }
 
     pub(crate) fn initial_images(&self) -> Result<Vec<super::initial::Image>, String> {
+        if self.canvases.draft.is_some() {
+            return Err("Close the canvas editor before sending. Saved local scenes transfer with the first message.".into());
+        }
         if self.draft.is_some() || self.attaching.markup.is_some() {
             return Err("Finish editing the draft before sending".into());
         }

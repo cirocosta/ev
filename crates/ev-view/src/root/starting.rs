@@ -890,6 +890,16 @@ impl Root {
                 self.setups[at].session = session;
             }
             if self.setups[at].session.is_some() {
+                if self.setups[at].origin.as_ref().is_some_and(|origin| {
+                    origin
+                        .canvases
+                        .iter()
+                        .any(|canvas| canvas.receipt.is_none())
+                }) {
+                    self.set_setup(id, State::Failed,
+                        "The session exists, but editable canvas transfer is unresolved. Retry the retained transfer before discarding the first message; your local scenes are still in memory.", cx);
+                    return;
+                }
                 // discard the frozen intent, not the live conversation or next draft.
                 self.activate_origin(id, cx);
                 return;

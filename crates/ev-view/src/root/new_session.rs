@@ -161,6 +161,7 @@ impl Root {
                     plan,
                     Some(submit.first.clone()),
                     Some(crate::session::initial::Origin {
+                        canvases: submit.composer.read(cx).initial_canvases(),
                         view: submit.composer.clone(),
                         images: submit.images.clone(),
                         uploaded: Vec::new(),

@@ -20,6 +20,14 @@ use crate::annotation::{
     geometry::{Color, Source, Tool},
 };
 
+#[path = "canvas_local.rs"]
+mod local;
+pub(crate) use local::Transfer;
+
+#[cfg(test)]
+#[path = "canvas_local_tests.rs"]
+mod local_tests;
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -28,6 +36,7 @@ use crate::annotation::{
 pub(super) struct Library {
     pub(super) scenes: Vec<CanvasScene>,
     review: review::Review,
+    pub(super) local: Vec<Transfer>,
     pub(super) draft: Option<Draft>,
     editor: Option<Surface>,
     pub(super) loading: bool,
@@ -141,9 +150,28 @@ impl SessionView {
         if self.canvases.editor.is_some() || self.attaching.preview.is_some() {
             return;
         }
+        if self.initial.as_ref().is_some_and(|state| state.pending) {
+            self.canvas_failed(
+                "The first message is transferring your local canvases".into(),
+                cx,
+            );
+            return;
+        }
+        if self.initial.is_some() && self.canvases.local.len() >= 8 {
+            let scene = self.canvases.local[0].save.scene.clone();
+            self.open_canvas_draft(Draft::from_scene(scene), window, cx);
+            self.canvases.show_scenes = true;
+            self.canvases.error =
+                Some("The local canvas limit is 8. Open an existing canvas.".into());
+            return;
+        }
         let draft = Draft {
             id: ev_client::new_input_id(),
-            name: "Canvas".into(),
+            name: if self.initial.is_some() {
+                format!("Canvas {}", self.canvases.local.len() + 1)
+            } else {
+                "Canvas".into()
+            },
             width: 1024,
             height: 768,
             saved: None,
@@ -307,7 +335,7 @@ impl SessionView {
     }
 
     fn refresh_canvases(&mut self, cx: &mut Context<Self>) {
-        if self.canvases.loading {
+        if self.initial.is_some() || self.canvases.loading {
             return;
         }
         self.canvases.loading = true;
@@ -349,6 +377,10 @@ impl SessionView {
                 "Canvas is read-only or another request is in progress".into(),
                 cx,
             );
+            return;
+        }
+        if self.initial.is_some() {
+            self.save_local_canvas(cx);
             return;
         }
         let Some(draft) = self.canvases.draft.as_ref() else {
@@ -553,6 +585,8 @@ impl SessionView {
             "save outcome unknown"
         } else if dirty {
             "unsaved"
+        } else if self.initial.is_some() {
+            "saved locally in memory; transfers with the first message, not restart-recoverable"
         } else {
             "saved"
         };
@@ -579,8 +613,15 @@ impl SessionView {
             ));
         if !read_only {
             header = header.child(surface.toolbar.clone()).child(
-                button("canvas-save", "Save canvas")
-                    .on_click(cx.listener(|view, _, _, cx| view.canvas_button(cx))),
+                button(
+                    "canvas-save",
+                    if self.initial.is_some() {
+                        "Save locally"
+                    } else {
+                        "Save canvas"
+                    },
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.canvas_button(cx))),
             );
             header = header.child(button("canvas-attach", "Attach revision").on_click(
                 cx.listener(|view, _, _, cx| {
@@ -589,13 +630,8 @@ impl SessionView {
                     }
                     if view.canvas_dirty(cx) {
                         view.canvases.confirm_attach = true;
-                    } else if let Some(scene) = view
-                        .canvases
-                        .draft
-                        .as_ref()
-                        .and_then(|draft| draft.saved.as_ref())
-                    {
-                        view.attaching.restore(std::slice::from_ref(&scene.preview));
+                    } else {
+                        view.attach_canvas_revision(cx);
                     }
                     cx.notify();
                 }),
@@ -660,7 +696,7 @@ impl SessionView {
                 div()
                     .flex()
                     .gap_2()
-                    .child("Unsaved canvas changes")
+                    .child(if self.initial.is_some() { "Unsaved canvas changes. Local canvases exist only in memory and cannot be recovered after restart." } else { "Unsaved canvas changes" })
                     .when(!read_only, |row| {
                         row.child(button("canvas-save-close", "Save and close").on_click(
                             cx.listener(|view, _, _, cx| {
@@ -683,7 +719,15 @@ impl SessionView {
             );
         }
         if self.canvases.show_scenes {
-            let mut list = div().flex().flex_col().gap_1().child("Saved canvases");
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(if self.initial.is_some() {
+                    "Local canvases (memory only)"
+                } else {
+                    "Saved canvases"
+                });
             for (index, scene) in self.canvases.latest().into_iter().enumerate() {
                 let scene = scene.clone();
                 let label = format!("{} · revision {}", scene.name, scene.revision);

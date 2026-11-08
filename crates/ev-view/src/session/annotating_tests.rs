@@ -247,8 +247,12 @@ fn assert_marked(bytes: &[u8]) {
 }
 
 fn stroke(cx: &mut VisualTestContext) {
+    stroke_in(cx, "preview-image");
+}
+
+fn stroke_in(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
-    let bounds = cx.debug_bounds("preview-image").unwrap();
+    let bounds = cx.debug_bounds(selector).unwrap();
     let start = bounds.origin + point(bounds.size.width * 0.2, bounds.size.height * 0.2);
     let end = bounds.origin + point(bounds.size.width * 0.8, bounds.size.height * 0.8);
     cx.simulate_mouse_down(
@@ -982,154 +986,34 @@ fn assert_canvas(bytes: &[u8], dimensions: (u32, u32)) {
 }
 
 #[ev_gui::test]
-async fn legacy_pencil_opens_a_canvas_chip_and_cancel_leaves_nothing(cx: &mut TestAppContext) {
-    let (client, requests) = server(false);
-    let (view, cx) = setup(cx, client);
-    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
-    cx.run_until_parked();
-    view.read_with(cx, |v, cx| {
-        let pending = &v.attaching.pending[0];
-        assert_eq!(pending.name, "Canvas 1");
-        assert!(pending.canvas);
-        assert_eq!(pending.state, Upload::Local);
-        let preview = v.attaching.preview.as_ref().expect("canvas open");
-        assert_eq!(preview.target, Some(pending.key));
-        assert_eq!((preview.width, preview.height), (2048, 1360));
-        assert!(
-            v.attaching.ready().is_err(),
-            "an unsaved canvas cannot be sent"
-        );
-        // an empty sheet loses nothing, so closing it is not work.
-        assert!(!v.has_image_edit(cx));
-    });
-    assert!(cx.debug_bounds("annotation-editor").is_some());
-    click(cx, "annotation-Cancel");
-    view.read_with(cx, |v, _| {
-        assert!(v.attaching.pending.is_empty(), "cancel drops the chip");
-        assert!(v.attaching.preview.is_none());
-        assert!(v.attaching.markup.is_none());
-    });
-    assert!(
-        !requests
-            .try_iter()
-            .any(|(head, _)| head.starts_with("POST "))
-    );
-}
-
-#[ev_gui::test]
-async fn legacy_applying_a_canvas_uploads_the_drawn_sheet(cx: &mut TestAppContext) {
-    let (client, requests) = server(false);
-    let (view, cx) = setup(cx, client);
-    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
-    cx.run_until_parked();
-    let dimensions = view.read_with(cx, |v, _| {
-        let preview = v.attaching.preview.as_ref().unwrap();
-        (preview.width, preview.height)
-    });
-    click(cx, "annotation-Rectangle");
-    stroke(cx);
-    view.read_with(cx, |v, cx| assert!(v.has_image_edit(cx)));
-    click(cx, "annotation-Apply");
-    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
-    let (_, bytes) = request(
-        &requests,
-        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
-    );
-    assert_canvas(&bytes, dimensions);
-    view.read_with(cx, |v, _| {
-        let pending = &v.attaching.pending[0];
-        assert!(matches!(pending.state, Upload::Ready(_)), "apply saves it");
-        assert!(pending.canvas, "the chip stays the same drawing");
-        assert!(v.attaching.preview.is_none());
-    });
-}
-
-#[ev_gui::test]
 async fn new_session_canvas_stays_local_until_the_session_exists(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
     cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
     click(cx, "composer-draw");
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    wait_for(&view, cx, |v| v.canvases.draft.is_some()).await;
     cx.run_until_parked();
     click(cx, "annotation-Arrow");
-    stroke(cx);
-    click(cx, "annotation-Apply");
-    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    stroke_in(cx, "annotation-editor");
+    click(cx, "canvas-save");
+    wait_for(&view, cx, |v| !v.canvases.loading).await;
+    cx.run_until_parked();
+    click(cx, "canvas-close");
     view.read_with(cx, |v, _| {
-        assert_eq!(v.attaching.pending[0].state, Upload::Local);
-        let images = v.initial_images().unwrap();
-        assert_eq!(images[0].name, "Canvas 1");
-        assert_canvas(&images[0].prepared.bytes, (2048, 1360));
+        assert!(
+            v.attaching.pending.is_empty(),
+            "Save is distinct from Attach"
+        );
+        let canvases = v.initial_canvases();
+        assert_eq!(canvases.len(), 1);
+        assert_eq!(canvases[0].save.scene.name, "Canvas 1");
+        assert_canvas(&canvases[0].prepared.bytes, (1024, 768));
+        assert_eq!(canvases[0].save.scene.marks.len(), 1);
     });
     assert!(
         !requests.try_iter().any(|(head, _)| head.contains("/blobs")),
         "a new session uploads its canvas with the session, not before"
     );
-}
-
-#[ev_gui::test]
-async fn legacy_closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
-    let (client, requests) = server(false);
-    let (view, cx) = setup(cx, client);
-    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
-    cx.run_until_parked();
-    let dimensions = view.read_with(cx, |v, _| {
-        let preview = v.attaching.preview.as_ref().unwrap();
-        (preview.width, preview.height)
-    });
-    click(cx, "annotation-Rectangle");
-    stroke(cx);
-    // clicking the dimmed backdrop is a close, not a discard: the sheet is
-    // the only copy of the drawing.
-    let scrim = cx.debug_bounds("preview").unwrap();
-    cx.simulate_click(
-        scrim.origin + point(px(4.), px(4.)),
-        ev_gui::Modifiers::default(),
-    );
-    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
-    let (_, bytes) = request(
-        &requests,
-        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
-    );
-    assert_canvas(&bytes, dimensions);
-    view.read_with(cx, |v, _| {
-        assert!(matches!(v.attaching.pending[0].state, Upload::Ready(_)));
-        assert!(v.attaching.pending[0].applied);
-    });
-}
-
-#[ev_gui::test]
-async fn legacy_reopening_a_saved_canvas_and_closing_keeps_the_attachment(cx: &mut TestAppContext) {
-    let (client, _requests) = server(false);
-    let (view, cx) = setup(cx, client);
-    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
-    cx.run_until_parked();
-    click(cx, "annotation-Rectangle");
-    stroke(cx);
-    click(cx, "annotation-Apply");
-    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
-    let key = view.read_with(cx, |v, _| v.attaching.pending[0].key);
-    // the saved chip is an attachment now: opening it again and closing the
-    // sheet must not take it out of the message.
-    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
-    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
-    cx.run_until_parked();
-    let scrim = cx.debug_bounds("preview").unwrap();
-    cx.simulate_click(
-        scrim.origin + point(px(4.), px(4.)),
-        ev_gui::Modifiers::default(),
-    );
-    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
-    view.read_with(cx, |v, _| {
-        assert_eq!(v.attaching.pending.len(), 1, "the drawing stays attached");
-        assert!(v.attaching.pending[0].applied);
-        assert!(v.attaching.ready().is_ok(), "and the message can go");
-    });
 }
 
 #[ev_gui::test]
@@ -1147,235 +1031,6 @@ fn a_blank_canvas_never_leaves_as_an_attachment(cx: &mut TestAppContext) {
             v.attaching.ready().is_err(),
             "an unsaved canvas cannot ride along with a message"
         );
-    });
-}
-
-fn blank_canvas() -> Canvas {
-    let source = Arc::new(Source::blank(80, 60));
-    let bytes = source.export(&[]).unwrap();
-    Canvas {
-        image: images::texture(source.pixels.clone()),
-        prepared: Arc::new(images::prepare(&bytes).unwrap()),
-        source,
-    }
-}
-
-#[ev_gui::test]
-fn canvas_completion_cannot_append_after_initial_freeze(cx: &mut TestAppContext) {
-    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
-    view.update(cx, |v, cx| {
-        let request = v.begin_canvas().unwrap();
-        v.prepare_empty(&[], cx);
-        v.canvas_ready(&request, Ok(blank_canvas()), cx);
-        assert!(
-            v.attaching.pending.is_empty(),
-            "frozen input must not gain a blank canvas"
-        );
-        assert!(v.attaching.preview.is_none());
-    });
-}
-
-#[ev_gui::test]
-fn canvas_completion_cannot_replace_initial_preparation_notice(cx: &mut TestAppContext) {
-    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
-    view.update(cx, |v, cx| {
-        let request = v.begin_canvas().unwrap();
-        v.prepare_empty(&[], cx);
-        let notice = v.notice.clone();
-        v.canvas_ready(&request, Err("old build failed".into()), cx);
-        assert_eq!(
-            v.notice, notice,
-            "stale errors must not replace the new notice"
-        );
-    });
-}
-
-#[ev_gui::test]
-fn canvas_completion_cannot_open_over_hidden_composer(cx: &mut TestAppContext) {
-    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-    let (view, cx) = setup(cx, client);
-    view.update(cx, |v, cx| {
-        let request = v.begin_canvas().unwrap();
-        v.changing.open = true;
-        v.canvas_ready(&request, Ok(blank_canvas()), cx);
-        assert!(
-            v.attaching.pending.is_empty(),
-            "hidden composer must not gain a canvas"
-        );
-        assert!(v.attaching.preview.is_none());
-    });
-}
-
-fn other_preview(v: &mut SessionView, cx: &mut Context<SessionView>) {
-    let canvas = blank_canvas();
-    v.open_preview(
-        super::super::attaching::Preview {
-            name: "Other image".into(),
-            size: 0,
-            width: 80,
-            height: 60,
-            image: Some(canvas.image),
-            thumb: None,
-            id: 0,
-            source: Some(canvas.source),
-            target: None,
-            error: None,
-        },
-        cx,
-    );
-}
-
-#[ev_gui::test]
-fn canvas_completion_rechecks_origin_preview_intent_and_admission(cx: &mut TestAppContext) {
-    for state in [
-        "pending",
-        "bound",
-        "prepared bound",
-        "machine",
-        "endpoint",
-        "preview",
-        "closed preview",
-        "hidden",
-        "fork",
-        "closed",
-        "submitting",
-        "markup",
-    ] {
-        for error in [false, true] {
-            let client =
-                ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-            let (view, cx) =
-                cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
-            view.update(cx, |v, cx| {
-                if state == "markup" {
-                    v.initial = None;
-                }
-                let request = v.begin_canvas().unwrap();
-                match state {
-                    "pending" => v.initial.as_mut().unwrap().pending = true,
-                    "bound" | "prepared bound" => {
-                        if state == "prepared bound" {
-                            v.prepare_empty(&[], cx);
-                        }
-                        // simulate bind_empty's identity transition without starting a live follow.
-                        v.id = "real-session".into();
-                        v.initial = None;
-                    }
-                    "machine" => v.machine = "other".into(),
-                    "endpoint" => {
-                        v.client = ev_client::Client::new(
-                            ev_client::Endpoint::Tcp("127.0.0.1:2".into()),
-                            "test",
-                        );
-                    }
-                    "preview" => other_preview(v, cx),
-                    "closed preview" => {
-                        other_preview(v, cx);
-                        v.attaching.free_preview(cx);
-                    }
-                    "hidden" => v.changing.open = true,
-                    "fork" => v.restore_fork_composer(
-                        super::super::fork_composer::Saved {
-                            seq: 1,
-                            prompt: String::new(),
-                            attachments: Vec::new(),
-                            identity: None,
-                            draft: None,
-                        },
-                        cx,
-                    ),
-                    "closed" => v.transcript.state.closed = true,
-                    "submitting" => v.submitting = Some(1),
-                    "markup" => {
-                        other_preview(v, cx);
-                        v.start_markup(cx);
-                        assert!(v.attaching.markup.is_some());
-                    }
-                    _ => unreachable!(),
-                }
-                let preview = v.attaching.preview.as_ref().map(|p| p.id);
-                v.notice = Some("new notice".into());
-                let built = if error {
-                    Err("old error".into())
-                } else {
-                    Ok(blank_canvas())
-                };
-                v.canvas_ready(&request, built, cx);
-                assert!(v.attaching.pending.is_empty(), "{state}, error={error}");
-                assert_eq!(
-                    v.attaching.preview.as_ref().map(|p| p.id),
-                    preview,
-                    "{state}, error={error}"
-                );
-                assert_eq!(
-                    v.notice.as_deref(),
-                    Some("new notice"),
-                    "{state}, error={error}"
-                );
-                assert!(v.attaching.building.is_none());
-                assert_eq!(
-                    v.begin_canvas().is_some(),
-                    matches!(
-                        state,
-                        "bound" | "prepared bound" | "machine" | "endpoint" | "closed preview"
-                    ),
-                    "{state} admission"
-                );
-            });
-        }
-    }
-}
-
-#[ev_gui::test]
-fn old_canvas_completion_cannot_cancel_a_new_request(cx: &mut TestAppContext) {
-    for error in [false, true] {
-        let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-        let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
-        view.update(cx, |v, cx| {
-            let old = v.begin_canvas().unwrap();
-            assert!(v.begin_canvas().is_none(), "only one build at a time");
-            v.prepare_empty(&[], cx);
-            assert!(v.attaching.building.is_none());
-            // submission failed, so the same initial composer admits a new build.
-            v.initial.as_mut().unwrap().pending = false;
-            let new = v.begin_canvas().unwrap();
-            assert_ne!(old.token, new.token);
-            v.notice = Some("new notice".into());
-            let built = if error {
-                Err("old error".into())
-            } else {
-                Ok(blank_canvas())
-            };
-            v.canvas_ready(&old, built, cx);
-            assert_eq!(v.attaching.building, Some(new.token));
-            assert_eq!(v.notice.as_deref(), Some("new notice"));
-            assert!(v.attaching.pending.is_empty());
-            assert!(v.attaching.preview.is_none());
-            v.canvas_ready(&new, Ok(blank_canvas()), cx);
-            assert!(v.attaching.building.is_none());
-            assert_eq!(v.attaching.pending.len(), 1);
-            assert!(v.attaching.preview.is_some());
-        });
-    }
-}
-
-#[ev_gui::test]
-fn current_canvas_error_clears_its_request_and_reports_failure(cx: &mut TestAppContext) {
-    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
-    let (view, cx) = setup(cx, client);
-    view.update(cx, |v, cx| {
-        let request = v.begin_canvas().unwrap();
-        v.canvas_ready(&request, Err("build failed".into()), cx);
-        assert!(v.attaching.building.is_none());
-        assert_eq!(
-            v.notice.as_deref(),
-            Some("Could not start a canvas: build failed")
-        );
-        assert!(v.attaching.pending.is_empty());
-        assert!(v.attaching.preview.is_none());
-        assert!(v.begin_canvas().is_some(), "failure allows retry");
     });
 }
 

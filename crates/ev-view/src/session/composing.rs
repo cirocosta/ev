@@ -943,11 +943,7 @@ impl SessionView {
         Some(Box::new(
             move |_: &ev_gui::ClickEvent, window: &mut ev_gui::Window, cx: &mut ev_gui::App| {
                 view.update(cx, |view, cx| {
-                    if view.initial.is_some() {
-                        view.start_canvas(window, cx);
-                    } else {
-                        view.open_canvas(window, cx);
-                    }
+                    view.open_canvas(window, cx);
                 });
             },
         ))

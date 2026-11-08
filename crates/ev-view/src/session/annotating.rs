@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use ev_gui::{AppContext as _, Context, Entity, Subscription, Window};
+use ev_gui::{AppContext as _, Context, Entity, Subscription};
 
 use super::SessionView;
 use crate::annotation::{
     Editor, EditorEvent, Toolbar,
-    geometry::{Color, MAX_SIDE, Shape, Source, Tool},
+    geometry::{Color, Shape, Tool},
 };
 use crate::images::{self, Prepared};
 
@@ -28,23 +28,6 @@ pub(super) struct Markup {
     _events: Subscription,
 }
 
-/// What a canvas needs before it can open: the sheet, its pixels for the
-/// window, and the chip's thumbnail.
-struct Canvas {
-    source: Arc<Source>,
-    image: Arc<ev_gui::RenderImage>,
-    prepared: Arc<Prepared>,
-}
-
-// a build belongs to one composer destination and preview intent.
-struct CanvasRequest {
-    token: u64,
-    session: String,
-    machine: String,
-    endpoint: ev_client::Endpoint,
-    opened: u64,
-}
-
 // local exports have no server attachment until session submission.
 type Saved = (Arc<Prepared>, Arc<Vec<u8>>, Option<ev_protocol::Attachment>);
 
@@ -52,7 +35,8 @@ impl SessionView {
     /// Whether an open annotation holds marks or is saving them: a preview
     /// opens ready to draw, and only viewing it loses nothing.
     pub(crate) fn has_image_edit(&self, cx: &ev_gui::App) -> bool {
-        self.canvas_dirty(cx)
+        !self.canvases.local.is_empty()
+            || self.canvas_dirty(cx)
             || self.canvas_review_has_local_work(cx)
             || (self.canvases.loading && self.canvases.draft.is_some())
             || self
@@ -112,116 +96,6 @@ impl SessionView {
             editor,
             _events: events,
         });
-        cx.notify();
-    }
-
-    fn canvas_allowed(&self) -> bool {
-        !self.composer_hidden()
-            && self.fork_composer.is_none()
-            && !self.transcript.state.closed
-            && self.attaching.preview.is_none()
-            && self.attaching.markup.is_none()
-            && self.submitting.is_none()
-            && !self.initial.as_ref().is_some_and(|initial| initial.pending)
-    }
-
-    fn begin_canvas(&mut self) -> Option<CanvasRequest> {
-        if self.attaching.building.is_some() || !self.canvas_allowed() {
-            return None;
-        }
-        self.attaching.next_canvas += 1;
-        let token = self.attaching.next_canvas;
-        self.attaching.building = Some(token);
-        Some(CanvasRequest {
-            token,
-            session: self.id.clone(),
-            machine: self.machine.clone(),
-            endpoint: self.client.endpoint().clone(),
-            opened: self.attaching.opened,
-        })
-    }
-
-    /// Opens an empty sheet to draw on. Its chip exists from the start, so
-    /// Apply replaces it in place and Cancel leaves nothing behind.
-    pub(super) fn start_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self.begin_canvas() else {
-            return;
-        };
-        let (width, height) = canvas_size(window.viewport_size());
-        cx.spawn(async move |this, cx| {
-            let built = cx
-                .background_executor()
-                .spawn(async move {
-                    let source = Source::blank(width, height);
-                    // a blank sheet's pixels are its export, so one path
-                    // encodes what the chip shows and what Apply replaces.
-                    let bytes = Arc::new(source.export(&[])?);
-                    let prepared = Arc::new(images::prepare(&bytes)?);
-                    let image = images::texture(source.pixels.clone());
-                    Ok::<_, String>(Canvas {
-                        source: Arc::new(source),
-                        image,
-                        prepared,
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| view.canvas_ready(&request, built, cx));
-        })
-        .detach();
-    }
-
-    fn canvas_ready(
-        &mut self,
-        request: &CanvasRequest,
-        built: Result<Canvas, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.attaching.building != Some(request.token) {
-            return;
-        }
-        self.attaching.building = None;
-        if self.id != request.session
-            || self.machine != request.machine
-            || self.client.endpoint() != &request.endpoint
-            || self.attaching.opened != request.opened
-            || !self.canvas_allowed()
-        {
-            return;
-        }
-        let Canvas {
-            source,
-            image,
-            prepared,
-        } = match built {
-            Ok(canvas) => canvas,
-            Err(error) => {
-                self.notice = Some(format!("Could not start a canvas: {error}"));
-                cx.notify();
-                return;
-            }
-        };
-        let (width, height) = source.pixels.dimensions();
-        self.attaching.canvases += 1;
-        let name = format!("Canvas {}", self.attaching.canvases);
-        let size = prepared.bytes.len() as u64;
-        let bytes = Arc::new(prepared.bytes.clone());
-        let key = self.attaching.add_canvas(name.clone(), prepared, bytes);
-        self.open_preview(
-            super::attaching::Preview {
-                name,
-                size,
-                width,
-                height,
-                image: Some(image),
-                thumb: None,
-                id: 0,
-                source: Some(source),
-                target: Some(key),
-                error: None,
-            },
-            cx,
-        );
-        self.attaching.refocus_preview = true;
         cx.notify();
     }
 
@@ -363,16 +237,4 @@ impl SessionView {
                 .update(cx, |editor, cx| editor.fail(error, cx));
         }
     }
-}
-
-/// The sheet a canvas starts at: two pixels per point of the space a preview
-/// leaves, so fit zoom shows it at one pixel per point pixel.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded below
-#[allow(clippy::cast_precision_loss)] // 2048 is far below 2^24
-fn canvas_size(viewport: ev_gui::Size<ev_gui::Pixels>) -> (u32, u32) {
-    let side = |points: f32| (points * 2.).clamp(640., MAX_SIDE as f32).round() as u32;
-    (
-        side(f32::from(viewport.width) - 96.),
-        side(f32::from(viewport.height) - 120.),
-    )
 }

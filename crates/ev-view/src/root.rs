@@ -658,7 +658,7 @@ impl Root {
             return;
         };
         let detail = format!(
-            "{why}\n\nUnsaved local edits may be lost. Server sessions will continue running."
+            "{why}\n\nUnsaved local edits may be lost. Unsaved canvas drafts and pre-session canvases exist only in memory and are not restart-recoverable. Closing now loses them. Server sessions will continue running."
         );
         // schedule after the close hook releases the window borrow.
         self.exit_prompt = Some(cx.spawn(async move |this, cx| {
