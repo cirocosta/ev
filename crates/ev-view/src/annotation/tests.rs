@@ -38,6 +38,49 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.simulate_click(bounds.center(), Modifiers::default());
 }
 
+fn arrow(start: (f32, f32), end: (f32, f32), color: Color) -> Shape {
+    Shape::stroke(
+        Tool::Arrow,
+        color,
+        Stroke {
+            start: Position {
+                x: start.0,
+                y: start.1,
+            },
+            end: Position { x: end.0, y: end.1 },
+            width: 4.,
+        },
+    )
+    .expect("arrow is a stroke tool")
+}
+
+fn rectangle(start: (f32, f32), end: (f32, f32), color: Color) -> Shape {
+    Shape::stroke(
+        Tool::Rectangle,
+        color,
+        Stroke {
+            start: Position {
+                x: start.0,
+                y: start.1,
+            },
+            end: Position { x: end.0, y: end.1 },
+            width: 4.,
+        },
+    )
+    .expect("rectangle is a stroke tool")
+}
+
+/// The two ends of a two-point mark.
+fn ends(shape: &Shape) -> (Position, Position) {
+    match &shape.mark {
+        Mark::Arrow(stroke)
+        | Mark::Line(stroke)
+        | Mark::Rectangle(stroke)
+        | Mark::Ellipse(stroke) => (stroke.start, stroke.end),
+        Mark::Freehand(..) => panic!("not a two-point mark"),
+    }
+}
+
 fn stroke(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
     let (start, end) = points(editor, cx);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -106,8 +149,9 @@ fn real_drag_tools_history_and_outside_release(cx: &mut TestAppContext) {
     stroke(&editor, cx);
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes.len(), 1);
-        assert!((editor.shapes[0].start.x - 320.).abs() < 1.);
-        assert!((editor.shapes[0].end.y - 800.).abs() < 1.);
+        let (start, end) = ends(&editor.shapes[0]);
+        assert!((start.x - 320.).abs() < 1.);
+        assert!((end.y - 800.).abs() < 1.);
     });
     cx.simulate_keystrokes("r");
     let (start, _) = points(&editor, cx);
@@ -120,8 +164,8 @@ fn real_drag_tools_history_and_outside_release(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes.len(), 2);
         assert!(editor.live.is_none());
-        assert_eq!(editor.shapes[1].tool, Tool::Rectangle);
-        assert_eq!(editor.shapes[1].end, Position { x: 0., y: 0. });
+        assert!(matches!(editor.shapes[1].mark, Mark::Rectangle(_)));
+        assert_eq!(ends(&editor.shapes[1]).1, Position { x: 0., y: 0. });
     });
     cx.simulate_keystrokes("cmd-z");
     editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 1));
@@ -205,16 +249,7 @@ fn resize_cancels_live_stroke_and_history_is_bounded(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert!(editor.live.is_none()));
     cx.update(|_, cx| {
         editor.update(cx, |editor, cx| {
-            editor.shapes = vec![
-                Shape {
-                    tool: Tool::Arrow,
-                    color: Color::Red,
-                    start: Position { x: 10., y: 10. },
-                    end: Position { x: 40., y: 40. },
-                    width: 4.,
-                };
-                MAX_SHAPES - 1
-            ];
+            editor.shapes = vec![arrow((10., 10.), (40., 40.), Color::Red); MAX_SHAPES - 1];
             cx.notify();
         });
     });
@@ -288,7 +323,7 @@ fn letterbox_rejects_starts_and_edge_strokes_clamp_to_image(cx: &mut TestAppCont
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes.len(), 2);
         for shape in &editor.shapes {
-            assert_eq!(shape.end, Position { x: 1600., y: 1000. });
+            assert_eq!(ends(shape).1, Position { x: 1600., y: 1000. });
         }
     });
 }
@@ -302,7 +337,7 @@ fn toolbar_swatches_tools_and_disabled_history(cx: &mut TestAppContext) {
     click(cx, "annotation-Blue");
     stroke(&editor, cx);
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes[0].tool, Tool::Rectangle);
+        assert!(matches!(editor.shapes[0].mark, Mark::Rectangle(_)));
         assert_eq!(editor.shapes[0].color, Color::Blue);
     });
     click(cx, "annotation-Undo");
@@ -336,22 +371,15 @@ fn many_shapes_draw_in_few_path_batches(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     editor.update(cx, |editor, cx| {
         editor.shapes = (0..64)
-            .map(|i| Shape {
-                tool: if i % 2 == 0 {
-                    Tool::Arrow
+            .map(|i| {
+                let start = ((i % 8) as f32 * 110., (i / 8) as f32 * 65.);
+                let end = (start.0 + 180., start.1 + 100.);
+                let color = [Color::Red, Color::Blue, Color::Yellow][i % 3];
+                if i % 2 == 0 {
+                    arrow(start, end, color)
                 } else {
-                    Tool::Rectangle
-                },
-                color: [Color::Red, Color::Blue, Color::Yellow][i % 3],
-                start: Position {
-                    x: (i % 8) as f32 * 110.,
-                    y: (i / 8) as f32 * 65.,
-                },
-                end: Position {
-                    x: (i % 8) as f32 * 110. + 180.,
-                    y: (i / 8) as f32 * 65. + 100.,
-                },
-                width: 4.,
+                    rectangle(start, end, color)
+                }
             })
             .collect();
         cx.notify();

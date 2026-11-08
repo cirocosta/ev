@@ -1,4 +1,5 @@
-//! A texture-borrowing, vector-only screenshot markup surface.
+//! A texture-borrowing, vector-only drawing surface: markup over an image,
+//! or a blank canvas.
 // screenshot coordinates are bounded well below f32's exact integer range.
 #![allow(clippy::cast_precision_loss)]
 pub mod geometry;
@@ -15,7 +16,10 @@ use ev_gui::{
     RenderImage, StrokeOptions, Subscription, Window, canvas, div, img, point, prelude::*, px, rgb,
     size,
 };
-use geometry::{Color, MAX_SHAPES, Position, Shape, Tool};
+use geometry::{
+    Color, MAX_POINTS, MAX_SEGMENTS, MAX_SHAPES, Mark, POINT_GAP, Position, Shape, Stroke, Tool,
+    Weight,
+};
 use std::sync::Arc;
 
 pub enum EditorEvent {
@@ -58,6 +62,7 @@ impl Render for Toolbar {
 struct Shown {
     tool: Tool,
     color: Color,
+    weight: Weight,
     marks: bool,
     redo: bool,
     saving: bool,
@@ -73,6 +78,7 @@ pub struct Editor {
     bounds: Bounds<Pixels>,
     tool: Tool,
     color: Color,
+    weight: Weight,
     shapes: Vec<Shape>,
     redo: Vec<Shape>,
     live: Option<Shape>,
@@ -93,6 +99,7 @@ impl Editor {
             bounds: Bounds::default(),
             tool: Tool::Arrow,
             color: Color::Red,
+            weight: Weight::Medium,
             shapes: Vec::new(),
             redo: Vec::new(),
             live: None,
@@ -130,6 +137,16 @@ impl Editor {
         cx.notify();
     }
 
+    /// Applies the marks, as the Apply button does.
+    pub fn done(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled(Control::Done) {
+            return;
+        }
+        self.set_saving(cx);
+        self.error = None;
+        cx.emit(EditorEvent::Save(self.shapes.clone()));
+    }
+
     fn cancel_stroke(&mut self, cx: &mut Context<Self>) {
         if self.live.take().is_some() {
             cx.notify();
@@ -147,28 +164,62 @@ impl Editor {
         }
     }
 
+    /// The segments drawn so far, which bounds every stroke a frame paints.
+    fn segments(&self) -> usize {
+        self.shapes
+            .iter()
+            .chain(self.live.iter())
+            .map(Shape::segment_count)
+            .sum()
+    }
+
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window);
         if self.saving || self.shapes.len() == MAX_SHAPES || !self.bounds.contains(&event.position)
         {
             return;
         }
+        if self.segments() >= MAX_SEGMENTS {
+            self.error = Some("This drawing is full. Remove a mark before adding another.".into());
+            cx.notify();
+            return;
+        }
         let start = self.position(event.position);
-        self.live = Some(Shape {
-            tool: self.tool,
-            color: self.color,
-            start,
-            end: start,
-            width: 4.,
-        });
-        cx.stop_propagation();
+        let width = self.weight.width();
+        self.live = match self.tool {
+            Tool::Freehand => Some(Shape::freehand(self.color, start, width)),
+            tool => Shape::stroke(
+                tool,
+                self.color,
+                Stroke {
+                    start,
+                    end: start,
+                    width,
+                },
+            ),
+        };
+        if self.live.is_some() {
+            cx.stop_propagation();
+        }
         cx.notify();
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let end = self.position(event.position);
+        let at = self.position(event.position);
         if let Some(shape) = &mut self.live {
-            shape.end = end;
+            match &mut shape.mark {
+                Mark::Freehand(_, points) => {
+                    let last = points.last().copied().unwrap_or(at);
+                    if points.len() >= MAX_POINTS || last.distance(at) < POINT_GAP {
+                        return;
+                    }
+                    Arc::make_mut(points).push(at);
+                }
+                Mark::Arrow(stroke)
+                | Mark::Line(stroke)
+                | Mark::Rectangle(stroke)
+                | Mark::Ellipse(stroke) => stroke.end = at,
+            }
             cx.notify();
         }
     }
@@ -179,12 +230,26 @@ impl Editor {
             self.cancel_stroke(cx);
             return;
         }
-        let end = self.position(event.position);
+        let at = self.position(event.position);
         if let Some(mut shape) = self.live.take() {
-            shape.end = end;
+            match &mut shape.mark {
+                Mark::Freehand(_, points) => {
+                    if points
+                        .last()
+                        .is_none_or(|last| last.distance(at) >= POINT_GAP)
+                    {
+                        Arc::make_mut(points).push(at);
+                    }
+                }
+                Mark::Arrow(stroke)
+                | Mark::Line(stroke)
+                | Mark::Rectangle(stroke)
+                | Mark::Ellipse(stroke) => stroke.end = at,
+            }
             if shape.valid() {
                 self.redo.clear();
                 self.shapes.push(shape);
+                self.error = None;
             }
             cx.notify();
         }
@@ -204,16 +269,6 @@ impl Editor {
         }
     }
 
-    /// Applies the marks, as the Apply button does.
-    pub fn done(&mut self, cx: &mut Context<Self>) {
-        if !self.enabled(Control::Done) {
-            return;
-        }
-        self.set_saving(cx);
-        self.error = None;
-        cx.emit(EditorEvent::Save(self.shapes.clone()));
-    }
-
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
             if self.live.is_some() {
@@ -231,36 +286,56 @@ impl Editor {
     }
 
     fn edit_key(&mut self, key: &ev_gui::Keystroke) {
-        match key.key.as_str() {
-            "z" if key.modifiers.platform || key.modifiers.control => {
-                if key.modifiers.shift {
-                    self.redo();
-                } else {
-                    self.undo();
-                }
+        let plain = !key.modifiers.modified();
+        if key.key == "z" && (key.modifiers.platform || key.modifiers.control) {
+            if key.modifiers.shift {
+                self.redo();
+            } else {
+                self.undo();
             }
-            "a" if !key.modifiers.modified() => self.tool = Tool::Arrow,
-            "r" if !key.modifiers.modified() => self.tool = Tool::Rectangle,
+            return;
+        }
+        if !plain {
+            return;
+        }
+        for tool in [Tool::Select, Tool::Text].into_iter().chain(Tool::DRAWING) {
+            if key.key == tool.key().to_string() {
+                self.tool = tool;
+                return;
+            }
+        }
+        match key.key.as_str() {
+            "1" => self.weight = Weight::Thin,
+            "2" => self.weight = Weight::Medium,
+            "3" => self.weight = Weight::Thick,
             _ => {}
         }
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        // two rows keep every control inside the preview's caption row.
+        let mut tools = Vec::new();
+        for tool in Tool::DRAWING {
+            tools.push(self.button(Control::Tool(tool), cx));
+        }
+        tools.push(self.button(Control::Undo, cx));
+        tools.push(self.button(Control::Redo, cx));
+        let mut styles = Vec::new();
+        for color in Color::ALL {
+            styles.push(self.button(Control::Color(color), cx));
+        }
+        for weight in Weight::ALL {
+            styles.push(self.button(Control::Weight(weight), cx));
+        }
+        styles.push(self.button(Control::Cancel, cx));
+        styles.push(self.button(Control::Done, cx));
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .child(div().flex().items_center().gap_0p5().children([
-                self.button(Control::Tool(Tool::Arrow), cx),
-                self.button(Control::Tool(Tool::Rectangle), cx),
-                self.button(Control::Color(Color::Red), cx),
-                self.button(Control::Color(Color::Blue), cx),
-                self.button(Control::Color(Color::Yellow), cx),
-                self.button(Control::Undo, cx),
-                self.button(Control::Redo, cx),
-                self.button(Control::Cancel, cx),
-                self.button(Control::Done, cx),
-            ]))
+            .gap_1()
+            .child(div().flex().items_center().gap_0p5().children(tools))
+            .child(div().flex().items_center().gap_0p5().children(styles))
             .children(self.error.clone().filter(|_| self.inline).map(|error| {
                 div()
                     .id("annotation-error")
@@ -277,6 +352,7 @@ impl Editor {
         Shown {
             tool: self.tool,
             color: self.color,
+            weight: self.weight,
             marks: !self.shapes.is_empty(),
             redo: !self.redo.is_empty(),
             saving: self.saving,
@@ -302,6 +378,7 @@ impl Editor {
         match control {
             Control::Tool(tool) => self.tool == tool,
             Control::Color(color) => self.color == color,
+            Control::Weight(weight) => self.weight == weight,
             _ => false,
         }
     }
@@ -351,6 +428,13 @@ impl Editor {
                     .border_1()
                     .border_color(theme::border()),
             ),
+            Control::Weight(weight) => button.child(
+                div()
+                    .w(px(12.))
+                    .h(px(weight.width().max(2.)))
+                    .rounded_full()
+                    .bg(color),
+            ),
             Control::Done if self.saving => button.child("Saving…"),
             _ => match control.icon() {
                 Some(icon) => button.child(icons::icon(icon, 14., color)),
@@ -376,6 +460,7 @@ impl Editor {
         match control {
             Control::Tool(tool) => self.tool = tool,
             Control::Color(color) => self.color = color,
+            Control::Weight(weight) => self.weight = weight,
             Control::Undo => self.undo(),
             Control::Redo => self.redo(),
             Control::Cancel => cx.emit(EditorEvent::Cancel),
@@ -404,6 +489,7 @@ impl Editor {
 enum Control {
     Tool(Tool),
     Color(Color),
+    Weight(Weight),
     Undo,
     Redo,
     Cancel,
@@ -413,11 +499,15 @@ enum Control {
 impl Control {
     fn label(self) -> &'static str {
         match self {
+            Self::Tool(Tool::Select) => "Select",
             Self::Tool(Tool::Arrow) => "Arrow",
             Self::Tool(Tool::Rectangle) => "Rectangle",
-            Self::Color(Color::Red) => "Red",
-            Self::Color(Color::Blue) => "Blue",
-            Self::Color(Color::Yellow) => "Yellow",
+            Self::Tool(Tool::Ellipse) => "Ellipse",
+            Self::Tool(Tool::Line) => "Line",
+            Self::Tool(Tool::Freehand) => "Freehand",
+            Self::Tool(Tool::Text) => "Text",
+            Self::Color(color) => color.name(),
+            Self::Weight(weight) => weight.name(),
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::Cancel => "Cancel",
@@ -428,12 +518,24 @@ impl Control {
     fn tip(self) -> Option<&'static str> {
         Some(match self {
             Self::Done => return None,
+            Self::Tool(Tool::Select) => "Select and move (V)",
             Self::Tool(Tool::Arrow) => "Arrow (A)",
             Self::Tool(Tool::Rectangle) => "Rectangle (R)",
+            Self::Tool(Tool::Ellipse) => "Ellipse (E)",
+            Self::Tool(Tool::Line) => "Line (L)",
+            Self::Tool(Tool::Freehand) => "Draw freehand (P)",
+            Self::Tool(Tool::Text) => "Text (T)",
+            Self::Color(Color::Red) => "Red ink",
+            Self::Color(Color::Blue) => "Blue ink",
+            Self::Color(Color::Yellow) => "Yellow ink",
+            Self::Color(Color::Green) => "Green ink",
+            Self::Color(Color::Black) => "Black ink",
+            Self::Weight(Weight::Thin) => "Thin stroke (1)",
+            Self::Weight(Weight::Medium) => "Medium stroke (2)",
+            Self::Weight(Weight::Thick) => "Thick stroke (3)",
             Self::Undo => "Undo (Cmd/Ctrl Z)",
             Self::Redo => "Redo (Cmd/Ctrl Shift Z)",
             Self::Cancel => "Cancel (Esc)",
-            _ => self.label(),
         })
     }
 
@@ -447,8 +549,13 @@ impl Control {
 
     fn icon(self) -> Option<Icon> {
         match self {
+            Self::Tool(Tool::Select) => Some(Icon::MousePointer2),
             Self::Tool(Tool::Arrow) => Some(Icon::ArrowUpRight),
             Self::Tool(Tool::Rectangle) => Some(Icon::Square),
+            Self::Tool(Tool::Ellipse) => Some(Icon::Ellipse),
+            Self::Tool(Tool::Line) => Some(Icon::Minus),
+            Self::Tool(Tool::Freehand) => Some(Icon::Pencil),
+            Self::Tool(Tool::Text) => Some(Icon::Type),
             Self::Undo => Some(Icon::Undo),
             Self::Redo => Some(Icon::Redo),
             _ => None,
@@ -476,12 +583,12 @@ fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
 fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window) {
     let scale = f32::from(bounds.size.width) / width as f32;
     let color = rgb(shape.color.rgb());
+    let line = shape.stroke_width() * scale;
     let style = StrokeOptions::default()
-        .with_line_width(shape.width * scale)
+        .with_line_width(line)
         .with_line_cap(LineCap::Round)
         .with_line_join(LineJoin::Round);
-    let mut path =
-        PathBuilder::stroke(px(shape.width * scale)).with_style(PathStyle::Stroke(style));
+    let mut path = PathBuilder::stroke(px(line)).with_style(PathStyle::Stroke(style));
     let map = |p: Position| bounds.origin + point(px(p.x * scale), px(p.y * scale));
     for (start, end) in shape.segments() {
         path.move_to(map(start));
