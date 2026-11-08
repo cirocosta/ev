@@ -90,7 +90,7 @@ impl Ui<'_> {
         if retry.is_none() {
             if let Some(earlier) = self.retry_input.take() {
                 // a full queue keeps the text in the draft, out of history.
-                let place = if *self.draft == *earlier.text {
+                let place = if !earlier.text.is_empty() && *self.draft == *earlier.text {
                     "it is in the draft"
                 } else {
                     "Up recalls it"
