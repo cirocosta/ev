@@ -20,9 +20,10 @@ impl Session {
                 "goal action must be set, edit, pause, resume, or clear",
             ));
         }
-        // the client's id makes a repeated set start no second goal.
-        if action == "set" {
-            validate_id(text(&change, "id"))?;
+        if action == "set" && !crate::valid_id(text(&change, "id")) {
+            return Err(SessionError::invalid(
+                "a goal set needs the 32 lowercase hex id the client chose, so a repeat starts no second goal",
+            ));
         }
         if matches!(action.as_str(), "set" | "resume") && !self.goals_available() {
             return Err(SessionError::unavailable(

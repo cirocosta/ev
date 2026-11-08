@@ -23,12 +23,18 @@ impl Client {
         let path = format!("/v1/sessions/{session}/coordination");
         let body =
             serde_json::to_value(request).map_err(|error| Error::Decode(error.to_string()))?;
-        typed(&path, self.child_json("POST", &path, Some(&body), timeout)?)
+        typed(
+            &path,
+            self.request_json_with_timeout("POST", &path, Some(&body), timeout)?,
+        )
     }
     /// Session summaries in stable ID order, starting at listing offset `after`.
     pub fn peers(&self, after: u64, limit: usize, timeout: Duration) -> Result<PeerList, Error> {
         let path = format!("/v1/peers?after={after}&limit={limit}");
-        typed(&path, self.child_json("GET", &path, None, timeout)?)
+        typed(
+            &path,
+            self.request_json_with_timeout("GET", &path, None, timeout)?,
+        )
     }
     /// One session's summary and public records after `after`; `limit` 0
     /// returns the summary with its delegation edges only.
@@ -40,14 +46,20 @@ impl Client {
         timeout: Duration,
     ) -> Result<PeerPage, Error> {
         let path = peer_path(session, &format!("?after={after}&limit={limit}"))?;
-        typed(&path, self.child_json("GET", &path, None, timeout)?)
+        typed(
+            &path,
+            self.request_json_with_timeout("GET", &path, None, timeout)?,
+        )
     }
     /// Delivers one recipient's mail. A lost response does not prove failure;
     /// retrying the same envelope returns the original receipt.
     pub fn send_mail(&self, mail: &Mail, timeout: Duration) -> Result<MailReceipt, Error> {
         let path = peer_path(&mail.to.session, "/mail")?;
         let body = serde_json::to_value(mail).map_err(|e| Error::Decode(e.to_string()))?;
-        typed(&path, self.child_json("POST", &path, Some(&body), timeout)?)
+        typed(
+            &path,
+            self.request_json_with_timeout("POST", &path, Some(&body), timeout)?,
+        )
     }
 }
 

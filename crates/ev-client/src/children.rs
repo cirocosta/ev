@@ -1,6 +1,6 @@
 //! Bounded outbound operations for a server supervising child sessions.
-use crate::{Client, Error, answer, decode, encode, http, refusal};
-use ev_protocol::{Decision, Input};
+use crate::{Client, Error, http, refusal};
+use ev_protocol::Decision;
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
@@ -12,19 +12,10 @@ const EVENT_LIMIT: u64 = 8 << 20;
 const MAX_REUSED_LINE: usize = 64 << 10;
 impl Client {
     pub fn child_models(&self, timeout: Duration) -> Result<Value, Error> {
-        self.child_json("GET", "/v1/models", None, timeout)
+        self.request_json_with_timeout("GET", "/v1/models", None, timeout)
     }
     pub fn create_child(&self, description: &Value, timeout: Duration) -> Result<Value, Error> {
-        self.child_json("POST", "/v1/sessions", Some(description), timeout)
-    }
-    pub fn child_submit(
-        &self,
-        session: &str,
-        input: &Input,
-        timeout: Duration,
-    ) -> Result<(), Error> {
-        let input = ev_protocol::command::Command::Input(input.into());
-        self.command_within(&child_path(session, "commands")?, &input, timeout)
+        self.request_json_with_timeout("POST", "/v1/sessions", Some(description), timeout)
     }
     pub fn child_decide(
         &self,
@@ -32,11 +23,7 @@ impl Client {
         decision: &Decision,
         timeout: Duration,
     ) -> Result<(), Error> {
-        self.command_within(
-            &child_path(session, "commands")?,
-            &crate::decide(decision),
-            timeout,
-        )
+        self.command_within(session, &crate::decide(decision), timeout)
     }
     pub fn child_interrupt(
         &self,
@@ -44,11 +31,7 @@ impl Client {
         turn: &str,
         timeout: Duration,
     ) -> Result<(), Error> {
-        self.command_within(
-            &child_path(session, "commands")?,
-            &crate::interrupt(turn),
-            timeout,
-        )
+        self.command_within(session, &crate::interrupt(turn), timeout)
     }
     /// Returns complete durable frames even when a deadline interrupts replay.
     /// A caller must reach the live boundary before acting on transient state.
@@ -125,31 +108,6 @@ impl Client {
                 return Ok((events, false));
             }
         }
-    }
-    pub(crate) fn child_json(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-        timeout: Duration,
-    ) -> Result<Value, Error> {
-        let bytes = body.map(encode).transpose()?;
-        let mut progress = |_| {};
-        let body = bytes.as_deref().map(|bytes| http::Body {
-            content_type: "application/json",
-            source: http::Source::Bytes(bytes),
-            progress: &mut progress as &mut dyn FnMut(usize),
-        });
-        let response = http::request_with_deadline(
-            &self.endpoint,
-            method,
-            path,
-            &self.id,
-            body,
-            (timeout, timeout),
-            Some(timeout),
-        )?;
-        decode(path, &answer(response, path)?)
     }
 }
 fn child_path(session: &str, action: &str) -> Result<String, Error> {

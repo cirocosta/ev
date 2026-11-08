@@ -7,7 +7,7 @@ use ev_gui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use ev_protocol::MetaChange;
+use ev_protocol::command::Meta;
 
 use super::{SessionView, short};
 use crate::cards::clickable;
@@ -219,13 +219,13 @@ impl SessionView {
 
     fn send_meta(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
         let change = match field {
-            Field::Title => MetaChange {
+            Field::Title => Meta {
                 title: Some(text),
-                ..MetaChange::default()
+                ..Meta::default()
             },
-            Field::Description => MetaChange {
+            Field::Description => Meta {
                 description: Some(text),
-                ..MetaChange::default()
+                ..Meta::default()
             },
         };
         // the editor this save closes, if it is still the open one.

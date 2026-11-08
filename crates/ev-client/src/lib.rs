@@ -48,7 +48,7 @@ use std::io::{BufRead, Read};
 use std::time::Duration;
 
 use ev_protocol::command::{self, Command};
-use ev_protocol::{Answer, Change, Decision, Input, MetaChange};
+use ev_protocol::{Answer, Change, Decision, Input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -285,27 +285,11 @@ impl Client {
             .ok_or_else(|| Error::Decode("a project command answered no result".into()))
     }
 
-    /// Sets a session's title or description, which needs no control:
-    /// `None` keeps a field and an empty one clears it.
-    pub fn set_meta(&self, session: &str, change: &MetaChange) -> Result<(), Error> {
-        let meta = command::Meta {
-            title: change.title.clone(),
-            description: change.description.clone(),
-            expect: None,
-        };
-        self.command(session, &Command::Meta(meta)).map(drop)
-    }
-
-    /// Returns a custom title to auto only if no newer edit replaced it.
-    pub fn reset_title(&self, session: &str, expected: &ev_protocol::Edited) -> Result<(), Error> {
-        let reset = command::Meta {
-            title: Some(String::new()),
-            description: None,
-            expect: Some(command::ExpectTitle {
-                title: expected.clone(),
-            }),
-        };
-        self.command(session, &Command::Meta(reset)).map(drop)
+    /// Sets a session's title or description: `None` keeps a field and an
+    /// empty one clears it, unless a newer title than `expect` replaced it.
+    pub fn set_meta(&self, session: &str, meta: &command::Meta) -> Result<(), Error> {
+        self.command(session, &Command::Meta(meta.clone()))
+            .map(drop)
     }
 
     /// Regenerates the AI title and summary without changing personal

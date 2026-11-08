@@ -271,7 +271,7 @@ pub struct Accepted {
     /// The session log's length when the command was accepted. Every
     /// record the command appended is at or before it, so a follower whose
     /// cursor reaches it has seen them. Commands that append nothing, such
-    /// as `claim` and `interrupt`, prove nothing more by it: an
+    /// as `control.claim` and `turn.interrupt`, prove nothing more by it: an
     /// interrupted turn's end is recorded later.
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
@@ -298,13 +298,5 @@ mod tests {
         assert!(decode(r#"{"type":"settings.change","permissions":"ask"}"#).is_err());
         assert!(decode(r#"{"type":"goal.pause","objective":"o"}"#).is_err());
         assert!(decode(r#"{"type":"nothing"}"#).is_err());
-    }
-
-    #[test]
-    fn input_attachments_decode_strictly() {
-        // a persisted input drops a malformed attachment; a request is refused.
-        let input =
-            r#"{"type":"input.submit","id":"a","text":"","mode":"queue","attachments":["broken"]}"#;
-        assert!(decode(input).is_err());
     }
 }

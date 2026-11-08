@@ -79,7 +79,8 @@ pub struct VerdictUsage {
     pub output_tokens: i64,
 }
 
-/// The payload of a goal event; a client sends one to change the goal.
+/// The payload of a goal event, as the log records it; clients change the
+/// goal with `goal.*` commands.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GoalChange {

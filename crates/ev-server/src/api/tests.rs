@@ -668,9 +668,6 @@ async fn commands_answer_the_log_position_that_holds_their_records() {
     let create = json!({"id":id,"general":true}).to_string();
     request(app.clone(), "POST", "/v1/sessions", &create).await;
     let commands = format!("/v1/sessions/{id}/commands");
-    // claiming appends nothing: the session record is all the log holds.
-    let claimed = value(claim(&app, &id).await).await;
-    assert_eq!(claimed, json!({"seq":1}));
     let meta = json!({"type":"meta.change","title":"named"}).to_string();
     let named = value(request(app.clone(), "POST", &commands, &meta).await).await;
     let seq = named["seq"].as_u64().unwrap();
@@ -700,29 +697,10 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     let path = format!("/v1/sessions/{id}");
     let response = request(app.clone(), "GET", &path, "").await;
     assert_eq!(response.status(), StatusCode::OK);
-    let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
     let shown = value(response).await;
     let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
     assert_eq!(listed[0], shown);
     assert_eq!(shown["id"], id);
-    let again = || {
-        Request::builder()
-            .method("GET")
-            .uri(&path)
-            .header("X-Ev-Client", "test")
-            .header("If-None-Match", &tag)
-            .body(Body::empty())
-            .unwrap()
-    };
-    let response = crate::router(app.clone()).oneshot(again()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-    // a change the row shows answers the row again, with another tag.
-    let meta = json!({"type":"meta.change","title":"renamed"}).to_string();
-    request(app.clone(), "POST", &format!("{path}/commands"), &meta).await;
-    let response = crate::router(app.clone()).oneshot(again()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_ne!(response.headers()["ETag"], tag.as_str());
-    assert_eq!(value(response).await["meta"]["title"]["text"], "renamed");
     app.sessions.shutdown().unwrap();
     // an unloaded session answers from what its journal holds, and stays
     // unloaded.

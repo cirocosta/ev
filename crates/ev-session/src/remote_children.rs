@@ -205,7 +205,7 @@ impl RemotePool {
             return Ok(());
         }
         match client
-            .child_submit(&handle.session, input, CALL_TIMEOUT)
+            .submit_with_timeout(&handle.session, input, CALL_TIMEOUT)
             .map_err(|error| remote_error(&error))
         {
             Ok(()) => Ok(()),

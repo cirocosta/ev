@@ -14,8 +14,7 @@ impl Client {
         event: &command::VoiceEvent,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
-        let voice = Command::Voice(event.clone());
-        self.command_within(&commands(session), &voice, timeout)
+        self.command_within(session, &Command::Voice(event.clone()), timeout)
     }
 
     /// Submits one stable input identity with a total deadline and no automatic
@@ -26,19 +25,19 @@ impl Client {
         input: &ev_protocol::Input,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
-        self.command_within(&commands(session), &Command::Input(input.into()), timeout)
+        self.command_within(session, &Command::Input(input.into()), timeout)
     }
 
-    /// Sends `command` to the commands route `path` once, within `timeout`.
+    /// Sends `command` to `session` once, within `timeout`.
     pub(crate) fn command_within(
         &self,
-        path: &str,
+        session: &str,
         command: &Command,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
         let body =
             serde_json::to_value(command).map_err(|error| Error::Invalid(error.to_string()))?;
-        self.request_json_with_timeout("POST", path, Some(&body), timeout)
+        self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)
             .map(drop)
     }
     /// Stops a server reached through its trusted local socket.

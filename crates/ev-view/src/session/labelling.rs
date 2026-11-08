@@ -157,7 +157,14 @@ impl SessionView {
             if let Some(title) = title.filter(|_| reset) {
                 result = cx
                     .background_executor()
-                    .spawn(async move { client.reset_title(&session, &title) })
+                    .spawn(async move {
+                        let reset = ev_protocol::command::Meta {
+                            title: Some(String::new()),
+                            expect: Some(ev_protocol::command::ExpectTitle { title }),
+                            ..ev_protocol::command::Meta::default()
+                        };
+                        client.set_meta(&session, &reset)
+                    })
                     .await
                     .map_err(|err| {
                         format!("AI label refreshed, but could not replace the custom title: {err}")

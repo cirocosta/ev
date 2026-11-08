@@ -1408,9 +1408,9 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
     client
         .set_meta(
             &session.id,
-            &ev_protocol::MetaChange {
+            &ev_protocol::command::Meta {
                 title: Some("SDK title".into()),
-                ..ev_protocol::MetaChange::default()
+                ..ev_protocol::command::Meta::default()
             },
         )
         .unwrap();

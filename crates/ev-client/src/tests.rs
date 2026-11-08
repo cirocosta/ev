@@ -821,9 +821,9 @@ fn a_person_s_title_wins_over_the_label() {
     };
     assert_eq!(plain.display_title(), "fix it");
     // a cleared field is sent empty; a kept one is left out.
-    let change = MetaChange {
+    let change = command::Meta {
         title: Some(String::new()),
-        ..MetaChange::default()
+        ..command::Meta::default()
     };
     assert_eq!(serde_json::to_string(&change).unwrap(), r#"{"title":""}"#);
 }
@@ -1173,9 +1173,9 @@ fn session_commands_use_their_resource_routes() {
     client
         .set_meta(
             s,
-            &MetaChange {
+            &command::Meta {
                 title: Some("t".into()),
-                ..MetaChange::default()
+                ..command::Meta::default()
             },
         )
         .unwrap();
