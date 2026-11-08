@@ -170,7 +170,7 @@ fn local_canvas_count_is_bounded_and_saved_scenes_remain_accessible(
             view.open_canvas(window, cx);
             assert_eq!(view.initial_canvases().len(), 8);
             assert!(
-                view.canvases.show_library,
+                view.canvases.show_scenes,
                 "at the limit the library must still be reachable"
             );
             assert!(view.canvases.error.as_ref().unwrap().contains("limit is 8"));
