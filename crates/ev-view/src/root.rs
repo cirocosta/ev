@@ -81,6 +81,7 @@ actions!(
     [
         NextNeedingYou,
         NextTab,
+        OpenTerminal,
         NewTerminal,
         MoveBeside,
         MoveTabLeft,

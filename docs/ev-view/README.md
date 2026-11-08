@@ -214,7 +214,9 @@ the shell runs behind it).
 
 **Transcript content.** [cards.rs](../../crates/ev-view/src/cards.rs),
 [tools.rs](../../crates/ev-view/src/tools.rs),
-[terminal.rs](../../crates/ev-view/src/terminal.rs),
+[terminal.rs](../../crates/ev-view/src/terminal.rs) (a shell's transcript
+tail) and [root/terminal.rs](../../crates/ev-view/src/root/terminal.rs) (the
+terminal tab, see [Terminal](terminal.md)),
 [diff.rs](../../crates/ev-view/src/diff.rs),
 [timeline.rs](../../crates/ev-view/src/timeline.rs),
 [flame.rs](../../crates/ev-view/src/flame.rs),

@@ -611,6 +611,8 @@ impl Root {
         });
         self.file_tabs
             .retain(|key, _| self.session_events.contains_key(key));
+        // a terminal whose tab is gone has no close path left to run this.
+        self.prune_terminals();
     }
 
     /// Hands the machine page the latest listing of its sessions.

@@ -1,76 +1,95 @@
 //! The terminal: a shell the reader drives beside their sessions.
 //!
 //! A terminal is a surface, so it gets a tab in a column and the focus the
-//! workbench already tracks. Its process belongs to the viewer, which is why
-//! it dies with the tab, and why the header says so: a session on another
-//! machine is not where this shell runs.
+//! workbench already tracks. Its shell belongs to the viewer, which is why it
+//! dies with the tab, and why the header says `viewer-local` and names the
+//! session's machine beside it: a session on another machine is not where this
+//! shell runs.
 
 use std::{collections::HashSet, path::PathBuf};
 
-use ev_gui::{Context, Focusable as _, IntoElement, ParentElement, Styled, div, prelude::*, px};
-use ev_view_terminal::Metrics;
-use ev_view_terminal::Terminal as PaneTerminal;
-use ev_view_terminal::screen::Size;
+use ev_gui::{
+    App, Context, Focusable as _, IntoElement, ParentElement, Styled, div, prelude::*, px,
+};
+use ev_view_terminal::{Metrics, Terminal as PaneTerminal, screen::Size};
 
 use super::{Key, Root, workbench::Surface};
-use crate::{icons, theme};
+use crate::theme;
 
 /// the size a terminal starts at, before the pane measures itself.
 const START: Size = Size { cols: 80, rows: 24 };
 
 impl Root {
-    /// Open the column's terminal, or start one beside the focused session.
+    /// Show the focused column's terminal, starting one when it has none.
     pub(super) fn open_terminal(&mut self, cx: &mut Context<Self>) {
         if !self.leave_archive_review(cx) {
             return;
         }
-        // a terminal belongs to a session, because its directory and its
-        // machine are the session's, and its tab lives in that column.
-        let Some(owner) = self
-            .workbench
-            .focused_session()
-            .or(self.selected.as_ref())
-            .cloned()
-        else {
-            self.report(
-                "failed",
-                "No session open",
-                "Open a session first: a terminal starts in its column.",
-                cx,
-            );
+        let Some(owner) = self.owner(cx) else {
             return;
         };
-        if let Some(surface) = self.terminal_of(&owner) {
+        if let Some(surface) = self.terminal_of(&owner, cx) {
             self.activate_surface(&surface, cx);
             return;
         }
         self.start_terminal(&owner, cx);
     }
 
-    /// the terminal already open for `owner`, if any.
-    fn terminal_of(&self, owner: &Key) -> Option<Surface> {
-        let focused = self.workbench.focused.as_ref();
-        let mut found = None;
-        for column in &self.workbench.columns {
-            for tab in &column.tabs {
-                if let Surface::Terminal { owner: key, .. } = tab
-                    && key == owner
-                {
-                    let same_column = column.tabs.iter().any(|tab| Some(tab) == focused);
-                    if same_column || found.is_none() {
-                        found = Some(tab.clone());
-                    }
-                }
-            }
+    /// Another terminal in the same column, whether or not one is open.
+    pub(super) fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
         }
-        found
+        if let Some(owner) = self.owner(cx) {
+            self.start_terminal(&owner, cx);
+        }
+    }
+
+    /// The session a terminal belongs to: its directory and its column are
+    /// the session's, even though the shell itself runs here.
+    fn owner(&mut self, cx: &mut Context<Self>) -> Option<Key> {
+        let owner = self
+            .workbench
+            .focused_session()
+            .or(self.selected.as_ref())
+            .cloned();
+        if owner.is_none() {
+            self.report(
+                "failed",
+                "No session open",
+                "Open a session first: a terminal starts in its column.",
+                cx,
+            );
+        }
+        owner
+    }
+
+    /// a live terminal of `owner` in the focused column.
+    fn terminal_of(&self, owner: &Key, cx: &App) -> Option<Surface> {
+        let focused = self.workbench.focused.as_ref()?;
+        let column = self
+            .workbench
+            .columns
+            .iter()
+            .find(|column| column.tabs.iter().any(|tab| tab == focused))?;
+        column.tabs.iter().find_map(|tab| match tab {
+            // a shell that has exited cannot be typed into, so it is not the
+            // one `ctrl-\`` should show.
+            Surface::Terminal { owner: key, id } if key == owner => self
+                .terminals
+                .get(id)
+                .filter(|terminal| terminal.read(cx).exit().is_none())
+                .map(|_| tab.clone()),
+            _ => None,
+        })
     }
 
     fn start_terminal(&mut self, owner: &Key, cx: &mut Context<Self>) {
         let id = format!("terminal-{}", ev_view_terminal::ordinal());
+        let directory = self.terminal_directory(owner);
         let origin = ev_view_terminal::Origin {
-            machine: owner.0.clone(),
-            directory: self.terminal_directory(owner),
+            session_machine: owner.0.clone(),
+            directory,
         };
         let env = vec![
             ("TERM".to_owned(), "xterm-256color".to_owned()),
@@ -81,29 +100,39 @@ impl Root {
                 env!("CARGO_PKG_VERSION").to_owned(),
             ),
             ("EV_TERM".to_owned(), "1".to_owned()),
-            ("EV_MACHINE".to_owned(), owner.0.clone()),
             ("EV_SESSION".to_owned(), owner.1.clone()),
+            // this shell runs on the viewer's machine; the session's machine is
+            // context a program may want, never the host it is running on.
+            ("EV_SESSION_MACHINE".to_owned(), owner.0.clone()),
         ];
         let entity = cx.new(|cx| PaneTerminal::start(cx, origin, START, Metrics::default(), env));
         self.terminals.insert(id.clone(), entity);
         let surface = self.workbench.open_terminal(owner, id);
-        self.tab_reveal = Some(surface.clone());
-        self.reveal_focused_column();
         self.activate_surface(&surface, cx);
-        self.sync_surface_focus(cx);
-        cx.notify();
     }
 
-    /// Where a terminal opens: the session's directory when it is on this
-    /// machine, and the home directory otherwise.
+    /// Where a terminal opens: the session's directory when that session runs
+    /// on this machine, and this machine's home directory otherwise.
     fn terminal_directory(&self, owner: &Key) -> PathBuf {
-        let listed = self
-            .listed(owner)
-            .map(|info| PathBuf::from(&info.cwd))
+        let here = self
+            .local_machine()
+            .is_some_and(|machine| machine == owner.0);
+        let listed = here
+            .then(|| self.listed(owner).map(|info| PathBuf::from(&info.cwd)))
+            .flatten()
             .filter(|path| path.is_dir());
         listed
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// The machine this viewer runs on: the one it reaches over a local socket.
+    fn local_machine(&self) -> Option<String> {
+        self.clients
+            .borrow()
+            .iter()
+            .find(|(_, client)| matches!(client.endpoint(), ev_client::Endpoint::Socket(_)))
+            .map(|(machine, _)| machine.clone())
     }
 
     /// Forget terminals whose tab is gone, which ends their shells.
@@ -136,24 +165,19 @@ impl Root {
                 .child(format!("{} has no terminal", owner.1))
                 .into_any_element();
         };
-        let focused = matches!(
-            self.workbench.focused.as_ref(),
-            Some(Surface::Terminal { id: other, .. }) if other == id
-        );
-        terminal.update(cx, |terminal, _| terminal.watch(focused));
-        let detail = terminal.read(cx).origin().detail();
-        let exit = terminal.read(cx).exit();
-        let failure = terminal.read(cx).failure().cloned();
-        let handle = terminal.focus_handle(cx);
-
-        let note = failure.or_else(|| {
-            exit.map(|ending| match ending {
+        let detail = terminal.read(cx).detail().to_owned();
+        let note = terminal.read(cx).failure().cloned().or_else(|| {
+            terminal.read(cx).exit().map(|ending| match ending {
                 ev_view_terminal::Ending::Code(code) => format!("exited with {code}"),
                 ev_view_terminal::Ending::Signal => "exited on a signal".to_owned(),
             })
         });
-
-        let header = terminal_header(detail, note);
+        let handle = terminal.focus_handle(cx);
+        let surface = Surface::Terminal {
+            owner: owner.clone(),
+            id: id.to_owned(),
+        };
+        let select = surface.clone();
 
         div()
             .id(ev_gui::ElementId::Name(
@@ -168,8 +192,11 @@ impl Root {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(theme::terminal_ground())
-            .child(header)
+            .bg(theme::panel())
+            .capture_any_mouse_down(cx.listener(move |root, _, window, cx| {
+                root.select_surface(&select, window, cx);
+            }))
+            .child(terminal_header(detail, note))
             .child(
                 div()
                     .flex()
@@ -248,6 +275,4 @@ fn terminal_header(detail: String, note: Option<String>) -> ev_gui::Div {
         .when_some(note, |header, note| {
             header.child(div().text_color(theme::danger()).child(note))
         })
-        .child(div().flex_1())
-        .child(icons::icon(icons::Icon::X, 11., theme::faint()))
 }

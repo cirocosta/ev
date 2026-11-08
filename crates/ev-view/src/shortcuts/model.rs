@@ -47,17 +47,19 @@ pub const CATALOG: &[Entry] = &[
         "cmd-j",
         crate::root::NextNeedingYou
     ),
-    entry!(
-        "app.changes",
-        "Toggle Changes",
-        "cmd-shift-c",
-        crate::session::ToggleChanges
-    ),
+    // terminal.app's copy gesture wins where a terminal has focus.
+    Entry {
+        id: "app.changes",
+        name: "Toggle Changes",
+        default: Some("cmd-shift-c"),
+        composer: false,
+        binding: |key| KeyBinding::new(key, crate::session::ToggleChanges, Some("!Terminal")),
+    },
     entry!(
         "app.terminal",
         "Open Terminal",
         "ctrl-`",
-        crate::root::NewTerminal
+        crate::root::OpenTerminal
     ),
     entry!(
         "app.new_terminal",
@@ -300,7 +302,8 @@ fn fixed_bindings() -> [KeyBinding; 17] {
         KeyBinding::new("cmd-9", crate::root::SelectLastTab, None),
         KeyBinding::new("cmd-[", crate::root::Back, None),
         KeyBinding::new("cmd-]", crate::root::Forward, None),
-        KeyBinding::new("ctrl-w", crate::root::CloseTab, None),
+        // a shell erases a word with this; the tab keeps its own keys.
+        KeyBinding::new("ctrl-w", crate::root::CloseTab, Some("!Terminal")),
     ]
 }
 

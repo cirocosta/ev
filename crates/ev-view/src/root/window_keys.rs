@@ -27,9 +27,9 @@ pub(super) fn window_keys(
         });
     }
     use super::{
-        CloseTab, NewDirectorySession, NewSession, NewTerminal, ReopenClosedTab, SelectLastTab,
-        SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7,
-        SelectTab8,
+        CloseTab, NewDirectorySession, NewSession, NewTerminal, OpenTerminal, ReopenClosedTab,
+        SelectLastTab, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6,
+        SelectTab7, SelectTab8,
     };
     on::<super::MoveTabToNextColumn>(root, cx, |r, cx| {
         r.workbench.move_to_column(Direction::Next);
@@ -55,7 +55,6 @@ pub(super) fn window_keys(
     });
     on::<super::CloseColumn>(root, cx, |r, cx| {
         r.workbench.close_column();
-        r.prune_terminals();
         cx.notify();
     });
     on::<super::CollapseAuxiliary>(root, cx, Root::collapse_auxiliary);
@@ -77,7 +76,8 @@ pub(super) fn window_keys(
         }
     });
     on::<NewSession>(root, cx, Root::show_new_session);
-    on::<NewTerminal>(root, cx, Root::open_terminal);
+    on::<OpenTerminal>(root, cx, Root::open_terminal);
+    on::<NewTerminal>(root, cx, Root::new_terminal);
     on::<NewDirectorySession>(root, cx, Root::show_directory);
     on::<CloseTab>(root, cx, Root::close_selected_tab);
     on::<ReopenClosedTab>(root, cx, Root::reopen_closed_tab);
