@@ -119,16 +119,23 @@ fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppCo
         let viewport = size(px(width), px(height));
         cx.simulate_resize(viewport);
         cx.run_until_parked();
-        let bounds = editor.read_with(cx, |editor, _| editor.bounds);
-        let texture = cx
-            .debug_bounds("annotation-texture")
-            .expect("image texture");
+        let (bounds, sheet, area) =
+            editor.read_with(cx, |editor, _| (editor.bounds, editor.sheet(), editor.area));
+        // the sheet is painted, not laid out, so the editor answers where
+        // it lands: at fit zoom it is the fitted rect, inside the element.
+        // fit zoom shows the whole sheet, to within the pixel rounding
+        // the fitted rect and the painted sheet each do.
         assert!(
-            texture.bottom() <= viewport.height + px(0.01),
-            "{texture:?}"
+            (f32::from(sheet.origin.x) - f32::from(bounds.origin.x)).abs() < 0.01
+                && (f32::from(sheet.origin.y) - f32::from(bounds.origin.y)).abs() < 0.01
+                && (f32::from(sheet.size.width) - f32::from(bounds.size.width)).abs() < 0.01
+                && (f32::from(sheet.size.height) - f32::from(bounds.size.height)).abs() < 0.01,
+            "{sheet:?} vs {bounds:?}"
         );
-        assert!(texture.origin.x >= -px(0.01), "{texture:?}");
-        assert!(texture.right() <= viewport.width + px(0.01), "{texture:?}");
+        assert!(area.left() >= -px(0.01) && area.right() <= viewport.width + px(0.01));
+        assert!(sheet.bottom() <= viewport.height + px(0.01), "{sheet:?}");
+        assert!(sheet.origin.x >= -px(0.01), "{sheet:?}");
+        assert!(sheet.right() <= viewport.width + px(0.01), "{sheet:?}");
         assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
         let tolerance = px(0.01);
         assert!(bounds.origin.x >= -tolerance, "{bounds:?}");
@@ -477,6 +484,63 @@ fn a_label_reaches_the_export_as_glyphs(_cx: &mut TestAppContext) {
         .filter(|pixel| pixel.0 != [255, 255, 255, 255])
         .count();
     assert!(ink > 40, "the label must be drawn, got {ink} inked pixels");
+}
+
+#[ev_gui::test]
+fn the_wheel_zooms_about_the_pointer_and_zero_fits_the_sheet(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let pointer = at(&editor, cx, 0.3, 0.4);
+    let before = editor.read_with(cx, |editor, _| editor.untouched(pointer));
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
+        position: pointer,
+        delta: ev_gui::ScrollDelta::Lines(point(0., 2.)),
+        modifiers: Modifiers::default(),
+        touch_phase: ev_gui::TouchPhase::Moved,
+    });
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.zoom > 1., "the wheel zooms in: {}", editor.zoom);
+        let after = editor.untouched(pointer);
+        assert!(
+            (after.x - before.x).abs() < 1.5 && (after.y - before.y).abs() < 1.5,
+            "the pixel under the pointer stays put: {before:?} -> {after:?}"
+        );
+        assert!(
+            editor.pan.x.abs() > 0.1 || editor.pan.y.abs() > 0.1,
+            "zooming moves the window into the sheet"
+        );
+        assert!(editor.sheet().size.width > editor.bounds.size.width);
+    });
+    cx.simulate_keystrokes("0");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.zoom, 1.);
+        assert_eq!(editor.pan, Position { x: 0., y: 0. });
+    });
+}
+
+#[ev_gui::test]
+fn space_drag_pans_a_zoomed_sheet_and_draws_nothing(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor.zoom = 4.;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    drag_from(at(&editor, cx, 0.5, 0.5), at(&editor, cx, 0.4, 0.4), cx);
+    editor.read_with(cx, |editor, _| {
+        assert!(
+            editor.pan.x > 0.1 || editor.pan.y > 0.1,
+            "the drag moved the window: {:?}",
+            editor.pan
+        );
+        assert_eq!(editor.shapes.len(), 0, "panning draws nothing");
+    });
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("space").unwrap(),
+    });
+    let (start, end) = points(&editor, cx);
+    drag_from(start, end, cx);
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 1));
 }
 
 #[ev_gui::test]

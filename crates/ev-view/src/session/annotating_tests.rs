@@ -206,6 +206,12 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
         "initial editor owns keys"
     );
     cx.simulate_keystrokes("a");
+    // a real press of space ends with its release, which hands the sheet
+    // back from panning.
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
     key
 }
 

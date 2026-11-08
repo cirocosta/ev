@@ -13,8 +13,8 @@ use crate::icons::{self, Icon};
 use crate::theme;
 use ev_gui::{
     Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, LineCap, LineJoin, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PathStyle, Pixels, Point,
-    RenderImage, StrokeOptions, Subscription, Window, canvas, div, img, point, prelude::*, px, rgb,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point,
+    RenderImage, StrokeOptions, Subscription, Window, canvas, div, point, prelude::*, px, rgb,
     size,
 };
 use geometry::{
@@ -99,6 +99,9 @@ enum Drag {
         corner: Corner,
         origin: Shape,
     },
+    Pan {
+        from: Point<Pixels>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +152,29 @@ impl Corner {
 
 /// The smallest box a resize leaves, in image pixels.
 const MIN_MARK: f32 = 8.;
+/// One line of wheel turns the sheet by this much.
+const ZOOM_STEP: f32 = 0.1;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 8.;
+
+/// The sheet's rect, zoomed and panned, clipped to the drawing element.
+fn visible(area: Bounds<Pixels>, sheet: Bounds<Pixels>) -> Bounds<Pixels> {
+    let low = point(
+        sheet.origin.x.max(area.origin.x),
+        sheet.origin.y.max(area.origin.y),
+    );
+    let high = point(
+        sheet.right().min(area.right()),
+        sheet.bottom().min(area.bottom()),
+    );
+    Bounds::new(
+        low,
+        size(
+            px(f32::from(high.x - low.x).max(0.)),
+            px(f32::from(high.y - low.y).max(0.)),
+        ),
+    )
+}
 /// The size a new label takes: the stroke weight decides it.
 fn text_size(weight: Weight) -> f32 {
     weight.width() * 8.
@@ -164,7 +190,14 @@ pub struct Editor {
     width: u32,
     height: u32,
     focus: FocusHandle,
+    /// The drawing element's rect, which holds the zoomed sheet.
+    area: Bounds<Pixels>,
+    /// The sheet's rect at fit zoom, before `zoom` and `pan`.
     bounds: Bounds<Pixels>,
+    /// 1.0 shows the whole sheet; the wheel moves it toward 8.
+    zoom: f32,
+    /// The image pixel at the sheet's top-left corner of `bounds`.
+    pan: Position,
     tool: Tool,
     color: Color,
     weight: Weight,
@@ -177,6 +210,8 @@ pub struct Editor {
     selected: Option<usize>,
     /// The label that keys are typing into, by index into `shapes`.
     editing: Option<usize>,
+    /// Whether the space bar is held, which makes a drag pan the sheet.
+    pan_pending: bool,
     drag: Option<Drag>,
     saving: bool,
     error: Option<String>,
@@ -192,7 +227,10 @@ impl Editor {
             width: width.max(1),
             height: height.max(1),
             focus: cx.focus_handle(),
+            area: Bounds::default(),
             bounds: Bounds::default(),
+            zoom: 1.,
+            pan: Position { x: 0., y: 0. },
             tool: Tool::Arrow,
             color: Color::Red,
             weight: Weight::Medium,
@@ -202,6 +240,7 @@ impl Editor {
             live: None,
             selected: None,
             editing: None,
+            pan_pending: false,
             drag: None,
             saving: false,
             error: None,
@@ -254,22 +293,89 @@ impl Editor {
     }
 
     fn position(&self, point: Point<Pixels>) -> Position {
+        let at = self.untouched(point);
         Position {
-            x: ((f32::from(point.x - self.bounds.origin.x) / f32::from(self.bounds.size.width))
-                * self.width as f32)
-                .clamp(0., self.width as f32),
-            y: ((f32::from(point.y - self.bounds.origin.y) / f32::from(self.bounds.size.height))
-                * self.height as f32)
-                .clamp(0., self.height as f32),
+            x: at.x.clamp(0., self.width as f32),
+            y: at.y.clamp(0., self.height as f32),
         }
     }
 
-    /// Screen points per image pixel: the fitted scale.
+    /// Screen points per image pixel: the fitted scale, zoomed.
     fn scale(&self) -> f32 {
         if self.width == 0 {
             return 0.;
         }
-        f32::from(self.bounds.size.width) / self.width as f32
+        f32::from(self.bounds.size.width) / self.width as f32 * self.zoom
+    }
+
+    /// Where image pixel (0, 0) sits on screen.
+    fn origin(&self) -> Point<Pixels> {
+        let scale = self.scale();
+        self.bounds.origin - point(px(self.pan.x * scale), px(self.pan.y * scale))
+    }
+
+    /// The sheet's rect on screen: the visible part of the zoomed drawing.
+    fn sheet(&self) -> Bounds<Pixels> {
+        let scale = self.scale();
+        Bounds::new(
+            self.origin(),
+            size(
+                px(self.width as f32 * scale),
+                px(self.height as f32 * scale),
+            ),
+        )
+    }
+
+    /// Zooms about `focus`, the pointer or the middle of the sheet, keeping
+    /// the image pixel under it still.
+    fn zoom_to(&mut self, zoom: f32, focus: Point<Pixels>) {
+        let held = self.untouched(focus);
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let scale = self.scale();
+        if scale <= 0. {
+            return;
+        }
+        let base = self.bounds.origin;
+        self.pan = Position {
+            x: held.x - f32::from(focus.x - base.x) / scale,
+            y: held.y - f32::from(focus.y - base.y) / scale,
+        };
+        self.clamp_pan();
+    }
+
+    /// The image pixel under `at`, before a change of zoom.
+    fn untouched(&self, at: Point<Pixels>) -> Position {
+        let scale = self.scale();
+        if scale <= 0. {
+            return Position { x: 0., y: 0. };
+        }
+        let base = self.bounds.origin;
+        Position {
+            x: self.pan.x + f32::from(at.x - base.x) / scale,
+            y: self.pan.y + f32::from(at.y - base.y) / scale,
+        }
+    }
+
+    /// Keeps the window inside the sheet, or the sheet centred in the
+    /// element when the whole sheet fits.
+    fn clamp_pan(&mut self) {
+        let scale = self.scale();
+        if scale <= 0. {
+            return;
+        }
+        let visible_w = f32::from(self.bounds.size.width) / scale;
+        let visible_h = f32::from(self.bounds.size.height) / scale;
+        let (w, h) = (self.width as f32, self.height as f32);
+        self.pan.x = if visible_w >= w {
+            (w - visible_w) / 2.
+        } else {
+            self.pan.x.clamp(0., w - visible_w)
+        };
+        self.pan.y = if visible_h >= h {
+            (h - visible_h) / 2.
+        } else {
+            self.pan.y.clamp(0., h - visible_h)
+        };
     }
 
     /// How far a press can miss and still reach what it aims at.
@@ -326,10 +432,19 @@ impl Editor {
 
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window);
-        if self.saving || !self.bounds.contains(&event.position) {
+        if self.saving || !self.sheet().contains(&event.position) {
             return;
         }
         let at = self.position(event.position);
+        if self.pan_pending {
+            self.drag = Some(Drag::Pan {
+                from: event.position,
+            });
+            self.selected = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         self.commit_text();
         if self.tool == Tool::Select {
             if let Some((index, corner)) = self.handle_at(at) {
@@ -392,6 +507,18 @@ impl Editor {
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.position(event.position);
         match self.drag.clone() {
+            Some(Drag::Pan { from }) => {
+                let scale = self.scale();
+                if scale > 0. {
+                    self.pan.x -= f32::from(event.position.x - from.x) / scale;
+                    self.pan.y -= f32::from(event.position.y - from.y) / scale;
+                    self.clamp_pan();
+                }
+                self.drag = Some(Drag::Pan {
+                    from: event.position,
+                });
+                cx.notify();
+            }
             Some(Drag::Move {
                 index,
                 from,
@@ -573,12 +700,32 @@ impl Editor {
         self.record(Step::Remove { index, shape });
     }
 
+    fn wheel(&mut self, event: &ev_gui::ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let delta = match event.delta {
+            ev_gui::ScrollDelta::Pixels(delta) => f32::from(delta.y) / 50.,
+            ev_gui::ScrollDelta::Lines(delta) => delta.y,
+        };
+        if delta == 0. {
+            return;
+        }
+        let zoom = self.zoom * (1. + delta * ZOOM_STEP);
+        self.zoom_to(zoom, event.position);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             self.type_key(&event.keystroke);
             cx.stop_propagation();
             cx.notify();
             return;
+        }
+        if event.keystroke.key == "space" {
+            self.pan_pending = true;
         }
         if event.keystroke.key == "escape" {
             if self.live.is_some() || self.drag.is_some() {
@@ -596,6 +743,16 @@ impl Editor {
         // ev-gui otherwise translates into a focused div's synthetic click.
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn key_up(&mut self, event: &ev_gui::KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" {
+            self.pan_pending = false;
+            self.drag = None;
+            cx.notify();
+        }
+        // the overlay owns the key-up ev-gui would turn into a click.
+        cx.stop_propagation();
     }
 
     fn edit_key(&mut self, key: &ev_gui::Keystroke) {
@@ -618,6 +775,10 @@ impl Editor {
             }
         }
         match key.key.as_str() {
+            "0" | "f" => {
+                self.zoom = 1.;
+                self.pan = Position { x: 0., y: 0. };
+            }
             "delete" | "backspace" if self.selected.is_some() => self.delete(),
             "1" => self.choose_weight(Weight::Thin),
             "2" => self.choose_weight(Weight::Medium),
@@ -907,18 +1068,33 @@ impl Editor {
             .unwrap_or(self.weight)
     }
 
+    /// Hands, once space says the next drag pans.
+    fn cursor(&self) -> ev_gui::CursorStyle {
+        match (&self.drag, self.pan_pending) {
+            (Some(Drag::Pan { .. }), _) => ev_gui::CursorStyle::ClosedHand,
+            (_, true) => ev_gui::CursorStyle::OpenHand,
+            _ => ev_gui::CursorStyle::Crosshair,
+        }
+    }
+
     fn observe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.activation.is_some() {
             return;
         }
         self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                // a key-up that never arrives must not leave the sheet
+                // waiting for a pan.
+                this.pan_pending = false;
                 this.cancel_stroke(cx);
             }
         }));
         let weak = cx.weak_entity();
         self.focus_loss = Some(window.on_focus_out(&self.focus, cx, move |_, cx| {
-            let _ = weak.update(cx, Self::cancel_stroke);
+            let _ = weak.update(cx, |this, cx| {
+                this.pan_pending = false;
+                this.cancel_stroke(cx);
+            });
         }));
     }
 }
@@ -1028,8 +1204,7 @@ fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
 /// Paints `shape` as one path of round-capped segments. Round caps drawn
 /// as quads between the segments' paths would interleave paths with quads,
 /// and the GPU ends its main pass for each batch of paths.
-fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window) {
-    let scale = f32::from(bounds.size.width) / width as f32;
+fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, window: &mut Window) {
     let color = rgb(shape.color.rgb());
     let line = shape.stroke_width().unwrap_or(0.) * scale;
     let style = StrokeOptions::default()
@@ -1037,7 +1212,7 @@ fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window)
         .with_line_cap(LineCap::Round)
         .with_line_join(LineJoin::Round);
     let mut path = PathBuilder::stroke(px(line)).with_style(PathStyle::Stroke(style));
-    let map = |p: Position| bounds.origin + point(px(p.x * scale), px(p.y * scale));
+    let map = |p: Position| origin + point(px(p.x * scale), px(p.y * scale));
     for (start, end) in shape.segments() {
         path.move_to(map(start));
         path.line_to(map(end));
@@ -1050,14 +1225,6 @@ fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window)
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(window, cx);
-        let entity = cx.entity();
-        let (width, height) = (self.width, self.height);
-        let shapes: Vec<_> = self
-            .shapes
-            .iter()
-            .chain(self.live.iter())
-            .cloned()
-            .collect();
         let labels: Vec<_> = self
             .shapes
             .iter()
@@ -1081,7 +1248,6 @@ impl Render for Editor {
             .debug_selector(|| "annotation-editor".into())
             .occlude()
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1089,7 +1255,7 @@ impl Render for Editor {
             .when(!self.inline, |this| this.bg(theme::ground()))
             .text_color(theme::text())
             .on_key_down(cx.listener(Self::key))
-            .capture_key_up(|_, _, cx| cx.stop_propagation())
+            .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
             .children(
                 self.error
@@ -1097,58 +1263,85 @@ impl Render for Editor {
                     .filter(|_| !self.inline)
                     .map(|error| div().px_2().text_color(theme::danger()).child(error)),
             )
+            .child(self.drawing(cx, selection, &labels))
+    }
+}
+
+impl Editor {
+    /// The sheet, its strokes, its labels, and the selection over them.
+    fn drawing(
+        &self,
+        cx: &mut Context<Self>,
+        selection: Option<(Point<Pixels>, Point<Pixels>)>,
+        labels: &[(usize, Text, bool, Color)],
+    ) -> impl IntoElement {
+        let entity = cx.entity();
+        let image = self.image.clone();
+        let (width, height) = (self.width, self.height);
+        let shapes = self.painted();
+        div()
+            .id("annotation-image")
+            .cursor(self.cursor())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::begin))
+            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish))
+            .on_scroll_wheel(cx.listener(Self::wheel))
             .child(
-                div()
-                    .id("annotation-image")
-                    .cursor(ev_gui::CursorStyle::Crosshair)
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::begin))
-                    .on_mouse_move(cx.listener(Self::drag))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::finish))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish))
-                    .child(
-                        img(self.image.clone())
-                            .debug_selector(|| "annotation-texture".into())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, _, cx| {
-                                let bounds = fitted(bounds, width, height);
-                                entity.update(cx, |this, cx| {
-                                    if this.bounds != bounds {
-                                        this.cancel_stroke(cx);
-                                    }
-                                    this.bounds = bounds;
-                                });
-                                bounds
-                            },
-                            move |_, bounds, window, _| {
-                                window.with_content_mask(
-                                    Some(ev_gui::ContentMask { bounds }),
-                                    |window| {
-                                        for shape in &shapes {
-                                            paint(shape, bounds, width, window);
-                                        }
-                                    },
-                                );
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                    .children(selection.map(|(low, high)| selection_layer(low, high)))
-                    .children(text_layer(&labels, self.bounds, self.width)),
+                canvas(
+                    {
+                        let prepaint = entity.clone();
+                        move |area, _, cx| {
+                            let bounds = fitted(area, width, height);
+                            prepaint.update(cx, |this, cx| {
+                                if this.bounds != bounds {
+                                    this.cancel_stroke(cx);
+                                }
+                                this.area = area;
+                                this.bounds = bounds;
+                            });
+                            bounds
+                        }
+                    },
+                    move |_, _, window, cx| {
+                        // the sheet moves with the strokes, so zoom never
+                        // leaves one behind the other.
+                        let sheet = entity.read(cx).sheet();
+                        let area = entity.read(cx).area;
+                        let scale = entity.read(cx).scale();
+                        let origin = entity.read(cx).origin();
+                        let mask = visible(area, sheet);
+                        if f32::from(mask.size.width) <= 0. || f32::from(mask.size.height) <= 0. {
+                            return;
+                        }
+                        window.with_content_mask(Some(ev_gui::ContentMask { bounds: mask }), |w| {
+                            let _ = w.paint_image(sheet, ev_gui::Corners::default(), image.clone());
+                            for shape in &shapes {
+                                paint(shape, origin, scale, w);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
+            .children(selection.map(|(low, high)| selection_layer(low, high)))
+            .children(text_layer(labels, self.sheet(), self.width))
+    }
+
+    /// The marks a frame paints, the one being drawn last.
+    fn painted(&self) -> Vec<Shape> {
+        self.shapes
+            .iter()
+            .chain(self.live.iter())
+            .cloned()
+            .collect()
     }
 }
 
