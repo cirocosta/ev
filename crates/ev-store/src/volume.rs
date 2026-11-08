@@ -1209,16 +1209,17 @@ impl<R: Read> Read for Bounded<R> {
 
 /// Unpack a tar stream into an empty directory. Only regular files,
 /// directories and links that resolve inside the volume are accepted, and
-/// ownership, setuid bits and extended attributes are dropped. With
+/// ownership, setuid, setgid and sticky bits and extended attributes are
+/// dropped; permission bits are kept. With
 /// `drop_escaping`, links that leave the volume are removed and counted
 /// instead of failing the import.
 fn unpack(archive: impl Read, destination: &Path, drop_escaping: bool) -> Result<usize> {
     let mut archive = tar::Archive::new(archive);
+    // without preserved permissions tar keeps only the 0o777 bits.
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
     archive.set_unpack_xattrs(false);
     archive.set_overwrite(false);
-    archive.set_mask(0o7022);
     for entry in archive.entries()? {
         let mut entry = entry?;
         if !matches!(
