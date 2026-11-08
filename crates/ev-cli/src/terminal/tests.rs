@@ -235,6 +235,34 @@ fn detaching_names_lines_the_server_has_not_confirmed() {
 }
 
 #[test]
+fn a_retried_or_refused_line_is_named_once_or_not_at_all() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("foo");
+    ui.send_line("foo".into(), "queue").unwrap();
+    let input = Input {
+        id: ui.unconfirmed[0].0.clone(),
+        text: "foo".into(),
+        mode: "queue".into(),
+        ..Input::default()
+    };
+    // a resend of the same text reuses its input id.
+    ui.retry_input = Some(input.clone());
+    ui.draft.set("foo");
+    ui.send_line("foo".into(), "queue").unwrap();
+    assert_eq!(ui.unconfirmed.len(), 1);
+    let refused = Error::Client(ev_client::Error::Refused {
+        status: 409,
+        code: "conflict".into(),
+        text: "no".into(),
+    });
+    ui.failed(&refused, Failure::Input(Box::new(input)))
+        .unwrap();
+    assert!(ui.unconfirmed.is_empty());
+}
+
+#[test]
 fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
     let app = test_app();
     let mut ui = test_ui(&app);

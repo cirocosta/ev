@@ -419,8 +419,6 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// What the composer holds that no send carried: each line's text where
-    /// it differs from history, ending with the draft past the newest.
     /// Lines sent but not yet recorded by the session. On a slow link one may
     /// still land, so resending it unchecked could send it twice.
     fn unconfirmed_note(&self) -> String {
@@ -445,6 +443,8 @@ impl<'a> Ui<'a> {
         )
     }
 
+    /// What the composer holds that no send carried: each line's text where
+    /// it differs from history, ending with the draft past the newest.
     fn unsent(&self) -> Vec<&str> {
         (0..=self.history.len())
             .filter_map(|line| {
@@ -553,6 +553,11 @@ impl<'a> Ui<'a> {
                 }
             }
             Failure::Input(input) if !self.state.seen(&input.id) => {
+                // a refusal is final and already said: the line did not arrive.
+                if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+                {
+                    self.unconfirmed.retain(|(id, _)| *id != input.id);
+                }
                 if self.draft.is_empty() {
                     self.draft.set(&input.text);
                 } else if *self.draft != *input.text {
@@ -737,10 +742,10 @@ impl<'a> Ui<'a> {
             .store(self.generation, Ordering::Release);
         // the next session never records the last one's lines.
         let note = self.unconfirmed_note();
-        if !note.is_empty() {
-            self.print(note.trim_start())?;
-        }
         self.unconfirmed.clear();
+        if !note.is_empty() {
+            let _ = self.print(note.trim_start());
+        }
         self.forget_history();
         self.retry_input = None;
         self.implementation_pending = false;
