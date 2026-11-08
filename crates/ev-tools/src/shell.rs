@@ -152,6 +152,9 @@ struct Registry {
     next: u64,
     closed: bool,
     processes: VecDeque<Arc<Process>>,
+    /// The most recent shells evicted with unread output, so a poll can
+    /// say the output was dropped rather than that the shell never was.
+    dropped: VecDeque<String>,
 }
 
 pub struct Manager {
@@ -169,6 +172,7 @@ impl Manager {
                 next: 0,
                 closed: false,
                 processes: VecDeque::new(),
+                dropped: VecDeque::new(),
             }),
             environment,
             sink: None,
@@ -227,12 +231,6 @@ impl Manager {
                     "{active} shell processes are running; stop one first"
                 )));
             }
-            while registry.processes.len() >= MAX_RETAINED {
-                let Some(index) = registry.processes.iter().position(|p| !p.running()) else {
-                    break;
-                };
-                evicted.push(registry.processes.remove(index).expect("existing process"));
-            }
             registry.next = registry
                 .next
                 .checked_add(1)
@@ -245,6 +243,24 @@ impl Manager {
                 self.changes.clone(),
                 self.sink.clone(),
             )?);
+            // a shell whose output was read loses nothing; one holding unread
+            // output goes only when no other ended shell can.
+            while registry.processes.len() >= MAX_RETAINED {
+                let read = registry.processes.iter().position(|p| p.settled());
+                let Some(index) =
+                    read.or_else(|| registry.processes.iter().position(|p| !p.running()))
+                else {
+                    break;
+                };
+                let old = registry.processes.remove(index).expect("existing process");
+                if read.is_none() {
+                    if registry.dropped.len() == MAX_RETAINED {
+                        registry.dropped.pop_front();
+                    }
+                    registry.dropped.push_back(old.id.clone());
+                }
+                evicted.push(old);
+            }
             registry.processes.push_back(process.clone());
             self.changes.fetch_add(1, Ordering::Release);
             process
@@ -313,10 +329,10 @@ impl Manager {
     /// Whether no shell runs and every shell's output was read: dropping
     /// the shells then loses nothing a later poll would show.
     pub fn settled(&self) -> bool {
-        lock(&self.registry).processes.iter().all(|process| {
-            let state = lock(&process.state.0);
-            state.ended.is_some() && state.written == 0 && state.carry.is_empty()
-        })
+        lock(&self.registry)
+            .processes
+            .iter()
+            .all(|process| process.settled())
     }
     /// Wake every observation so it sees a cancel flag set since it began
     /// waiting; set the flag first.
@@ -358,18 +374,21 @@ impl Manager {
         });
     }
     fn get(&self, id: &str) -> Result<Arc<Process>> {
-        self.registry
+        let registry = self
+            .registry
             .lock()
-            .map_err(|_| ToolError("shell registry failed".into()))?
-            .processes
-            .iter()
-            .find(|p| p.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                ToolError(format!(
-                    "no shell process {id:?}; list shows the current ones"
-                ))
-            })
+            .map_err(|_| ToolError("shell registry failed".into()))?;
+        if let Some(process) = registry.processes.iter().find(|p| p.id == id) {
+            return Ok(process.clone());
+        }
+        Err(ToolError(if registry.dropped.iter().any(|d| d == id) {
+            format!(
+                "shell {id:?} ended and its unread output was dropped to make room \
+                 for {MAX_RETAINED} newer shells"
+            )
+        } else {
+            format!("no shell process {id:?}; list shows the current ones")
+        }))
     }
 }
 impl Drop for Manager {
@@ -560,6 +579,12 @@ impl Process {
     }
     fn running(&self) -> bool {
         lock(&self.state.0).ended.is_none()
+    }
+    /// Whether it ended and its output was read, so dropping it loses
+    /// nothing a later poll would show.
+    fn settled(&self) -> bool {
+        let state = lock(&self.state.0);
+        state.ended.is_some() && state.written == 0 && state.carry.is_empty()
     }
     fn await_exit(
         &self,

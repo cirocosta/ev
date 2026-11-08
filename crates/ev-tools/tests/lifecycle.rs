@@ -670,3 +670,59 @@ fn an_interrupted_step_says_so_and_leaves_its_command_running() {
     let listed = tools.shells();
     assert!(listed[0].running, "the interrupt must not end the command");
 }
+
+#[test]
+fn eviction_keeps_a_shell_whose_output_was_never_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let off = AtomicBool::new(false);
+    let run = |command: &str, yield_ms: u64| -> Value {
+        let result = tools.execute(
+            &call("shell", json!({"command":command,"yield_ms":yield_ms})),
+            &off,
+        );
+        assert!(!result.failed, "{}", result.text);
+        serde_json::from_str(&result.text).unwrap()
+    };
+    let poll = |id: &str| {
+        tools.execute(
+            &call("shell", json!({"action":"poll","id":id,"yield_ms":2000})),
+            &off,
+        )
+    };
+    // each batch exits after its run returned, leaving its output unread.
+    let unread = |count: usize| {
+        let ids: Vec<String> = (0..count)
+            .map(|_| {
+                run("sleep 0.2; printf unread", 0)["id"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(600));
+        ids
+    };
+    let first = unread(1).remove(0);
+    for _ in 1..32 {
+        run("printf read", 2000);
+    }
+    // the registry is full; a read shell makes room.
+    run("printf read", 2000);
+    let kept = poll(&first);
+    assert!(!kept.failed, "{}", kept.text);
+    assert!(kept.text.contains("\"output\":\"unread\""), "{}", kept.text);
+    // with only unread shells left, the oldest goes, and a poll says so.
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        ids.extend(unread(8));
+    }
+    run("printf read", 2000);
+    let dropped = poll(&ids[0]);
+    assert!(dropped.failed);
+    assert!(
+        dropped.text.contains("output was dropped"),
+        "{}",
+        dropped.text
+    );
+}
