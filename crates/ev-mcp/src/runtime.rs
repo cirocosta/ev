@@ -55,6 +55,9 @@ struct Peer {
     entry: Entry,
     connection: Option<Connection>,
     attempted: bool,
+    /// Whether this turn already started a server again that died between
+    /// calls; one that keeps dying is not started for every call.
+    revived: bool,
     failure: Option<String>,
     last: Option<String>,
     tools: Option<Catalog>,
@@ -115,6 +118,7 @@ impl Manager {
                             entry,
                             connection: None,
                             attempted: false,
+                            revived: false,
                             failure: None,
                             last: None,
                             tools: None,
@@ -140,6 +144,18 @@ impl Manager {
             .get_mut(name)
             .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
         self.config.revalidate(&peer.entry)?;
+        // a server that exited between calls ran nothing of the next one,
+        // so starting it again repeats nothing; an uncertain call already
+        // left a failure that keeps it closed this turn.
+        if !peer.revived
+            && peer.failure.is_none()
+            && peer.connection.as_mut().is_some_and(Connection::exited)
+        {
+            peer.revived = true;
+            peer.connection = None;
+            peer.tools = None;
+            peer.attempted = false;
+        }
         if !peer.attempted {
             peer.attempted = true;
             match Connection::connect(
@@ -334,7 +350,7 @@ impl Manager {
             Failure::Refused(reason) => {
                 return Err(err(format!("MCP server {server}: call failed: {reason}")));
             }
-            Failure::NotSent(reason) => {
+            Failure::NotSent(reason) | Failure::Expired(reason) => {
                 format!("MCP server {server}: {reason}; the call was not sent")
             }
             Failure::Unknown(reason) => format!(
@@ -926,6 +942,113 @@ done
         }
     }
     #[test]
+    fn a_server_that_died_between_calls_is_started_again_once_a_turn() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // the server exits right after answering a call.
+        let dying = fs::read_to_string(&script).unwrap().replace(
+            r#""isError":false}}\n' "$id" ;;"#,
+            r#""isError":false}}\n' "$id"; exit 0 ;;"#,
+        );
+        assert!(dying.contains("exit 0"));
+        fs::write(&script, dying).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let wait_for_exit = || thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        wait_for_exit();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        wait_for_exit();
+        // one restart a turn, so a server that keeps dying is not respawned per call.
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("closed"), "{error}");
+    }
+    #[test]
+    fn an_expired_http_session_is_initialized_again_for_the_listing() {
+        let (_dir, config) = fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            let (mut sessions, mut listed_s1) = (0, 0);
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (value, session) = request_in_session(&mut stream);
+                let method = value["method"].as_str().unwrap_or_default().to_owned();
+                log.lock().unwrap().push(format!("{method} {session}"));
+                let reply = |result: Value, session: &str| {
+                    let body =
+                        json!({"jsonrpc":"2.0","id":value["id"],"result":result}).to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let answer = match method.as_str() {
+                    "initialize" => {
+                        sessions += 1;
+                        reply(
+                            json!({"protocolVersion":"2025-03-26","capabilities":{}}),
+                            &format!("s{sessions}"),
+                        )
+                    }
+                    "notifications/initialized" => {
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .into()
+                    }
+                    "tools/list" if session == "s1" && listed_s1 > 0 => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .into()
+                    }
+                    "tools/list" => {
+                        listed_s1 += usize::from(session == "s1");
+                        reply(
+                            json!({"tools":[{"name":"echo","description":"Echo useful text","inputSchema":{"type":"object"}}]}),
+                            &session,
+                        )
+                    }
+                    _ => reply(
+                        json!({"content":[{"type":"text","text":"observed"}],"isError":false}),
+                        &session,
+                    ),
+                };
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let off = AtomicBool::new(false);
+        assert_eq!(
+            manager.call(&name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter()
+                .filter(|line| line.starts_with("initialize"))
+                .count(),
+            2,
+            "{seen:?}"
+        );
+        assert!(seen.contains(&"tools/call s2".to_owned()), "{seen:?}");
+        assert_eq!(
+            seen.iter()
+                .filter(|line| line.starts_with("tools/call"))
+                .count(),
+            1
+        );
+    }
+    #[test]
     fn selections_keep_their_order_across_turns_while_the_server_is_usable() {
         let (dir, config) = fixture();
         let script = dir.path().join("two.sh");
@@ -1184,6 +1307,34 @@ done
             );
         }
     }
+    /// A request's body and its `Mcp-Session-Id`, empty when absent.
+    fn request_in_session(stream: &mut std::net::TcpStream) -> (Value, String) {
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        let header = |name: &str| {
+            head.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+        };
+        let length = header("content-length").map_or(0, |v| v.parse().unwrap());
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).unwrap();
+        (
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
+            header("mcp-session-id").unwrap_or_default(),
+        )
+    }
     fn request(stream: &mut std::net::TcpStream) -> Value {
         // macOS accepts inherit the listener's nonblocking mode.
         stream.set_nonblocking(false).unwrap();
@@ -1393,14 +1544,44 @@ done
     }
     #[test]
     fn an_http_4xx_with_a_json_rpc_error_gives_the_server_s_reason() {
+        // a body answering another request gives no reason.
+        for (other, expected) in [
+            (false, "MCP error -32602: text is required (HTTP 400)"),
+            (true, "MCP HTTP status 400"),
+        ] {
+            let (_dir, config) = fixture();
+            let address = scripted_http(move |value| {
+                (value["method"] == "tools/call").then(|| {
+                    let id = if other { json!(999) } else { value["id"].clone() };
+                    http_reply(
+                        "400 Bad Request",
+                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"text is required"}}).to_string(),
+                    )
+                })
+            });
+            let (mut manager, name) = selected_http(address, config);
+            let error = manager
+                .call(&name, &json!({}), &AtomicBool::new(false))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(manager.health()[0].status, "connected");
+        }
+    }
+    #[test]
+    fn a_call_that_meets_an_expired_session_was_not_sent() {
         let (_dir, config) = fixture();
-        let address = scripted_http(|value| {
-            (value["method"] == "tools/call").then(|| {
-                http_reply(
-                    "400 Bad Request",
-                    &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"text is required"}}).to_string(),
-                )
-            })
+        let address = scripted_http(|value| match value["method"].as_str() {
+            // the server issues a session, then forgets it by the call.
+            Some("initialize") => {
+                let body = json!({"jsonrpc":"2.0","id":value["id"],"result":{"protocolVersion":"2025-03-26","capabilities":{}}}).to_string();
+                Some(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ))
+            }
+            Some("tools/call") => Some(http_reply("404 Not Found", "")),
+            _ => None,
         });
         let (mut manager, name) = selected_http(address, config);
         let error = manager
@@ -1408,10 +1589,10 @@ done
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("MCP error -32602: text is required"),
+            error.ends_with("the MCP session expired; the call was not sent"),
             "{error}"
         );
-        assert_eq!(manager.health()[0].status, "connected");
+        assert!(!error.contains("outcome may be unknown"), "{error}");
     }
     #[test]
     fn http_4xx_keeps_the_connection_and_an_uncertain_status_does_not() {

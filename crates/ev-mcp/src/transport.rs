@@ -25,6 +25,9 @@ pub(crate) enum Failure {
     /// step; a JSON-RPC error may still follow partial effects.
     Refused(Error),
     Unknown(Error),
+    /// An HTTP server no longer knows the session the request named, so it
+    /// ran nothing; the connection can initialize again.
+    Expired(Error),
 }
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
@@ -34,7 +37,10 @@ impl From<Error> for Failure {
 impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::NotSent(error) | Failure::Refused(error) | Failure::Unknown(error) => error,
+            Failure::NotSent(error)
+            | Failure::Refused(error)
+            | Failure::Unknown(error)
+            | Failure::Expired(error) => error,
         }
     }
 }
@@ -119,7 +125,23 @@ impl Connection {
                 login_id: None,
             },
         };
-        let result = connection.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ev","version":"1"}}), entry.server.startup_timeout(), cancel)?;
+        connection.initialize(cancel)?;
+        Ok(connection)
+    }
+    /// Whether a stdio server's process has exited.
+    pub fn exited(&mut self) -> bool {
+        let Transport::Stdio(process) = &mut self.transport else {
+            return false;
+        };
+        process
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+    /// Open the MCP session: initialize, then confirm it.
+    fn initialize(&mut self, cancel: &AtomicBool) -> Result<()> {
+        let timeout = self.binding.entry.server.startup_timeout();
+        let result = self.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ev","version":"1"}}), timeout, cancel)?;
         let version = result
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -130,16 +152,26 @@ impl Connection {
         ) {
             return Err(err("MCP server selected unsupported protocol version"));
         }
-        if let Transport::Http(http) = &mut connection.transport {
+        if let Transport::Http(http) = &mut self.transport {
             http.protocol = version.into();
         }
-        connection.notify(
-            "notifications/initialized",
-            json!({}),
-            entry.server.startup_timeout(),
-            cancel,
-        )?;
-        Ok(connection)
+        self.notify("notifications/initialized", json!({}), timeout, cancel)
+    }
+    /// Open a new session in place of one the server forgot, keeping the
+    /// old one if that fails: a proxy's brief 404 must not end a session
+    /// the server still has.
+    fn initialize_again(&mut self, cancel: &AtomicBool) -> Result<()> {
+        let Transport::Http(http) = &mut self.transport else {
+            return Err(err("MCP session expired"));
+        };
+        let old = http.session.take();
+        let opened = self.initialize(cancel);
+        if opened.is_err()
+            && let Transport::Http(http) = &mut self.transport
+        {
+            http.session = old;
+        }
+        opened
     }
     /// A request whose error may reach health, so it omits what the server
     /// wrote in a JSON-RPC error.
@@ -150,7 +182,15 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        rpc_result(self.exchange(method, params, timeout, cancel)?)
+        let reply = match self.exchange(method, params.clone(), timeout, cancel) {
+            // a listing is safe to repeat in a new session; a call is not.
+            Err(Failure::Expired(_)) if method == "tools/list" => {
+                self.initialize_again(cancel)?;
+                self.exchange(method, params, timeout, cancel)?
+            }
+            reply => reply?,
+        };
+        rpc_result(reply)
     }
     pub fn call(
         &mut self,
@@ -158,7 +198,12 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> std::result::Result<Value, Failure> {
-        let reply = self.exchange("tools/call", params, timeout, cancel)?;
+        let reply = self
+            .exchange("tools/call", params, timeout, cancel)
+            .map_err(|failure| match failure {
+                Failure::Expired(_) => Failure::NotSent(err("the MCP session expired")),
+                failure => failure,
+            })?;
         if let Some(reason) = rpc_refusal(&reply) {
             return Err(Failure::Refused(err(reason)));
         }
@@ -342,14 +387,20 @@ fn rpc_refusal(value: &Value) -> Option<String> {
         reason.chars().take(1024).collect::<String>()
     ))
 }
-/// The outcome of a request answered with a failure status. A 4xx body that
+/// The outcome of a request answered with a failure status. A 404 for a
+/// request that named a session means the server forgot it. A 4xx body that
 /// is a JSON-RPC error for the request is its reply, so a call quotes the
 /// reason as it would from a 200; a 4xx was refused, anything else is unknown.
 async fn refused(
     status: reqwest::StatusCode,
     response: &mut reqwest::Response,
     id: Option<u64>,
+    named: bool,
 ) -> std::result::Result<Option<Value>, Failure> {
+    // the spec answers a request naming an unknown session with 404.
+    if named && status == reqwest::StatusCode::NOT_FOUND {
+        return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
+    }
     if status.is_client_error()
         && let Some(id) = id
         && let Some(mut reply) = rpc_error_body(response, id).await
@@ -649,6 +700,7 @@ impl Http {
     ) -> std::result::Result<Option<Value>, Failure> {
         let endpoint = self.endpoint.clone();
         let session = self.session.clone();
+        let named = session.is_some();
         let protocol = self.protocol.clone();
         let client = self.client.clone();
         let headers = self.headers.clone();
@@ -679,7 +731,7 @@ impl Http {
                 })?;
                 let status = response.status();
                 if !status.is_success() {
-                    return refused(status, &mut response, id)
+                    return refused(status, &mut response, id, named)
                         .await
                         .map(|reply| (reply, None));
                 }
