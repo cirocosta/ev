@@ -96,6 +96,9 @@ pub struct Transcript {
     /// sees but the command cannot check; failed or not, as its result
     /// is not read.
     scripted: bool,
+    /// Whether the latest recorded prompt offered `decide`; unknown before
+    /// one is seen.
+    offered: Option<bool>,
     summary: String,
 }
 
@@ -111,6 +114,14 @@ impl Transcript {
     /// Notes one message or code-mode call and returns the agent's
     /// prose, for stderr.
     pub fn record(&mut self, event: &Event) -> Option<String> {
+        if let Some(prompt) = event.prompt.as_ref() {
+            self.offered = Some(
+                prompt
+                    .tools
+                    .iter()
+                    .any(|tool| tool.value()["name"] == "decide"),
+            );
+        }
         if let Some(call) = event.codemode_call.as_ref() {
             self.scripted |= JEV.contains(&call.call.name.as_str());
             return None;
@@ -205,9 +216,13 @@ impl Transcript {
             || "the session never asked Jev".into(),
             |error| format!("Jev could not decide: {error}"),
         );
-        Err(Error::Message(format!(
-            "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults or over the HTTP API; see docs/decide.md"
-        )))
+        // the role is the cause only when the session was not offered decide.
+        Err(Error::Message(match self.offered {
+            Some(true) => format!("{why}; decide was offered; see docs/decide.md"),
+            _ => format!(
+                "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults or over the HTTP API; see docs/decide.md"
+            ),
+        }))
     }
 }
 
@@ -396,6 +411,23 @@ mod tests {
         transcript.observe(&result("b", false, &answer(YES, 0.9)));
         let error = transcript.judgment("s", &asked).unwrap_err().to_string();
         assert!(error.contains("asked Jev 2 times"), "{error}");
+
+        // with decide offered, the role is not named as the cause.
+        let prompt = |tools: serde_json::Value| -> Event {
+            serde_json::from_value(json!({"time": "2026-10-31T00:00:00Z", "type": "prompt",
+                "prompt": {"turn": "t", "instructions": "", "scope": "", "tools": tools}}))
+            .unwrap()
+        };
+        for (tools, role) in [
+            (json!([{"name": "decide"}]), false),
+            (json!([{"name": "shell"}]), true),
+        ] {
+            let mut transcript = Transcript::default();
+            assert_eq!(transcript.record(&prompt(tools)), None);
+            let error = transcript.judgment("s", &asked).unwrap_err().to_string();
+            assert!(error.starts_with("the session never asked Jev"), "{error}");
+            assert_eq!(error.contains("Decisions role"), role, "{error}");
+        }
 
         // a script's answer is unseen here, so it taints the direct one;
         // a script that runs other tools does not.
