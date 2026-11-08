@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use ev_gui::{AppContext as _, Context, Entity, Subscription};
+use ev_gui::{AppContext as _, Context, Entity, Subscription, Window};
 
 use super::SessionView;
 use crate::annotation::{
     Editor, EditorEvent, Toolbar,
-    geometry::{Color, Shape, Tool},
+    geometry::{Color, MAX_SIDE, Shape, Source, Tool},
 };
 use crate::images::{self, Prepared};
 
@@ -17,11 +17,23 @@ mod tests;
 
 pub(super) struct Markup {
     editor_id: u64,
-    saving: Option<u64>,
-    target: Option<u64>,
+    pub(super) saving: Option<u64>,
+    pub(super) target: Option<u64>,
+    /// A drawing whose chip exists before its first mark does.
+    pub(super) canvas: bool,
+    /// Whether Apply replaced the chip, so closing keeps it.
+    pub(super) applied: bool,
     pub(super) editor: Entity<Editor>,
     pub(super) toolbar: Entity<Toolbar>,
     _events: Subscription,
+}
+
+/// What a canvas needs before it can open: the sheet, its pixels for the
+/// window, and the chip's thumbnail.
+struct Canvas {
+    source: Arc<Source>,
+    image: Arc<ev_gui::RenderImage>,
+    prepared: Arc<Prepared>,
 }
 
 // local exports have no server attachment until session submission.
@@ -66,14 +78,97 @@ impl SessionView {
         });
         self.attaching.refocus_preview = true;
         let toolbar = cx.new(|cx| Toolbar::new(editor.clone(), cx));
+        let canvas = target.is_some_and(|key| {
+            self.attaching
+                .pending
+                .iter()
+                .any(|p| p.key == key && p.canvas)
+        });
         self.attaching.markup = Some(Markup {
             toolbar,
             editor_id,
             saving: None,
             target,
+            canvas,
+            applied: false,
             editor,
             _events: events,
         });
+        cx.notify();
+    }
+
+    /// Opens an empty sheet to draw on. Its chip exists from the start, so
+    /// Apply replaces it in place and Cancel leaves nothing behind.
+    pub(super) fn start_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_hidden()
+            || self.attaching.preview.is_some()
+            || self.attaching.markup.is_some()
+            || self.submitting.is_some()
+            || self.initial.as_ref().is_some_and(|initial| initial.pending)
+        {
+            return;
+        }
+        let (width, height) = canvas_size(window.viewport_size());
+        cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move {
+                    let source = Source::blank(width, height);
+                    // a blank sheet's pixels are its export, so one path
+                    // encodes what the chip shows and what Apply replaces.
+                    let bytes = Arc::new(source.export(&[])?);
+                    let prepared = Arc::new(images::prepare(&bytes)?);
+                    let image = images::texture(source.pixels.clone());
+                    Ok::<_, String>(Canvas {
+                        source: Arc::new(source),
+                        image,
+                        prepared,
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| view.canvas_ready(built, cx));
+        })
+        .detach();
+    }
+
+    fn canvas_ready(&mut self, built: Result<Canvas, String>, cx: &mut Context<Self>) {
+        let Canvas {
+            source,
+            image,
+            prepared,
+        } = match built {
+            Ok(canvas) => canvas,
+            Err(error) => {
+                self.notice = Some(format!("Could not start a canvas: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        if self.attaching.preview.is_some() || self.submitting.is_some() {
+            return;
+        }
+        let (width, height) = source.pixels.dimensions();
+        self.attaching.canvases += 1;
+        let name = format!("Canvas {}", self.attaching.canvases);
+        let size = prepared.bytes.len() as u64;
+        let bytes = Arc::new(prepared.bytes.clone());
+        let key = self.attaching.add_canvas(name.clone(), prepared, bytes);
+        self.open_preview(
+            super::attaching::Preview {
+                name,
+                size,
+                width,
+                height,
+                image: Some(image),
+                thumb: None,
+                id: 0,
+                source: Some(source),
+                target: Some(key),
+                error: None,
+            },
+            cx,
+        );
+        self.attaching.refocus_preview = true;
         cx.notify();
     }
 
@@ -192,6 +287,9 @@ impl SessionView {
                     );
                     return;
                 }
+                if let Some(markup) = &mut self.attaching.markup {
+                    markup.applied = true;
+                }
                 self.leave_feed_search(cx);
                 self.attaching.free_preview(cx);
                 self.refocus = super::naming::Refocus::Box;
@@ -212,4 +310,16 @@ impl SessionView {
                 .update(cx, |editor, cx| editor.fail(error, cx));
         }
     }
+}
+
+/// The sheet a canvas starts at: two pixels per point of the space a preview
+/// leaves, so fit zoom shows it at one pixel per point pixel.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded below
+#[allow(clippy::cast_precision_loss)] // 2048 is far below 2^24
+fn canvas_size(viewport: ev_gui::Size<ev_gui::Pixels>) -> (u32, u32) {
+    let side = |points: f32| (points * 2.).clamp(640., MAX_SIDE as f32).round() as u32;
+    (
+        side(f32::from(viewport.width) - 96.),
+        side(f32::from(viewport.height) - 120.),
+    )
 }

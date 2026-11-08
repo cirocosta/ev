@@ -932,6 +932,20 @@ impl SessionView {
         )
     }
 
+    /// The footer's pencil: an empty sheet to draw on. A fork prompt is
+    /// literal text, so it takes no drawings.
+    fn composer_draw(&self, view: &Entity<Self>) -> Option<crate::composer::OnClick> {
+        if self.fork_composer.is_some() {
+            return None;
+        }
+        let view = view.clone();
+        Some(Box::new(
+            move |_: &ev_gui::ClickEvent, window: &mut ev_gui::Window, cx: &mut ev_gui::App| {
+                view.update(cx, |view, cx| view.start_canvas(window, cx));
+            },
+        ))
+    }
+
     /// The box and what sits around it.
     pub(super) fn composer(
         &self,
@@ -1000,6 +1014,7 @@ impl SessionView {
             context: self.context_dock(view, surface_height, cx),
             surface_height,
             input_height: self.goal_input_height(window),
+            draw: self.composer_draw(view),
             closed: self.transcript.state.closed,
             send_disabled: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()

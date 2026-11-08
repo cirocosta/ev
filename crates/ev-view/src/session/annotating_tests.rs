@@ -957,3 +957,159 @@ async fn initial_annotation_apply_stays_local_and_submits_marked_bytes(cx: &mut 
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// White sheet, red stroke: what a canvas export must look like.
+fn assert_canvas(bytes: &[u8], dimensions: (u32, u32)) {
+    assert_eq!(image::guess_format(bytes).unwrap(), image::ImageFormat::Png);
+    let pixels = image::load_from_memory(bytes).unwrap().to_rgba8();
+    assert_eq!(pixels.dimensions(), dimensions);
+    assert_eq!(
+        pixels.get_pixel(0, 0),
+        &image::Rgba([255, 255, 255, 255]),
+        "a canvas starts as a white sheet"
+    );
+    let marked = pixels
+        .pixels()
+        .filter(|p| p[0] > p[1].saturating_add(40) && p[0] > p[2].saturating_add(40))
+        .count();
+    assert!(marked > 100, "the drawn stroke must reach the export");
+}
+
+#[ev_gui::test]
+async fn pencil_opens_a_canvas_chip_and_cancel_leaves_nothing(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    click(cx, "composer-draw");
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        let pending = &v.attaching.pending[0];
+        assert_eq!(pending.name, "Canvas 1");
+        assert!(pending.canvas);
+        assert_eq!(pending.state, Upload::Local);
+        let preview = v.attaching.preview.as_ref().expect("canvas open");
+        assert_eq!(preview.target, Some(pending.key));
+        assert_eq!((preview.width, preview.height), (2048, 1360));
+        assert!(
+            v.attaching.ready().is_err(),
+            "an unsaved canvas cannot be sent"
+        );
+        // an empty sheet loses nothing, so closing it is not work.
+        assert!(!v.has_image_edit(cx));
+    });
+    assert!(cx.debug_bounds("annotation-editor").is_some());
+    click(cx, "annotation-Cancel");
+    view.read_with(cx, |v, _| {
+        assert!(v.attaching.pending.is_empty(), "cancel drops the chip");
+        assert!(v.attaching.preview.is_none());
+        assert!(v.attaching.markup.is_none());
+    });
+    assert!(
+        !requests
+            .try_iter()
+            .any(|(head, _)| head.starts_with("POST "))
+    );
+}
+
+#[ev_gui::test]
+async fn applying_a_canvas_uploads_the_drawn_sheet(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    click(cx, "composer-draw");
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    let dimensions = view.read_with(cx, |v, _| {
+        let preview = v.attaching.preview.as_ref().unwrap();
+        (preview.width, preview.height)
+    });
+    click(cx, "annotation-Rectangle");
+    stroke(cx);
+    view.read_with(cx, |v, cx| assert!(v.has_image_edit(cx)));
+    click(cx, "annotation-Apply");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let (_, bytes) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_canvas(&bytes, dimensions);
+    view.read_with(cx, |v, _| {
+        let pending = &v.attaching.pending[0];
+        assert!(matches!(pending.state, Upload::Ready(_)), "apply saves it");
+        assert!(pending.canvas, "the chip stays the same drawing");
+        assert!(v.attaching.preview.is_none());
+    });
+}
+
+#[ev_gui::test]
+async fn new_session_canvas_stays_local_until_the_session_exists(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
+    click(cx, "composer-draw");
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    click(cx, "annotation-Arrow");
+    stroke(cx);
+    click(cx, "annotation-Apply");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.attaching.pending[0].state, Upload::Local);
+        let images = v.initial_images().unwrap();
+        assert_eq!(images[0].name, "Canvas 1");
+        assert_canvas(&images[0].prepared.bytes, (2048, 1360));
+    });
+    assert!(
+        !requests.try_iter().any(|(head, _)| head.contains("/blobs")),
+        "a new session uploads its canvas with the session, not before"
+    );
+}
+
+#[ev_gui::test]
+async fn closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    click(cx, "composer-draw");
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    let dimensions = view.read_with(cx, |v, _| {
+        let preview = v.attaching.preview.as_ref().unwrap();
+        (preview.width, preview.height)
+    });
+    click(cx, "annotation-Rectangle");
+    stroke(cx);
+    // clicking the dimmed backdrop is a close, not a discard: the sheet is
+    // the only copy of the drawing.
+    let scrim = cx.debug_bounds("preview").unwrap();
+    cx.simulate_click(
+        scrim.origin + point(px(4.), px(4.)),
+        ev_gui::Modifiers::default(),
+    );
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let (_, bytes) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_canvas(&bytes, dimensions);
+    view.read_with(cx, |v, _| {
+        assert!(matches!(v.attaching.pending[0].state, Upload::Ready(_)));
+        assert!(v.attaching.pending[0].applied);
+    });
+}
+
+#[ev_gui::test]
+fn a_blank_canvas_never_leaves_as_an_attachment(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+    view.update(cx, |v, _| {
+        let (prepared, bytes, _) = saved("blank");
+        v.attaching.add_canvas("Canvas 1".into(), prepared, bytes);
+        assert!(
+            v.initial_images().is_err(),
+            "a canvas without Apply holds a blank sheet, not a message"
+        );
+        assert!(
+            v.attaching.ready().is_err(),
+            "an unsaved canvas cannot ride along with a message"
+        );
+    });
+}

@@ -265,9 +265,11 @@ pub struct Composer<'a> {
     pub input_height: Option<f32>,
     pub closed: bool,
     pub send_disabled: bool,
+    /// Opens an empty canvas to draw on, from the pencil in the footer.
+    pub draw: Option<OnClick>,
 }
 
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
+pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
 
 impl Composer<'_> {
     fn hint(&self, cx: &ev_gui::App) -> SharedString {
@@ -291,6 +293,7 @@ impl Composer<'_> {
 
     fn metadata(
         &self,
+        draw: Option<OnClick>,
         cx: &ev_gui::App,
         actions: ev_gui::Div,
         destination: Option<AnyElement>,
@@ -320,7 +323,7 @@ impl Composer<'_> {
                 mode.footer_indicator()
             }
         });
-        metadata(&self.control, settings, hint, actions, indicator)
+        metadata(&self.control, settings, hint, draw, actions, indicator)
     }
 
     pub fn render(mut self, send: OnClick, window: &Window, cx: &ev_gui::App) -> AnyElement {
@@ -354,8 +357,10 @@ impl Composer<'_> {
         // fork drafts are literal text, even when the source is in another mode.
         let mode = if forking { Mode::Fork } else { self.mode };
         let stop = self.stop.take();
+        let draw = self.draw.take();
         let destination = self.destination.take();
         let footer = self.metadata(
+            draw,
             cx,
             action_row(
                 stop,
@@ -903,20 +908,55 @@ pub fn search_footer(
             .text_color(theme::muted())
             .child(format!("{model}  {effort}")),
         hint.to_owned().into(),
+        None,
         div().flex().items_center().children(stop),
         Mode::Search.footer_indicator(),
     )
 }
 
 /// Model settings and context hints stay outside the input outline.
+/// An icon that acts on the session from the footer, such as the
+/// microphone or the pencil that opens a canvas.
+fn footer_action(
+    selector: &'static str,
+    icon: Icon,
+    tip: &'static str,
+    active: bool,
+    click: OnClick,
+) -> ev_gui::Stateful<ev_gui::Div> {
+    clickable(selector)
+        .debug_selector(move || selector.into())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .hover(|button| button.bg(theme::hover()))
+        .on_click(click)
+        .tooltip(move |_, cx| cx.new(move |_| crate::cards::Tip(tip)).into())
+        .child(icons::icon(
+            icon,
+            15.,
+            if active {
+                theme::accent()
+            } else {
+                theme::faint()
+            },
+        ))
+}
+
 fn metadata(
     control: &Control,
     pickers: ev_gui::Div,
     hint: SharedString,
+    draw: Option<OnClick>,
     actions: ev_gui::Div,
     indicator: Option<AnyElement>,
 ) -> ev_gui::Div {
     let has_indicator = indicator.is_some();
+    let draw =
+        draw.map(|draw| footer_action("composer-draw", Icon::Pencil, "Draw a canvas", false, draw));
     div()
         .debug_selector(|| "composer-footer".into())
         .min_h(px(28.))
@@ -953,6 +993,7 @@ fn metadata(
                 .text_color(theme::faint())
                 .child(hint),
         )
+        .children(draw)
         .child(actions.flex_none().ml_auto())
 }
 
@@ -1024,6 +1065,7 @@ mod tests {
             control,
             pickers,
             hint,
+            None,
             action_row(None, submit_button(control, send_disabled, send, None)),
             None,
         )
