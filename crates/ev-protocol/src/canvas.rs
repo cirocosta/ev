@@ -76,7 +76,6 @@ pub enum CanvasMarkKind {
         at: CanvasPoint,
         size: f32,
         body: String,
-        width: f32,
     },
 }
 
@@ -275,12 +274,7 @@ impl CanvasMark {
                 }
                 Ok(points.len() - 1)
             }
-            CanvasMarkKind::Text {
-                at,
-                size,
-                body,
-                width: text_width,
-            } => {
+            CanvasMarkKind::Text { at, size, body } => {
                 if !point(*at)
                     || !size.is_finite()
                     || *size <= 0.
@@ -290,9 +284,6 @@ impl CanvasMark {
                         .chars()
                         .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
                     || body.len() > 512
-                    || !text_width.is_finite()
-                    || *text_width <= 0.
-                    || *text_width > 1_048_576.
                 {
                     return Err(invalid());
                 }
@@ -385,22 +376,30 @@ mod tests {
                 at: CanvasPoint { x: 1., y: 1. },
                 size: 12.,
                 body: body.into(),
-                width: 10.,
             };
             assert!(scene().append_additions(&[mark.clone()]).is_err());
         }
-        for width in [0., f32::INFINITY, 1_048_577.] {
+        for size in [0., f32::INFINITY, 2049.] {
             mark.mark = CanvasMarkKind::Text {
                 at: CanvasPoint { x: 1., y: 1. },
-                size: 12.,
+                size,
                 body: "visible".into(),
-                width,
             };
             assert!(scene().append_additions(&[mark.clone()]).is_err());
         }
         let mut bad = scene();
         bad.name = "bad\nname".into();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn canvas_labels_need_semantic_text_not_font_metrics() {
+        let label = serde_json::json!({
+            "id": "c".repeat(32), "color": "black",
+            "mark": {"text": {"at": {"x": 1., "y": 1.}, "size": 12., "body": "MMMMMM"}}
+        });
+        let mark: CanvasMark = serde_json::from_value(label).expect("text needs no font cache");
+        scene().append_additions(&[mark]).unwrap();
     }
 
     #[test]

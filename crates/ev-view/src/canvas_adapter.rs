@@ -62,16 +62,11 @@ pub(crate) fn into_shapes(marks: Vec<CanvasMark>) -> Vec<(String, Shape)> {
                     stroke(value),
                     Arc::new(points.into_iter().map(position).collect()),
                 ),
-                CanvasMarkKind::Text {
-                    at,
-                    size,
-                    body,
-                    width,
-                } => Mark::Text(Text {
+                CanvasMarkKind::Text { at, size, body } => Mark::Text(Text {
                     at: position(at),
                     size,
+                    width: crate::annotation::text::width(&body, size),
                     body: Arc::from(body),
-                    width,
                 }),
             };
             (mark.id, Shape { color, mark: kind })
@@ -104,7 +99,6 @@ pub(crate) fn from_shapes(shapes: Vec<(String, Shape)>) -> Vec<CanvasMark> {
                     at: point(value.at),
                     size: value.size,
                     body: value.body.to_string(),
-                    width: value.width,
                 },
             };
             CanvasMark { id, color, mark }
@@ -222,8 +216,8 @@ mod tests {
             },
         };
         scene.validate().unwrap();
-        let reopened = into_shapes(marks);
-        assert_eq!(reopened, shapes);
+        let reopened = into_shapes(marks.clone());
+        assert_eq!(from_shapes(reopened.clone()), marks);
 
         // Reloading a document must not bake its marks into the background.
         // The same ordered geometry must produce the same exported bytes.

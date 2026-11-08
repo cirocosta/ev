@@ -492,3 +492,27 @@ fn labels_and_strokes_export_in_creation_order() {
     let [_, red, green, blue] = Color::Blue.rgb().to_be_bytes();
     assert_eq!(stroke_on_top.get_pixel(x, 60).0, [red, green, blue, 255]);
 }
+
+#[test]
+fn label_export_does_not_trust_the_display_width_cache() {
+    let source = Source::blank(320, 100);
+    let original = Shape::text(
+        Color::Black,
+        Position { x: 12., y: 8. },
+        32.,
+        Arc::from("MMMMMM AV"),
+        280.,
+    );
+    let expected = source.export(std::slice::from_ref(&original)).unwrap();
+    for width in [1., 0., 1_000_000.] {
+        let mut changed = original.clone();
+        let Mark::Text(text) = &mut changed.mark else {
+            unreachable!()
+        };
+        text.width = width;
+        assert!(
+            source.export(&[changed]).unwrap() == expected,
+            "width {width} changed exported ink"
+        );
+    }
+}
