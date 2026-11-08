@@ -503,7 +503,7 @@ impl SessionView {
                         view.canvases.error = None;
                     }
                     Err(error) => {
-                        view.canvas_failed(format!("Could not take control: {error}"), cx)
+                        view.canvas_failed(format!("Could not take control: {error}"), cx);
                     }
                 }
                 cx.notify();

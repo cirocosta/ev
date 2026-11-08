@@ -341,14 +341,15 @@ async fn save_attach_and_reopen_use_revision_snapshot(cx: &mut ev_gui::TestAppCo
         );
         assert_eq!(view.attaching.capture().0[0], pinned);
     });
-    let requests = saves.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert_eq!(
-        requests[1], requests[2],
-        "retry must preserve the operation and snapshot"
-    );
+    {
+        let requests = saves.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[1], requests[2],
+            "retry must preserve the operation and snapshot"
+        );
+    }
     assert_eq!(history.lock().unwrap().len(), 2);
-    drop(requests);
     view.update(cx, |view, cx| {
         view.steering.set_controller("other".into());
         cx.notify();
@@ -370,7 +371,7 @@ async fn save_attach_and_reopen_use_revision_snapshot(cx: &mut ev_gui::TestAppCo
             .await;
     }
     view.read_with(cx, |view, _| {
-        assert!(view.takes().is_none(), "{:?}", view.canvases.error)
+        assert!(view.takes().is_none(), "{:?}", view.canvases.error);
     });
 }
 
@@ -741,8 +742,8 @@ fn in_progress_stroke_is_unsaved_work(cx: &mut ev_gui::TestAppContext) {
     let saved = scene(&"a".repeat(32), 1);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.open_canvas_draft(Draft::from_scene(saved), window, cx)
-        })
+            view.open_canvas_draft(Draft::from_scene(saved), window, cx);
+        });
     });
     cx.run_until_parked();
     let bounds = cx.debug_bounds("annotation-editor").unwrap();
@@ -762,7 +763,7 @@ fn in_progress_stroke_is_unsaved_work(cx: &mut ev_gui::TestAppContext) {
         assert!(
             view.has_image_edit(cx),
             "an unfinished stroke must guard close and quit"
-        )
+        );
     });
     cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
 }
