@@ -339,6 +339,30 @@ fn select_moves_a_mark_and_undo_puts_it_back(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
+fn the_selection_box_sits_on_the_mark_inside_the_drawing_element(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.2, 0.2), at(&editor, cx, 0.6, 0.5), cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    let (box_of, sheet, scale) = editor.read_with(cx, |editor, _| {
+        (editor.shapes[0].bounds(), editor.sheet(), editor.scale())
+    });
+    let drawn = cx.debug_bounds("annotation-selection").expect("the box");
+    // the box wraps the mark, where the sheet puts it on screen.
+    let expected_x = f32::from(sheet.origin.x) + box_of.0.x * scale;
+    let expected_y = f32::from(sheet.origin.y) + box_of.0.y * scale;
+    assert!(
+        (f32::from(drawn.origin.x) - expected_x).abs() < 2.,
+        "{drawn:?} {expected_x}"
+    );
+    assert!(
+        (f32::from(drawn.origin.y) - expected_y).abs() < 2.,
+        "{drawn:?} {expected_y}"
+    );
+}
+
+#[ev_gui::test]
 fn a_click_on_nothing_deselects_and_escape_drops_the_selection_first(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     stroke(&editor, cx);
@@ -484,6 +508,56 @@ fn a_label_reaches_the_export_as_glyphs(_cx: &mut TestAppContext) {
         .filter(|pixel| pixel.0 != [255, 255, 255, 255])
         .count();
     assert!(ink > 40, "the label must be drawn, got {ink} inked pixels");
+}
+
+#[ev_gui::test]
+fn a_label_lands_where_it_was_typed_and_at_its_weight_size(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let typed = at(&editor, cx, 0.25, 0.4);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(typed, Modifiers::default());
+    cx.simulate_keystrokes("note");
+    cx.simulate_keystrokes("enter");
+    let (label, sheet, bounds) = editor.read_with(cx, |editor, _| {
+        (
+            editor.shapes[0].label().expect("a label").clone(),
+            editor.sheet(),
+            editor.bounds,
+        )
+    });
+    assert_eq!(label.size, text_size(Weight::Medium));
+    // the image point is the click mapped through the fitted sheet.
+    let expected_x = (f32::from(typed.x - bounds.origin.x) / f32::from(bounds.size.width)) * 1600.;
+    let expected_y = (f32::from(typed.y - bounds.origin.y) / f32::from(bounds.size.height)) * 1000.;
+    assert!(
+        (label.at.x - expected_x).abs() < 2.,
+        "{label:?} {expected_x}"
+    );
+    assert!(
+        (label.at.y - expected_y).abs() < 2.,
+        "{label:?} {expected_y}"
+    );
+    // and the window draws it there, at the fitted scale.
+    let scale = f32::from(sheet.size.width) / 1600.;
+    let drawn = cx.debug_bounds("annotation-text-0").expect("the label");
+    eprintln!(
+        "DEBUG at=({}, {}) scale={} sheet={:?} labels={:?} image={:?} text={:?}",
+        label.at.x,
+        label.at.y,
+        scale,
+        sheet,
+        cx.debug_bounds("annotation-labels"),
+        cx.debug_bounds("annotation-image"),
+        drawn
+    );
+    assert!(
+        (f32::from(drawn.origin.x) - f32::from(sheet.origin.x) - label.at.x * scale).abs() < 2.,
+        "{drawn:?} {sheet:?}"
+    );
+    assert!(
+        (f32::from(drawn.origin.y) - f32::from(sheet.origin.y) - label.at.y * scale).abs() < 2.,
+        "{drawn:?} {sheet:?}"
+    );
 }
 
 #[ev_gui::test]

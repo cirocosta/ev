@@ -316,6 +316,14 @@ impl Editor {
         self.bounds.origin - point(px(self.pan.x * scale), px(self.pan.y * scale))
     }
 
+    /// The sheet's rect inside the drawing element. The paint pass takes
+    /// window coordinates, where elements that sit inside `#annotation-image`
+    /// take its own.
+    fn local(&self) -> Bounds<Pixels> {
+        let sheet = self.sheet();
+        Bounds::new(sheet.origin - self.area.origin, sheet.size)
+    }
+
     /// The sheet's rect on screen: the visible part of the zoomed drawing.
     fn sheet(&self) -> Bounds<Pixels> {
         let scale = self.scale();
@@ -1241,7 +1249,7 @@ impl Render for Editor {
         let selection = self.selected.and_then(|index| {
             let (low, high) = self.shapes.get(index)?.bounds();
             let scale = self.scale();
-            let origin = self.bounds.origin;
+            let origin = self.local().origin;
             let map = |p: Position| origin + point(px(p.x * scale), px(p.y * scale));
             Some((map(low), map(high)))
         });
@@ -1334,7 +1342,7 @@ impl Editor {
                 .size_full(),
             )
             .children(selection.map(|(low, high)| selection_layer(low, high)))
-            .children(text_layer(labels, self.sheet(), self.width))
+            .children(text_layer(labels, self.local(), self.width))
     }
 
     /// The marks a frame paints, the one being drawn last.
