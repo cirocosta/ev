@@ -1118,3 +1118,91 @@ fn losing_control_preserves_visible_dirty_draft(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[ev_gui::test]
+fn readonly_freeze_failure_is_not_retried_by_render(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    view.update(cx, |view, cx| {
+        view.canvases.draft.as_mut().unwrap().width = 0;
+        view.steering.set_controller("another-client".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let generation = view.read_with(cx, |view, _| {
+        assert!(view.canvases.error.is_some());
+        assert!(!view.canvases.freeze_running);
+        assert!(view.canvases.freeze_queued.is_none());
+        assert!(
+            view.canvases
+                .editor
+                .as_ref()
+                .unwrap()
+                .frozen_draft
+                .is_none()
+        );
+        view.canvases.freeze_generation
+    });
+    for _ in 0..3 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.canvases.freeze_generation, generation);
+            assert!(!view.canvases.freeze_running);
+            assert!(view.canvases.freeze_queued.is_none());
+        });
+    }
+}
+
+#[ev_gui::test]
+fn readonly_freeze_queues_only_latest_transition(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    let controller = view.read_with(cx, |view, _| view.steering.controller.clone());
+    view.update(cx, |view, cx| {
+        // hold the worker slot to inspect snapshots before any raster work starts.
+        view.canvases.freeze_running = true;
+        view.steering.set_controller("another-client".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let first = view.read_with(cx, |view, _| {
+        view.canvases.freeze_queued.as_ref().unwrap().generation
+    });
+    view.update(cx, |view, cx| {
+        view.steering.set_controller(controller);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(view.canvases.freeze_queued.is_none());
+        assert_ne!(view.canvases.freeze_generation, first);
+        view.finish_canvas_freeze(first, Ok(image::RgbaImage::new(1, 1)), cx);
+        assert!(
+            view.canvases
+                .editor
+                .as_ref()
+                .unwrap()
+                .frozen_draft
+                .is_none()
+        );
+        view.finish_canvas_freeze(first, Err("stale failure".into()), cx);
+        assert!(view.canvases.error.is_none());
+        view.canvases.freeze_running = true;
+    });
+    view.update(cx, |view, cx| {
+        view.steering.set_controller("another-client".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_ne!(
+            view.canvases.freeze_queued.as_ref().unwrap().generation,
+            first
+        );
+        view.canvases.freeze_running = false;
+        view.start_canvas_freeze(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("canvas-readonly-draft").is_some());
+}

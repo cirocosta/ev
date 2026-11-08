@@ -52,6 +52,16 @@ pub(super) struct Library {
     attach_after_save: bool,
     show_scenes: bool,
     history_generation: u64,
+    freeze_generation: u64,
+    freeze_running: bool,
+    freeze_queued: Option<Freeze>,
+}
+
+struct Freeze {
+    generation: u64,
+    width: u32,
+    height: u32,
+    shapes: Vec<crate::annotation::geometry::Shape>,
 }
 
 struct Surface {
@@ -60,6 +70,7 @@ struct Surface {
     image: Arc<ev_gui::RenderImage>,
     readonly_image: Option<Arc<ev_gui::RenderImage>>,
     frozen_draft: Option<Arc<ev_gui::RenderImage>>,
+    frozen: bool,
     _events: Subscription,
     _changes: Subscription,
 }
@@ -89,6 +100,8 @@ impl Library {
     }
 
     fn free(&mut self, cx: &mut ev_gui::App) {
+        self.freeze_generation += 1;
+        self.freeze_queued = None;
         if let Some(surface) = self.editor.take() {
             cx.drop_image(surface.image);
             if let Some(image) = surface.frozen_draft {
@@ -270,6 +283,7 @@ impl SessionView {
             image,
             readonly_image,
             frozen_draft: None,
+            frozen: false,
             _events: events,
             _changes: changes,
         });
@@ -641,6 +655,58 @@ impl SessionView {
         }
     }
 
+    fn start_canvas_freeze(&mut self, cx: &mut Context<Self>) {
+        if self.canvases.freeze_running {
+            return;
+        }
+        let Some(Freeze {
+            generation,
+            width,
+            height,
+            shapes,
+        }) = self.canvases.freeze_queued.take()
+        else {
+            return;
+        };
+        self.canvases.freeze_running = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = Source::blank(width, height).export(&shapes)?;
+                    image::load_from_memory(&bytes)
+                        .map(|image| image.to_rgba8())
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.finish_canvas_freeze(generation, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_canvas_freeze(
+        &mut self,
+        generation: u64,
+        result: Result<image::RgbaImage, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.canvases.freeze_running = false;
+        if generation == self.canvases.freeze_generation {
+            match result {
+                Ok(pixels) => {
+                    if let Some(surface) = self.canvases.editor.as_mut() {
+                        surface.frozen_draft = Some(crate::images::texture(pixels));
+                    }
+                }
+                Err(error) => self.canvases.error = Some(error),
+            }
+        }
+        self.start_canvas_freeze(cx);
+        cx.notify();
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one modal owns the document controls, confirmations, and drawing surface"
@@ -652,22 +718,24 @@ impl SessionView {
     ) -> Option<AnyElement> {
         let frozen = self.transcript.state.closed || self.takes().is_some();
         let surface = self.canvases.editor.as_mut()?;
-        if frozen && surface.readonly_image.is_none() && surface.frozen_draft.is_none() {
-            // freeze presentation only; the editor retains selection, gestures and undo.
-            let editor = surface.editor.read(cx);
-            let draft = self.canvases.draft.as_ref()?;
-            let source = Source::blank(draft.width, draft.height);
-            match source.export(editor.shapes()).and_then(|bytes| {
-                image::load_from_memory(&bytes)
-                    .map(|image| crate::images::texture(image.to_rgba8()))
-                    .map_err(|error| error.to_string())
-            }) {
-                Ok(image) => surface.frozen_draft = Some(image),
-                Err(error) => self.canvases.error = Some(error),
+        if frozen != surface.frozen {
+            surface.frozen = frozen;
+            self.canvases.freeze_generation += 1;
+            self.canvases.freeze_queued = None;
+            if frozen && surface.readonly_image.is_none() {
+                // capture once per transition; rasterization never runs in render.
+                let draft = self.canvases.draft.as_ref()?;
+                self.canvases.freeze_queued = Some(Freeze {
+                    generation: self.canvases.freeze_generation,
+                    width: draft.width,
+                    height: draft.height,
+                    shapes: surface.editor.read(cx).shapes().to_vec(),
+                });
+            } else if let Some(image) = surface.frozen_draft.take() {
+                cx.drop_image(image);
             }
-        } else if !frozen && let Some(image) = surface.frozen_draft.take() {
-            cx.drop_image(image);
         }
+        self.start_canvas_freeze(cx);
         let surface = self.canvases.editor.as_ref()?;
         let draft = self.canvases.draft.as_ref()?;
         let dirty = self.canvas_dirty(cx);

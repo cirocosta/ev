@@ -220,8 +220,15 @@ impl SessionView {
             );
         }
         actions = actions.child(
-            button("canvas-proposal-dismiss", "Dismiss details")
-                .on_click(cx.listener(|view, _, _, cx| view.dismiss_canvas_proposal(cx))),
+            button(
+                "canvas-proposal-dismiss",
+                if self.canvas_preview_unavailable() || proposal.decision.is_some() {
+                    "Dismiss details"
+                } else {
+                    "Dismiss preview"
+                },
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.dismiss_canvas_proposal(cx))),
         );
         review
             .child(actions)
