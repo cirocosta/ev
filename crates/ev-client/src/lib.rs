@@ -107,6 +107,15 @@ impl From<std::io::Error> for Error {
 }
 
 impl Error {
+    /// Whether the request may not have reached the server, or met a status a
+    /// proxy answers with during a cut, so the same request may be sent again.
+    pub fn transient(&self) -> bool {
+        match self {
+            Self::Io(_) => true,
+            Self::Refused { status, .. } => follow::transient(*status),
+            _ => false,
+        }
+    }
     /// The machine-readable code of a refusal, such as `not_found`.
     pub fn code(&self) -> Option<&str> {
         match self {

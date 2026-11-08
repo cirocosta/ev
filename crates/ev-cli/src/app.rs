@@ -985,6 +985,39 @@ fn stop_turn(client: &Client, session: &str, resume: &str, close: &str) -> Resul
 /// so that wait has no bound.
 const LOST_SERVER_BOUND: Duration = Duration::from_secs(30);
 
+/// How long a remote submit is sent again: a remote follow waits out any cut,
+/// but a submit that keeps failing may be refused for good, as by a proxy
+/// that resets large bodies, and must end.
+const REMOTE_SUBMIT_BOUND: Duration = Duration::from_secs(120);
+
+/// How long a submit that failed in transit waits before it is sent again.
+const SUBMIT_PAUSE: Duration = Duration::from_millis(500);
+
+/// Sends `input` until the server confirms it or has stayed out of reach
+/// for `bound`, or `REMOTE_SUBMIT_BOUND` without one. The server accepts an
+/// input id once, so a request whose answer was lost is sent again
+/// unchanged. A signal ends the wait between attempts, so `stop_turn` is
+/// not held behind it.
+fn submit_until(
+    client: &Client,
+    session: &str,
+    input: &Input,
+    bound: Option<Duration>,
+    resume: &str,
+) -> Result<()> {
+    let bound = bound.unwrap_or(REMOTE_SUBMIT_BOUND);
+    let mut lost = None;
+    loop {
+        match client.submit(session, input) {
+            Err(error) if error.transient() && !STOPPING.load(Ordering::Acquire) => {
+                server_lost(&mut lost, &error.to_string(), Some(bound), resume)?;
+                std::thread::sleep(SUBMIT_PAUSE);
+            }
+            sent => return Ok(sent?),
+        }
+    }
+}
+
 /// Submits `input` once the history is read, and returns once the turn and
 /// the delegations it started are done, or `bound`, if any, after losing the
 /// server.
@@ -1057,7 +1090,7 @@ fn follow_turn(
                 let mut sent = Ok(());
                 SUBMIT.call_once(|| {
                     UNDELIVERED.store(true, Ordering::Release);
-                    sent = client.submit(session, input);
+                    sent = submit_until(client, session, input, bound, resume);
                 });
                 sent?;
             }
@@ -1335,6 +1368,32 @@ mod turn_tests {
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn a_lost_submit_is_sent_again_until_its_bound() {
+        let input = Input {
+            id: "stable".into(),
+            text: "hi".into(),
+            ..Default::default()
+        };
+        // the client's own three tries fail, then one more, then it lands.
+        let mut cut = vec![String::new(); 4];
+        cut.push(reply("200 OK", "{}"));
+        let (client, server) = scripted(cut);
+        let bound = |ms| Some(Duration::from_millis(ms));
+        submit_until(&client, "s", &input, bound(10_000), "resume").unwrap();
+        server.join().unwrap();
+        // a server that stays away fails once the bound passes.
+        let (client, _server) = scripted(vec![String::new(); 64]);
+        let error = submit_until(&client, "s", &input, bound(200), "resume")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unreachable"), "{error}");
+        // a refusal is final at once.
+        let (client, server) = scripted(vec![reply("400 Bad Request", r#"{"error":"bad"}"#)]);
+        assert!(submit_until(&client, "s", &input, bound(10_000), "resume").is_err());
+        server.join().unwrap();
     }
 
     #[test]
