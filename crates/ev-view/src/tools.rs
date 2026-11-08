@@ -890,13 +890,14 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
             output: result.and_then(observation).map_or(text, |o| o.output),
         },
         "codemode" => Body::Program(Rc::new(Program::new(argument(call, "source"), &text))),
-        _ if has_diff(call, result) => match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
-            Some(facts) => Body::Diff(Rc::new(diff::from_facts(facts))),
-            None => {
+        _ if has_diff(call, result) => Body::Diff(Rc::new(
+            if let Some(facts) = result.and_then(facts).and_then(|f| f.diff.as_ref()) {
+                diff::from_facts(facts)
+            } else {
                 let (old, new) = replacement(call);
-                Body::Diff(Rc::new(diff::from_texts(&old, &new)))
-            }
-        },
+                diff::from_texts(&old, &new)
+            },
+        )),
         "computer" | "session_send" | "subagent" => {
             Body::Text(format!("{}\n\n{text}", json_preview(&call.arguments)))
         }
@@ -908,12 +909,11 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
 /// How many lines the diff `body` shows for a call with `has_diff`,
 /// without building it.
 pub fn diff_len(call: &ToolCall, result: Option<&ToolResult>) -> usize {
-    match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
-        Some(facts) => diff::facts_len(facts),
-        None => {
-            let (old, new) = replacement(call);
-            diff::texts_len(&old, &new)
-        }
+    if let Some(facts) = result.and_then(facts).and_then(|f| f.diff.as_ref()) {
+        diff::facts_len(facts)
+    } else {
+        let (old, new) = replacement(call);
+        diff::texts_len(&old, &new)
     }
 }
 
