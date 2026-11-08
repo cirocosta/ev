@@ -36,6 +36,15 @@ struct Canvas {
     prepared: Arc<Prepared>,
 }
 
+// a build belongs to one composer destination and preview intent.
+struct CanvasRequest {
+    token: u64,
+    session: String,
+    machine: String,
+    endpoint: ev_client::Endpoint,
+    opened: u64,
+}
+
 // local exports have no server attachment until session submission.
 type Saved = (Arc<Prepared>, Arc<Vec<u8>>, Option<ev_protocol::Attachment>);
 
@@ -97,19 +106,38 @@ impl SessionView {
         cx.notify();
     }
 
+    fn canvas_allowed(&self) -> bool {
+        !self.composer_hidden()
+            && self.fork_composer.is_none()
+            && !self.transcript.state.closed
+            && self.attaching.preview.is_none()
+            && self.attaching.markup.is_none()
+            && self.submitting.is_none()
+            && !self.initial.as_ref().is_some_and(|initial| initial.pending)
+    }
+
+    fn begin_canvas(&mut self) -> Option<CanvasRequest> {
+        if self.attaching.building.is_some() || !self.canvas_allowed() {
+            return None;
+        }
+        self.attaching.next_canvas += 1;
+        let token = self.attaching.next_canvas;
+        self.attaching.building = Some(token);
+        Some(CanvasRequest {
+            token,
+            session: self.id.clone(),
+            machine: self.machine.clone(),
+            endpoint: self.client.endpoint().clone(),
+            opened: self.attaching.opened,
+        })
+    }
+
     /// Opens an empty sheet to draw on. Its chip exists from the start, so
     /// Apply replaces it in place and Cancel leaves nothing behind.
     pub(super) fn start_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attaching.building
-            || self.composer_hidden()
-            || self.attaching.preview.is_some()
-            || self.attaching.markup.is_some()
-            || self.submitting.is_some()
-            || self.initial.as_ref().is_some_and(|initial| initial.pending)
-        {
+        let Some(request) = self.begin_canvas() else {
             return;
-        }
-        self.attaching.building = true;
+        };
         let (width, height) = canvas_size(window.viewport_size());
         cx.spawn(async move |this, cx| {
             let built = cx
@@ -128,12 +156,29 @@ impl SessionView {
                     })
                 })
                 .await;
-            let _ = this.update(cx, |view, cx| view.canvas_ready(built, cx));
+            let _ = this.update(cx, |view, cx| view.canvas_ready(request, built, cx));
         })
         .detach();
     }
 
-    fn canvas_ready(&mut self, built: Result<Canvas, String>, cx: &mut Context<Self>) {
+    fn canvas_ready(
+        &mut self,
+        request: CanvasRequest,
+        built: Result<Canvas, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attaching.building != Some(request.token) {
+            return;
+        }
+        self.attaching.building = None;
+        if self.id != request.session
+            || self.machine != request.machine
+            || self.client.endpoint() != &request.endpoint
+            || self.attaching.opened != request.opened
+            || !self.canvas_allowed()
+        {
+            return;
+        }
         let Canvas {
             source,
             image,
@@ -141,16 +186,11 @@ impl SessionView {
         } = match built {
             Ok(canvas) => canvas,
             Err(error) => {
-                self.attaching.building = false;
                 self.notice = Some(format!("Could not start a canvas: {error}"));
                 cx.notify();
                 return;
             }
         };
-        self.attaching.building = false;
-        if self.attaching.preview.is_some() || self.submitting.is_some() {
-            return;
-        }
         let (width, height) = source.pixels.dimensions();
         self.attaching.canvases += 1;
         let name = format!("Canvas {}", self.attaching.canvases);

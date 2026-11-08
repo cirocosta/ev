@@ -115,6 +115,7 @@ impl SessionView {
         let initial = self.initial.as_mut().expect("empty session");
         initial.pending = true;
         initial.frozen = images.iter().map(|image| image.key).collect();
+        self.attaching.building = None;
         self.editor.update(cx, |editor, cx| {
             editor.set_text("", cx);
             editor.set_suggesting(false);
