@@ -101,6 +101,15 @@ enum Drag {
         from: Position,
         origin: Shape,
     },
+    GroupMove {
+        from: Position,
+        origins: Vec<(usize, Shape)>,
+    },
+    Marquee {
+        from: Position,
+        current: Position,
+        base: Vec<usize>,
+    },
     Resize {
         index: usize,
         corner: Corner,
@@ -216,6 +225,7 @@ pub struct Editor {
     live: Option<Shape>,
     /// The mark the Select tool holds, by index into `shapes`.
     selected: Option<usize>,
+    additional: Vec<usize>,
     /// The label that keys are typing into, by index into `shapes`.
     editing: Option<usize>,
     /// Whether the space bar is held, which makes a drag pan the sheet.
@@ -248,6 +258,7 @@ impl Editor {
             undone: Vec::new(),
             live: None,
             selected: None,
+            additional: Vec::new(),
             editing: None,
             pan_pending: false,
             drag: None,
@@ -270,10 +281,26 @@ impl Editor {
 
     /// The identities of the selected marks, in paint order.
     pub fn selected_ids(&self) -> Vec<&str> {
-        self.selected
-            .and_then(|index| self.ids.get(index))
-            .map(|id| vec![id.as_str()])
-            .unwrap_or_default()
+        self.selection()
+            .into_iter()
+            .filter_map(|index| self.ids.get(index).map(String::as_str))
+            .collect()
+    }
+
+    fn selection(&self) -> Vec<usize> {
+        let mut indices = self.additional.clone();
+        indices.extend(self.selected);
+        indices.sort_unstable();
+        indices.dedup();
+        indices.retain(|index| *index < self.shapes.len());
+        indices
+    }
+
+    fn set_selection(&mut self, mut indices: Vec<usize>) {
+        indices.sort_unstable();
+        indices.dedup();
+        self.selected = indices.first().copied();
+        self.additional = indices.into_iter().skip(1).collect();
     }
 
     fn validate_scene(&self, marks: &[(String, Shape)]) -> Result<(), String> {
@@ -317,6 +344,7 @@ impl Editor {
         self.history.clear();
         self.undone.clear();
         self.selected = None;
+        self.additional.clear();
         self.editing = None;
         cx.notify();
         Ok(())
@@ -409,11 +437,21 @@ impl Editor {
 
     fn abandon_drag(&mut self) {
         self.live = None;
-        if let Some(Drag::Move { index, origin, .. } | Drag::Resize { index, origin, .. }) =
-            self.drag.take()
-            && let Some(shape) = self.shapes.get_mut(index)
-        {
-            *shape = origin;
+        match self.drag.take() {
+            Some(Drag::Move { index, origin, .. } | Drag::Resize { index, origin, .. }) => {
+                if let Some(shape) = self.shapes.get_mut(index) {
+                    *shape = origin;
+                }
+            }
+            Some(Drag::Marquee { base, .. }) => self.set_selection(base),
+            Some(Drag::GroupMove { origins, .. }) => {
+                for (index, origin) in origins {
+                    if let Some(shape) = self.shapes.get_mut(index) {
+                        *shape = origin;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -522,6 +560,9 @@ impl Editor {
 
     /// The handle under `at`, when the selection has one there.
     fn handle_at(&self, at: Position) -> Option<(usize, Corner)> {
+        if !self.additional.is_empty() {
+            return None;
+        }
         let index = self.selected?;
         let box_of = self.shapes.get(index)?.bounds();
         Corner::ALL
@@ -579,25 +620,62 @@ impl Editor {
             self.drag = Some(Drag::Pan {
                 from: event.position,
             });
-            self.selected = None;
+            self.set_selection(Vec::new());
             cx.stop_propagation();
             cx.notify();
             return;
         }
         self.commit_text();
         if self.tool == Tool::Select {
-            if let Some((index, corner)) = self.handle_at(at) {
+            let hit = self.mark_at(at);
+            if event.modifiers.shift {
+                let mut selection = self.selection();
+                if let Some(index) = hit {
+                    if selection.contains(&index) {
+                        selection.retain(|item| *item != index);
+                    } else {
+                        selection.push(index);
+                    }
+                    self.set_selection(selection);
+                    self.drag = None;
+                } else {
+                    self.drag = Some(Drag::Marquee {
+                        from: at,
+                        current: at,
+                        base: selection,
+                    });
+                }
+            } else if let Some((index, corner)) = self.handle_at(at) {
                 self.drag = Some(Drag::Resize {
                     index,
                     corner,
                     origin: self.shapes[index].clone(),
                 });
+            } else if let Some(index) = hit {
+                let mut selection = self.selection();
+                if !selection.contains(&index) {
+                    selection = vec![index];
+                    self.set_selection(selection.clone());
+                }
+                if selection.len() == 1 {
+                    self.drag = Some(Drag::Move {
+                        index,
+                        from: at,
+                        origin: self.shapes[index].clone(),
+                    });
+                } else {
+                    let origins = selection
+                        .into_iter()
+                        .map(|index| (index, self.shapes[index].clone()))
+                        .collect();
+                    self.drag = Some(Drag::GroupMove { from: at, origins });
+                }
             } else {
-                self.selected = self.mark_at(at);
-                self.drag = self.selected.map(|index| Drag::Move {
-                    index,
+                self.set_selection(Vec::new());
+                self.drag = Some(Drag::Marquee {
                     from: at,
-                    origin: self.shapes[index].clone(),
+                    current: at,
+                    base: Vec::new(),
                 });
             }
             cx.stop_propagation();
@@ -611,6 +689,7 @@ impl Editor {
             let shape = Shape::text(self.color, at, text_size(self.weight), Arc::from(""), 0.);
             self.shapes.push(shape);
             self.ids.push(ev_client::new_input_id());
+            self.additional.clear();
             self.selected = Some(self.shapes.len() - 1);
             self.editing = self.selected;
             self.drag = None;
@@ -638,7 +717,7 @@ impl Editor {
         };
         if self.live.is_some() {
             self.drag = Some(Drag::Create);
-            self.selected = None;
+            self.set_selection(Vec::new());
             cx.stop_propagation();
         }
         cx.notify();
@@ -679,6 +758,63 @@ impl Editor {
                     index,
                     from,
                     origin,
+                });
+                cx.notify();
+            }
+            Some(Drag::GroupMove { from, origins }) => {
+                let mut low = Position {
+                    x: f32::INFINITY,
+                    y: f32::INFINITY,
+                };
+                let mut high = Position {
+                    x: f32::NEG_INFINITY,
+                    y: f32::NEG_INFINITY,
+                };
+                for (_, shape) in &origins {
+                    let (a, b) = shape.bounds();
+                    low.x = low.x.min(a.x);
+                    low.y = low.y.min(a.y);
+                    high.x = high.x.max(b.x);
+                    high.y = high.y.max(b.y);
+                }
+                let room = |delta: f32, low: f32, high: f32, extent: f32| {
+                    if -low <= extent - high {
+                        delta.clamp(-low, extent - high)
+                    } else {
+                        0.
+                    }
+                };
+                let dx = room(at.x - from.x, low.x, high.x, self.width as f32);
+                let dy = room(at.y - from.y, low.y, high.y, self.height as f32);
+                for (index, origin) in &origins {
+                    if let Some(shape) = self.shapes.get_mut(*index) {
+                        *shape = origin.clone();
+                        shape.translate(dx, dy);
+                    }
+                }
+                cx.notify();
+            }
+            Some(Drag::Marquee { from, base, .. }) => {
+                let low = Position {
+                    x: from.x.min(at.x),
+                    y: from.y.min(at.y),
+                };
+                let high = Position {
+                    x: from.x.max(at.x),
+                    y: from.y.max(at.y),
+                };
+                let mut selected = base.clone();
+                for (index, shape) in self.shapes.iter().enumerate() {
+                    let (a, b) = shape.bounds();
+                    if a.x >= low.x && a.y >= low.y && b.x <= high.x && b.y <= high.y {
+                        selected.push(index);
+                    }
+                }
+                self.set_selection(selected);
+                self.drag = Some(Drag::Marquee {
+                    from,
+                    current: at,
+                    base,
                 });
                 cx.notify();
             }
@@ -742,6 +878,26 @@ impl Editor {
         }
         let at = self.position(event.position);
         match self.drag.take() {
+            Some(Drag::GroupMove { origins, .. }) => {
+                let steps: Vec<_> = origins
+                    .into_iter()
+                    .filter_map(|(index, before)| {
+                        let after = self.shapes.get(index)?.clone();
+                        (after != before).then_some(Step::Replace {
+                            index,
+                            before,
+                            after,
+                        })
+                    })
+                    .collect();
+                if !steps.is_empty() {
+                    self.record(Step::Batch(steps));
+                }
+                cx.notify();
+            }
+            Some(Drag::Marquee { .. }) => {
+                cx.notify();
+            }
             Some(Drag::Move { index, origin, .. } | Drag::Resize { index, origin, .. }) => {
                 // a click that moved nothing changes nothing.
                 if self.shapes.get(index).is_some_and(|shape| *shape != origin) {
@@ -798,7 +954,7 @@ impl Editor {
     /// it holds may no longer name the marks it started on.
     fn undo(&mut self) {
         self.abandon_drag();
-        self.selected = None;
+        self.set_selection(Vec::new());
         let Some(step) = self.history.pop() else {
             return;
         };
@@ -808,7 +964,7 @@ impl Editor {
 
     fn redo(&mut self) {
         self.abandon_drag();
-        self.selected = None;
+        self.set_selection(Vec::new());
         let Some(step) = self.undone.pop() else {
             return;
         };
@@ -866,17 +1022,59 @@ impl Editor {
     /// Removes the selected mark, keeping the place it can return to.
     fn delete(&mut self) {
         self.seed_ids();
-        let Some(index) = self.selected.take() else {
-            return;
-        };
-        if index >= self.shapes.len() {
+        self.abandon_drag();
+        let selection = self.selection();
+        self.set_selection(Vec::new());
+        let mut steps = Vec::new();
+        for index in selection.into_iter().rev() {
+            let shape = self.shapes.remove(index);
+            let id = self.ids.remove(index);
+            steps.push(Step::Remove { index, shape, id });
+        }
+        if !steps.is_empty() {
+            self.record(Step::Batch(steps));
+        }
+        self.live = None;
+    }
+
+    fn duplicate(&mut self) {
+        self.seed_ids();
+        self.abandon_drag();
+        let selection = self.selection();
+        if selection.is_empty() {
             return;
         }
-        let shape = self.shapes.remove(index);
-        let id = self.ids.remove(index);
-        self.record(Step::Remove { index, shape, id });
-        self.drag = None;
-        self.live = None;
+        let extra_segments: usize = selection
+            .iter()
+            .map(|index| self.shapes[*index].segment_count())
+            .sum();
+        if self.shapes.len() + selection.len() > MAX_SHAPES
+            || self.segments().saturating_add(extra_segments) > MAX_SEGMENTS
+        {
+            self.error = Some("This drawing is full. Remove a mark before adding another.".into());
+            return;
+        }
+        let mut dx: f32 = 10.;
+        let mut dy: f32 = 10.;
+        for index in &selection {
+            let (_, high) = self.shapes[*index].bounds();
+            dx = dx.min((self.width as f32 - high.x).max(0.));
+            dy = dy.min((self.height as f32 - high.y).max(0.));
+        }
+        let mut steps = Vec::new();
+        let mut selected = Vec::new();
+        for index in selection {
+            let mut shape = self.shapes[index].clone();
+            shape.translate(dx, dy);
+            let id = ev_client::new_input_id();
+            selected.push(self.shapes.len());
+            self.shapes.push(shape.clone());
+            self.ids.push(id.clone());
+            steps.push(Step::Add { shape, id });
+        }
+        self.set_selection(selected);
+        self.record(Step::Batch(steps));
+        self.error = None;
     }
 
     fn wheel(&mut self, event: &ev_gui::ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -909,7 +1107,8 @@ impl Editor {
         if event.keystroke.key == "escape" {
             if self.live.is_some() || self.drag.is_some() {
                 self.cancel_stroke(cx);
-            } else if self.selected.take().is_some() {
+            } else if self.selected.is_some() {
+                self.set_selection(Vec::new());
                 // the first escape drops the selection, the next the editor.
             } else {
                 cx.emit(EditorEvent::Cancel);
@@ -935,6 +1134,13 @@ impl Editor {
 
     fn edit_key(&mut self, key: &ev_gui::Keystroke) {
         let plain = !key.modifiers.modified();
+        if key.key == "d"
+            && (key.modifiers.platform || key.modifiers.control)
+            && !key.modifiers.shift
+        {
+            self.duplicate();
+            return;
+        }
         if key.key == "z" && (key.modifiers.platform || key.modifiers.control) {
             if key.modifiers.shift {
                 self.redo();
@@ -1218,26 +1424,26 @@ impl Editor {
     }
 
     /// Applies `change` to the selected mark as one undoable step.
-    fn restyle(&mut self, change: impl FnOnce(&mut Shape)) {
+    fn restyle(&mut self, change: impl Fn(&mut Shape)) {
         self.commit_text();
-        let Some(index) = self.selected else {
-            return;
-        };
-        self.drag = None;
-        let Some(before) = self.shapes.get(index).cloned() else {
-            return;
-        };
-        let mut after = before.clone();
-        change(&mut after);
-        if after == before {
-            return;
+        self.abandon_drag();
+        let mut steps = Vec::new();
+        for index in self.selection() {
+            let before = self.shapes[index].clone();
+            let mut after = before.clone();
+            change(&mut after);
+            if after != before {
+                self.shapes[index] = after.clone();
+                steps.push(Step::Replace {
+                    index,
+                    before,
+                    after,
+                });
+            }
         }
-        self.shapes[index] = after.clone();
-        self.record(Step::Replace {
-            index,
-            before,
-            after,
-        });
+        if !steps.is_empty() {
+            self.record(Step::Batch(steps));
+        }
     }
 
     /// The color the toolbar shows: the selection's, or the tool's.
@@ -1411,13 +1617,37 @@ fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, window: &mut Window) 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(window, cx);
-        let selection = self.selected.and_then(|index| {
-            let (low, high) = self.shapes.get(index)?.bounds();
+        let selected = self.selection();
+        let selection = selected.first().and_then(|first| {
+            let (mut low, mut high) = self.shapes.get(*first)?.bounds();
+            for index in selected.iter().skip(1) {
+                let (a, b) = self.shapes.get(*index)?.bounds();
+                low.x = low.x.min(a.x);
+                low.y = low.y.min(a.y);
+                high.x = high.x.max(b.x);
+                high.y = high.y.max(b.y);
+            }
             let scale = self.scale();
             let origin = self.local().origin;
             let map = |p: Position| origin + point(px(p.x * scale), px(p.y * scale));
-            Some((map(low), map(high)))
+            Some((map(low), map(high), selected.len() == 1))
         });
+        let selection = if let Some(Drag::Marquee { from, current, .. }) = &self.drag {
+            let scale = self.scale();
+            let origin = self.local().origin;
+            let low = Position {
+                x: from.x.min(current.x),
+                y: from.y.min(current.y),
+            };
+            let high = Position {
+                x: from.x.max(current.x),
+                y: from.y.max(current.y),
+            };
+            let map = |p: Position| origin + point(px(p.x * scale), px(p.y * scale));
+            Some((map(low), map(high), false))
+        } else {
+            selection
+        };
         div()
             .id("annotation-editor")
             .debug_selector(|| "annotation-editor".into())
@@ -1441,7 +1671,7 @@ impl Editor {
     fn drawing(
         &self,
         cx: &mut Context<Self>,
-        selection: Option<(Point<Pixels>, Point<Pixels>)>,
+        selection: Option<(Point<Pixels>, Point<Pixels>, bool)>,
     ) -> impl IntoElement {
         let entity = cx.entity();
         let image = self.image.clone();
@@ -1495,7 +1725,7 @@ impl Editor {
                 .size_full(),
             )
             .children(self.mark_layers(cx))
-            .children(selection.map(|(low, high)| selection_layer(low, high)))
+            .children(selection.map(|(low, high, handles)| selection_layer(low, high, handles)))
             // feedback must not resize the viewport and cancel an active drag.
             .children(self.error.clone().map(|error| {
                 div()
@@ -1630,7 +1860,7 @@ fn text_layer(
 
 /// The box and handles of the selected mark. They sit inside the drawing
 /// element, so a press on one still reaches the editor to start a resize.
-fn selection_layer(low: Point<Pixels>, high: Point<Pixels>) -> impl IntoElement {
+fn selection_layer(low: Point<Pixels>, high: Point<Pixels>, handles: bool) -> impl IntoElement {
     let size = point(
         px(f32::from(high.x - low.x).max(0.)),
         px(f32::from(high.y - low.y).max(0.)),
@@ -1665,5 +1895,10 @@ fn selection_layer(low: Point<Pixels>, high: Point<Pixels>) -> impl IntoElement 
         .h(px(f32::from(size.y)))
         .border_1()
         .border_color(theme::accent())
-        .children(corners.map(|(corner, at)| handle(corner, at)))
+        .children(
+            handles
+                .then(|| corners.map(|(corner, at)| handle(corner, at)))
+                .into_iter()
+                .flatten(),
+        )
 }

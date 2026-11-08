@@ -1308,3 +1308,144 @@ fn scene_ids_survive_delete_undo_redo_and_reject_duplicates(cx: &mut TestAppCont
         );
     });
 }
+
+#[ev_gui::test]
+fn shift_selects_multiple_marks_and_delete_undo_is_atomic(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(
+                vec![
+                    (
+                        "one".into(),
+                        rectangle((320., 200.), (640., 400.), Color::Red),
+                    ),
+                    (
+                        "two".into(),
+                        rectangle((960., 600.), (1280., 800.), Color::Blue),
+                    ),
+                ],
+                cx,
+            )
+            .unwrap();
+    });
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.simulate_click(
+        at(&editor, cx, 0.6, 0.6),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selected_ids(), vec!["one", "two"])
+    });
+    cx.simulate_keystrokes("backspace");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes().len(), 0));
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["one", "two"]
+        )
+    });
+}
+
+#[ev_gui::test]
+fn marquee_group_move_style_and_duplicate_are_atomic(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let first = rectangle((320., 200.), (640., 400.), Color::Red);
+    let second = rectangle((960., 600.), (1280., 800.), Color::Blue);
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(
+                vec![
+                    ("one".into(), first.clone()),
+                    ("two".into(), second.clone()),
+                ],
+                cx,
+            )
+            .unwrap();
+    });
+    cx.simulate_keystrokes("v");
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selected_ids(), vec!["one", "two"])
+    });
+    let start = at(&editor, cx, 0.3, 0.2);
+    let end = at(&editor, cx, 0.35, 0.25);
+    drag_from(start, end, cx);
+    editor.read_with(cx, |editor, _| {
+        assert_ne!(editor.shapes()[0], first);
+        assert_ne!(editor.shapes()[1], second);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes(), &[first.clone(), second.clone()])
+    });
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
+    editor.update(cx, |editor, _| {
+        editor.restyle(|shape| shape.color = Color::Green)
+    });
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.shapes().iter().all(|s| s.color == Color::Green))
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes(), &[first.clone(), second.clone()])
+    });
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
+    cx.simulate_keystrokes("cmd-d");
+    let ids = editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes().len(), 4);
+        editor
+            .scene()
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_ne!(ids[2], ids[3]);
+    assert_eq!(ids[2].len(), 32);
+    assert_eq!(ids[3].len(), 32);
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes(), &[first, second])
+    });
+    cx.simulate_keystrokes("cmd-shift-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            ids.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    });
+}
+
+#[ev_gui::test]
+fn escape_restores_all_group_origins_during_drag(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let first = rectangle((320., 200.), (640., 400.), Color::Red);
+    let second = rectangle((960., 600.), (1280., 800.), Color::Blue);
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(
+                vec![
+                    ("one".into(), first.clone()),
+                    ("two".into(), second.clone()),
+                ],
+                cx,
+            )
+            .unwrap();
+    });
+    cx.simulate_keystrokes("v");
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
+    let start = at(&editor, cx, 0.3, 0.2);
+    let end = at(&editor, cx, 0.35, 0.25);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_ne!(editor.shapes()[0], first));
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes(), &[first, second])
+    });
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+}
