@@ -2201,4 +2201,5 @@ fn sessions_delete_needs_a_closed_session_and_consent() {
     // last is refused: a destructive verb names its session.
     let last = run(root, &["sessions", "delete", "last", "--yes"]);
     assert!(!last.status.success());
+    assert!(stderr(&last).contains("not last"), "{}", stderr(&last));
 }
