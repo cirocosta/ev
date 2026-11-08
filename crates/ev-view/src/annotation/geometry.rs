@@ -294,11 +294,26 @@ impl Shape {
         }
     }
 
-    /// Fits the mark into the box `from`..`to`, keeping its proportions
-    /// relative to the box it covers now.
-    pub fn set_bounds(&mut self, from: Position, to: Position) {
+    /// resizes about `anchor` toward `moved`, keeping the mark's proportions
+    /// relative to its old box. axis-aligned endpoints retain their identity.
+    pub fn set_bounds(&mut self, anchor: Position, moved: Position) {
         let (low, high) = self.bounds();
         let (old_w, old_h) = (high.x - low.x, high.y - low.y);
+        if (old_w.abs() < f32::EPSILON || old_h.abs() < f32::EPSILON)
+            && let Mark::Arrow(stroke) | Mark::Line(stroke) = &mut self.mark
+        {
+            // normalization loses which endpoint stays fixed when a handle
+            // crosses its anchor, especially on the original zero-span axis.
+            if stroke.start.distance(anchor) <= stroke.end.distance(anchor) {
+                stroke.start = anchor;
+                stroke.end = moved;
+            } else {
+                stroke.start = moved;
+                stroke.end = anchor;
+            }
+            return;
+        }
+        let (from, to) = box_of(anchor, moved);
         let (new_w, new_h) = (to.x - from.x, to.y - from.y);
         let scale = |value: f32, old: f32, new: f32, origin: f32, target: f32| {
             if old.abs() < f32::EPSILON {
