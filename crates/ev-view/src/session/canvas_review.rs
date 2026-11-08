@@ -611,7 +611,18 @@ impl SessionView {
                     .editor
                     .update(cx, |editor, cx| editor.append_additions(additions, cx))
                 {
-                    Ok(()) => self.canvases.draft.as_mut().unwrap().saved = Some(saved.clone()),
+                    Ok(()) => {
+                        self.canvases.draft.as_mut().unwrap().saved = Some(saved.clone());
+                        // a receipt can change marks after read-only presentation froze them.
+                        self.canvases.freeze_generation += 1;
+                        self.canvases.freeze_queued = None;
+                        if let Some(surface) = &mut self.canvases.editor {
+                            surface.frozen = false;
+                            if let Some(image) = surface.frozen_draft.take() {
+                                cx.drop_image(image);
+                            }
+                        }
+                    }
                     Err(error) => self.canvas_failed(
                         format!("Accepted on server; local draft retained: {error}"),
                         cx,

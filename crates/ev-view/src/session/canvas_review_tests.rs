@@ -1206,3 +1206,91 @@ fn readonly_freeze_queues_only_latest_transition(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("canvas-readonly-draft").is_some());
 }
+
+fn accept_receipt_refreshes_freeze(cx: &mut TestAppContext, in_flight: bool) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    let proposal = proposal('f');
+    let request = CanvasDecision {
+        operation: "7".repeat(32),
+        proposal: proposal.request.clone(),
+        expected_revision: 1,
+        decision: CanvasDecisionKind::Accept,
+        preview: Some(scene().preview),
+    };
+    view.update(cx, |view, cx| {
+        view.canvases.review.pending = Some(PendingDecision {
+            request: request.clone(),
+            proposal: proposal.clone(),
+            base: scene(),
+        });
+        view.canvases.freeze_running = in_flight;
+        view.steering.set_controller("another-client".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (old_generation, old_image) = view.read_with(cx, |view, _| {
+        (
+            view.canvases.freeze_generation,
+            view.canvases.editor.as_ref().unwrap().frozen_draft.clone(),
+        )
+    });
+    assert_eq!(old_image.is_none(), in_flight);
+    view.update(cx, |view, cx| {
+        let mut accepted = state();
+        accepted.proposals[0].decision = Some(CanvasDecisionKind::Accept);
+        accepted.decisions.push(request.clone());
+        let mut wrong = accepted.clone();
+        wrong.decisions[0].operation = "0".repeat(32);
+        view.update_canvas_state(wrong, cx);
+        assert!(view.canvases.review.pending.is_some());
+        assert_eq!(view.canvas_marks(cx), scene().marks);
+        view.update_canvas_state(accepted, cx);
+        assert_eq!(view.canvas_marks(cx).len(), 3);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_ne!(
+            view.canvases.freeze_generation, old_generation,
+            "receipt must invalidate the old pixels"
+        );
+        if in_flight {
+            assert_eq!(
+                view.canvases.freeze_queued.as_ref().unwrap().shapes.len(),
+                3
+            );
+            view.finish_canvas_freeze(old_generation, Ok(image::RgbaImage::new(1, 1)), cx);
+            assert!(
+                view.canvases
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .frozen_draft
+                    .is_none(),
+                "late old pixels cannot install"
+            );
+        } else {
+            let current = view
+                .canvases
+                .editor
+                .as_ref()
+                .unwrap()
+                .frozen_draft
+                .as_ref()
+                .unwrap();
+            assert!(!Arc::ptr_eq(old_image.as_ref().unwrap(), current));
+        }
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("canvas-readonly-draft").is_some());
+}
+
+#[ev_gui::test]
+fn accept_receipt_refreshes_completed_readonly_freeze(cx: &mut TestAppContext) {
+    accept_receipt_refreshes_freeze(cx, false);
+}
+
+#[ev_gui::test]
+fn accept_receipt_invalidates_inflight_readonly_freeze(cx: &mut TestAppContext) {
+    accept_receipt_refreshes_freeze(cx, true);
+}
