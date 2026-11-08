@@ -137,7 +137,7 @@ Pane and tab placement (see [workspace.md](workspace.md)), also configurable
 | Shift-Enter | Insert Newline | `composer.newline` |
 | Escape | Stop Turn | `composer.interrupt` |
 | Ctrl-G | Edit Message in Editor | `composer.edit` |
-| hold left Option-Space | Dictate (handled by the composer, not configurable) | none |
+| hold left Option-Space | Dictate anywhere, when the Dictation setting is on (the system-wide tap owns it, so it is not configurable) | none |
 
 ### Fixed
 

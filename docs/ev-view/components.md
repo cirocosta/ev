@@ -172,10 +172,8 @@ customizable shortcut catalog instead (see [commands](commands.md)).
 
 Mentions are `Mention { range, key }`: an opaque identity attached to a
 byte range, never parsed back out of the text, and dropped when an edit
-overlaps it. Dictation runs as a reversible transaction pinned to a
-generation ([editor/dictating.rs](../../crates/ev-view-ui/src/editor/dictating.rs)),
-and `apply_draft` refuses to overwrite a composer whose revision changed
-since the draft editor opened. The [composer](composer.md) page covers how
+overlaps it. `apply_draft` refuses to overwrite a composer whose revision
+changed since the draft editor opened. The [composer](composer.md) page covers how
 the application uses these.
 
 ## Selection

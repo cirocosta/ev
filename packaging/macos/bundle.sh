@@ -47,11 +47,24 @@ assemble_app() {
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
     plutil -lint "$plist"
-    for binary in ev ev-view; do
-        codesign --force --sign - "$macos/$binary"
-    done
-    codesign --force --sign - "$app"
+    codesign --force --sign "$sign" "$macos/ev"
+    codesign --force --sign "$sign" --identifier dev.ev.view "$macos/ev-view"
+    codesign --force --sign "$sign" "$app"
     codesign --verify --deep --strict --verbose=2 "$app"
+}
+
+# signing_identity ROOT: a configured identity must exist; none means ad hoc.
+signing_identity() {
+    case "${SIGN_IDENTITY-}" in
+    '' | -)
+        echo 'bundle: signing ad hoc; privacy grants may not survive an update' >&2
+        printf '%s' '-'
+        ;;
+    *)
+        "$1/packaging/macos/signing.sh" check "$SIGN_IDENTITY" ||
+            fail "configured signing identity is unavailable: $SIGN_IDENTITY"
+        ;;
+    esac
 }
 
 main() {
@@ -64,6 +77,7 @@ main() {
     case "$arch" in arm64 | x86_64) ;; *) fail "unsupported native architecture: $arch" ;; esac
     root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
     cd "$root"
+    sign=$(signing_identity "$root")
     viewer=${VIEW_BIN-target/dist/ev-view}
     mkdir -p dist
     work=$(mktemp -d "$root/dist/.macos.XXXXXX")
@@ -82,7 +96,7 @@ main() {
     rm -rf dist/ev.app
     mv "$app" dist/ev.app
     mv -f "$work/$archive" "dist/$archive"
-    echo "created $root/dist/ev.app and $root/dist/$archive (ad-hoc signed, not notarized)"
+    echo "created $root/dist/ev.app and $root/dist/$archive (signed with $sign, not notarized)"
 }
 
 main "$@"

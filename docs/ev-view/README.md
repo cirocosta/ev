@@ -231,7 +231,8 @@ terminal tab, see [Terminal](terminal.md)),
 **Writing to a session.** [composer.rs](../../crates/ev-view/src/composer.rs),
 [commands.rs](../../crates/ev-view/src/commands.rs),
 [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs),
-[dictation.rs](../../crates/ev-view/src/dictation.rs),
+[dictate.rs](../../crates/ev-view/src/dictate.rs) and the
+[dictation](dictation.md) crate it hosts,
 [voice.rs](../../crates/ev-view/src/voice.rs),
 [sound.rs](../../crates/ev-view/src/sound.rs). See [Composer](composer.md).
 

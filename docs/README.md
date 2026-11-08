@@ -66,6 +66,7 @@ how its crates fit together.
 | [Workspace](ev-view/workspace.md) | Window layout: sidebar, columns, tabs, new sessions |
 | [Feed](ev-view/feed.md) | The session transcript: cards, activity, terminal output, timeline |
 | [Composer](ev-view/composer.md) | Writing messages: drafts, attachments, questions, voice |
+| [Dictation](ev-view/dictation.md) | Hold left Option-Space anywhere: the tap, typing, capsule and grants |
 | [Commands](ev-view/commands.md) | Keyboard shortcuts, the command palette, slash commands |
 | [Documents](ev-view/documents.md) | Markdown, diagrams, SVG, images, file preview and editor |
 | [Components](ev-view/components.md) | `ev-view-ui`: theme, icons, controls, prompt editor, perf hooks |

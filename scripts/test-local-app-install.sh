@@ -7,7 +7,7 @@ write_fixtures() {
     cp "$root/Makefile" "$work/source/Makefile"
     cp "$root/scripts/install.sh" "$work/source/scripts/"
     fixture=$work/source/packaging/macos
-    cp "$root/packaging/macos/Info.plist" "$root/packaging/macos/ev.icns" "$fixture/"
+    cp "$root/packaging/macos/Info.plist" "$root/packaging/macos/ev.icns" "$root/packaging/macos/signing.sh" "$fixture/"
     sed "s|/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister|lsregister|; s|/usr/bin/open|$work/commands/open|" "$root/packaging/macos/install.sh" >"$fixture/install.sh"
     chmod +x "$fixture/install.sh"
     cat >"$work/commands/cargo" <<'EOF'
@@ -31,7 +31,8 @@ EOF
     set_platform Darwin
     cat >"$work/commands/codesign" <<'EOF'
 #!/bin/sh
-[ "${FAIL_SIGN-}" != 1 ]
+[ "${FAIL_SIGN-}" != 1 ] || exit 1
+printf '%s\n' "$*" >>"$TEST_ROOT/codesign-args"
 EOF
     cat >"$work/commands/lsregister" <<'EOF'
 #!/bin/sh
@@ -65,11 +66,46 @@ EOF
 }
 
 test_default_darwin_install() {
+    : >"$work/codesign-args"
     (cd "$work/source" && make -s install)
     [ -x "$APPDIR/ev.app/Contents/MacOS/ev-view" ]
     grep -Fx "$APPDIR/ev.app" "$work/registration"
+    # an unconfigured identity signs ad hoc, and the viewer keeps the bundle id.
+    grep -Fq -- '--force --sign - --identifier dev.ev.view ' "$work/codesign-args"
+    [ "$(grep -Fc -- '--force --sign - ' "$work/codesign-args")" = 2 ]
+    grep -Fq -- '--verify --deep --strict ' "$work/codesign-args"
     write_recording_cli
     echo 'PASS default Darwin make install publishes signed artifacts and registers exact quoted path'
+}
+
+# a configured identity is used as given, and a missing one fails before the
+# installed app is replaced.
+test_signing_identity() {
+    local apps="$work/apps signed" identity='ev Local Code Signing'
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '  1) AAAA1111 "%s"\n     1 valid identities found\n' 'ev Local Code Signing'
+EOF
+    chmod +x "$work/commands/security"
+    : >"$work/codesign-args"
+    (cd "$work/source" && SECURITY="$work/commands/security" SIGN_IDENTITY="$identity" APPDIR="$apps" make -s local-app-install)
+    [ -x "$apps/ev.app/Contents/MacOS/ev-view" ]
+    grep -Fq -- '--sign AAAA1111 --identifier dev.ev.view ' "$work/codesign-args"
+    [ "$(grep -Fc -- '--sign AAAA1111 ' "$work/codesign-args")" = 2 ]
+    grep -Fq -- '--verify --deep --strict ' "$work/codesign-args"
+    echo 'PASS a configured signing identity signs the viewer with the bundle identifier'
+    printf previous >"$apps/ev.app/Contents/Resources/previous"
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '     0 valid identities found\n'
+EOF
+    chmod +x "$work/commands/security"
+    if (cd "$work/source" && SECURITY="$work/commands/security" SIGN_IDENTITY="$identity" APPDIR="$apps" make -s local-app-install) 2>/dev/null; then
+        echo 'FAIL a missing configured signing identity was accepted' >&2
+        exit 1
+    fi
+    [ "$(cat "$apps/ev.app/Contents/Resources/previous")" = previous ]
+    echo 'PASS a missing configured signing identity fails before replacing the app'
 }
 
 test_gui_wrapper() {
@@ -162,6 +198,7 @@ main() {
     test_foreground_commands
     test_bundle_launcher
     test_failed_install_preserves_previous
+    test_signing_identity
     test_cli_only
     test_literal_appdir
 }
