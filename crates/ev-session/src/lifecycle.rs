@@ -216,10 +216,7 @@ impl Manager {
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
         let source_state = validate_history(&source_events)?;
-        if source_events
-            .iter()
-            .any(|event| text(event, "type") == "delete")
-        {
+        if source_state.delete.is_some() {
             return Err(SessionError::closed());
         }
         if !Path::new(text(header, "cwd")).is_dir() {
@@ -231,12 +228,8 @@ impl Manager {
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         // a fork writes to the source's volume; no copy of it may be running.
         let _hold = self.hold_volume(header)?;
-        let mut events = fork_events(&source_events, target, seq)?;
-        let branch = validate_history(
-            &source_events[..usize::try_from(seq)
-                .map_err(|_| SessionError::invalid("fork boundary too large"))?],
-        )?;
-        if let Some(id) = branch.view.effective_project_id() {
+        let (mut events, original) = fork_events(&source_events, target, seq)?;
+        if let Some(id) = original.view.effective_project_id() {
             events[0]["session"]["project_id"] = json!(id);
         }
         let origin_title = source_state
@@ -1256,7 +1249,11 @@ pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     }
     Ok(state)
 }
-fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
+fn fork_events(
+    source: &[Value],
+    target: &str,
+    seq: u64,
+) -> Result<(Vec<Value>, AuthoritativeState)> {
     let boundary =
         usize::try_from(seq).map_err(|_| SessionError::invalid("fork boundary too large"))?;
     if boundary == 0
@@ -1341,7 +1338,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
         events.push(event);
     }
     finish_fork(&mut events, &source[boundary - 1]["time"])?;
-    Ok(events)
+    Ok((events, original))
 }
 fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     let mut state = validate_history(events)?;
@@ -1783,6 +1780,87 @@ mod tests {
     }
 
     #[test]
+    fn fork_keeps_project_association_at_boundary_after_source_moves() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let id = text(&source.info(), "id").to_owned();
+        let catalog = fixture.manager.work_projects().unwrap();
+        let projects = ["boundary", "latest"].map(|name| ev_protocol::WorkProject {
+            id: new_id(),
+            name: name.into(),
+            description: None,
+            archived: false,
+        });
+        for project in &projects {
+            catalog.put(project.clone(), None).unwrap();
+        }
+        fixture
+            .manager
+            .associate_project(
+                &id,
+                "c",
+                ev_protocol::ProjectAssociation {
+                    request_id: new_id(),
+                    expected_revision: 0,
+                    project_id: projects[0].id.clone(),
+                },
+            )
+            .unwrap();
+        let boundary = transcript(&source);
+        fixture
+            .manager
+            .associate_project(
+                &id,
+                "c",
+                ev_protocol::ProjectAssociation {
+                    request_id: new_id(),
+                    expected_revision: 1,
+                    project_id: projects[1].id.clone(),
+                },
+            )
+            .unwrap();
+        assert!(source.events()[0]["session"]["project_id"].is_null());
+        assert_eq!(source.info()["project_id"], projects[1].id);
+
+        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(fork.events()[0]["session"]["project_id"], projects[0].id);
+        assert_eq!(fork.info()["project_id"], projects[0].id);
+    }
+
+    #[test]
+    fn fork_rejects_deleted_source_with_closed_error() {
+        let fixture = Fixture::new();
+        for loaded in [true, false] {
+            let source = fixture.session();
+            let id = text(&source.info(), "id").to_owned();
+            record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+            record(
+                &source,
+                "message",
+                "message",
+                json!({"role":"assistant","text":"answer"}),
+            );
+            let boundary = lock(&source.inner).state.last_seq;
+            record(
+                &source,
+                "turn.end",
+                "turn_end",
+                json!({"id":"turn","status":"done"}),
+            );
+            record(&source, "close", "", Value::Null);
+            record(&source, "delete", "delete", json!({}));
+            if !loaded {
+                lock(&fixture.manager.sessions).remove(&id);
+            }
+            let target = new_id();
+            let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
+            assert_eq!(error.code, ErrorCode::Closed);
+            assert_eq!(error.message, "the session is closed");
+            assert!(!fixture.manager.path(&target).exists());
+        }
+    }
+
+    #[test]
     fn fork_title_uses_current_metadata_and_stays_stable_after_renames() {
         let fixture = Fixture::new();
         let source = fixture.session();
@@ -1876,7 +1954,7 @@ mod tests {
             let id = text(&source.info(), "id").to_owned();
             let target = new_id();
             let original = source.events();
-            let mut events = fork_events(&original, &target, boundary).unwrap();
+            let (mut events, _) = fork_events(&original, &target, boundary).unwrap();
             if provenance {
                 let mut state = validate_history(&events).unwrap();
                 branch_event(&mut events, &mut state, &json!(now()), ev_protocol::TYPE_FORK_ORIGIN, "fork_origin", json!({
