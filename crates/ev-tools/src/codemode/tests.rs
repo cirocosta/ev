@@ -698,6 +698,12 @@ fn let_binds_several_names_in_order() {
         "{step}"
     );
     assert!(step.contains("(do"), "{step}");
+    let literal = err(r#"(let "x" 1 x)"#);
+    assert!(
+        literal.contains(r#""x" stands where a name goes"#),
+        "{literal}"
+    );
+    assert!(!literal.contains("(do"), "{literal}");
 }
 
 #[test]

@@ -638,9 +638,15 @@ impl Compiler {
                     .step_by(2)
                     .find(|arg| !matches!(arg.node, Node::Name(_)))
                 {
+                    // only a form can be a step meant for the body.
+                    let advice = if matches!(misplaced.node, Node::List(_)) {
+                        "; let has one body, so run steps before it inside the body with (do ...): (let x 1 (do (step x) x))"
+                    } else {
+                        ""
+                    };
                     return Err((
                         format!(
-                            "let takes a name before each value, but {} stands where a name goes; let has one body, so run steps before it inside the body with (do ...): (let x 1 (do (step x) x))",
+                            "let takes a name before each value, but {} stands where a name goes{advice}",
                             brief(misplaced)
                         ),
                         misplaced.at,
