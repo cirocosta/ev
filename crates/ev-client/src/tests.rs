@@ -1328,3 +1328,99 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
     assert!(client.submit("s", &input).is_err());
     server.join().unwrap();
 }
+
+/// Answers each request on `listener` in turn, returning the request line
+/// and body of each.
+fn answer_in_turn(
+    listener: std::net::TcpListener,
+    statuses: Vec<&'static str>,
+) -> std::thread::JoinHandle<Vec<(String, Vec<u8>)>> {
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for status in statuses {
+            // a client that stops retrying leaves the rest unanswered.
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let mut conn = loop {
+                match listener.accept() {
+                    Ok((conn, _)) => break conn,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return seen,
+                }
+            };
+            conn.set_nonblocking(false).unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            seen.push((request.trim_end().to_owned(), body));
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
+        }
+        seen
+    })
+}
+
+#[test]
+fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    );
+    let server = answer_in_turn(
+        listener,
+        vec![
+            "502 Bad Gateway",
+            "200 OK",
+            "503 Service Unavailable",
+            "200 OK",
+        ],
+    );
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    client.submit("s", &input).unwrap();
+    client.claim("s").unwrap();
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen[0].0.starts_with("POST /v1/sessions/s/inputs "));
+    assert_eq!(seen[0].1, seen[1].1, "a retry sends the same input id");
+    assert!(seen[2].0.starts_with("POST /v1/sessions/s/claim "));
+}
+
+#[test]
+fn submit_gives_up_on_a_proxy_status_after_its_attempts() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    );
+    let server = answer_in_turn(listener, vec!["504 Gateway Timeout"; 3]);
+    let error = client.submit("s", &Input::default()).unwrap_err();
+    assert!(
+        matches!(error, Error::Refused { status: 504, .. }),
+        "{error}"
+    );
+    assert_eq!(server.join().unwrap().len(), 3);
+}
