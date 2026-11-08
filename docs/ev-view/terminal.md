@@ -1,253 +1,215 @@
 # Terminal
 
-The terminal tab in the viewer, ev's macOS desktop app
-([Viewer overview](README.md)), gives you an interactive shell beside your
-sessions, with keyboard input, text selection, and scrollback. The shell
-runs on the viewer's machine, even when the adjacent session runs elsewhere.
-Read [Workspace](workspace.md) first for tabs and columns, and
-[Architecture](architecture.md) for how the viewer updates the screen.
+Terminal tabs run shells on the selected session's **ev server**, as that
+server's OS user, in the session's host-accessible directory. There is no SSH
+connection and no viewer-local fallback. Read [Workspace](workspace.md) for tabs
+and columns, and [the HTTP API](../http-api.md#terminals) for admission and wire
+contracts.
 
-## Mental model
+## Open, detach, close
 
-A session is one unit of agent work owned by
-[the ev server](../getting-started.md#the-ev-server), the process `ev serve`
-runs. The terminal is a separate shell owned by the viewer process, not a
-shell the server starts for the agent. Its output does not enter the
-session's journal, the server's append-only durable record. For the agent's
-shell output in the session feed, read [Feed](feed.md).
+`ctrl-\`` shows the focused column's terminal, starting one when none is usable.
+`cmd-t` starts another. Both are entries in the
+[shortcut catalog](../../crates/ev-view/src/shortcuts/model.rs) and can be rebound
+in Settings. The bottom status line names the reached server and directory.
 
-The terminal occupies a tab in the workbench, the viewer's columns and tabs.
-The bottom status line labels the shell **viewer-local**, shows its starting
-directory, and names the session's machine for both local and remote sessions.
-That machine name is context, not the shell's location.
+Closing the window or exiting ev-view detaches. The server keeps the shell and
+VT state, including output produced with no viewer attached. The workbench saves
+the terminal's exact random ID; reopening attaches to that ID. A missing resource
+shows an error, not a newly created shell. The restored focused terminal takes
+keyboard focus without a click; a returning server does not override navigation
+to another page. Starting a new terminal without a client for its server reports
+an error without adding a never-created tab. If a create request was attempted but
+its result is uncertain, the tab retains its ID for reconnect or idempotent close.
+**A server restart does not restore terminal resources.** Terminal output is not
+a durable session log.
 
-`Surface::Terminal` in
-[workbench.rs](../../crates/ev-view/src/root/workbench.rs) represents the tab;
-`Terminal` in [lib.rs](../../crates/ev-view-terminal/src/lib.rs) owns its
-screen and shell connection.
+Explicitly closing a terminal tab requests termination. The tab stays mounted
+until close succeeds. A failed or uncertain close keeps the ID available for a
+safe idempotent retry. Closing a conversation tab does not close a separate
+terminal tab. A shell that exits with any numeric status closes its tab and
+releases its server resource; this includes Ctrl-D after Ctrl-C, when the shell
+can return status 130. A shell ended by a signal keeps its last grid, with the
+outcome in the status line, until explicit close; `ctrl-\`` can open a new
+terminal beside it.
 
-## Open and close a terminal
+Only one attachment controls a terminal. A successful new attachment fences old
+unstarted queued input and resize commands at the PTY owner. Only an already
+partially written front intent finishes contiguously before new-controller bytes,
+so takeover cannot cut a bracketed paste or escape sequence in half. Server query
+replies remain queued. Bytes already written cannot be recalled. Disconnects never
+replay uncertain input, and an input acknowledgement means owner admission, not
+consumption by the child or crash-safe execution.
 
-Open a session first. The terminal belongs to the focused session tab, or
-to the selected session when the focused tab is not a session, and opens as
-a tab in the focused column. Without a session, the viewer reports
-**No session open** and starts nothing.
+## Where execution belongs
 
-| Default key | Effect |
-| --- | --- |
-| Ctrl-Backtick | Show a live terminal for that session in the focused column, or start one if none exists. |
-| Cmd-T | Start another terminal, even if one is already open. |
-| Cmd-W | Close the focused terminal tab. Ctrl-W goes to the shell instead. |
+[ev-server's terminal owner](../../crates/ev-server/src/terminal/owner.rs) owns a
+nonblocking Unix PTY and a login shell (`$SHELL`, or `/bin/sh`). It passes cwd and
+environment per child without changing the server process. The shell inherits the
+server environment and receives `TERM=xterm-256color`, `COLORTERM=truecolor`,
+`TERM_PROGRAM=ev`, `TERM_PROGRAM_VERSION`, `EV_TERM=1`, and `EV_SESSION`.
 
-These shortcuts come from the catalog in
-[model.rs](../../crates/ev-view/src/shortcuts/model.rs). You can rebind them in
-**Settings**; [Commands](commands.md) explains key bindings and the
-`Terminal` key context, which scopes actions to a focused terminal.
+The selected directory must exist on the reached server. Docker/VM runner-specific
+PTYs are not provided: a server itself running inside a container or VM still
+uses its own OS account and filesystem. An inaccessible session directory fails;
+it never falls back to the viewer's home directory.
 
-Closing the tab drops its shell connection. `ShellSession::drop` in
-[pty.rs](../../crates/ev-view-terminal/src/pty.rs) requests event-loop
-shutdown and sends `SIGHUP`, the hangup signal, to the shell's process group.
-A job that ignores the signal can outlive the tab. Quitting the viewer drops
-all its terminal connections; it does not archive the server's sessions.
+Explicit close and server shutdown stop admission, signal the shell and foreground
+process groups with HUP, TERM, then KILL, and attempt bounded reaping. Cleanup runs
+outside manager locks. Descendants that escape into independent sessions are not
+contained, and an OS-uninterruptible process cannot be guaranteed to exit. After
+an ungraceful server crash, HUP-ignoring descendants may survive but cannot be
+reattached.
 
-## Where the shell runs
+## Output and presentation
 
-The terminal starts `$SHELL -l`, or `/bin/zsh -l` when `SHELL` is unset, on a
-new pseudoterminal (PTY). A PTY connects a program's input and output to a
-terminal emulator. `ShellSession::spawn` in
-[pty.rs](../../crates/ev-view-terminal/src/pty.rs) uses `alacritty_terminal`,
-the terminal-emulation library from the Alacritty terminal emulator, to
-create it and make it the shell's controlling terminal.
+The server runs `fux-vt` 0.16.0 with bounded history, stable intrinsic row IDs and
+versions. It answers cursor, size, palette and setting queries itself, even while
+detached. Its loop bounds reads, writes, partial-write credit and parser work.
+Synchronized output continues parsing and answering queries; display withholding
+expires after 150 ms rather than stopping the PTY.
 
-The shell starts in the session's directory when the session runs on the
-viewer's own machine (the server the viewer reaches over its local socket)
-and that directory exists. Otherwise, the shell starts in `$HOME`, or `/`
-when `HOME` is unset. `terminal_directory` in
-[terminal.rs](../../crates/ev-view/src/root/terminal.rs) makes this choice;
-it never opens a shell on another machine.
+Authenticated binary WebSockets use the existing HTTP listener. A baseline carries
+retained history, visible row identities, cursor, title and colors. Later patches
+name their required base revision and carry only changed rows and history boundary
+changes. A missing base requests resynchronization. Pending state is coalesced
+before dependent patches are built; slow sockets cannot block PTY parsing.
 
-The shell inherits the viewer's environment with terminal-specific values
-set by `start_terminal` in the same file:
+[ev-client](../../crates/ev-client/src/terminal.rs) handles Unix sockets, TCP and
+saved HTTP(S) origins on background workers. HTTPS verifies the server certificate
+and hostname before sending the bearer. This transport does not use environment
+proxies, follow redirects, downgrade TLS or retry input.
 
-| Variable | Value or meaning |
-| --- | --- |
-| `TERM` | `xterm-256color` |
-| `COLORTERM` | `truecolor` |
-| `TERM_PROGRAM` | `ev` |
-| `TERM_PROGRAM_VERSION` | The viewer crate's version |
-| `EV_TERM` | `1` |
-| `EV_SESSION` | The ID of the session the terminal opens from |
-| `EV_SESSION_MACHINE` | That session's machine, not the shell's machine |
+[ev-view](../../crates/ev-view/src/root/terminal.rs) adapts wire DTOs into
+[ev-view-terminal](../../crates/ev-view-terminal/src/lib.rs), a presentation-only
+component with no server or client dependency. The GUI thread performs no network
+I/O. Scroll, selection and copy use cached rows locally, without a round trip.
+Selection survives scrolling while its row-ID anchors remain retained, and copy
+preserves explicitly selected spaces while omitting implicit row padding. Rows
+carry an engine-authored copy extent; full-width display runs alone cannot
+distinguish padding from a typed space.
+Engine-authored glyph boundaries preserve combining and wide clusters; repeated
+identical lines retain distinct row identities. Eviction clears an affected
+selection. Resize/reflow and alternate-screen switches conservatively reset
+selection and return to live output in version 1. Unchanged resizes are no-ops;
+pixel-only cell-metric changes preserve row identity and selection.
 
-`ShellSession::spawn` in
-[pty.rs](../../crates/ev-view-terminal/src/pty.rs) passes a per-terminal
-counter to `alacritty_terminal`, which sets `ALACRITTY_WINDOW_ID` and
-`WINDOWID` to that value. A program that checks for `ALACRITTY_WINDOW_ID` may
-treat this terminal as Alacritty.
+The renderer caches shaped runs by text and style. Bold, italic, underline,
+strikethrough, inverse, reverse video, palette edits and dynamic foreground,
+background and cursor colors reach presentation. Safe one-cell ASCII runs batch with ligatures
+disabled. Each complex cluster is positioned and clipped to its authoritative
+cell extent, so fallback-font advances do not shift later text off the grid.
 
-## How output becomes a grid
+## Keys and supported behavior
 
-`alacritty_terminal` runs the PTY reader and parser on a separate thread.
-It applies output bytes to a shared `Term`, the terminal grid state, behind
-a lock (`alacritty_terminal`'s `FairMutex`). The viewer takes copies of that
-state to draw, rather than parsing shell output on the main thread.
+Keys reach the terminal after the keymap. `cmd-c`, `cmd-shift-c`, and `cmd-v` are
+terminal actions; `ctrl-c` sends a control character. The application sends semantic
+keys to the owner, which applies the current application-cursor/keypad modes in
+order with parser work. It preserves the legacy xterm modifier and function-key
+mappings. The native GUI currently normalizes physical keypad keys to ordinary
+keys; only clients that supply distinct semantic keypad names get application-keypad
+encoding. Plain printable keys pass through the native input context and become
+committed-text events exactly once; Ctrl, Option and named editing keys retain
+semantic encoding. Option remains Meta, not a native dead-key modifier. Marked
+composition text and UTF-16 ranges stay local until commit; preview is not drawn
+in the grid. Input before the first baseline is explicitly refused, not buffered
+or silently dropped.
 
-```mermaid
-flowchart LR
-  Shell["Viewer-local shell"] -->|"Output bytes"| Parser["PTY reader and parser thread"]
-  Parser -->|"Update under lock"| Grid["Shared Term grid"]
-  Grid -->|"Try to copy visible cells"| Snapshot["Snapshot of styled runs"]
-  Snapshot -->|"Shape and cache text"| Rows["Terminal::paint_state"]
-  Rows -->|"Pass shaped rows"| Element["TerminalElement"]
-  Element -->|"Paint backgrounds, cursor, and text"| Window["Viewer window"]
-```
+Paste strips ESC and U+009B, preserves LF, and uses bracketed-paste markers only
+when the authoritative mode requires them. A paste above 64 KiB is rejected
+explicitly, not silently truncated. Local admission errors stay visible across
+output updates until a later successful user input. Internal resize/resync
+failures have a separate operational notice and never overwrite that refusal.
+Server input admission or
+viewer-protocol errors send a final attachment error and detach only that viewer;
+reconnect attaches to the same surviving shell. Reconnect requests keyboard focus
+for its replacement pane only while that surface is still focused and visible.
+Internal PTY/parser faults remain
+terminal faults, not viewer refusals. The wire uses one final Error variant for
+both scopes; reconnect/describe resolves resource status. Takeover and network
+loss can also share the same uncertain-disconnection message. Input queues and partially written bytes share
+bounded credit; query replies have reserved capacity. Reply overflow faults the
+terminal instead of dropping replies or blocking the parser.
 
-`Screen::snapshot` in
-[screen.rs](../../crates/ev-view-terminal/src/screen.rs) tries to copy visible
-cells without waiting for the parser's lock. It groups adjacent cells with
-the same resolved style into runs. If the lock is busy, the viewer draws the
-previous snapshot and schedules another attempt on the next frame.
-After a successful snapshot, `Terminal::paint_state` reuses the shaped rows
-until a change, such as new output, scrolling, a selection change, or
-resizing, requires another snapshot.
+No mouse reporting, search, hyperlinks, Kitty keyboard, pictures, prompt marks or
+remote clipboard access are provided. Bell, notifications and OSC 52 are
+deliberately suppressed. DEC double-width/double-height line renditions affect the
+emulator but are not stretched by this renderer.
 
-`Terminal::paint_state` shapes these runs and caches them by text, style, and
-font size, dropping cache entries the current frame does not use.
-[element.rs](../../crates/ev-view-terminal/src/element.rs) paints each run's
-non-default background, then the cursor, then the text. Bold, italic,
-underline, strikethrough, inverse colors, and selection reach the display.
+## HTTP API contract
 
-The pane uses `theme::MONO` at 13 px with an 18 px line height. `measure` in
-[element.rs](../../crates/ev-view-terminal/src/element.rs) takes the font's
-advance for `M` as the cell width, falling back to 8 px if measurement fails.
-Resizing the pane fits the grid to the available space and reports its new
-size to a running shell.
+`POST /terminals` takes `{id, session, size}`. The ID is 32 lowercase hex
+characters; `size` contains `cols`, `rows`, and optional `cell_width` and
+`cell_height` in pixels. Identical creation is idempotent; a conflicting request
+returns 409. The shell runs as the reached server user in the session's
+host-accessible cwd, never via SSH or a viewer-local fallback.
 
-Scrollback retains up to 5,000 lines above the screen, fixed by `HISTORY` in
-[screen.rs](../../crates/ev-view-terminal/src/screen.rs). The scroll wheel
-moves through those lines and clears any selection. The next keystroke that
-the terminal encodes returns to the live screen.
+`GET /terminals` lists resources; `GET /terminals/{id}` describes one, including
+`session`, `cwd` and `exited`. `DELETE /terminals/{id}` closes idempotently and
+fences a delayed create with the same ID, even when close arrives first. IDs stay
+closed until server restart; the bounded 4,096 closed-ID quota refuses new creation
+rather than evicting fences and admitting delayed creates. Restart loses all shells; attaching a missing ID
+returns 404 and never creates a replacement.
 
-## Replies to programs
+`GET /terminals/{id}/attach` upgrades to a binary WebSocket after ordinary
+bearer/owner-device and Origin admission. It requires `X-Ev-Client`, uses no
+browser Origin exception on the network, and is not an NDJSON stream. A completed
+upgrade takes control; malformed or failed upgrades do not fence an existing
+controller. EOF detaches without closing the terminal.
 
-Besides drawing, the terminal answers requests that programs write as
-escape sequences.
+The version-1 codec is defined in
+[terminal.rs](../../crates/ev-protocol/src/terminal.rs). Baselines and dependent row
+patches carry attachment, identity epoch and monotonic render revision. Semantic
+key, committed-text, paste, resize and resync commands carry attachment and
+sequence; stale controllers are fenced at owner admission. Acknowledgement does
+not mean child consumption. Uncertain input is never replayed. Frames are bounded
+to 8 MiB; text/paste to 64 KiB, with bounded queued and partially written bytes.
+At most two state frames remain outstanding, including a send in progress.
+Continuously progressing baselines have no total send deadline; writes stalled
+for 30 s expire without blocking PTY parsing. Input admission/protocol failures
+send a final viewer error with a not-admitted reason and detach, preserving the
+shell for reattachment. Final error delivery itself is bounded under backpressure.
+There is no heartbeat in version 1: an idle silent partition may remain
+undetected until TCP timeout or a later read/write failure. See [Bounds and verification](#bounds-and-verification) for resource limits.
 
-`Proxy` in [screen.rs](../../crates/ev-view-terminal/src/screen.rs) converts
-parser events into `Signal` values (defined in
-[pty.rs](../../crates/ev-view-terminal/src/pty.rs)) and sends them on a
-channel that holds 64 signals. A viewer task drains batches and calls
-`Terminal::apply` in
-[lib.rs](../../crates/ev-view-terminal/src/lib.rs) to update titles, record
-exits, and send replies back to the PTY. Cursor-position and device-attribute
-queries need these replies so the requesting program can continue. When the
-channel is full, a redraw request or title change may be dropped; replies,
-color queries, exits, and clipboard writes wait for room instead. Dropping
-a redraw request does not remove parsed output from the shared grid.
+## Bounds and verification
 
-Programs can set the system clipboard with the Operating System Command
-(OSC) 52 escape sequence. Requests to read the clipboard receive no answer.
-Queries for one of the 256 indexed colors (OSC 4) are answered from the
-viewer's palette through `palette::rgb_of` in
-[palette.rs](../../crates/ev-view-terminal/src/palette.rs).
+A server admits at most 32 starting, retained or closing terminals, 128 concurrent
+attachment tasks, and 4,096 closed-ID tombstones before
+refusing new creation. Dimensions are 2-500 columns, 1-200 rows and at most 50,000
+live cells. History uses a 1 MiB engine byte budget and at most 5,000 replicated
+rows. A binary frame is at most 8 MiB. Input/reply credit is 256 KiB total, with
+ordinary input limited to 128 KiB; client pending input is also limited to 128 KiB.
+At most two state frames are outstanding, including a send in progress. Advisory
+acknowledgements may be dropped under saturation. Writes stalled for 30 s expire;
+a progressing baseline has no absolute message deadline. Final admission refusals
+have a 2 s delivery bound plus a 2 s close/drain handshake capped at 128 messages
+or 1 MiB. Drained commands are never admitted. After an input write failure the
+client allows 2 s to read a final server reason; genuine
+network loss remains uncertain and is never replayed. Version 1 has no heartbeat,
+so silent idle partitions
+can remain undetected until TCP timeout or a later I/O failure. Limits are in
+[the codec](../../crates/ev-protocol/src/terminal.rs) and the owner.
 
-## Keys and pasted text
-
-The keymap handles keyboard events before the grid receives them. Bindings
-in [actions.rs](../../crates/ev-view-terminal/src/actions.rs) give Cmd-C and
-Cmd-Shift-C to copy, and Cmd-V to paste. Ctrl-C reaches the shell as `0x03`.
-The global Ctrl-W and Cmd-Shift-C bindings use the `!Terminal` predicate, so
-they do not close the tab or toggle [Changes](panels.md#changes-and-diffs),
-the session's diff pane, while a terminal has focus. Ctrl-W reaches the
-shell; Cmd-Shift-C copies the selection.
-
-[keys.rs](../../crates/ev-view-terminal/src/keys.rs) encodes unmodified
-printable text as itself. For printable text without Ctrl, Option adds an
-escape prefix; Ctrl letters map to control characters. Cursor, paging, and
-function keys use escape sequences:
-
-- Unmodified arrows and Home and End use `ESC [` sequences, switching to
-  `ESC O` when the program enables application cursor mode.
-- Modified arrows and Home and End keep the `ESC [1;N` form, where `N`
-  encodes the modifiers.
-- Insert, Delete, Page-Up, Page-Down, and F5 through F12 use `ESC [` forms.
-  Unmodified F1 through F4 use `ESC O P` through `ESC O S` in every mode;
-  their modified forms use `ESC [`.
-
-Pasting removes Escape (`U+001B`) and the Control Sequence Introducer
-(`U+009B`). When the program enables bracketed paste, the terminal surrounds
-the text with paste markers; removing those characters prevents pasted text
-from ending the bracket early. Other control characters and newlines pass
-through unchanged. Without bracketed paste, a pasted newline can execute a
-shell command. `Screen::paste` in
-[screen.rs](../../crates/ev-view-terminal/src/screen.rs) implements this
-behavior.
-
-Text that the platform resolves without a key event, such as an input
-method's committed text or a composed character, reaches the shell through
-`EntityInputHandler` in
-[lib.rs](../../crates/ev-view-terminal/src/lib.rs). The terminal does not draw
-composition text before it commits.
-
-## Limitations
-
-- The terminal has no search, clickable hyperlinks, or mouse reporting.
-  Dragging selects text even when a program requests mouse input.
-- The terminal does not support the kitty keyboard protocol. The parser
-  ignores its requests and does not answer its query. Keyboard input uses
-  legacy sequences.
-- Program color overrides such as OSC 4 and OSC 10 do not change the
-  rendered grid. It resolves colors from the viewer's palette.
-- Foreground, background, and cursor color queries (OSC 10, 11, and 12) are
-  all answered with the theme's accent color, which differs from the
-  foreground and background the grid renders. A program that picks a light
-  or dark scheme from OSC 11 receives the wrong color. This is a bug.
-- A wide glyph occupies two grid cells, but a shaped run can mix wide and
-  narrow characters. Alignment depends on fallback-font advances, which
-  CoreText, the macOS text layout library, does not guarantee will match
-  those cell widths.
-
-The input and rendering paths are in
-[element.rs](../../crates/ev-view-terminal/src/element.rs),
-[keys.rs](../../crates/ev-view-terminal/src/keys.rs), and
-[palette.rs](../../crates/ev-view-terminal/src/palette.rs).
-
-## Testing it
-
-Run the terminal crate's tests from the repository root:
+Focused checks:
 
 ```sh
-cargo test -p ev-view-terminal
+cargo test -p ev-protocol terminal
+cargo test -p ev-client terminal
+cargo test -p ev-server terminal:: --lib
+cargo test -p ev-view-terminal --lib
+cargo test -p ev-view a_saved_workbench_preserves_exact_terminal_identity
 ```
 
-`Screen::feed` drives the parser without starting a shell. Tests in
-[screen.rs](../../crates/ev-view-terminal/src/screen.rs) cover text order,
-styled runs, wide glyphs, cursor state, the alternate screen, scrollback,
-selection text, paste bracketing, and resizing.
-[keys.rs](../../crates/ev-view-terminal/src/keys.rs) tests key encoding;
-[palette.rs](../../crates/ev-view-terminal/src/palette.rs) checks the ends of
-the color cube and grayscale ramp.
-
-[element.rs](../../crates/ev-view-terminal/src/element.rs) tests cursor
-placement. A headless test in
-[lib.rs](../../crates/ev-view-terminal/src/lib.rs) verifies that a contended
-snapshot retries without more terminal output. In the viewer,
-[workbench.rs](../../crates/ev-view/src/root/workbench.rs) tests that saved
-layouts exclude terminals, and
-[tests.rs](../../crates/ev-view/src/root/tabs/tests.rs) tests that closing a
-terminal returns keyboard focus to the session. Run `make view-test` for the
-complete viewer test suite; [Development](development.md) covers its setup.
-The PTY module has no tests of its own. These tests do not verify a live
-shell or native font alignment.
-
-## Pitfalls and invariants
-
-- Treat the terminal as local access to the viewer's machine, regardless of
-  the session machine named in its status line or environment.
-- A terminal tab is not saved with the workbench. Reopening the viewer does
-  not restore its shell; Ctrl-Backtick opens a new terminal.
-- A shell exit with any numeric status closes its terminal tab. This includes
-  Ctrl-D after Ctrl-C, when the shell can return status 130. Signal terminations
-  keep the grid's last contents, with the outcome in the bottom status line.
-  Ctrl-Backtick selects another live terminal in the column or starts a fresh
-  one; it does not restart the exited process.
+The server tests use scratch cwd and explicit fixture shells, not personal login
+profiles or providers. The ignored `terminal_loopback_perf` test measures local
+PTY/WebSocket input-to-identifiable-render-state latency and payload counters.
+It is not native presentation, WAN latency or FPS. Native renderer cases named
+`terminal.*` use production mono 13 px / 18 px typography;
+`terminal.redraw.full-pane` redraws a representative 180x50 grid with distinct
+row text. `terminal.render.full-pane` also submits the scene to the offscreen
+GPU path. Mock producer work stays outside the timer. These timings do not measure
+live display or key-to-photon latency. The cases are registered in `ev-view perf`;
+run them only in a quiet, authorized
+macOS GUI session. Neither headless tests nor compilation establish native frame
+performance.

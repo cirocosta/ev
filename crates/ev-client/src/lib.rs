@@ -40,6 +40,8 @@ pub use bodies::{
 pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
+mod terminal;
+pub use terminal::{TerminalConnection, TerminalInput};
 mod voice;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 

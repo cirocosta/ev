@@ -35,7 +35,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             .map(|info| info.0);
         authenticate(&app, request.headers(), remote).await?
     };
-    let (head, body) = request.into_parts();
+    let (mut head, body) = request.into_parts();
     let (route, params) = routes::find(&head.method, head.uri.path())?;
     // sessions record the client's name and send it to every follower.
     let client = match head.headers.get("X-Ev-Client") {
@@ -60,6 +60,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         app,
         params,
         query,
+        upgrade: head.extensions.remove::<hyper::upgrade::OnUpgrade>(),
         headers: head.headers,
         client,
         body,

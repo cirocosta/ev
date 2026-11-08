@@ -1,101 +1,43 @@
-// a cell and a grid line are small whole numbers, and a screen is a few
-// thousand of them, so these casts are exact in practice.
-#![allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-//! the screen: alacritty's terminal state, read as rows of styled runs.
-//!
-//! alacritty's event loop owns the parser and mutates the [`Term`] under its
-//! lock, so this module only ever reads: a snapshot copies the visible cells
-//! while the lock is held, and everything that draws works from that copy.
-
-use std::{cell::RefCell, sync::Arc};
-
-use alacritty_terminal::{
-    event::EventListener,
-    grid::{Dimensions, Scroll},
-    index::{Column, Line, Point, Side},
-    selection::{Selection, SelectionRange, SelectionType},
-    sync::FairMutex,
-    term::{
-        Config, Term, TermMode,
-        cell::{Cell, Flags},
-    },
-    vte::ansi::{Color, CursorShape, Processor},
-};
-use ev_gui::Keystroke;
-
-use crate::{
-    keys::{self, Keys},
-    pty::Signal,
+//! Presentation-only replica, viewport and selection. No parser, PTY or transport.
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
 };
 
-/// rows kept above the screen for scrolling back.
-const HISTORY: usize = 5_000;
-
-/// the terminal's size in cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
     pub cols: usize,
     pub rows: usize,
 }
-
 impl Size {
     pub fn new(cols: usize, rows: usize) -> Self {
-        // the parser asserts on a zero column and draws nothing with no rows.
+        let cols = cols.clamp(2, 500);
         Self {
-            cols: cols.max(2),
-            rows: rows.max(1),
+            cols,
+            rows: rows.clamp(1, 200).min(50_000 / cols),
         }
     }
 }
-
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.rows
-    }
-
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-
-    fn columns(&self) -> usize {
-        self.cols
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Color {
+    Rgb(u32),
+    Indexed(u8),
+    #[default]
+    Foreground,
+    Background,
+    Cursor,
 }
-
-/// what the event loop reports; the terminal only needs to hand bytes back.
-#[derive(Clone)]
-pub struct Proxy {
-    pub signals: async_channel::Sender<Signal>,
-}
-
-impl EventListener for Proxy {
-    fn send_event(&self, event: alacritty_terminal::event::Event) {
-        // a redraw can be dropped and a title can wait a frame; an answer a
-        // program is blocked on cannot, so that one waits for room.
-        if let Err(async_channel::TrySendError::Full(signal)) =
-            self.signals.try_send(Signal::from(event))
-            && signal.must_arrive()
-        {
-            let _ = self.signals.send_blocking(signal);
-        }
-    }
-}
-
-/// adjacent cells that share a style, which is the unit that gets shaped.
-#[derive(Clone, Debug)]
-pub struct Run {
-    /// first column of the run, in cells.
-    pub x: usize,
-    /// width in cells, so a wide glyph still claims two.
-    pub width: usize,
-    pub text: String,
-    pub style: StyleKey,
-}
-
-/// everything that changes how a run looks, with the parser's attributes
-/// already reduced to what a glyph and a quad can show.
-#[allow(clippy::struct_excessive_bools)] // one bool per attribute a cell can carry
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    HollowBlock,
+    Underline,
+    Beam,
+    Hidden,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(clippy::struct_excessive_bools)] // independent cell attributes
 pub struct StyleKey {
     pub fg: Color,
     pub bg: Color,
@@ -105,435 +47,653 @@ pub struct StyleKey {
     pub strikethrough: bool,
 }
 
-impl StyleKey {
-    /// a cell's style, with a selection and inverse resolved the way a
-    /// terminal shows them: the two colors trade places.
-    fn of(cell: &Cell, selected: bool) -> Self {
-        let inverted = selected ^ cell.flags.contains(Flags::INVERSE);
-        let (fg, bg) = if inverted {
-            (cell.bg, cell.fg)
-        } else {
-            (cell.fg, cell.bg)
-        };
-        Self {
-            fg,
-            bg,
-            bold: cell.flags.intersects(Flags::BOLD | Flags::DIM_BOLD),
-            italic: cell.flags.intersects(Flags::ITALIC | Flags::BOLD_ITALIC),
-            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
-            strikethrough: cell.flags.contains(Flags::STRIKEOUT),
-        }
-    }
+#[derive(Clone, Debug, Default)]
+pub struct Run {
+    pub x: usize,
+    pub width: usize,
+    pub text: String,
+    pub style: StyleKey,
 }
-
-// alacritty's colors are not hashable, so the cache key packs them itself.
-impl std::hash::Hash for StyleKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        packed(self.fg).hash(state);
-        packed(self.bg).hash(state);
-        self.bold.hash(state);
-        self.italic.hash(state);
-        self.underline.hash(state);
-        self.strikethrough.hash(state);
-    }
-}
-
-fn packed(color: Color) -> u32 {
-    match color {
-        Color::Named(name) => name as u32,
-        Color::Spec(rgb) => {
-            0x0100_0000 | u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b)
-        }
-        Color::Indexed(index) => 0x0200_0000 | u32::from(index),
-    }
-}
-
-/// one visible row.
 #[derive(Clone, Debug, Default)]
 pub struct Row {
     pub runs: Vec<Run>,
 }
-
-/// a copy of what the screen shows, taken under the lock and then free.
-#[derive(Clone, Debug, Default)]
-pub struct Snapshot {
-    pub rows: Vec<Row>,
-    pub cursor: Option<Cursor>,
-    /// rows scrolled back from the live screen; zero while following output.
-    pub display_offset: usize,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub line: usize,
     pub column: usize,
     pub shape: CursorShape,
 }
-
-pub struct Screen {
-    term: Arc<FairMutex<Term<Proxy>>>,
-    size: Size,
-    /// used only when nothing else parses, as in tests.
-    parser: RefCell<Processor>,
-    /// kept so the event loop can carry a second copy of the same sink.
-    proxy: Proxy,
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub rows: Vec<Row>,
+    pub cursor: Option<Cursor>,
+    pub display_offset: usize,
+    pub cursor_color: Option<Color>,
+    pub background: Option<Color>,
 }
 
+/// Adapter DTOs carry symbolically colored runs so palette edits need no history resend.
+#[derive(Clone, Debug)]
+pub struct RemoteRun {
+    pub x: usize,
+    pub width: usize,
+    pub text: String,
+    pub glyphs: Vec<(usize, usize)>,
+    pub fg: u32,
+    pub bg: u32,
+    pub flags: u8,
+}
+#[derive(Clone, Debug)]
+pub struct RemoteRow {
+    pub id: u64,
+    pub version: u64,
+    pub width: usize,
+    pub copy_width: usize,
+    pub continues: bool,
+    pub spacer: bool,
+    pub runs: Vec<RemoteRun>,
+}
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub epoch: u64,
+    pub revision: u64,
+    pub base: u64,
+    pub size: Size,
+    pub history_drop: usize,
+    pub history_add: Vec<u64>,
+    pub live: Vec<u64>,
+    pub rows: Vec<RemoteRow>,
+    pub cursor: Option<Cursor>,
+    pub colors: Vec<u32>,
+    pub reverse: bool,
+}
+#[derive(Default)]
+struct Model {
+    epoch: u64,
+    revision: u64,
+    history: VecDeque<u64>,
+    history_index: HashMap<u64, u64>,
+    history_start: u64,
+    live: Vec<u64>,
+    rows: HashMap<u64, Arc<RemoteRow>>,
+    cursor: Option<Cursor>,
+    colors: Vec<u32>,
+    reverse: bool,
+    top: Option<u64>,
+    selection: Option<((u64, usize), (u64, usize))>,
+}
+impl Model {
+    fn index(&self, id: u64) -> Option<usize> {
+        self.history_index
+            .get(&id)
+            .and_then(|index| usize::try_from(index - self.history_start).ok())
+            .or_else(|| {
+                self.live
+                    .iter()
+                    .position(|row| *row == id)
+                    .map(|index| self.history.len() + index)
+            })
+    }
+    fn viewport(&self) -> usize {
+        self.top
+            .and_then(|id| self.index(id))
+            .unwrap_or(self.history.len())
+    }
+}
+pub struct Screen {
+    size: Size,
+    model: RefCell<Model>,
+}
 impl Screen {
-    pub fn new(size: Size, proxy: Proxy) -> Self {
-        let term = Term::new(
-            Config {
-                scrolling_history: HISTORY,
-                ..Config::default()
-            },
-            &size,
-            proxy.clone(),
-        );
+    pub fn new(size: Size) -> Self {
         Self {
-            term: Arc::new(FairMutex::new(term)),
             size,
-            parser: RefCell::new(Processor::new()),
-            proxy,
+            model: RefCell::default(),
         }
     }
-
-    /// the sink the event loop reports through; one copy per loop.
-    pub fn proxy(&self) -> Proxy {
-        self.proxy.clone()
-    }
-
-    pub fn handle(&self) -> Arc<FairMutex<Term<Proxy>>> {
-        self.term.clone()
-    }
-
     pub fn size(&self) -> Size {
         self.size
     }
-
-    /// parse bytes straight into the state, for a screen with no pty behind it.
-    pub fn feed(&self, bytes: &[u8]) {
-        let mut term = self.term.lock();
-        self.parser.borrow_mut().advance(&mut *term, bytes);
-    }
-
-    pub fn resize(&mut self, size: Size) {
-        if size == self.size {
-            return;
+    /// Validate a complete candidate before mutation. Missing bases request resync.
+    pub fn apply(&mut self, update: Update) -> bool {
+        let mut model = self.model.borrow_mut();
+        if update.rows.iter().any(|row| !valid_row(row))
+            || update.size != Size::new(update.size.cols, update.size.rows)
+            || update.revision <= update.base
+            || (update.base != 0 && (model.revision != update.base || model.epoch != update.epoch))
+            || update.live.len() != update.size.rows
+            || update.rows.len() > 5200
+            || update.history_drop > model.history.len()
+            || (!update.colors.is_empty() && update.colors.len() != 259)
+        {
+            return false;
         }
-        self.size = size;
-        self.term.lock().resize(size);
-    }
-
-    pub fn mode(&self) -> TermMode {
-        *self.term.lock().mode()
-    }
-
-    /// bytes for a keystroke, following the modes the program has set.
-    pub fn encode(&self, keystroke: &Keystroke) -> Option<Vec<u8>> {
-        keys::encode(keystroke, Keys::from_mode(self.mode()))
-    }
-
-    /// bytes for pasted text, bracketed when the program asked for it.
-    pub fn paste(&self, text: &str) -> Vec<u8> {
-        // an escape in pasted text could otherwise end the bracket and send
-        // keys of its own, so it never survives the paste.
-        let text = text.replace(['\x1b', '\u{9b}'], "");
-        if self.mode().contains(TermMode::BRACKETED_PASTE) {
-            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        let reset = update.base == 0;
+        let drop = if reset {
+            model.history.len()
         } else {
-            text.into_bytes()
-        }
-    }
-
-    pub fn scroll(&self, lines: i32) {
-        self.term.lock().scroll_display(Scroll::Delta(lines));
-    }
-
-    pub fn scroll_to_bottom(&self) {
-        let mut term = self.term.lock();
-        let offset = term.grid().display_offset();
-        if offset > 0 {
-            #[allow(clippy::cast_possible_wrap)]
-            term.scroll_display(Scroll::Delta(-(offset as i32)));
-        }
-    }
-
-    pub fn display_offset(&self) -> usize {
-        self.term.lock().grid().display_offset()
-    }
-
-    /// select from an anchor cell, then extend it to the pointer.
-    pub fn begin_selection(&self, line: usize, column: usize) {
-        let mut term = self.term.lock();
-        let point = viewport_point(&term, line, column);
-        term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
-    }
-
-    pub fn extend_selection(&self, line: usize, column: usize) {
-        let mut term = self.term.lock();
-        let point = viewport_point(&term, line, column);
-        let side = match term.selection.as_ref().and_then(|s| s.to_range(&term)) {
-            Some(range) if point < range.start => Side::Left,
-            _ => Side::Right,
+            update.history_drop
         };
-        if let Some(selection) = term.selection.as_mut() {
-            selection.update(point, side);
+        if model.history.len() - drop + update.history_add.len() > 5000 {
+            return false;
         }
-    }
-
-    pub fn clear_selection(&self) {
-        self.term.lock().selection = None;
-    }
-
-    pub fn selection_text(&self) -> Option<String> {
-        let term = self.term.lock();
-        term.selection_to_string()
-            // a wrapped row carries a cell whose text is the line break.
-            .map(|text| text.replace('\0', ""))
-            .filter(|text| !text.is_empty())
-    }
-
-    /// copy what the screen shows, or none while the loop holds the lock.
-    pub fn snapshot(&self) -> Option<Snapshot> {
-        let term = self.term.try_lock_unfair()?;
-        let content = term.renderable_content();
-        #[allow(clippy::cast_possible_wrap)]
-        let offset = content.display_offset as i32;
-        let mut rows: Vec<Row> = Vec::with_capacity(self.size.rows);
-        let mut current = Row::default();
-        let mut line: Option<i32> = None;
-
-        for indexed in content.display_iter {
-            let cell = indexed.cell;
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                // the wide glyph itself already claimed both columns.
-                continue;
-            }
-            let at = indexed.point.line.0 + offset;
-            match line {
-                Some(previous) if previous == at => {}
-                Some(_) => rows.push(std::mem::take(&mut current)),
-                None => {}
-            }
-            line = Some(at);
-            let selected = content.selection.is_some_and(|range| {
-                contains(range, Point::new(indexed.point.line, indexed.point.column))
-            });
-            let style = StyleKey::of(cell, selected);
-            let width = if cell.flags.contains(Flags::WIDE_CHAR) {
-                2
-            } else {
-                1
-            };
-            let text = text_of(cell);
-            match current.runs.last_mut() {
-                Some(run) if run.style == style && run.x + run.width == indexed.point.column.0 => {
-                    run.text.push_str(&text);
-                    run.width += width;
+        let evicted: HashSet<_> = model.history.iter().take(drop).copied().collect();
+        let additions: HashSet<_> = update.history_add.iter().copied().collect();
+        let live: HashSet<_> = update.live.iter().copied().collect();
+        let kept =
+            |id: &u64| !reset && model.history_index.contains_key(id) && !evicted.contains(id);
+        if additions.len() != update.history_add.len()
+            || live.len() != update.live.len()
+            || additions.contains(&0)
+            || live.contains(&0)
+            || additions.iter().any(|id| kept(id) || live.contains(id))
+            || live.iter().any(kept)
+        {
+            return false;
+        }
+        let changed: HashSet<_> = update.rows.iter().map(|r| r.id).collect();
+        if changed.len() != update.rows.len()
+            || changed
+                .iter()
+                .any(|id| !kept(id) && !live.contains(id) && !additions.contains(id))
+            || additions
+                .iter()
+                .chain(&live)
+                .any(|id| !changed.contains(id) && (reset || !model.rows.contains_key(id)))
+        {
+            return false;
+        }
+        if reset && update.colors.is_empty() {
+            return false;
+        }
+        if reset || model.epoch != update.epoch {
+            model.top = None;
+            model.selection = None;
+            model.rows.clear();
+        }
+        for _ in 0..drop {
+            if let Some(id) = model.history.pop_front() {
+                model.history_index.remove(&id);
+                model.history_start += 1;
+                if !live.contains(&id) && !additions.contains(&id) {
+                    model.rows.remove(&id);
                 }
-                _ => current.runs.push(Run {
-                    x: indexed.point.column.0,
-                    width,
-                    text,
-                    style,
-                }),
             }
         }
-        if line.is_some() {
-            rows.push(current);
+        let old_live = std::mem::replace(&mut model.live, update.live);
+        for id in old_live {
+            if !model.history_index.contains_key(&id)
+                && !live.contains(&id)
+                && !additions.contains(&id)
+            {
+                model.rows.remove(&id);
+            }
         }
-        rows.truncate(self.size.rows);
-        while rows.len() < self.size.rows {
-            rows.push(Row::default());
+        for id in update.history_add {
+            let index =
+                model.history_start + u64::try_from(model.history.len()).unwrap_or(u64::MAX);
+            model.history.push_back(id);
+            model.history_index.insert(id, index);
         }
-
-        let cursor = match content.cursor.shape {
-            CursorShape::Hidden => None,
-            shape => Some(Cursor {
-                line: usize::try_from(content.cursor.point.line.0 + offset).unwrap_or(0),
-                column: content.cursor.point.column.0,
-                shape,
-            }),
+        for row in update.rows {
+            model.rows.insert(row.id, Arc::new(row));
+        }
+        model.epoch = update.epoch;
+        model.revision = update.revision;
+        model.cursor = update.cursor;
+        model.reverse = update.reverse;
+        if !update.colors.is_empty() {
+            model.colors = update.colors;
+        }
+        if model.top.is_some_and(|id| !model.rows.contains_key(&id)) {
+            model.top = model.history.front().copied();
+        }
+        if model
+            .selection
+            .is_some_and(|(a, b)| !model.rows.contains_key(&a.0) || !model.rows.contains_key(&b.0))
+        {
+            model.selection = None;
+        }
+        self.size = update.size;
+        true
+    }
+    pub fn scroll(&self, lines: i32) {
+        let mut model = self.model.borrow_mut();
+        let current = model.viewport();
+        let next = current
+            .saturating_add_signed(-(lines as isize))
+            .min(model.history.len());
+        model.top = if next == model.history.len() {
+            None
+        } else {
+            model.history.get(next).copied()
         };
-        Some(Snapshot {
+    }
+    pub fn scroll_to_bottom(&self) {
+        self.model.borrow_mut().top = None;
+    }
+    pub fn display_offset(&self) -> usize {
+        let model = self.model.borrow();
+        model.history.len() - model.viewport()
+    }
+    pub fn clear_selection(&self) {
+        self.model.borrow_mut().selection = None;
+    }
+    fn point(model: &Model, line: usize, column: usize) -> Option<(u64, usize)> {
+        let start = model.viewport();
+        model
+            .history
+            .iter()
+            .chain(&model.live)
+            .nth(start + line)
+            .map(|id| (*id, column))
+    }
+    pub fn begin_selection(&self, line: usize, column: usize) {
+        let mut model = self.model.borrow_mut();
+        model.selection = Self::point(&model, line, column).map(|p| (p, p));
+    }
+    pub fn extend_selection(&self, line: usize, column: usize) {
+        let mut model = self.model.borrow_mut();
+        if let Some(point) = Self::point(&model, line, column)
+            && let Some(selection) = &mut model.selection
+        {
+            selection.1 = point;
+        }
+    }
+    pub fn selection_text(&self) -> Option<String> {
+        let model = self.model.borrow();
+        let (a, b) = model.selection?;
+        let ids: Vec<_> = model.history.iter().chain(&model.live).copied().collect();
+        let a = (ids.iter().position(|id| *id == a.0)?, a.1);
+        let b = (ids.iter().position(|id| *id == b.0)?, b.1);
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let mut text = String::new();
+        for (index, id) in ids.iter().enumerate().take(b.0 + 1).skip(a.0) {
+            let row = model.rows.get(id)?;
+            let begin = if index == a.0 { a.1 } else { 0 };
+            let end = (if index == b.0 { b.1 + 1 } else { row.width })
+                .min(row.width.saturating_sub(usize::from(row.spacer)));
+            // stored runs distinguish explicit spaces from implicit row padding.
+            let end = if row.continues {
+                end
+            } else {
+                end.min(row.copy_width)
+            };
+            let mut part = String::new();
+            let mut at = begin;
+            for run in &row.runs {
+                for (column, width, glyph) in glyphs(run) {
+                    if column < end && column + width > begin {
+                        let start = column.max(begin);
+                        part.extend(std::iter::repeat_n(' ', start.saturating_sub(at)));
+                        part.push_str(glyph);
+                        at = (column + width).min(end);
+                    }
+                }
+            }
+            part.extend(std::iter::repeat_n(' ', end.saturating_sub(at)));
+            text.push_str(&part);
+            if index < b.0 && !row.continues {
+                text.push('\n');
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        let model = self.model.borrow();
+        let start = model.viewport();
+        let selection = model.selection.and_then(|(a, b)| {
+            let a = (model.index(a.0)?, a.1);
+            let b = (model.index(b.0)?, b.1);
+            Some(if a <= b { (a, b) } else { (b, a) })
+        });
+        let rows = model
+            .history
+            .iter()
+            .chain(&model.live)
+            .enumerate()
+            .skip(start)
+            .take(self.size.rows)
+            .map(|(index, id)| {
+                let mut row = Row::default();
+                if let Some(source) = model.rows.get(id) {
+                    let end = source.runs.last().map_or(0, |run| run.x + run.width);
+                    let padding = RemoteRun {
+                        x: end,
+                        width: source.width.saturating_sub(end),
+                        text: " ".repeat(source.width.saturating_sub(end)),
+                        glyphs: Vec::new(),
+                        fg: 0,
+                        bg: 1,
+                        flags: 0,
+                    };
+                    for run in source.runs.iter().chain(std::iter::once(&padding)) {
+                        for (column, width, text) in glyphs(run) {
+                            let selected = selection.is_some_and(|(a, b)| {
+                                (index, column + width - 1) >= a && (index, column) <= b
+                            });
+                            let inverse = (run.flags & 16 != 0) ^ model.reverse ^ selected;
+                            let resolve = |c| match c {
+                                0 => Color::Rgb(model.colors[0]),
+                                1 => Color::Rgb(model.colors[1]),
+                                0x100..=0x1ff => Color::Rgb(model.colors[(c - 0x100) as usize + 3]),
+                                _ => Color::Rgb(c & 0xff_ffff),
+                            };
+                            let (fg, bg) = if inverse {
+                                (run.bg, run.fg)
+                            } else {
+                                (run.fg, run.bg)
+                            };
+                            let style = StyleKey {
+                                fg: resolve(fg),
+                                bg: resolve(bg),
+                                bold: run.flags & 1 != 0,
+                                italic: run.flags & 2 != 0,
+                                underline: run.flags & 4 != 0,
+                                strikethrough: run.flags & 8 != 0,
+                            };
+                            match row.runs.last_mut() {
+                                Some(last)
+                                    if last.style == style
+                                        && last.x + last.width == column
+                                        && width == 1
+                                        && text.len() == 1
+                                        && text.is_ascii()
+                                        && last.text.is_ascii()
+                                        && last.text.len() == last.width =>
+                                {
+                                    last.text.push_str(text);
+                                    last.width += width;
+                                }
+                                _ => row.runs.push(Run {
+                                    x: column,
+                                    width,
+                                    text: text.into(),
+                                    style,
+                                }),
+                            }
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        Snapshot {
             rows,
-            cursor,
-            display_offset: content.display_offset,
+            background: model
+                .colors
+                .get(usize::from(!model.reverse))
+                .copied()
+                .map(Color::Rgb),
+            cursor_color: model.colors.get(2).copied().map(Color::Rgb),
+            cursor: if model.top.is_none() {
+                model.cursor
+            } else {
+                None
+            },
+            display_offset: model.history.len() - start.min(model.history.len()),
+        }
+    }
+}
+fn valid_row(row: &RemoteRow) -> bool {
+    if row.id == 0 || row.width > 500 || row.copy_width > row.width || row.runs.len() > row.width {
+        return false;
+    }
+    let mut end = 0;
+    for run in &row.runs {
+        if run.width == 0
+            || run.x < end
+            || run.x.saturating_add(run.width) > row.width
+            || run.text.len() > 64 << 10
+            || run.flags > 31
+        {
+            return false;
+        }
+        end = run.x + run.width;
+        if run.glyphs.is_empty() {
+            if !run.text.is_ascii() || run.text.len() != run.width {
+                return false;
+            }
+        } else {
+            if run.glyphs.len() > run.width {
+                return false;
+            }
+            let mut previous = 0;
+            let mut width = 0usize;
+            for &(end, w) in &run.glyphs {
+                if !(1..=2).contains(&w)
+                    || end <= previous
+                    || end > run.text.len()
+                    || !run.text.is_char_boundary(end)
+                {
+                    return false;
+                }
+                previous = end;
+                width += w;
+            }
+            if previous != run.text.len() || width != run.width {
+                return false;
+            }
+        }
+    }
+    true
+}
+// Cell boundaries and widths come from the authoritative engine, not a second
+// Unicode implementation. ASCII unit cells use the compact implicit form.
+fn glyphs(run: &RemoteRun) -> Vec<(usize, usize, &str)> {
+    if run.glyphs.is_empty() {
+        return (0..run.text.len())
+            .map(|i| (run.x + i, 1, &run.text[i..=i]))
+            .collect();
+    }
+    let mut column = run.x;
+    let mut previous = 0;
+    run.glyphs
+        .iter()
+        .map(|&(end, width)| {
+            let glyph = (column, width, &run.text[previous..end]);
+            column += width;
+            previous = end;
+            glyph
         })
-    }
-}
-
-fn text_of(cell: &Cell) -> String {
-    let mut text = String::with_capacity(4);
-    text.push(cell.c);
-    if let Some(zerowidth) = cell.zerowidth() {
-        text.extend(zerowidth);
-    }
-    text
-}
-
-// a viewport point as a grid point, which scrollback moves.
-fn viewport_point(term: &Term<Proxy>, line: usize, column: usize) -> Point {
-    #[allow(clippy::cast_possible_wrap)]
-    let offset = term.grid().display_offset() as i32;
-    #[allow(clippy::cast_possible_wrap)]
-    let line = line as i32 - offset;
-    Point::new(Line(line), Column(column))
-}
-
-fn contains(range: SelectionRange, point: Point) -> bool {
-    if range.is_block {
-        return point.line >= range.start.line
-            && point.line <= range.end.line
-            && point.column >= range.start.column
-            && point.column <= range.end.column;
-    }
-    point >= range.start && point <= range.end
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::vte::ansi::NamedColor;
-
-    // a screen with no pty: bytes go straight into the parser.
-    fn screen(cols: usize, rows: usize) -> Screen {
-        let (signals, _) = async_channel::unbounded();
-        Screen::new(Size::new(cols, rows), Proxy { signals })
+    fn row(id: u64, text: &str) -> RemoteRow {
+        RemoteRow {
+            id,
+            version: 1,
+            width: 8,
+            copy_width: text.len(),
+            continues: false,
+            spacer: false,
+            runs: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![RemoteRun {
+                    x: 0,
+                    width: text.len(),
+                    text: text.into(),
+                    glyphs: Vec::new(),
+                    fg: 0,
+                    bg: 1,
+                    flags: 0,
+                }]
+            },
+        }
     }
-
-    // the row as text, without the blank tail every terminal row has.
-    fn row(screen: &Screen, at: usize) -> String {
-        let snapshot = screen.snapshot().expect("a snapshot");
-        let text: String = snapshot.rows[at]
-            .runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect();
-        text.trim_end().to_owned()
+    fn baseline() -> Update {
+        Update {
+            epoch: 1,
+            revision: 1,
+            base: 0,
+            size: Size::new(8, 2),
+            history_drop: 0,
+            history_add: vec![1, 2],
+            live: vec![3, 4],
+            rows: vec![row(1, "same"), row(2, "same"), row(3, "live"), row(4, "")],
+            cursor: None,
+            colors: vec![0; 259],
+            reverse: false,
+        }
     }
-
     #[test]
-    fn text_lands_on_the_grid_in_order() {
-        let screen = screen(20, 4);
-        screen.feed(b"hello\r\nworld");
-        assert_eq!(row(&screen, 0), "hello");
-        assert_eq!(row(&screen, 1), "world");
+    fn identical_rows_have_distinct_selection_and_scroll_anchors() {
+        let mut s = Screen::new(Size::new(8, 2));
+        assert!(s.apply(baseline()));
+        s.scroll(2);
+        s.begin_selection(0, 0);
+        s.extend_selection(1, 3);
+        assert_eq!(s.selection_text().as_deref(), Some("same\nsame"));
+        let mut u = baseline();
+        u.base = 1;
+        u.revision = 2;
+        u.history_drop = 1;
+        u.history_add = vec![3];
+        u.live = vec![4, 5];
+        u.rows = vec![row(5, "new")];
+        u.colors.clear();
+        assert!(s.apply(u));
+        assert!(s.selection_text().is_none());
+        assert_eq!(s.display_offset(), 2);
     }
-
     #[test]
-    fn colors_and_attributes_split_runs() {
-        let screen = screen(20, 4);
-        screen.feed(b"\x1b[31mred\x1b[0m plain\x1b[1mbold");
-        let snapshot = screen.snapshot().unwrap();
-        let runs: Vec<_> = snapshot.rows[0]
-            .runs
-            .iter()
-            .filter(|run| !run.text.trim().is_empty())
-            .collect();
-        assert_eq!(runs.len(), 3, "{runs:#?}");
-        assert_eq!(runs[0].text, "red", "{runs:#?}");
-        assert_eq!(runs[0].style.fg, Color::Named(NamedColor::Red));
-        assert_eq!(runs[1].text, " plain", "{runs:#?}");
-        assert_eq!(runs[1].style.fg, Color::Named(NamedColor::Foreground));
-        assert!(runs[2].style.bold);
+    fn missing_base_is_atomic_and_reset_clears_selection() {
+        let mut s = Screen::new(Size::new(8, 2));
+        assert!(s.apply(baseline()));
+        s.begin_selection(0, 0);
+        s.extend_selection(0, 3);
+        let mut u = baseline();
+        u.base = 7;
+        u.revision = 8;
+        assert!(!s.apply(u));
+        assert_eq!(s.selection_text().as_deref(), Some("live"));
+        let mut u = baseline();
+        u.epoch = 2;
+        u.revision = 9;
+        assert!(s.apply(u));
+        assert_eq!(s.display_offset(), 0);
+        assert!(s.selection_text().is_none());
     }
-
     #[test]
-    fn a_wide_glyph_claims_two_columns() {
-        let screen = screen(10, 2);
-        screen.feed("日x".as_bytes());
-        let snapshot = screen.snapshot().unwrap();
-        // the spacer column carries no character of its own, and the run it
-        // shares a style with keeps counting it.
-        let runs = &snapshot.rows[0].runs;
-        assert_eq!(runs[0].text.trim_end(), "日x");
-        // two cells for the wide glyph, one for x, and the blank tail after it.
-        assert_eq!(&runs[0].text[.."日x".len()], "日x");
-        assert!(runs[0].width >= 3, "{runs:#?}");
-    }
-
-    #[test]
-    fn the_cursor_follows_output_and_hides_on_request() {
-        let screen = screen(10, 3);
-        screen.feed(b"ab");
-        let cursor = screen.snapshot().unwrap().cursor.unwrap();
-        assert_eq!((cursor.line, cursor.column), (0, 2));
-        screen.feed(b"\x1b[?25l");
-        assert!(screen.snapshot().unwrap().cursor.is_none());
-        screen.feed(b"\x1b[?25h\x1b[1D");
-        let cursor = screen.snapshot().unwrap().cursor.unwrap();
-        assert_eq!((cursor.line, cursor.column), (0, 1));
-        for (sequence, shape) in [
-            (b"\x1b[2 q".as_slice(), CursorShape::Block),
-            (b"\x1b[4 q".as_slice(), CursorShape::Underline),
-            (b"\x1b[6 q".as_slice(), CursorShape::Beam),
+    fn authoritative_cluster_widths_align_selection_for_zwj_vs16_combining_and_wide() {
+        for (text, ends, second) in [
+            ("👩‍💻x", vec![(11, 2), (12, 1)], 2),
+            ("✈️x", vec![(6, 2), (7, 1)], 2),
+            ("e\u{301}x", vec![(3, 1), (4, 1)], 1),
+            ("日x", vec![(3, 2), (4, 1)], 2),
         ] {
-            screen.feed(sequence);
-            let cursor = screen.snapshot().unwrap().cursor.unwrap();
-            assert_eq!(cursor.shape, shape);
-            assert_eq!((cursor.line, cursor.column), (0, 1));
+            let mut update = baseline();
+            let mut source = row(3, "");
+            source.runs = vec![RemoteRun {
+                x: 0,
+                width: second + 1,
+                text: text.into(),
+                glyphs: ends,
+                fg: 0,
+                bg: 1,
+                flags: 0,
+            }];
+            source.copy_width = second + 1;
+            update.rows[2] = source;
+            let mut screen = Screen::new(Size::new(8, 2));
+            assert!(screen.apply(update));
+            screen.begin_selection(0, second);
+            screen.extend_selection(0, second);
+            assert_eq!(screen.selection_text().as_deref(), Some("x"));
+            if second == 2 {
+                screen.begin_selection(0, 1);
+                screen.extend_selection(0, 1);
+                assert_eq!(
+                    screen.selection_text().as_deref(),
+                    Some(&text[..text.len() - 1])
+                );
+            }
         }
     }
-
     #[test]
-    fn an_alternate_screen_replaces_the_primary_one() {
-        let screen = screen(10, 3);
-        screen.feed(b"primary");
-        screen.feed(b"\x1b[?1049h\x1b[Hfull");
-        assert_eq!(row(&screen, 0), "full");
-        screen.feed(b"\x1b[?1049l");
-        assert_eq!(row(&screen, 0), "primary");
-    }
-
-    #[test]
-    fn scrolling_back_keeps_the_screen_and_reports_an_offset() {
-        let screen = screen(10, 2);
-        for line in 0..6 {
-            screen.feed(format!("line{line}\r\n").as_bytes());
-        }
-        screen.scroll(3);
-        let snapshot = screen.snapshot().unwrap();
-        assert!(snapshot.display_offset > 0);
-        assert_eq!(row(&screen, 0), "line2");
-        screen.scroll_to_bottom();
-        assert_eq!(screen.display_offset(), 0);
-    }
-
-    #[test]
-    fn a_selection_copies_the_text_it_covers() {
-        let screen = screen(20, 3);
-        screen.feed(b"one\r\ntwo");
-        screen.begin_selection(0, 1);
+    fn soft_wrap_preserves_meaningful_spaces_but_omits_a_wide_wrap_spacer() {
+        let mut update = baseline();
+        update.rows[2] = row(3, "foo ");
+        update.rows[2].continues = true;
+        update.rows[2].width = 4;
+        update.rows[3] = row(4, "bar");
+        let mut screen = Screen::new(Size::new(8, 2));
+        assert!(screen.apply(update));
+        screen.begin_selection(0, 0);
         screen.extend_selection(1, 2);
-        let text = screen.selection_text().expect("a selection");
-        assert_eq!(text.replace("\r\n", "\n"), "ne\ntwo");
+        assert_eq!(screen.selection_text().as_deref(), Some("foo bar"));
+        let mut update = baseline();
+        update.rows[2] = row(3, "foo ");
+        update.rows[2].width = 4;
+        update.rows[2].continues = true;
+        update.rows[2].spacer = true;
+        update.rows[3] = row(4, "bar");
+        assert!(screen.apply(update));
+        screen.begin_selection(0, 0);
+        screen.extend_selection(1, 2);
+        assert_eq!(screen.selection_text().as_deref(), Some("foobar"));
     }
-
     #[test]
-    fn paste_is_bracketed_only_when_asked() {
-        let screen = screen(10, 2);
-        assert_eq!(screen.paste("a\ne"), b"a\ne".to_vec());
-        screen.feed(b"\x1b[?2004h");
-        assert_eq!(screen.paste("a\ne"), b"\x1b[200~a\ne\x1b[201~".to_vec());
-        // an escape in the middle cannot end the bracket early.
+    fn review_explicit_spaces_copy_without_implicit_row_padding() {
+        let mut update = baseline();
+        update.rows[2] = row(3, "foo bar");
+        update.rows[3] = row(4, "  ");
+        // actual server live rows include display padding in full-width runs.
+        update.rows[2].runs[0].width = 8;
+        update.rows[2].runs[0].text.push(' ');
+        update.rows[3].runs[0].width = 8;
+        update.rows[3].runs[0].text.push_str("      ");
+        let mut screen = Screen::new(Size::new(8, 2));
+        assert!(screen.apply(update));
+        screen.begin_selection(0, 0);
+        screen.extend_selection(0, 3);
+        assert_eq!(screen.selection_text().as_deref(), Some("foo "));
+        screen.extend_selection(1, 7);
+        assert_eq!(screen.selection_text().as_deref(), Some("foo bar\n  "));
+    }
+    #[test]
+    fn review_complex_clusters_keep_following_ascii_at_authoritative_columns() {
+        let mut update = baseline();
+        update.size.cols = 12;
+        update.rows[2].width = 12;
+        update.rows[2].runs = vec![RemoteRun {
+            x: 0,
+            width: 10,
+            text: "ab界e\u{301}👩‍💻xyz".into(),
+            glyphs: vec![
+                (1, 1),
+                (2, 1),
+                (5, 2),
+                (8, 1),
+                (19, 2),
+                (20, 1),
+                (21, 1),
+                (22, 1),
+            ],
+            fg: 0,
+            bg: 1,
+            flags: 0,
+        }];
+        let mut screen = Screen::new(update.size);
+        assert!(screen.apply(update));
+        let snapshot = screen.snapshot();
+        let runs = &snapshot.rows[0].runs;
         assert_eq!(
-            screen.paste("a\x1b[201~b"),
-            b"\x1b[200~a[201~b\x1b[201~".to_vec()
+            runs.iter()
+                .map(|r| (r.x, r.width, r.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 2, "ab"),
+                (2, 2, "界"),
+                (4, 1, "e\u{301}"),
+                (5, 2, "👩‍💻"),
+                (7, 5, "xyz  ")
+            ]
         );
-    }
-
-    #[test]
-    fn resizing_keeps_the_visible_text() {
-        let mut screen = screen(10, 3);
-        screen.feed(b"keep me");
-        screen.resize(Size::new(20, 5));
-        assert_eq!(screen.size(), Size::new(20, 5));
-        assert_eq!(row(&screen, 0), "keep me");
-        let rows = screen.snapshot().unwrap().rows.len();
-        assert_eq!(rows, 5);
     }
 }

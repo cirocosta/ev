@@ -10,7 +10,7 @@ use tokio::runtime::Runtime;
 use super::{Body, Head, Response};
 use crate::raw_follow::builder;
 
-fn runtime() -> io::Result<&'static Runtime> {
+pub(crate) fn runtime() -> io::Result<&'static Runtime> {
     static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {

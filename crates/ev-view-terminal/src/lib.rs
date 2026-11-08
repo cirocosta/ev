@@ -1,17 +1,11 @@
 // a cell is a small whole number and a window is a few thousand points, so
 // the casts between them are exact in practice.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-//! one interactive terminal: a pty, a screen, and the element that draws it.
-//!
-//! the terminal is a viewer-local shell. it starts in a directory, it is drawn
-//! from the cells alacritty's parser produces, and it says which machine it runs
-//! on so a terminal beside a session from another machine cannot mislead.
+//! A remote terminal presentation, local viewport, selection and text shaping.
 
 pub mod actions;
 pub mod element;
-pub mod keys;
 pub mod palette;
-pub mod pty;
 pub mod screen;
 
 use std::{
@@ -29,9 +23,23 @@ use ev_view_ui::theme;
 
 use crate::{
     palette::color,
-    pty::{Launch, ShellSession, Signal},
-    screen::{Cursor, Proxy, Run, Screen, Size, Snapshot, StyleKey},
+    screen::{Cursor, Run, Screen, Size, Snapshot, StyleKey},
 };
+
+/// Pure user intents; no local mode-dependent byte encoding.
+pub enum Intent {
+    Key {
+        name: String,
+        text: String,
+        modifiers: u8,
+    },
+    Text(String),
+    Paste(String),
+    Resize(Size, (u16, u16)),
+    Resync,
+}
+
+pub type InputSink = Rc<dyn Fn(Intent) -> Result<(), String>>;
 
 /// where a terminal runs, which the shell cannot tell you by itself.
 #[derive(Clone, Debug)]
@@ -42,23 +50,11 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// the one line the terminal shows above its first row. it never claims to
-    /// run where the session runs: the session's machine is named as context.
     fn detail(&self) -> String {
-        let directory = self.directory.display().to_string();
-        let directory = match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && directory.starts_with(&home) => {
-                format!("~{}", &directory[home.len()..])
-            }
-            _ => directory,
-        };
-        if self.session_machine.is_empty() {
-            format!("viewer-local · {directory}")
+        if self.directory.as_os_str().is_empty() {
+            format!("{} · connecting", self.session_machine)
         } else {
-            format!(
-                "viewer-local · {directory} · session on {}",
-                self.session_machine
-            )
+            format!("{} · {}", self.session_machine, self.directory.display())
         }
     }
 }
@@ -88,15 +84,22 @@ pub enum Ending {
 /// one run of text ready to paint: where it starts, how wide it is, and how.
 pub type Shaped = (usize, usize, WrappedLine, StyleKey);
 
+struct Composition {
+    text: String,
+    marked: std::ops::Range<usize>,
+    selected: std::ops::Range<usize>,
+}
+
 #[allow(clippy::struct_excessive_bools)] // one flag per independent piece of view state
 pub struct Terminal {
     focus: FocusHandle,
     screen: Screen,
-    session: Option<ShellSession>,
+    input: Option<InputSink>,
     origin: Origin,
     detail: String,
     size: Size,
     metrics: Metrics,
+    requested: Option<(Size, (u16, u16))>,
     snapshot: Snapshot,
     /// the shape of every run seen recently, by its text and style.
     shaped: HashMap<u64, WrappedLine>,
@@ -106,6 +109,9 @@ pub struct Terminal {
     dirty: bool,
     title: Option<String>,
     failure: Option<String>,
+    input_error: Option<String>,
+    marked: Option<Composition>,
+    internal_error: Option<String>,
     exit: Option<Ending>,
     /// whether a draw of this terminal is on screen, so quiet output does not
     /// wake a window nobody is looking at.
@@ -118,31 +124,45 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// a terminal with a shell behind it.
-    pub fn start(
-        cx: &mut Context<Self>,
-        origin: Origin,
-        size: Size,
-        metrics: Metrics,
-        env: Vec<(String, String)>,
-    ) -> Self {
-        let (signals, incoming) = async_channel::bounded(64);
-        let screen = Screen::new(size, Proxy { signals });
-        let launch = Launch {
-            directory: origin.directory.clone(),
-            size,
-            cell: metrics.report(),
-            env,
-        };
-        let mut terminal = Self::new(cx, origin, screen, size, metrics);
-        terminal.listen(cx, incoming);
-        match ShellSession::spawn(launch, &terminal.screen) {
-            Ok(session) => terminal.session = Some(session),
-            Err(reason) => terminal.failure = Some(reason),
-        }
-        terminal
+    /// An unattached presentation. Only the application adapter owns transport.
+    pub fn remote(cx: &mut Context<Self>, origin: Origin, size: Size, metrics: Metrics) -> Self {
+        Self::new(cx, origin, Screen::new(size), size, metrics)
     }
 
+    pub fn set_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        self.origin.directory = directory;
+        self.detail = self.origin.detail();
+        cx.notify();
+    }
+    pub fn set_input(&mut self, input: InputSink) {
+        self.input = Some(input);
+    }
+    pub fn set_task(&mut self, task: Task<()>) {
+        self.task = Some(task);
+    }
+    pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.failure = Some(error);
+        self.input = None;
+        cx.notify();
+    }
+    pub fn ended(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+        self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
+        self.input = None;
+        cx.notify();
+    }
+    pub fn apply_remote(&mut self, update: screen::Update, title: String, cx: &mut Context<Self>) {
+        if !self.screen.apply(update) {
+            self.send(Intent::Resync, cx);
+            return;
+        }
+        self.failure = None;
+        self.title = Some(title);
+        self.dirty = true;
+        self.request_size(cx);
+        if self.watching {
+            cx.notify();
+        }
+    }
     fn new(
         cx: &mut Context<Self>,
         origin: Origin,
@@ -154,81 +174,26 @@ impl Terminal {
         Self {
             focus: cx.focus_handle(),
             screen,
-            session: None,
+            input: None,
             origin,
             detail,
             size,
             metrics,
+            requested: None,
             snapshot: Snapshot::default(),
             shaped: HashMap::new(),
             shaped_rows: Rc::new(Vec::new()),
             dirty: true,
             title: None,
             failure: None,
+            input_error: None,
+            marked: None,
+            internal_error: None,
             exit: None,
             watching: true,
             dragging: false,
             focus_requested: false,
             task: None,
-        }
-    }
-
-    fn listen(&mut self, cx: &mut Context<Self>, signals: async_channel::Receiver<Signal>) {
-        let task = cx.spawn(async move |this, cx| {
-            while let Ok(signal) = signals.recv().await {
-                // a shell that prints in a burst would otherwise cost one
-                // update per read; the whole burst is one frame.
-                let mut batch = vec![signal];
-                while let Ok(next) = signals.try_recv() {
-                    batch.push(next);
-                }
-                let applied = this.update(cx, |terminal, cx| {
-                    for signal in batch {
-                        terminal.apply(signal, cx);
-                    }
-                });
-                if applied.is_err() {
-                    return;
-                }
-            }
-        });
-        self.task = Some(task);
-    }
-
-    fn apply(&mut self, signal: Signal, cx: &mut Context<Self>) {
-        match signal {
-            Signal::Wakeup => {
-                self.dirty = true;
-                if self.watching {
-                    cx.notify();
-                }
-            }
-            Signal::Title(title) => {
-                self.title = Some(title);
-                cx.notify();
-            }
-            Signal::ResetTitle => {
-                self.title = None;
-                cx.notify();
-            }
-            Signal::PtyWrite(bytes) => self.write(bytes.as_bytes()),
-            Signal::ColorRequest(index, format) => {
-                let (r, g, b) = palette::rgb_of(index);
-                let reply = format(alacritty_terminal::vte::ansi::Rgb { r, g, b });
-                self.write(reply.as_bytes());
-            }
-            Signal::ChildExit(code) => {
-                // the generic exit notification follows the child's real status.
-                if self.exit.is_none() || code.is_some() {
-                    self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
-                }
-                // the loop has stopped, so a keypress would only fill a queue
-                // nobody reads. a new terminal can start where this one was.
-                self.session = None;
-                self.dirty = true;
-                cx.notify();
-            }
-            Signal::ClipboardStore(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
     }
 
@@ -257,6 +222,14 @@ impl Terminal {
         self.failure.as_ref()
     }
 
+    pub fn input_error(&self) -> Option<&String> {
+        self.input_error.as_ref()
+    }
+
+    pub fn internal_error(&self) -> Option<&String> {
+        self.internal_error.as_ref()
+    }
+
     pub fn exit(&self) -> Option<Ending> {
         self.exit
     }
@@ -268,22 +241,18 @@ impl Terminal {
     /// the frame to paint: a fresh one only when the grid changed.
     pub fn paint_state(&mut self, window: &mut Window, bounds: Bounds<Pixels>) -> Painted {
         if self.dirty {
-            if let Some(snapshot) = self.screen.snapshot() {
-                self.snapshot = snapshot;
-                let base = window.text_style();
-                let font = self.metrics.font;
-                self.shaped_rows = Rc::new(shape_rows(
-                    &mut self.shaped,
-                    &self.snapshot,
-                    &base,
-                    font,
-                    window,
-                ));
-                self.dirty = false;
-            } else {
-                // the parser may still hold its lock after its last wakeup.
-                ev_view_ui::perf::next_frame(window, window.current_view());
-            }
+            let snapshot = self.screen.snapshot();
+            self.snapshot = snapshot;
+            let base = window.text_style();
+            let font = self.metrics.font;
+            self.shaped_rows = Rc::new(shape_rows(
+                &mut self.shaped,
+                &self.snapshot,
+                &base,
+                font,
+                window,
+            ));
+            self.dirty = false;
         }
         Painted {
             bounds,
@@ -291,6 +260,11 @@ impl Terminal {
             rows: self.shaped_rows.clone(),
             cursor: self.snapshot.cursor,
             focused: self.focus.is_focused(window),
+            background: self
+                .snapshot
+                .background
+                .unwrap_or(screen::Color::Background),
+            cursor_color: self.snapshot.cursor_color.unwrap_or(screen::Color::Cursor),
         }
     }
 
@@ -304,18 +278,12 @@ impl Terminal {
         let rows = (bounds.size.height / metrics.line).floor().max(1.0) as usize;
         let size = Size::new(cols, rows);
         if size == self.size {
+            self.request_size(cx);
             return;
         }
         self.size = size;
         self.dirty = true;
-        self.screen.resize(size);
-        // a pty resize fails hard inside the library once the shell is gone, so
-        // an exited terminal only resizes the screen it draws.
-        if let Some(session) = &self.session
-            && self.exit.is_none()
-        {
-            session.resize(size, metrics.report());
-        }
+        self.request_size(cx);
         cx.notify();
     }
 
@@ -343,21 +311,115 @@ impl Terminal {
         std::mem::take(&mut self.focus_requested)
     }
 
-    fn write(&self, bytes: &[u8]) {
-        if let Some(session) = &self.session {
-            session.write(bytes);
+    fn request_size(&mut self, cx: &mut Context<Self>) {
+        let request = (self.size, self.metrics.report());
+        if self.metrics.cell > px(0.)
+            && self.metrics.line > px(0.)
+            && self.input.is_some()
+            && self.requested != Some(request)
+            && self.send(Intent::Resize(request.0, request.1), cx)
+        {
+            self.requested = Some(request);
         }
     }
 
-    /// the byte a keystroke means, sent to the shell.
-    pub fn key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        let Some(bytes) = self.screen.encode(keystroke) else {
-            return;
-        };
-        self.write(&bytes);
-        // typing follows the output again.
+    fn send(&mut self, intent: Intent, cx: &mut Context<Self>) -> bool {
+        let user = matches!(
+            intent,
+            Intent::Key { .. } | Intent::Text(_) | Intent::Paste(_)
+        );
+        let result = self.input.as_ref().map_or_else(
+            || Err("Terminal not ready or disconnected; input was not sent. Wait for attachment or reconnect.".into()),
+            |input| input(intent),
+        );
+        match result {
+            Ok(()) => {
+                let cleared = if user {
+                    self.input_error.take()
+                } else {
+                    self.internal_error.take()
+                };
+                if cleared.is_some() {
+                    cx.notify();
+                }
+                true
+            }
+            Err(error) => {
+                // output/automatic resize must not erase a user's admission refusal.
+                if user {
+                    self.input_error = Some(error);
+                } else {
+                    self.internal_error = Some(format!(
+                        "Terminal size/synchronization update failed: {error}"
+                    ));
+                }
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn edit_composition(
+        &self,
+        replacement: Option<std::ops::Range<usize>>,
+        text: &str,
+    ) -> Result<(String, std::ops::Range<usize>), String> {
+        let old = self
+            .marked
+            .as_ref()
+            .map_or("", |marked| marked.text.as_str());
+        let range = replacement.unwrap_or_else(|| {
+            self.marked
+                .as_ref()
+                .map_or(0..0, |marked| marked.marked.clone())
+        });
+        if range.start > range.end || range.end > old.encode_utf16().count() {
+            return Err("Invalid terminal composition replacement; input was not sent".into());
+        }
+        let start = ev_view_ui::editor::utf16_to_byte(old, range.start);
+        let end = ev_view_ui::editor::utf16_to_byte(old, range.end);
+        if old.len() - (end - start) + text.len() > 64 << 10 {
+            return Err("Terminal composition too large; input was not sent".into());
+        }
+        let mut next = String::with_capacity(old.len() - (end - start) + text.len());
+        next.push_str(&old[..start]);
+        next.push_str(text);
+        next.push_str(&old[end..]);
+        let start = ev_view_ui::editor::byte_to_utf16(old, start);
+        Ok((next, start..start + text.encode_utf16().count()))
+    }
+
+    /// Mode-dependent keys are encoded only by the server owner.
+    pub fn key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if keystroke.modifiers.platform {
+            return false;
+        }
+        // printable text must reach the native input context exactly once. Option
+        // remains Meta; Ctrl and named editing keys retain semantic encoding.
+        if !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && (keystroke.key_char.is_some() || self.marked.is_some())
+        {
+            return false;
+        }
+        self.send(
+            Intent::Key {
+                name: keystroke.key.clone(),
+                text: keystroke.key_char.clone().unwrap_or_default(),
+                modifiers: u8::from(keystroke.modifiers.shift)
+                    | u8::from(keystroke.modifiers.alt) << 1
+                    | u8::from(keystroke.modifiers.control) << 2,
+            },
+            cx,
+        );
+        self.return_to_live(cx);
+        true
+    }
+
+    fn return_to_live(&mut self, cx: &mut Context<Self>) {
         if self.screen.display_offset() > 0 {
             self.screen.scroll_to_bottom();
+            self.dirty = true;
             cx.notify();
         }
     }
@@ -366,8 +428,7 @@ impl Terminal {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let bytes = self.screen.paste(&text);
-        self.write(&bytes);
+        self.send(Intent::Paste(text), cx);
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -380,7 +441,6 @@ impl Terminal {
 
     pub fn scroll(&mut self, lines: i32, cx: &mut Context<Self>) {
         self.screen.scroll(lines);
-        self.screen.clear_selection();
         self.dirty = true;
         cx.notify();
     }
@@ -418,17 +478,21 @@ impl Focusable for Terminal {
 }
 
 /// Text the platform hands over as text rather than as keys: a composed
-/// character, a dead-key result, or the text a tool injects. Composition is not
-/// drawn before it commits, so a marked range has nothing to show yet.
+/// character or the text a tool injects. Composition stays local to the native
+/// input context; no marked preview is drawn or sent to the PTY before commit.
 impl EntityInputHandler for Terminal {
     fn text_for_range(
         &mut self,
-        _: std::ops::Range<usize>,
-        _: &mut Option<std::ops::Range<usize>>,
+        range: std::ops::Range<usize>,
+        adjusted: &mut Option<std::ops::Range<usize>>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        None
+        let text: Vec<_> = self.marked.as_ref()?.text.encode_utf16().collect();
+        let part = text.get(range.clone())?;
+        let text = String::from_utf16(part).ok()?;
+        *adjusted = Some(range);
+        Some(text)
     }
 
     fn selected_text_range(
@@ -437,7 +501,13 @@ impl EntityInputHandler for Terminal {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        None
+        Some(UTF16Selection {
+            range: self
+                .marked
+                .as_ref()
+                .map_or(0..0, |marked| marked.selected.clone()),
+            reversed: false,
+        })
     }
 
     fn marked_text_range(
@@ -445,32 +515,66 @@ impl EntityInputHandler for Terminal {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<std::ops::Range<usize>> {
-        None
+        self.marked
+            .as_ref()
+            .filter(|marked| !marked.marked.is_empty())
+            .map(|marked| marked.marked.clone())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(marked) = self.marked.take() {
+            self.send(Intent::Text(marked.text), cx);
+            self.return_to_live(cx);
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
-        _: Option<std::ops::Range<usize>>,
+        replacement: Option<std::ops::Range<usize>>,
         text: &str,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if !text.is_empty() {
-            let bytes = text.as_bytes().to_vec();
-            self.write(&bytes);
+        match self.edit_composition(replacement, text) {
+            Ok((text, _)) => {
+                self.marked = None;
+                if !text.is_empty() {
+                    self.send(Intent::Text(text), cx);
+                    self.return_to_live(cx);
+                }
+            }
+            Err(error) => {
+                self.input_error = Some(error);
+                cx.notify();
+            }
         }
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<std::ops::Range<usize>>,
-        _: &str,
-        _: Option<std::ops::Range<usize>>,
+        replacement: Option<std::ops::Range<usize>>,
+        text: &str,
+        selected: Option<std::ops::Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        match self.edit_composition(replacement, text) {
+            Ok((text, marked)) => {
+                let length = marked.end - marked.start;
+                let selected = selected.unwrap_or(length..length);
+                let selected = marked.start + selected.start.min(length)
+                    ..marked.start + selected.end.min(length);
+                self.marked = (!text.is_empty()).then_some(Composition {
+                    text,
+                    marked,
+                    selected,
+                });
+            }
+            Err(error) => {
+                self.input_error = Some(error);
+                cx.notify();
+            }
+        }
     }
 
     fn bounds_for_range(
@@ -500,6 +604,8 @@ pub struct Painted {
     pub rows: Rc<Vec<Vec<Shaped>>>,
     pub cursor: Option<Cursor>,
     pub focused: bool,
+    pub cursor_color: screen::Color,
+    pub background: screen::Color,
 }
 
 impl Painted {
@@ -557,9 +663,17 @@ fn to_u16(value: Pixels) -> u16 {
 }
 
 fn shape(window: &mut Window, base: &TextStyle, run: &Run, font_size: Pixels) -> WrappedLine {
+    static FEATURES: std::sync::LazyLock<ev_gui::FontFeatures> = std::sync::LazyLock::new(|| {
+        ev_gui::FontFeatures(std::sync::Arc::new(vec![
+            ("liga".into(), 0),
+            ("clig".into(), 0),
+            ("calt".into(), 0),
+        ]))
+    });
     let mut style = base.clone();
     style.font_family = theme::MONO.into();
     style.font_size = font_size.into();
+    style.font_features = FEATURES.clone();
     style.color = color(run.style.fg);
     let mut text_run = style.to_run(run.text.len());
     text_run.color = color(run.style.fg);
@@ -597,109 +711,194 @@ fn shape(window: &mut Window, base: &TextStyle, run: &Run, font_size: Pixels) ->
         })
 }
 
-/// the default name of the nth terminal this process opened.
-pub fn ordinal() -> usize {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_gui::{
-        AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, div,
-    };
-
-    struct View(Entity<Terminal>);
-
-    impl Render for View {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(element::TerminalElement {
-                terminal: self.0.clone(),
-            })
-        }
-    }
-
+    use ev_gui::{AppContext as _, TestAppContext, point, size};
     #[ev_gui::test]
-    fn generic_exit_preserves_child_status(cx: &mut TestAppContext) {
+    fn pixel_metric_changes_reach_owner_even_when_grid_dimensions_do_not_change(
+        cx: &mut TestAppContext,
+    ) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = sent.clone();
         let terminal = cx.new(|cx| {
-            let (signals, _) = async_channel::unbounded();
-            let size = Size::new(80, 24);
-            Terminal::new(
+            Terminal::remote(
                 cx,
                 Origin {
-                    session_machine: String::new(),
-                    directory: PathBuf::from("/tmp"),
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
                 },
-                Screen::new(size, Proxy { signals }),
-                size,
+                Size::new(80, 24),
                 Metrics::default(),
             )
         });
         terminal.update(cx, |terminal, cx| {
-            for code in [0, 1, 127, 130] {
-                terminal.exit = None;
-                terminal.apply(Signal::ChildExit(Some(code)), cx);
-                terminal.apply(Signal::ChildExit(None), cx);
-                assert_eq!(terminal.exit(), Some(Ending::Code(code)));
-            }
-            terminal.exit = None;
-            terminal.apply(Signal::ChildExit(None), cx);
-            assert_eq!(terminal.exit(), Some(Ending::Signal));
+            terminal.set_input(Rc::new(move |intent| {
+                if let Intent::Resize(size, cell) = intent {
+                    sink.borrow_mut().push((size, cell));
+                }
+                Ok(())
+            }));
+            terminal.set_metrics(
+                Metrics {
+                    cell: px(8.),
+                    line: px(16.),
+                    font: px(13.),
+                },
+                cx,
+            );
+            terminal.fit(
+                Bounds::new(point(px(0.), px(0.)), size(px(640.), px(384.))),
+                cx,
+            );
+            terminal.set_metrics(
+                Metrics {
+                    cell: px(9.),
+                    line: px(18.),
+                    font: px(14.),
+                },
+                cx,
+            );
+            terminal.fit(
+                Bounds::new(point(px(0.), px(0.)), size(px(720.), px(432.))),
+                cx,
+            );
+        });
+        assert_eq!(
+            *sent.borrow(),
+            [(Size::new(80, 24), (8, 16)), (Size::new(80, 24), (9, 18))]
+        );
+    }
+    fn update() -> screen::Update {
+        screen::Update {
+            epoch: 1,
+            revision: 1,
+            base: 0,
+            size: Size::new(8, 2),
+            history_drop: 0,
+            history_add: vec![1],
+            live: vec![2, 3],
+            rows: (1..=3)
+                .map(|id| screen::RemoteRow {
+                    id,
+                    version: 1,
+                    width: 8,
+                    copy_width: 4,
+                    continues: false,
+                    spacer: false,
+                    runs: vec![screen::RemoteRun {
+                        x: 0,
+                        width: 4,
+                        text: "test".into(),
+                        glyphs: Vec::new(),
+                        fg: 0,
+                        bg: 1,
+                        flags: 0,
+                    }],
+                })
+                .collect(),
+            cursor: None,
+            colors: vec![0; 259],
+            reverse: false,
+        }
+    }
+    #[ev_gui::test]
+    fn review_startup_and_local_refusals_remain_visible_across_render(cx: &mut TestAppContext) {
+        let terminal = cx.new(|cx| {
+            Terminal::remote(
+                cx,
+                Origin {
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
+                },
+                Size::new(8, 2),
+                Metrics::default(),
+            )
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.send(Intent::Text("early".into()), cx);
+            assert!(
+                terminal.input_error().is_some(),
+                "startup input silently disappeared"
+            );
+            terminal.set_input(Rc::new(|_| Err("queue full; input was not sent".into())));
+            terminal.send(Intent::Text("rejected".into()), cx);
+            terminal.apply_remote(update(), String::new(), cx);
+            assert!(
+                terminal.input_error().is_some(),
+                "render cleared admission error"
+            );
+            terminal.set_input(Rc::new(|_| Ok(())));
+            terminal.send(Intent::Text("ready".into()), cx);
+            assert!(terminal.input_error().is_none());
         });
     }
-
     #[ev_gui::test]
-    fn a_contended_snapshot_retries_without_more_terminal_output(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            View(cx.new(|cx| {
-                let (signals, _) = async_channel::unbounded();
-                let size = Size::new(80, 24);
-                Terminal::new(
-                    cx,
-                    Origin {
-                        session_machine: String::new(),
-                        directory: PathBuf::from("/tmp"),
-                    },
-                    Screen::new(size, Proxy { signals }),
-                    size,
-                    Metrics::default(),
-                )
-            }))
+    fn review_scroll_preserves_selection_until_anchored_row_is_evicted(cx: &mut TestAppContext) {
+        let terminal = cx.new(|cx| {
+            Terminal::remote(
+                cx,
+                Origin {
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
+                },
+                Size::new(8, 2),
+                Metrics::default(),
+            )
         });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let terminal = cx.update(|_, cx| view.read(cx).0.clone());
         terminal.update(cx, |terminal, cx| {
-            terminal.screen.feed(b"old");
-            terminal.apply(Signal::Wakeup, cx);
+            terminal.apply_remote(update(), String::new(), cx);
+            terminal.scroll(1, cx);
+            terminal.drag_start(0, 0, cx);
+            terminal.drag_move(0, 3, cx);
+            terminal.drag_end(cx);
+            assert_eq!(terminal.screen.selection_text().as_deref(), Some("test"));
+            terminal.scroll(-1, cx);
+            terminal.scroll(1, cx);
+            assert_eq!(terminal.screen.selection_text().as_deref(), Some("test"));
+            let mut next = update();
+            next.base = 1;
+            next.revision = 2;
+            next.history_drop = 1;
+            next.history_add.clear();
+            next.rows.clear();
+            next.colors.clear();
+            terminal.apply_remote(next, String::new(), cx);
+            assert!(terminal.screen.selection_text().is_none());
         });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let (handle, previous) = terminal.update(cx, |terminal, _| {
-            assert!(!terminal.dirty);
-            terminal.screen.feed(b"\rnew text");
-            (terminal.screen.handle(), terminal.shaped_rows.clone())
+    }
+    #[ev_gui::test]
+    fn review_internal_resize_failure_does_not_create_or_replace_user_notice(
+        cx: &mut TestAppContext,
+    ) {
+        let terminal = cx.new(|cx| {
+            Terminal::remote(
+                cx,
+                Origin {
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
+                },
+                Size::new(8, 2),
+                Metrics::default(),
+            )
         });
-        let guard = handle.lock();
-        terminal.update(cx, |terminal, cx| terminal.apply(Signal::Wakeup, cx));
-        cx.update(|window, cx| window.draw(cx).clear());
-        terminal.update(cx, |terminal, _| {
-            assert!(terminal.dirty, "a missed snapshot must stay pending");
-            assert!(Rc::ptr_eq(&previous, &terminal.shaped_rows));
-            assert_eq!(terminal.snapshot.cursor.unwrap().column, 3);
-        });
-        cx.simulate_vsync();
-        terminal.update(cx, |terminal, _| assert!(terminal.dirty));
-        drop(guard);
-        // no new bytes, notification, or forced draw: the retry must wake itself.
-        cx.simulate_vsync();
-        terminal.update(cx, |terminal, _| {
-            assert!(!terminal.dirty);
-            assert_eq!(terminal.snapshot.cursor.unwrap().column, 8);
-            assert!(
-                terminal.snapshot.rows[0].runs[0]
-                    .text
-                    .starts_with("new text")
+        terminal.update(cx, |terminal, cx| {
+            terminal.set_input(Rc::new(|intent| {
+                Err(if matches!(intent, Intent::Paste(_)) {
+                    "paste refused"
+                } else {
+                    "internal resize refused"
+                }
+                .into())
+            }));
+            terminal.send(Intent::Resize(Size::new(8, 2), (8, 16)), cx);
+            assert!(terminal.input_error().is_none(), "unsolicited user notice");
+            terminal.send(Intent::Paste("x".into()), cx);
+            terminal.send(Intent::Resize(Size::new(8, 2), (8, 16)), cx);
+            terminal.send(Intent::Resync, cx);
+            assert_eq!(
+                terminal.input_error().map(String::as_str),
+                Some("paste refused")
             );
         });
     }

@@ -24,7 +24,10 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 tower = { version = "0.5", features = ["util"] }
-nix = { version = "0.31", default-features = false, features = ["user"] }
+nix = { version = "0.31", default-features = false, features = ["user", "term", "fs", "signal", "process", "poll"] }
+fux-vt = "=0.16.0"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.28"
 rustix = { version = "1", features = ["fs", "param", "process"] }
 serde.workspace = true
 serde_json.workspace = true

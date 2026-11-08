@@ -24,6 +24,7 @@ pub mod machine;
 pub mod model;
 pub mod peer;
 mod subagent_budget;
+pub mod terminal;
 pub use subagent_budget::*;
 pub mod provider_metrics;
 

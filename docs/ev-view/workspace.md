@@ -169,8 +169,8 @@ the inspector appears once at the right for the focused session
 
 The workbench store saves layout and drafts to disk, restoring session tabs,
 saved session-local state, and eligible composer drafts (message-input text).
-File and terminal tabs are transient. Only one viewer can write the saved
-workbench. Drafts saved while another viewer holds its lock need **File** >
+File tabs are transient; terminal tabs retain their IDs for reattachment.
+Only one viewer can write the saved workbench. Drafts saved while another viewer holds its lock need **File** >
 **Recovery Drafts**, as do oversized drafts
 ([persistence.rs](../../crates/ev-view/src/root/persistence.rs)).
 Read [Local storage](architecture.md#what-the-viewer-stores-locally).

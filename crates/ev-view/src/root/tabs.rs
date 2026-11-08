@@ -514,24 +514,7 @@ impl Root {
     pub(super) fn close_surface(&mut self, surface: &Surface, cx: &mut Context<Self>) {
         match surface {
             Surface::Session(key) => self.close_tab_by_reader(key, cx),
-            Surface::Terminal { id, .. } => {
-                let focused = self.workbench.focused.as_ref() == Some(surface);
-                // dropping the view ends its shell.
-                self.terminals.remove(id);
-                self.workbench.remove(surface);
-                let next = self.workbench.focused.clone();
-                if focused {
-                    self.selected = None;
-                    self.session = None;
-                    if let Some(next) = next {
-                        self.activate_surface(&next, cx);
-                        self.focus_composer(cx);
-                    }
-                }
-                self.prune_terminals();
-                self.drop_hidden(cx);
-                cx.notify();
-            }
+            Surface::Terminal { owner, id } => self.close_remote_terminal(owner, id, cx),
             Surface::File { owner } => {
                 if let Some(view) = self.retained.get(owner).cloned() {
                     view.update(cx, crate::session::SessionView::close_file_view);
@@ -544,6 +527,28 @@ impl Root {
                 }
             }
         }
+    }
+
+    pub(super) fn finish_terminal_close(&mut self, surface: &Surface, cx: &mut Context<Self>) {
+        let Surface::Terminal { id, .. } = surface else {
+            return;
+        };
+        let focused = self.workbench.focused.as_ref() == Some(surface);
+        // the close request is separate from dropping the presentation.
+        self.terminals.remove(id);
+        self.workbench.remove(surface);
+        let next = self.workbench.focused.clone();
+        if focused {
+            self.selected = None;
+            self.session = None;
+            if let Some(next) = next {
+                self.activate_surface(&next, cx);
+                self.focus_composer(cx);
+            }
+        }
+        self.prune_terminals();
+        self.drop_hidden(cx);
+        cx.notify();
     }
 
     pub(super) fn remove_file_surface(&mut self, owner: &Key, cx: &mut Context<Self>) {

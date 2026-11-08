@@ -1,9 +1,6 @@
 # HTTP API routes
 
-The ev server exposes HTTP API routes to clients: the command-line
-interface (CLI), the viewer (the macOS app), and other servers. Use this
-reference for access rules, fields, and limits. Read [HTTP API](http-api.md)
-first for connections, identity, errors, retries, and stream formats.
+The ev server exposes HTTP API routes to clients: the command-line interface (CLI), the viewer (the macOS app), and other servers. Use this reference for access rules, fields, and limits. Read [HTTP API](http-api.md) first for connections, identity, errors, retries, and stream formats.
 
 ## Reading the tables
 
@@ -22,18 +19,11 @@ others observe. Send a `control.claim` command to take control.
 | ctl | Requires that header and checks session control; another controller causes 409 `not_controller`. An unclaimed session permits the action. |
 | any build | Needs no `X-Ev-Client`; clients of another API version can call it. The listener's authentication still applies; see [Reach the server](http-api.md#reach-the-server). |
 
-JSON request bodies default to 2 MiB; excess buffered bodies return
-413 `invalid`. Exceptions: file saves (6 MiB + 64 KiB for JSON escaping of
-1 MiB content), coordination and volume-session creation (64 KiB), and
-blobs (16 MiB). The tables' content limits also apply. Buffered bodies time
-out after 30 s with 408 `invalid`. Volume tar uploads stream instead, with a
-16 GiB ceiling and 60 s idle limit.
+JSON request bodies default to 2 MiB; excess buffered bodies return 413 `invalid`. Exceptions: file saves (6 MiB + 64 KiB for JSON escaping of 1 MiB content), coordination and volume-session creation (64 KiB), and blobs (16 MiB). The tables' content limits also apply. Buffered bodies time out after 30 s with 408 `invalid`. Volume tar uploads stream instead, with a 16 GiB ceiling and 60 s idle limit.
 
 ## Server, providers, and machines
 
-Read [Providers and settings](providers.md) for model configuration and
-[Remote machines and pods](remote.md) for machines (hosts that run an ev
-server) and compute pools (named entries under `compute` in `settings.json`).
+Read [Providers and settings](providers.md) for model configuration and [Remote machines and pods](remote.md) for machines (hosts that run an ev server) and compute pools (named entries under `compute` in `settings.json`).
 
 | Route | Access | Purpose |
 | --- | --- | --- |
@@ -193,6 +183,20 @@ caller's tree follow the `approvals.sessions` setting; see
 | `POST /peers/{id}/mail` | client | Deliver `{id, key, from, to, text, evidence}`; `to.session` must equal route `{id}`. |
 
 Implementation: [peers.rs](../crates/ev-server/src/peers.rs).
+
+## Terminals
+
+| Route | Access | Purpose |
+| --- | --- | --- |
+| `POST /terminals` | client | Create `{id, session, size}` on the reached server; identical requests are idempotent. |
+| `GET /terminals` | client | List retained terminals. |
+| `GET /terminals/{id}` | client | Describe a retained terminal. |
+| `DELETE /terminals/{id}` | client | Explicitly terminate; idempotent and fences delayed creation. |
+| `GET /terminals/{id}/attach` | client | Authenticated binary WebSocket; a new attachment takes control, EOF only detaches. |
+
+These routes do not check session-controller claims. See
+[terminal contracts](http-api.md#terminals) for execution context, limits,
+render revisions, and input uncertainty. Server restart loses terminal resources.
 
 ## Volumes
 

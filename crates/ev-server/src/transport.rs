@@ -189,7 +189,7 @@ where
                     });
                     let mut builder=http1::Builder::new();
                     builder.timer(TokioTimer::new()).header_read_timeout(header_timeout);
-                    let connection=builder.serve_connection(TokioIo::new(WriteDeadline::new(stream,WRITE_TIMEOUT)),service);
+                    let connection=builder.serve_connection(TokioIo::new(WriteDeadline::new(stream,WRITE_TIMEOUT)),service).with_upgrades();
                     tokio::pin!(connection);
                     if *shutdown.borrow() { return; }
                     tokio::select! {

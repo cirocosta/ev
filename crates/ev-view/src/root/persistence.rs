@@ -237,13 +237,18 @@ impl Root {
                 self.ensure_tab(key, &client, cx);
             }
         }
+        self.bind_restored_terminals(cx);
         self.bind_context_docks(cx);
         if self.selected.is_none()
             && self.page.is_none()
-            && let Some(key) = self.workbench.focused_session().cloned()
-            && let Some(client) = self.client_for(&key.0)
+            && let Some(surface) = self.workbench.focused.clone()
+            && let Some(client) = self.client_for(&surface.owner().0)
         {
-            self.select(&key, &client, cx);
+            match surface {
+                super::workbench::Surface::Session(key) => self.select(&key, &client, cx),
+                super::workbench::Surface::Terminal { .. } => self.activate_surface(&surface, cx),
+                super::workbench::Surface::File { .. } => {}
+            }
         }
     }
 
@@ -1741,6 +1746,109 @@ mod tests {
                 root.composer_focus.is_none(),
                 "restore must not take native focus"
             );
+        });
+    }
+    #[ev_gui::test]
+    fn review_restored_terminal_activates_focus_and_owns_new_terminal(cx: &mut TestAppContext) {
+        use super::super::workbench::Surface;
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let id = "d".repeat(32);
+        let root = cx.new(|cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            let mut workbench = Workbench::default();
+            workbench.open_terminal(&key, id.clone());
+            root.restore_record(
+                Restored {
+                    state: Snapshot {
+                        workbench,
+                        surfaces: Vec::new(),
+                    },
+                    drafts: BTreeMap::new(),
+                },
+                cx,
+            );
+            root
+        });
+        root.update(cx, |root,cx| {
+            assert_eq!(root.selected.as_ref(),Some(&key));
+            assert!(root.terminals[&id].update(cx,|terminal,_|terminal.take_focus_request()));
+            // ownership comes from the focused surface, not stale selection.
+            root.selected = None;
+            root.new_terminal(cx);
+            assert!(matches!(root.workbench.focused.as_ref(),Some(Surface::Terminal { owner, id:new }) if owner==&key && new!=&id));
+            assert_eq!(root.terminals.len(),2);
+        });
+    }
+    #[ev_gui::test]
+    fn review_restored_terminal_late_client_does_not_steal_page(cx: &mut TestAppContext) {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let id = "e".repeat(32);
+        let root = cx.new(|cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            let mut workbench = Workbench::default();
+            workbench.open_terminal(&key, id.clone());
+            root.restore_record(
+                Restored {
+                    state: Snapshot {
+                        workbench,
+                        surfaces: Vec::new(),
+                    },
+                    drafts: BTreeMap::new(),
+                },
+                cx,
+            );
+            assert!(root.selected.is_none());
+            assert!(!root.terminals.contains_key(&id));
+            root
+        });
+        root.update(cx, |root, cx| {
+            root.take_listing(
+                Ok(fixture::listing(std::iter::once(fixture::session(5)))),
+                cx,
+            );
+            assert_eq!(root.selected.as_ref(), Some(&key));
+            assert!(root.terminals[&id].update(cx, |terminal, _| terminal.take_focus_request()));
+            root.show_machine("mac", cx);
+            root.selected = None;
+            root.rebind_workbench(cx);
+            assert!(root.page.is_some());
+            assert!(root.selected.is_none());
+            assert!(!root.terminals[&id].update(cx, |terminal, _| terminal.take_focus_request()));
+        });
+    }
+    #[ev_gui::test]
+    fn review_restored_terminal_takes_window_focus_without_click(cx: &mut TestAppContext) {
+        let owner = ("mac".into(), format!("{:032x}", 5));
+        let id = "c".repeat(32);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            let mut workbench = Workbench::default();
+            workbench.open_terminal(&owner, id.clone());
+            root.restore_record(
+                Restored {
+                    state: Snapshot {
+                        workbench,
+                        surfaces: Vec::new(),
+                    },
+                    drafts: BTreeMap::new(),
+                },
+                cx,
+            );
+            root
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.read_with(cx, |root, cx| {
+                assert_eq!(root.selected.as_ref(), Some(&owner));
+                assert!(root.terminals[&id].read(cx).focus().is_focused(window));
+                assert_eq!(
+                    root.terminals.len(),
+                    1,
+                    "restore may not create a substitute tab"
+                );
+            });
         });
     }
 }

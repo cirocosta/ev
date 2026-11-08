@@ -15,11 +15,16 @@ url = "2"
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+async-channel.workspace = true
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 rcgen = "0.14"
 tempfile = "3"
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 
 [lints]
 workspace = true

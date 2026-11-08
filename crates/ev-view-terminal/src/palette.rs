@@ -6,7 +6,7 @@
 //! computed rather than tabulated. a program's own truecolor goes through
 //! untouched, and `OSC 4` overrides ride on top of all of it.
 
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use crate::screen::Color;
 use ev_gui::{Hsla, Rgba, rgb};
 use ev_view_ui::theme;
 
@@ -54,49 +54,11 @@ pub fn slot(slot: u8) -> Rgba {
 /// the color a cell names, resolved on the viewer's palette.
 pub fn color(color: Color) -> Hsla {
     match color {
-        Color::Spec(value) => {
-            rgb(u32::from(value.r) << 16 | u32::from(value.g) << 8 | u32::from(value.b)).into()
-        }
+        Color::Rgb(value) => rgb(value).into(),
         Color::Indexed(value) => slot(value).into(),
-        Color::Named(name) => named(name).into(),
-    }
-}
-
-/// the rgb a color query answers with, in the form the query asked for.
-pub fn rgb_of(index: usize) -> (u8, u8, u8) {
-    let color = u8::try_from(index).map_or(theme::accent(), slot);
-    let color = u32::from(color);
-    ((color >> 16) as u8, (color >> 8) as u8, color as u8)
-}
-
-fn named(name: NamedColor) -> Rgba {
-    match name {
-        NamedColor::Background => theme::panel(),
-        NamedColor::Foreground | NamedColor::BrightForeground => theme::text(),
-        NamedColor::Cursor => theme::accent(),
-        NamedColor::DimForeground => theme::muted(),
-        other => slot(ansi_index(other)),
-    }
-}
-
-fn ansi_index(name: NamedColor) -> u8 {
-    match name {
-        NamedColor::Black => 0,
-        NamedColor::Red => 1,
-        NamedColor::Green => 2,
-        NamedColor::Yellow => 3,
-        NamedColor::Blue => 4,
-        NamedColor::Magenta => 5,
-        NamedColor::Cyan => 6,
-        NamedColor::BrightBlack => 8,
-        NamedColor::BrightRed => 9,
-        NamedColor::BrightGreen => 10,
-        NamedColor::BrightYellow => 11,
-        NamedColor::BrightBlue => 12,
-        NamedColor::BrightMagenta => 13,
-        NamedColor::BrightCyan => 14,
-        NamedColor::BrightWhite => 15,
-        _ => 7,
+        Color::Foreground => theme::text().into(),
+        Color::Background => theme::panel().into(),
+        Color::Cursor => theme::accent().into(),
     }
 }
 

@@ -1,16 +1,11 @@
 # HTTP API
 
-The ev server exposes an HTTP/1.1 API for its command-line interface (CLI),
-viewer (a macOS app; [Viewer overview](ev-view/README.md)), and other clients.
-Script ev or write a client: create sessions, submit work, and stream events.
-A session is a unit of server-owned agent work that outlives clients. Read
-[Getting started](getting-started.md) and [Sessions](sessions.md) first.
+The ev server exposes an HTTP/1.1 API for its command-line interface (CLI), viewer (a macOS app; [Viewer overview](ev-view/README.md)), and other clients.
+Script ev or write a client: create sessions, submit work, and stream events. A session is a unit of server-owned agent work that outlives clients. Read [Getting started](getting-started.md) and [Sessions](sessions.md) first.
 
 ## Reach the server
 
-`$EV_STATE` names the state directory (default `~/.local/state/ev`), and
-`$EV_HOME` the configuration directory (default `~/.ev`). The `ev serve`
-command starts the server, which accepts requests on these listeners:
+`$EV_STATE` names the state directory (default `~/.local/state/ev`), and `$EV_HOME` the configuration directory (default `~/.ev`). The `ev serve` command starts the server, which accepts requests on these listeners:
 
 | Listener | Address | Admission | Trusted |
 | --- | --- | --- | --- |
@@ -179,11 +174,7 @@ Secure Shell (SSH) host and returns 202 Accepted; poll
 `GET /ssh/operations/{id}` for its outcome. A `turn.interrupt` command only
 requests cancellation; follow session events to see the turn end.
 
-A lost response does not prove failure. Retry the operations in the table
-with the same client-chosen IDs and body. Authorization, control, resource
-state, retention, or storage errors can still reject a repeat. Do not assume
-that every `PUT` or `DELETE` is safe to repeat: another client can change the
-resource between your attempts. Rely on the table's repeat behavior.
+A lost response does not prove failure. Retry the operations in the table with the same client-chosen IDs and body. Authorization, control, resource state, retention, or storage errors can still reject a repeat. Do not assume that every `PUT` or `DELETE` is safe to repeat: another client can change the resource between your attempts. Rely on the table's repeat behavior.
 
 | Operation | Repeat behavior |
 | --- | --- |
@@ -272,6 +263,15 @@ Other validation errors arrive in-stream; read [Volumes](volumes.md).
 Disconnect or shutdown cancels preparation; shutdown sends no terminal frame.
 A missing terminal frame proves neither rollback nor absence of a result.
 Retry the same request; a pull can restart transfer.
+
+## Terminals
+
+Terminals run as the reached server's OS user, without SSH or a viewer-local
+fallback. Create, list, describe, and close them through the
+[terminal routes](http-api-routes.md#terminals); attach with a binary WebSocket,
+not NDJSON. Detaching preserves the shell; server restart loses it. Read the
+[terminal API contract](ev-view/terminal.md#http-api-contract) for IDs, retries,
+admission, render revisions, input uncertainty, and limits.
 
 ## Example: create, prompt, and follow
 

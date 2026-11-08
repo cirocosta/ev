@@ -83,6 +83,7 @@ pub(crate) struct Call {
     pub params: Vec<String>,
     pub query: HashMap<String, String>,
     pub headers: HeaderMap,
+    pub upgrade: Option<hyper::upgrade::OnUpgrade>,
     pub client: String,
     pub body: Bytes,
     /// The unread body of a [`Limit::Stream`] route.
@@ -207,7 +208,7 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes};
+    use crate::{api, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
@@ -227,6 +228,12 @@ fn table() -> Vec<Route> {
         route(M::POST, "/v1/ssh/operations", LOCAL, JSON, Blocking(ssh::begin_ssh)),
         route(M::GET, "/v1/ssh/operations/{}", LOCAL, Empty, Blocking(ssh::ssh_operation)),
         route(M::DELETE, "/v1/ssh/operations/{}", LOCAL, Empty, Blocking(ssh::cancel_ssh)),
+        // server-owned host terminals
+        route(M::POST, "/v1/terminals", CLIENT, JSON, Blocking(terminal::create)),
+        route(M::GET, "/v1/terminals", CLIENT, Empty, Blocking(terminal::list)),
+        route(M::GET, "/v1/terminals/{}/attach", CLIENT, Empty, Async(terminal::attach)),
+        route(M::GET, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::describe)),
+        route(M::DELETE, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::close)),
         // sessions
         route(M::GET, "/v1/sessions", CLIENT, Empty, Blocking(sessions::list)),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),

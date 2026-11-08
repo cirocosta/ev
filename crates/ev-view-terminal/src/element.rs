@@ -15,14 +15,13 @@
 
 use std::rc::Rc;
 
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use crate::screen::{Color, CursorShape};
 use ev_gui::{
     App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style,
     TextAlign, Window, fill, point, px, relative, size,
 };
-use ev_view_ui::theme;
 
 use crate::{Metrics, Painted, Shaped, Terminal, palette::color};
 
@@ -118,6 +117,7 @@ impl Element for TerminalElement {
 
         // a row scrolled partly out of view must not draw past the edges.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(fill(bounds, color(painted.background)));
             for (index, runs) in rows.iter().enumerate() {
                 let top = bounds.origin.y + metrics.line * index as f32;
                 // backgrounds first, so the cursor sits above them and below
@@ -142,18 +142,24 @@ impl Element for TerminalElement {
                         cursor.column as f32,
                         metrics,
                         cursor.shape,
+                        painted.cursor_color,
                     );
                 }
-                for (x, _, line, _) in runs {
+                for (x, width, line, _) in runs {
                     let origin = point(bounds.origin.x + metrics.cell * *x as f32, top);
-                    let _ = line.paint(
-                        origin,
-                        metrics.line,
-                        TextAlign::Left,
-                        Some(bounds),
-                        window,
-                        cx,
-                    );
+                    // fallback glyph advances may exceed their server-owned cells.
+                    let cells =
+                        Bounds::new(origin, size(metrics.cell * *width as f32, metrics.line));
+                    window.with_content_mask(Some(ContentMask { bounds: cells }), |window| {
+                        let _ = line.paint(
+                            origin,
+                            metrics.line,
+                            TextAlign::Left,
+                            Some(cells),
+                            window,
+                            cx,
+                        );
+                    });
                 }
             }
         });
@@ -261,6 +267,7 @@ fn paint_cursor(
     column: f32,
     metrics: Metrics,
     shape: CursorShape,
+    tint: Color,
 ) {
     if let Some(bounds) = cursor_bounds(row_origin, column, metrics, shape) {
         // a tint under the glyph keeps the character it sits on readable.
@@ -269,10 +276,7 @@ fn paint_cursor(
             CursorShape::HollowBlock => 0.2,
             _ => 1.,
         };
-        window.paint_quad(fill(
-            bounds,
-            ev_gui::Hsla::from(theme::accent()).opacity(opacity),
-        ));
+        window.paint_quad(fill(bounds, color(tint).opacity(opacity)));
     }
 }
 
@@ -299,7 +303,7 @@ fn cursor_bounds(
 
 /// whether a background is the panel's own, which needs no quad.
 fn default_background(background: Color) -> bool {
-    matches!(background, Color::Named(NamedColor::Background))
+    matches!(background, Color::Background)
 }
 
 /// the cell and line the current text style gives.

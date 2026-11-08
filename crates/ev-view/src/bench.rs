@@ -32,6 +32,7 @@ pub(crate) use ev_view_ui::bench::sites;
 static COUNTING: ev_view_ui::bench::alloc::Counting = ev_view_ui::bench::alloc::Counting;
 
 mod history;
+mod terminal;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;
@@ -68,6 +69,7 @@ const WINDOW_CASES: &[Case] = &[Case::new("window.open", 20_000, window_open)];
 fn cases() -> Vec<&'static Case> {
     [
         WINDOW_CASES,
+        terminal::CASES,
         crate::annotation::perf::CASES,
         crate::session::perf::CASES,
         crate::root::perf::CASES,

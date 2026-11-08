@@ -25,6 +25,7 @@ mod ssh;
 mod stores;
 mod stream;
 mod targets;
+mod terminal;
 mod transport;
 mod voice;
 mod volumes;
@@ -130,6 +131,7 @@ struct Shared {
     name: Arc<OnceLock<String>>,
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
+    terminals: Arc<terminal::Manager>,
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,
     /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
@@ -251,6 +253,10 @@ where
     };
     shutdown.send_replace(true);
     app.notice_queue.wake();
+    let terminals = app.terminals.clone();
+    tokio::task::spawn_blocking(move || terminals.shutdown())
+        .await
+        .map_err(|error| ServerError::internal(error.to_string()))?;
     if let Some(voice) = app.voice.get() {
         voice.close().await;
     }
@@ -281,6 +287,8 @@ where
             listener_error = Some(error);
         }
     }
+    app.terminals.tasks.close();
+    app.terminals.tasks.wait().await;
     for result in [
         background_result,
         notices_result,
@@ -463,6 +471,7 @@ fn make_app(
         name,
         targets,
         voice: Arc::new(OnceLock::new()),
+        terminals: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
     };
     Ok(App {

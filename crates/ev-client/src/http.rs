@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use flate2::bufread::MultiGzDecoder;
 
 mod remote;
+pub(crate) use remote::runtime;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 

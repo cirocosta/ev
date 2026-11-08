@@ -1,0 +1,330 @@
+//! Stable row identities and boundary-only history reconciliation.
+use ev_protocol::terminal as wire;
+use fux_vt::{Color, Mode, Row, RowId, Screen};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+#[derive(Default)]
+pub(super) struct Projection {
+    ids: HashMap<RowId, u64>,
+    versions: HashMap<RowId, (u64, bool)>,
+    history: VecDeque<RowId>,
+    history_set: HashSet<RowId>,
+    live: Vec<RowId>,
+    inactive: HashSet<RowId>,
+    next: u64,
+    pub epoch: u64,
+    revision: u64,
+    alternate: bool,
+    reset: bool,
+    colors: Vec<u32>,
+    pub projected_rows: u64,
+    pub reconciliations: u64,
+}
+impl Projection {
+    pub fn reset(&mut self) {
+        self.reset = true;
+    }
+    fn id(&mut self, id: RowId) -> u64 {
+        *self.ids.entry(id).or_insert_with(|| {
+            self.next += 1;
+            self.next
+        })
+    }
+    fn row(&mut self, row: Row<'_>, changed: &mut Vec<wire::Row>) {
+        // wide-wrap spacer depends on the next row, not only this row's version.
+        let signature = (row.version(), row.ends_in_spacer());
+        if self.versions.get(&row.id()) == Some(&signature) {
+            return;
+        }
+        let id = self.id(row.id());
+        self.versions.insert(row.id(), signature);
+        self.projected_rows += 1;
+        changed.push(project(row, id));
+    }
+    fn forget(&mut self, id: RowId, live: &HashSet<RowId>) {
+        if !live.contains(&id) && !self.history_set.contains(&id) && !self.inactive.contains(&id) {
+            self.ids.remove(&id);
+            self.versions.remove(&id);
+        }
+    }
+    fn reconcile_history(
+        &mut self,
+        screen: &Screen,
+        full: bool,
+        live_set: &HashSet<RowId>,
+        changed: &mut Vec<wire::Row>,
+    ) -> (usize, Vec<u64>) {
+        let history_len = screen.history_len();
+        let first = history_len.saturating_sub(wire::MAX_ROWS);
+        let mut drop = 0;
+        let mut additions = Vec::new();
+        // history is immutable except its newest row's continuation. The retained
+        // newest anchor locates prefix eviction and suffix addition without a scan.
+        let anchor = self
+            .history
+            .back()
+            .and_then(|id| screen.row_index(*id))
+            .filter(|i| *i >= first && *i < history_len);
+        let mut forgotten = Vec::new();
+        let begin = if full || (anchor.is_none() && !self.history.is_empty()) {
+            self.reconciliations += 1;
+            drop = self.history.len();
+            let old = std::mem::take(&mut self.history);
+            self.history_set.clear();
+            forgotten.extend(old);
+            first
+        } else if let Some(index) = anchor {
+            drop = self.history.len().saturating_sub(index - first + 1);
+            for _ in 0..drop {
+                if let Some(id) = self.history.pop_front() {
+                    self.history_set.remove(&id);
+                    self.forget(id, live_set);
+                }
+            }
+            if let Some(row) = screen.rows().nth(index) {
+                self.row(row, changed);
+            }
+            index + 1
+        } else {
+            first
+        };
+        for index in begin..history_len {
+            if let Some(row) = screen.rows().nth(index) {
+                self.history.push_back(row.id());
+                self.history_set.insert(row.id());
+                additions.push(self.id(row.id()));
+                self.row(row, changed);
+            }
+        }
+        for id in forgotten {
+            self.forget(id, live_set);
+        }
+        (drop, additions)
+    }
+    pub fn state(
+        &mut self,
+        screen: &Screen,
+        size: wire::Size,
+        attachment: u64,
+        title: &str,
+        baseline: bool,
+    ) -> wire::State {
+        let alternate = screen.mode(Mode::AlternateScreen);
+        let reset = self.reset || self.epoch == 0 || alternate != self.alternate;
+        let full = baseline || reset;
+        if reset {
+            self.epoch += 1;
+            self.ids.clear();
+            self.versions.clear();
+            self.history.clear();
+            self.history_set.clear();
+            self.live.clear();
+            self.inactive = if alternate {
+                screen.main_rows()
+            } else {
+                screen.alternate_rows()
+            }
+            .map(|r| r.id())
+            .collect();
+            for id in self.inactive.clone() {
+                self.id(id);
+            }
+        }
+        if full {
+            self.versions.clear();
+        }
+        let history_len = screen.history_len();
+        let mut changed = Vec::new();
+        let live: Vec<_> = screen.rows().skip(history_len).map(|r| r.id()).collect();
+        let live_set: HashSet<_> = live.iter().copied().collect();
+        let (drop, additions) = self.reconcile_history(screen, full, &live_set, &mut changed);
+        for row in screen.rows().skip(history_len) {
+            self.row(row, &mut changed);
+        }
+        let old = std::mem::replace(&mut self.live, live);
+        for id in old {
+            self.forget(id, &live_set);
+        }
+        let live = self
+            .live
+            .clone()
+            .into_iter()
+            .map(|id| self.id(id))
+            .collect();
+        let colors = colors(screen);
+        let update_colors = if full || colors != self.colors {
+            self.colors.clone_from(&colors);
+            colors
+        } else {
+            Vec::new()
+        };
+        let base = if full { 0 } else { self.revision };
+        self.revision += 1;
+        let (row, col) = screen.cursor_position();
+        let cursor = wire::Cursor {
+            row,
+            col,
+            shape: if screen.mode(Mode::ShowCursor) {
+                match screen.cursor_shape() {
+                    fux_vt::CursorShape::SteadyUnderline
+                    | fux_vt::CursorShape::BlinkingUnderline => 2,
+                    fux_vt::CursorShape::SteadyBar | fux_vt::CursorShape::BlinkingBar => 3,
+                    _ => 1,
+                }
+            } else {
+                0
+            },
+        };
+        self.alternate = alternate;
+        self.reset = false;
+        wire::State {
+            attachment,
+            epoch: self.epoch,
+            revision: self.revision,
+            base,
+            size,
+            history_drop: if full {
+                0
+            } else {
+                u32::try_from(drop).unwrap_or(u32::MAX)
+            },
+            history_add: additions,
+            live,
+            rows: changed,
+            cursor,
+            title: title.to_owned(),
+            reverse: screen.mode(Mode::ReverseVideo),
+            colors: update_colors,
+        }
+    }
+}
+fn color(c: Color, default: u32) -> u32 {
+    match c {
+        Color::Default => default,
+        Color::Idx(n) => wire::INDEX + u32::from(n),
+        Color::Rgb(c) => wire::RGB | packed(c),
+    }
+}
+fn project(row: Row<'_>, id: u64) -> wire::Row {
+    let mut runs: Vec<wire::Run> = Vec::new();
+    let mut copy_width = 0;
+    for (x, c) in row.cells().take(row.stored_len()).enumerate() {
+        if !c.contents().is_empty() {
+            copy_width = x + if c.is_wide() { 2 } else { 1 };
+        }
+        if c.is_wide_continuation() {
+            continue;
+        }
+        let attr = c.attributes();
+        let flags = (u8::from(attr.bold()) * wire::BOLD)
+            | (u8::from(attr.italic()) * wire::ITALIC)
+            | (u8::from(attr.underline()) * wire::UNDERLINE)
+            | (u8::from(attr.strikeout()) * wire::STRIKE)
+            | (u8::from(attr.inverse()) * wire::INVERSE);
+        let fg = color(attr.foreground(), 0);
+        let bg = color(attr.background(), 1);
+        let width = if c.is_wide() { 2 } else { 1 };
+        let text = c.shown();
+        match runs.last_mut() {
+            Some(run)
+                if run.fg == fg
+                    && run.bg == bg
+                    && run.flags == flags
+                    && usize::from(run.x + run.width) == x =>
+            {
+                if !run.glyphs.is_empty() || text.len() != 1 || !text.is_ascii() || width != 1 {
+                    if run.glyphs.is_empty() {
+                        run.glyphs
+                            .extend((1..=run.text.len()).map(|end| wire::Glyph {
+                                end: u32::try_from(end).unwrap_or(u32::MAX),
+                                width: 1,
+                            }));
+                    }
+                    run.glyphs.push(wire::Glyph {
+                        end: u32::try_from(run.text.len() + text.len()).unwrap_or(u32::MAX),
+                        width,
+                    });
+                }
+                run.text.push_str(text);
+                run.width += width;
+            }
+            _ => runs.push(wire::Run {
+                x: u16::try_from(x).unwrap_or(u16::MAX),
+                width,
+                text: text.to_owned(),
+                fg,
+                bg,
+                flags,
+                glyphs: if text.len() == 1 && text.is_ascii() && width == 1 {
+                    Vec::new()
+                } else {
+                    vec![wire::Glyph {
+                        end: u32::try_from(text.len()).unwrap_or(u32::MAX),
+                        width,
+                    }]
+                },
+            }),
+        }
+    }
+    wire::Row {
+        id,
+        version: row.version(),
+        width: u16::try_from(row.len()).unwrap_or(u16::MAX),
+        copy_width: u16::try_from(copy_width).unwrap_or(u16::MAX),
+        continues: row.continues(),
+        spacer: row.ends_in_spacer(),
+        runs,
+    }
+}
+fn packed(c: fux_vt::Rgb) -> u32 {
+    u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
+}
+pub(super) fn default_color(number: u8) -> u32 {
+    match number {
+        11 | 14 | 17 | 19 => 0x0019_1919,
+        12 => 0x00e0_ac69,
+        _ => 0x00e8_e6e1,
+    }
+}
+pub(super) fn palette(index: u8) -> u32 {
+    const ANSI: [u32; 16] = [
+        0x0042_3f3a,
+        0x00c0_4a3e,
+        0x004f_8a5a,
+        0x00a8_7a2e,
+        0x003f_6689,
+        0x0090_5a94,
+        0x003f_7f86,
+        0x00bf_bab0,
+        0x0068_645d,
+        0x00dc_5f52,
+        0x006d_ab78,
+        0x00dc_a55c,
+        0x006f_9ac2,
+        0x00c0_8ac4,
+        0x006f_a8b0,
+        0x00e8_e6e1,
+    ];
+    if index < 16 {
+        return ANSI[usize::from(index)];
+    }
+    let i = u32::from(index);
+    if i >= 232 {
+        let n = 8 + (i - 232) * 10;
+        return n << 16 | n << 8 | n;
+    }
+    let n = i - 16;
+    let step = |v| if v == 0 { 0 } else { 55 + v * 40 };
+    step(n / 36) << 16 | step(n / 6 % 6) << 8 | step(n % 6)
+}
+fn colors(screen: &Screen) -> Vec<u32> {
+    let mut colors: Vec<_> = (10..13)
+        .map(|n| {
+            screen
+                .dynamic_color(n)
+                .map_or_else(|| default_color(n), packed)
+        })
+        .collect();
+    colors.extend((0..=255).map(|i| screen.palette_color(i).map_or_else(|| palette(i), packed)));
+    colors
+}

@@ -1,0 +1,371 @@
+//! Host-user terminal resources, independent of their WebSocket attachments.
+mod owner;
+mod projection;
+mod pty;
+
+use crate::{
+    ServerError,
+    routes::{Call, Pending, Reply, done, json_response},
+};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    response::Response,
+};
+use ev_protocol::terminal::{self as wire};
+use futures_util::{SinkExt, StreamExt};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Condvar, Mutex, OnceLock},
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        self, Message,
+        protocol::{Role, WebSocketConfig},
+    },
+};
+
+struct Resource {
+    create: wire::Create,
+    info: wire::Info,
+    handle: Arc<owner::Handle>,
+    task: std::thread::JoinHandle<()>,
+}
+#[derive(Default)]
+struct Registry {
+    resources: HashMap<String, Resource>,
+    starting: HashSet<String>,
+    closed: HashSet<String>,
+    stopped: bool,
+    closing: HashSet<String>,
+}
+#[derive(Default)]
+pub(crate) struct Manager {
+    registry: Mutex<Registry>,
+    started: Condvar,
+    pub tasks: tokio_util::task::TaskTracker,
+    attachments: OnceLock<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    shell: Option<(String, Vec<String>)>,
+}
+impl Manager {
+    fn create(&self, request: wire::Create, cwd: String) -> Result<wire::Info, ServerError> {
+        if !ev_protocol::is_lower_hex(&request.id, 32) || !request.size.valid() {
+            return Err(ServerError::invalid(
+                "terminal requires a 32-character lowercase hex id and bounded size",
+            ));
+        }
+        {
+            let mut registry = self.registry.lock().unwrap();
+            if registry.stopped {
+                return Err(ServerError::conflict("terminal service is shutting down"));
+            }
+            if let Some(resource) = registry.resources.get(&request.id) {
+                if resource.create != request {
+                    return Err(ServerError::conflict(
+                        "terminal id already has another creation request",
+                    ));
+                }
+                return Ok(info(resource));
+            }
+            if registry.closed.contains(&request.id) {
+                return Err(ServerError::not_found(
+                    "terminal was closed; create a new terminal id",
+                ));
+            }
+            if registry.resources.len() + registry.starting.len() + registry.closing.len() >= 32
+                || registry.closed.len() >= 4096
+            {
+                return Err(ServerError::conflict("terminal resource limit reached"));
+            }
+            if !registry.starting.insert(request.id.clone()) {
+                return Err(ServerError::conflict(
+                    "terminal creation is already in progress",
+                ));
+            }
+        }
+        #[cfg(test)]
+        let started = owner::spawn_with_shell(
+            cwd.clone(),
+            request.session.clone(),
+            request.size,
+            self.shell.clone(),
+        );
+        #[cfg(not(test))]
+        let started = owner::spawn(cwd.clone(), request.session.clone(), request.size);
+        let mut registry = self.registry.lock().unwrap();
+        let (handle, task) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                registry.starting.remove(&request.id);
+                self.started.notify_all();
+                return Err(error.into());
+            }
+        };
+        if registry.stopped || registry.closed.contains(&request.id) {
+            drop(registry);
+            handle.close();
+            let _ = task.join();
+            let mut registry = self.registry.lock().unwrap();
+            registry.starting.remove(&request.id);
+            self.started.notify_all();
+            return Err(ServerError::conflict("terminal closed during creation"));
+        }
+        registry.starting.remove(&request.id);
+        self.started.notify_all();
+        let info = wire::Info {
+            id: request.id.clone(),
+            session: request.session.clone(),
+            cwd,
+            exited: false,
+        };
+        registry.resources.insert(
+            request.id.clone(),
+            Resource {
+                create: request,
+                info: info.clone(),
+                handle,
+                task,
+            },
+        );
+        Ok(info)
+    }
+    fn handle(&self, id: &str) -> Result<Arc<owner::Handle>, ServerError> {
+        self.registry.lock().unwrap().resources.get(id).map(|r|r.handle.clone()).ok_or_else(||ServerError::not_found("terminal no longer exists; the server may have restarted; no replacement was created"))
+    }
+    fn close(&self, id: &str) -> Result<(), ServerError> {
+        if !ev_protocol::is_lower_hex(id, 32) {
+            return Err(ServerError::invalid("invalid terminal id"));
+        }
+        let resource = {
+            let mut registry = self.registry.lock().unwrap();
+            // close-before-create is a fence too: a pending HTTP create may not
+            // have reached owner admission when the reader closes its new tab.
+            if registry.closed.len() >= 4096
+                && !registry.closed.contains(id)
+                && !registry.resources.contains_key(id)
+                && !registry.starting.contains(id)
+            {
+                return Err(ServerError::conflict("terminal identity limit reached"));
+            }
+            registry.closed.insert(id.to_owned());
+            while registry.starting.contains(id) || registry.closing.contains(id) {
+                registry = self.started.wait(registry).unwrap();
+            }
+            let resource = registry.resources.remove(id);
+            if resource.is_some() {
+                registry.closing.insert(id.to_owned());
+            }
+            resource
+        };
+        if let Some(resource) = resource {
+            resource.handle.close();
+            let _ = resource.task.join();
+            self.registry.lock().unwrap().closing.remove(id);
+            self.started.notify_all();
+        }
+        Ok(())
+    }
+    pub fn shutdown(&self) {
+        let resources = {
+            let mut registry = self.registry.lock().unwrap();
+            registry.stopped = true;
+            while !registry.starting.is_empty() || !registry.closing.is_empty() {
+                registry = self.started.wait(registry).unwrap();
+            }
+            let resources = std::mem::take(&mut registry.resources);
+            registry.closing.extend(resources.keys().cloned());
+            resources
+        };
+        for resource in resources.values() {
+            resource.handle.close();
+        }
+        for (id, resource) in resources {
+            let _ = resource.task.join();
+            self.registry.lock().unwrap().closing.remove(&id);
+            self.started.notify_all();
+        }
+    }
+}
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn info(resource: &Resource) -> wire::Info {
+    let mut info = resource.info.clone();
+    info.exited = resource
+        .handle
+        .exited
+        .load(std::sync::atomic::Ordering::Acquire);
+    info
+}
+pub(crate) fn create(call: &Call) -> Reply {
+    let request: wire::Create = call.decode(&["id", "session", "size"])?;
+    let session = call.app.sessions.get(&request.session)?;
+    session.verify_workspace()?;
+    let info = call.app.terminals.create(request, session.cwd())?;
+    Ok(json_response(
+        serde_json::to_value(info).map_err(|e| ServerError::internal(e.to_string()))?,
+    ))
+}
+#[allow(clippy::unnecessary_wraps)] // route handlers share this signature
+pub(crate) fn list(call: &Call) -> Reply {
+    let registry = call.app.terminals.registry.lock().unwrap();
+    let terminals: Vec<_> = registry.resources.values().map(info).collect();
+    Ok(json_response(serde_json::json!({"terminals":terminals})))
+}
+pub(crate) fn describe(call: &Call) -> Reply {
+    let registry = call.app.terminals.registry.lock().unwrap();
+    let resource = registry.resources.get(call.param(0)).ok_or_else(|| {
+        ServerError::not_found("terminal no longer exists; no replacement was created")
+    })?;
+    Ok(json_response(
+        serde_json::to_value(info(resource)).map_err(|e| ServerError::internal(e.to_string()))?,
+    ))
+}
+pub(crate) fn close(call: &Call) -> Reply {
+    call.app.terminals.close(call.param(0))?;
+    Ok(done())
+}
+pub(crate) fn attach(mut call: Call) -> Pending {
+    Box::pin(async move {
+        // ordinary route authentication and body admission have already completed.
+        let handle = call.app.terminals.handle(call.param(0))?;
+        let mut request = Request::builder()
+            .method("GET")
+            .uri("/")
+            .body(())
+            .map_err(|e| ServerError::invalid(e.to_string()))?;
+        *request.headers_mut() = call.headers;
+        let handshake = tungstenite::handshake::server::create_response(&request).map_err(|e| {
+            ServerError::invalid(format!("invalid terminal WebSocket handshake: {e}"))
+        })?;
+        let permit = call
+            .app
+            .terminals
+            .attachments
+            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(128)))
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ServerError::conflict("terminal attachment limit reached"))?;
+        let upgrade = call
+            .upgrade
+            .take()
+            .ok_or_else(|| ServerError::invalid("terminal requires an HTTP/1 upgrade"))?;
+        let stop = call.app.shutdown.subscribe();
+        call.app.terminals.tasks.spawn(async move {
+        let _permit=permit;
+        let mut stop=stop;
+        if *stop.borrow() {return;}
+        tokio::select!{
+            _=stop.changed()=>{},
+            ()=async {
+                let Ok(Ok(io))=tokio::time::timeout(std::time::Duration::from_secs(5),upgrade).await else{return;};
+                let config=WebSocketConfig::default().max_message_size(Some(wire::MAX_INPUT+64)).max_frame_size(Some(wire::MAX_INPUT+64)).write_buffer_size(0).max_write_buffer_size(wire::MAX_FRAME+1024);
+                let mut ws=WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io),Role::Server,Some(config)).await;
+                // only a completed upgrade may fence a healthy controller.
+                match handle.attach().await {
+                    Ok(attachment)=>connection(ws,handle,attachment).await,
+                    Err(error)=>{if let Ok(bytes)=wire::Frame::Error(error).encode(){let _=tokio::time::timeout(std::time::Duration::from_secs(2),ws.send(Message::Binary(bytes.into()))).await;}},
+                }
+            }=>{},
+        }
+    });
+        let (head, ()) = handshake.into_parts();
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        *response.headers_mut() = head.headers;
+        Ok(response)
+    })
+}
+async fn connection<S>(
+    ws: WebSocketStream<S>,
+    handle: Arc<owner::Handle>,
+    mut attachment: owner::Attachment,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    let (mut writer, mut reader) = ws.split();
+    let write = async {
+        while let Some(mut output) = attachment.frames.recv().await {
+            let bytes = std::mem::take(&mut output.bytes);
+            // upgraded I/O retains transport::WriteDeadline: bound stalls,
+            // not the total time of a large, continuously progressing baseline.
+            let sent = writer.send(Message::Binary(bytes.into())).await;
+            // release byte credit after the whole WS send, then wake the owner
+            // for quiet final output that was coalesced under backpressure.
+            drop(output);
+            handle.frame_sent();
+            if sent.is_err() {
+                break;
+            }
+        }
+    };
+    let read = async {
+        while let Some(Ok(message)) = reader.next().await {
+            match message {
+                Message::Binary(bytes) => {
+                    let Ok(command) = wire::Command::decode(&bytes) else {
+                        return Some("invalid terminal command; input was not admitted".to_owned());
+                    };
+                    if command.attachment != attachment.epoch {
+                        return Some(
+                            "stale terminal attachment; input was not admitted".to_owned(),
+                        );
+                    }
+                    if let Err(error) = handle.input(command) {
+                        return Some(error);
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => break,
+            }
+        }
+        None
+    };
+    let refusal = tokio::select! {()=write=>None,reason=read=>reason};
+    if let Some(reason) = refusal
+        && let Ok(bytes) = wire::Frame::Error(reason).encode()
+    {
+        // a final viewer-only refusal is reliable or bounded by this deadline;
+        // shell lifetime is independent of attachment admission failure.
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            writer.send(Message::Binary(bytes.into())),
+        )
+        .await;
+        if matches!(sent, Ok(Ok(()))) {
+            // dropping TCP with unread input can reset away the final reason.
+            // drain only: no command after this refusal reaches the owner.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let close = tungstenite::protocol::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::Policy,
+                    reason: "input not admitted".into(),
+                };
+                if writer.send(Message::Close(Some(close))).await.is_err() {
+                    return;
+                }
+                let mut bytes = 0usize;
+                for _ in 0..128 {
+                    match reader.next().await {
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(message)) => {
+                            bytes = bytes.saturating_add(message.len());
+                            if bytes >= 1 << 20 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+        }
+    }
+    // EOF only detaches. The manager and PTY owner remain alive.
+}
+
+#[cfg(test)]
+mod tests;

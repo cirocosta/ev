@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 #[serde(untagged)]
 pub(super) enum Surface {
     Session(Key),
-    File {
-        owner: Key,
-    },
-    /// a shell the viewer runs, in the column of the session it was opened from.
+    /// a server-owned shell, restored by its exact identity.
     Terminal {
         owner: Key,
         id: String,
+    },
+    File {
+        owner: Key,
     },
 }
 
@@ -445,11 +445,13 @@ impl Workbench {
         self.focus(&file);
     }
 
-    /// preserve the legacy wire shape; file tabs and drafts are transient.
+    /// persist terminal identities; file tabs and drafts remain transient.
     pub fn session_projection(&self) -> Self {
         let mut saved = self.clone();
         for column in &mut saved.columns {
-            column.tabs.retain(|surface| surface.session().is_some());
+            column
+                .tabs
+                .retain(|surface| !matches!(surface, Surface::File { .. }));
         }
         saved.validate();
         saved
@@ -1085,21 +1087,16 @@ mod file_surface_tests {
     }
 
     #[test]
-    fn a_saved_workbench_never_carries_a_terminal() {
-        // a shell lives in the viewer process, so a restored tab would point at
-        // nothing. the record keeps the session and drops the terminal beside it.
+    fn a_saved_workbench_preserves_exact_terminal_identity() {
         let mut bench = Workbench::default();
-        bench.open_terminal(&key("a"), "terminal-1".to_owned());
-        assert!(matches!(bench.focused, Some(Surface::Terminal { .. })));
+        let terminal = bench.open_terminal(&key("a"), "0123456789abcdef0123456789abcdef".into());
         let saved = bench.session_projection();
-        assert!(
-            saved
-                .columns
-                .iter()
-                .flat_map(|column| column.tabs.iter())
-                .all(|surface| surface.session().is_some()),
-            "{saved:#?}"
-        );
+        let mut restored: Workbench =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        restored.validate();
+        assert_eq!(restored.focused, Some(terminal.clone()));
+        assert!(restored.contains(&terminal));
+        assert_eq!(restored, saved);
     }
 
     #[test]

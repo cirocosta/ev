@@ -887,16 +887,34 @@ fn signal_exit_keeps_terminal_open() {
 }
 
 #[test]
-fn closing_terminal_returns_keyboard_focus_to_session() {
+fn closing_terminal_waits_for_server_before_keyboard_focus_returns() {
     let mut cx = TestAppContext::single();
     let root = tabs_root(&mut cx, 5..6);
     root.update(&mut cx, |root, cx| {
         let key = ("mac".into(), format!("{:032x}", 5));
         root.select_tab(&key, cx);
-        let surface = root.workbench.open_terminal(&key, "test-terminal".into());
+        let surface = root.workbench.open_terminal(&key, "b".repeat(32));
         root.activate_surface(&surface, cx);
         root.composer_focus = None;
         root.close_surface(&surface, cx);
+        assert_eq!(
+            root.workbench.focused,
+            Some(surface.clone()),
+            "pending close retains its identity"
+        );
+    });
+    cx.run_until_parked();
+    root.update(&mut cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let surface = Surface::Terminal {
+            owner: key.clone(),
+            id: "b".repeat(32),
+        };
+        assert!(
+            root.workbench.contains(&surface),
+            "fixture close failed; tab must remain retryable"
+        );
+        root.finish_terminal_close(&surface, cx);
         assert_eq!(root.workbench.focused, Some(Surface::Session(key)));
         assert_eq!(
             root.composer_focus,

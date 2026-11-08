@@ -147,7 +147,7 @@ Application state and session policy belong only in `ev-view`.
 | `ev-view` | Windows, sidebar, workbench, session views, panels, commands, and application benchmarks. | [main.rs](../../crates/ev-view/src/main.rs) |
 | `ev-view-document` | Bounded document presentation, media preparation, and resource loading. | [ev-view-document/lib.rs](../../crates/ev-view-document/src/lib.rs) |
 | `ev-view-editor` | Native file editing and bounded worker-owned syntax highlighting. | [ev-view-editor/lib.rs](../../crates/ev-view-editor/src/lib.rs) |
-| `ev-view-terminal` | A viewer-local shell, its pseudoterminal, the parsed screen grid, and the element that draws it. | [ev-view-terminal/lib.rs](../../crates/ev-view-terminal/src/lib.rs) |
+| `ev-view-terminal` | Remote terminal presentation, cached-history scrolling, selection, input intents, and text-grid rendering. The server owns the shell and terminal parser. | [ev-view-terminal/lib.rs](../../crates/ev-view-terminal/src/lib.rs) |
 | `ev-view-ui` | Shared controls, prompt text editor, theme, icons, selection, and instrumentation. | [ev-view-ui/lib.rs](../../crates/ev-view-ui/src/lib.rs) |
 
 ### Viewer dependency direction
