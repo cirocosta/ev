@@ -1518,7 +1518,9 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
             .iter()
             .any(|event| event["message"]["tool_call_id"] == "hidden-memory"
                 && event["message"]["failed"] == true
-                && text(&event["message"], "text").contains("not offered"))
+                && text(&event["message"], "text").contains("not offered")
+                // memory exists but is withheld, so the answer must not deny it.
+                && !text(&event["message"], "text").contains("no tool is named"))
     );
     assert!(!events.iter().any(|event| event["type"] == "memory"));
     manager.shutdown().unwrap();
@@ -1561,7 +1563,10 @@ fn a_call_to_a_tool_named_differently_is_answered_with_the_one_that_means_it() {
     // an invented name says the name is the problem, not the permission.
     let invented = answer("no-such-tool");
     assert!(invented.contains("not offered"), "{invented}");
-    assert!(invented.contains("no tool is named"), "{invented}");
+    assert!(
+        invented.contains("is not one of the tools this request offers"),
+        "{invented}"
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

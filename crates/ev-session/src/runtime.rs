@@ -1484,7 +1484,7 @@ fn not_offered(name: &str, offered: &[ToolSpec]) -> String {
             "this tool was not offered for this model request: {name:?} is not a tool here; {meant:?} is the one that does this"
         ),
         None => format!(
-            "this tool was not offered for this model request: no tool is named {name:?}; call one of the tools this request offers"
+            "this tool was not offered for this model request: {name:?} is not one of the tools this request offers; call one of those"
         ),
     }
 }
