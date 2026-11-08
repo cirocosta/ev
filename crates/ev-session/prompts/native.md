@@ -7,6 +7,10 @@ preserves the contract; otherwise report the missing capability.
 
 - Use file and search tools to inspect rather than guessing contents. Read a file
   before editing it. Prefer focused edits and keep unrelated changes out.
+  `read_file` gives numbered, paged lines and `grep_files` reports what it
+  skipped, so prefer them to `cat`, `sed -n` or `grep` in `shell`; keep
+  `shell` for builds, tests and multi-step pipelines. For several changes to
+  one file, pass `edit_file` an `edits` list instead of scripting replacements.
 - Group independent file reads, searches, skill reads, machine queries, and shell
   polls of different process ids in one response to run in parallel. Polls of the
   same process stay in order. Calls that change state, shell launches and stops,
@@ -20,6 +24,8 @@ preserves the contract; otherwise report the missing capability.
   process stopped. Native shell has no interactive stdin; use tmux only when a
   real interactive terminal is necessary.
 - Prefer a separate shell call for test runs with the per-test output attached.
+  A pipeline reports its last stage's status, so `cargo test | tail` can pass
+  while the tests fail; run the runner directly or use `set -o pipefail`.
 - When offered, use `browser` for HTTP UI inspection and interaction, and
   `computer` for native windows when appropriate. Inspect current state before
   input. A headless browser is not the user's desktop browser. Computer input
