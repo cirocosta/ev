@@ -40,6 +40,16 @@ impl Mark {
     }
 }
 
+/// The mark a row shows for its own mark and the most pressing mark its
+/// folded or truncated descendants hide.
+pub fn shown(own: Mark, hidden: Mark) -> Mark {
+    // hidden work outranks hidden failures, not the row's own failed turn.
+    match (own, hidden) {
+        (Mark::Failed, Mark::Running) => own,
+        _ => own.min(hidden),
+    }
+}
+
 /// The mark of session `s` on `machine`; without `seen`, nothing is
 /// unread.
 pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
@@ -531,6 +541,15 @@ mod tests {
         ended(&mut s, 7, "done");
         assert_eq!(mark("m", &s, Some(&seen)), Mark::Unread);
         assert_eq!(mark("m", &s, None), Mark::Quiet);
+    }
+
+    #[test]
+    fn hidden_work_does_not_mask_a_rows_own_failure() {
+        assert_eq!(shown(Mark::Failed, Mark::Running), Mark::Failed);
+        assert_eq!(shown(Mark::Running, Mark::Failed), Mark::Running);
+        assert_eq!(shown(Mark::Quiet, Mark::Running), Mark::Running);
+        assert_eq!(shown(Mark::Failed, Mark::Unread), Mark::Unread);
+        assert_eq!(shown(Mark::Running, Mark::Approval), Mark::Approval);
     }
 
     #[test]

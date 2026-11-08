@@ -244,7 +244,7 @@ impl Root {
             self.project_label(&super::listing::project_key(s)),
             machine
         );
-        let shown = mark.min(hidden);
+        let shown = attention::shown(mark, hidden);
         let (status, status_color) = session_status(shown, stale);
         let age = s
             .created

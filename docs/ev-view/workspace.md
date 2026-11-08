@@ -132,7 +132,7 @@ showed in `view-seen.json`, so unread marks survive a restart.
 reports "Nothing needs you".
 
 Sidebar status text does not animate; offline machines show "Offline" instead.
-Active work outranks failed turns in folded branches/previews; generated blocked labels do not mark successful sessions as failed.
+Active work outranks failed turns in folded branches/previews, but a row's own failed turn still shows as Failed; generated blocked labels do not mark successful sessions as failed.
 
 ## Tabs, columns, and the workbench
 
