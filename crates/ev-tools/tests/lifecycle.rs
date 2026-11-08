@@ -700,7 +700,17 @@ fn eviction_keeps_a_shell_whose_output_was_never_read() {
                     .into()
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(600));
+        let list = call("shell", json!({"action":"list"}));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // listing does not read output; wait until every shell has exited.
+        while serde_json::from_str::<Vec<Value>>(&tools.execute(&list, &off).text)
+            .unwrap()
+            .iter()
+            .any(|shell| shell["exit_code"].is_null())
+        {
+            assert!(Instant::now() < deadline, "shells did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         ids
     };
     let first = unread(1).remove(0);
