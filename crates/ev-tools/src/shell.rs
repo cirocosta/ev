@@ -140,34 +140,41 @@ impl FailureOutput {
     fn read(&mut self, chunk: &[u8]) {
         const PREFIXES: &[&[u8]] = &[
             b"error[E",
+            b"error: could not compile",
             b"test result: FAILED",
             b"--- FAIL:",
             b"Traceback (most recent call last)",
         ];
+        // std prints `thread '<name>' panicked at <loc>`; quoted words elsewhere
+        // on a line, such as a search over sources, are not a panic.
+        const THREAD: &[u8] = b"thread '";
         const PANIC: &[u8] = b"panicked at";
         for &byte in chunk {
             if self.seen {
                 return;
             }
-            self.panic_at = if byte == PANIC[self.panic_at] {
-                self.panic_at + 1
-            } else {
-                usize::from(byte == PANIC[0])
-            };
-            if self.panic_at == PANIC.len() {
-                self.seen = true;
-                return;
-            }
             if byte == b'\n' {
                 self.prefix.clear();
                 self.past_prefix = false;
-            } else if !self.past_prefix {
+                self.panic_at = 0;
+            } else if self.past_prefix {
+                if self.prefix == THREAD {
+                    self.panic_at = if byte == PANIC[self.panic_at] {
+                        self.panic_at + 1
+                    } else {
+                        usize::from(byte == PANIC[0])
+                    };
+                    self.seen = self.panic_at == PANIC.len();
+                }
+            } else {
                 if self.prefix.is_empty() && byte.is_ascii_whitespace() {
                     continue;
                 }
                 self.prefix.push(byte);
                 self.seen = PREFIXES.contains(&self.prefix.as_slice());
-                self.past_prefix = !PREFIXES.iter().any(|p| p.starts_with(&self.prefix));
+                self.past_prefix = self.prefix == THREAD
+                    || !(THREAD.starts_with(&self.prefix)
+                        || PREFIXES.iter().any(|p| p.starts_with(&self.prefix)));
             }
         }
     }
@@ -938,12 +945,25 @@ mod construction_tests {
             "\t--- FAIL: TestExample\n",
             "Traceback (most recent call last):\n",
             "thread 'expected' panicked at fixture.rs:1\n",
+            "error: could not compile `x` (lib) due to 1 previous error\n",
         ] {
             for split in 0..=text.len() {
                 let mut diagnostic = FailureOutput::default();
                 diagnostic.read(&text.as_bytes()[..split]);
                 diagnostic.read(&text.as_bytes()[split..]);
                 assert!(diagnostic.seen, "{text:?} split at {split}");
+            }
+        }
+        // a search over sources quotes the words without a panic having happened.
+        for text in [
+            "src/x.rs:3:    panic!(\"panicked at\");\n",
+            "grep: panicked at\n",
+        ] {
+            for split in 0..=text.len() {
+                let mut diagnostic = FailureOutput::default();
+                diagnostic.read(&text.as_bytes()[..split]);
+                diagnostic.read(&text.as_bytes()[split..]);
+                assert!(!diagnostic.seen, "{text:?} split at {split}");
             }
         }
         let mut diagnostic = FailureOutput::default();
