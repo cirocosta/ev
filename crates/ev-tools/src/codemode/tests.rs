@@ -690,7 +690,14 @@ fn let_binds_several_names_in_order() {
     assert_eq!(ok("(let a 1 a (+ a 1) a)"), "2");
     assert!(err("(let a 1 b 2)").contains("no body after its last binding b"));
     assert!(err("(let a)").contains("(let name value [name value]... body); got 1 argument"));
-    assert!(err("(let a 1 (list a) 2 a)").contains("expected a variable name"));
+    assert!(err("(let a 1 (list a) 2 a)").contains("(list ...) stands where a name goes"));
+    // a step written beside the body, as models do, names itself.
+    let step = err("(let x (list 3 1 2) (sort-by v x v) x)");
+    assert!(
+        step.contains("(sort-by ...) stands where a name goes"),
+        "{step}"
+    );
+    assert!(step.contains("(do"), "{step}");
 }
 
 #[test]
