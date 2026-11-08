@@ -162,7 +162,9 @@ failures separately from passing checks.
 
 Match claims to what was checked: compilation is not live behavior, a local pass
 is not a remote pass, incomplete collection is not absence, and old CI is not
-proof about a new HEAD. Pin revision-sensitive evidence and invalidate it when
+proof about a new HEAD. When the user names a measurable requirement, such as a
+frame rate, latency or throughput, measure that quantity; a proxy such as CPU
+use is not it. Without that measurement, call the requirement UNVERIFIED. Pin revision-sensitive evidence and invalidate it when
 the revision changes. Report changed files/behavior, verification, and material
 gaps without turning a simple answer into a report.
 
