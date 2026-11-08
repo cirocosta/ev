@@ -25,7 +25,10 @@ calls `start_canvas`. A fork prompt is literal text, so it gets no pencil.
 `start_canvas` in
 [session/annotating.rs](../../crates/ev-view/src/session/annotating.rs) opens
 nothing while a preview, a markup, or a submit holds the session, while the
-composer is hidden, or while a new session's first message is in flight.
+composer is hidden, in a fork prompt or closed session, or while a new
+session's first message is in flight. Completion checks the same admission
+rules, the originating session and server, and whether another preview opened
+in the meantime. Submitting the first message invalidates a pending build.
 
 `canvas_size` sizes the sheet from the window: the viewport less the preview's
 margins (96 points across, 120 down), doubled so the sheet shows at about its
@@ -128,11 +131,14 @@ thick. Its width is the sum of that face's advances, with no shaping, no
 kerning, and no fallback, and a character the face lacks advances by zero. The
 export sets the same family from the same bundled files through `usvg`, and
 escapes the five XML characters, so a label that contains `<` or `&` sets
-literally.
+literally. Ordinary spaces are preserved. Export crops to glyph ink and its
+antialias fringe, not the selection box, so overhanging accents remain visible
+unless the sheet itself clips them.
 
-On screen the labels share one layer above the strokes, so a label shows over
-every stroke. The exported PNG draws each mark in the order it was drawn, so
-there a stroke drawn after a label covers it.
+Both the screen and exported PNG draw marks in creation order: a later stroke
+covers an earlier label. Consecutive strokes share a paint run, with shaped
+label layers between runs. The selection sits above the marks. Zoomed strokes,
+labels, and selection stay clipped to the drawing viewport.
 
 ## Limits
 
@@ -146,6 +152,10 @@ there a stroke drawn after a label covers it.
 | source image | 8 MiB, 16 million pixels | the image is refused |
 | exported PNG | 8 MiB | the save fails |
 | steps undo keeps | 512 | the oldest step is dropped |
+
+A resize that would exceed the segment limit keeps the last valid size and
+shows the drawing-full error. Undo remains available after deleting the final
+mark.
 
 The export checks the sheet again and refuses with "Too many annotations;
 remove a mark and retry", "The drawing holds too many strokes; remove a mark
@@ -188,8 +198,8 @@ annotation before sending"), and quitting the viewer with a drawn or saving
 markup asks first ("Finish or cancel image annotations before quitting"). A
 blank editor has no drawn marks, though its chip remains local composer work.
 
-A failed save keeps the marks and shows its reason in the toolbar, where Apply
-stays available to try again. Apply flattens the marks into the PNG: reopening
+A failed save keeps the marks and shows its reason over the drawing viewport,
+without changing its size. Apply stays available to try again. Apply flattens the marks into the PNG: reopening
 it lets you add marks, but not select or edit marks from the previous save.
 
 ## Applying, canceling, closing
