@@ -218,6 +218,7 @@ pub struct Editor {
     color: Color,
     weight: Weight,
     shapes: Vec<Shape>,
+    preview: Vec<Shape>,
     ids: Vec<String>,
     /// What undo would revert and redo would replay, newest last.
     history: Vec<Step>,
@@ -253,6 +254,7 @@ impl Editor {
             color: Color::Red,
             weight: Weight::Medium,
             shapes: Vec::new(),
+            preview: Vec::new(),
             ids: Vec::new(),
             history: Vec::new(),
             undone: Vec::new(),
@@ -346,6 +348,28 @@ impl Editor {
         self.selected = None;
         self.additional.clear();
         self.editing = None;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Shows bounded, non-interactive additions without changing the scene.
+    /// An empty vector clears the preview; invalid input leaves it unchanged.
+    pub fn preview_additions(
+        &mut self,
+        additions: Vec<Shape>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if additions.len() > MAX_SHAPES {
+            return Err("The drawing exceeds its mark or segment limit".into());
+        }
+        let marks: Vec<_> = additions
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, shape)| (index.to_string(), shape))
+            .collect();
+        self.validate_scene(&marks)?;
+        self.preview = additions;
         cx.notify();
         Ok(())
     }
@@ -1596,8 +1620,8 @@ fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
 /// Paints `shape` as one path of round-capped segments. Round caps drawn
 /// as quads between the segments' paths would interleave paths with quads,
 /// and the GPU ends its main pass for each batch of paths.
-fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, window: &mut Window) {
-    let color = rgb(shape.color.rgb());
+fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, ghost: bool, window: &mut Window) {
+    let color = ev_gui::Hsla::from(rgb(shape.color.rgb())).opacity(if ghost { 0.5 } else { 1. });
     let line = shape.stroke_width().unwrap_or(0.) * scale;
     let style = StrokeOptions::default()
         .with_line_width(line)
@@ -1617,6 +1641,17 @@ fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, window: &mut Window) 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(window, cx);
+        let labels: Vec<_> = self
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| {
+                let text = shape.label()?;
+                let editing = self.editing == Some(index);
+                (!text.body.is_empty() || editing)
+                    .then(|| (index, text.clone(), editing, shape.color))
+            })
+            .collect();
         let selected = self.selection();
         let selection = selected.first().and_then(|first| {
             let (mut low, mut high) = self.shapes.get(*first)?.bounds();
@@ -1662,7 +1697,13 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
-            .child(self.drawing(cx, selection))
+            .children(
+                self.error
+                    .clone()
+                    .filter(|_| !self.inline)
+                    .map(|error| div().px_2().text_color(theme::danger()).child(error)),
+            )
+            .child(self.drawing(cx, selection, &labels))
     }
 }
 
@@ -1672,10 +1713,57 @@ impl Editor {
         &self,
         cx: &mut Context<Self>,
         selection: Option<(Point<Pixels>, Point<Pixels>, bool)>,
+        labels: &[(usize, Text, bool, Color)],
     ) -> impl IntoElement {
         let entity = cx.entity();
         let image = self.image.clone();
         let (width, height) = (self.width, self.height);
+        let mut layers = Vec::new();
+        let mut paths = Vec::new();
+        for (index, shape) in self.painted().into_iter().enumerate() {
+            if shape.label().is_some() {
+                if !paths.is_empty() {
+                    layers.push(path_layer(
+                        std::mem::take(&mut paths),
+                        false,
+                        entity.clone(),
+                    ));
+                }
+                if let Some(label) = labels.iter().find(|label| label.0 == index)
+                    && let Some(layer) =
+                        text_layer(std::slice::from_ref(label), self.local(), self.width, false)
+                {
+                    layers.push(layer.into_any_element());
+                }
+            } else {
+                paths.push(shape);
+            }
+        }
+        if !paths.is_empty() {
+            layers.push(path_layer(paths, false, entity.clone()));
+        }
+        let mut paths = Vec::new();
+        for (index, shape) in self.preview.iter().enumerate() {
+            if let Some(text) = shape.label() {
+                if !paths.is_empty() {
+                    layers.push(path_layer(std::mem::take(&mut paths), true, entity.clone()));
+                }
+                let label = (
+                    index + self.shapes.len() + 1,
+                    text.clone(),
+                    false,
+                    shape.color,
+                );
+                if let Some(layer) = text_layer(&[label], self.local(), self.width, true) {
+                    layers.push(layer.into_any_element());
+                }
+            } else {
+                paths.push(shape.clone());
+            }
+        }
+        if !paths.is_empty() {
+            layers.push(path_layer(paths, true, entity.clone()));
+        }
         div()
             .id("annotation-image")
             .cursor(self.cursor())
@@ -1724,7 +1812,7 @@ impl Editor {
                 .left_0()
                 .size_full(),
             )
-            .children(self.mark_layers(cx))
+            .children(layers)
             .children(selection.map(|(low, high, handles)| selection_layer(low, high, handles)))
             // feedback must not resize the viewport and cancel an active drag.
             .children(self.error.clone().map(|error| {
@@ -1746,61 +1834,6 @@ impl Editor {
             }))
     }
 
-    /// consecutive strokes still batch, but labels keep their creation order.
-    fn mark_layers(&self, cx: &Context<Self>) -> Vec<ev_gui::AnyElement> {
-        let mut layers = Vec::new();
-        let mut strokes = Vec::new();
-        for (index, shape) in self.painted().into_iter().enumerate() {
-            if let Mark::Text(text) = shape.mark {
-                if !strokes.is_empty() {
-                    layers.push(
-                        Self::stroke_layer(std::mem::take(&mut strokes), cx).into_any_element(),
-                    );
-                }
-                let editing = self.editing == Some(index);
-                if (!text.body.is_empty() || editing)
-                    && let Some(layer) = text_layer(
-                        &[(index, text, editing, shape.color)],
-                        self.local(),
-                        self.width,
-                    )
-                {
-                    layers.push(layer.into_any_element());
-                }
-            } else {
-                strokes.push(shape);
-            }
-        }
-        if !strokes.is_empty() {
-            layers.push(Self::stroke_layer(strokes, cx).into_any_element());
-        }
-        layers
-    }
-
-    fn stroke_layer(shapes: Vec<Shape>, cx: &Context<Self>) -> impl IntoElement {
-        let entity = cx.entity();
-        canvas(
-            |_, _, _| (),
-            move |_, (), window, cx| {
-                let editor = entity.read(cx);
-                let mask = visible(editor.area, editor.sheet());
-                if mask.size.width <= px(0.) || mask.size.height <= px(0.) {
-                    return;
-                }
-                let (origin, scale) = (editor.origin(), editor.scale());
-                window.with_content_mask(Some(ev_gui::ContentMask { bounds: mask }), |window| {
-                    for shape in &shapes {
-                        paint(shape, origin, scale, window);
-                    }
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-    }
-
     /// The marks a frame paints, the one being drawn last.
     fn painted(&self) -> Vec<Shape> {
         self.shapes
@@ -1811,11 +1844,42 @@ impl Editor {
     }
 }
 
-/// labels use the window shaper, clipped to the sheet and fitted to its scale.
+/// A contiguous run of paths preserves batching without crossing a label.
+fn path_layer(
+    shapes: Vec<Shape>,
+    ghost: bool,
+    entity: ev_gui::Entity<Editor>,
+) -> ev_gui::AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            let editor = entity.read(cx);
+            let mask = visible(editor.area, editor.sheet());
+            if f32::from(mask.size.width) <= 0. || f32::from(mask.size.height) <= 0. {
+                return;
+            }
+            let origin = editor.origin();
+            let scale = editor.scale();
+            window.with_content_mask(Some(ev_gui::ContentMask { bounds: mask }), |window| {
+                for shape in &shapes {
+                    paint(shape, origin, scale, ghost, window);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// The labels of the sheet, clipped to it and sized with the fitted scale.
 fn text_layer(
     labels: &[(usize, Text, bool, Color)],
     fitted: Bounds<Pixels>,
     width: u32,
+    ghost: bool,
 ) -> Option<impl IntoElement> {
     if labels.is_empty() {
         return None;
@@ -1848,7 +1912,11 @@ fn text_layer(
                     .text_size(px(size))
                     .line_height(px(size * geometry::LABEL_LINE))
                     .whitespace_nowrap()
-                    .text_color(rgb(color.rgb()))
+                    .text_color(ev_gui::Hsla::from(rgb(color.rgb())).opacity(if ghost {
+                        0.5
+                    } else {
+                        1.
+                    }))
                     .child(text.body.to_string())
                     .children(
                         editing

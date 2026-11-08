@@ -1225,6 +1225,49 @@ fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContex
 }
 
 #[ev_gui::test]
+fn preview_does_not_change_scene_selection_export_or_history(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let original = rectangle((320., 200.), (640., 400.), Color::Red);
+    let ghost = rectangle((320., 200.), (640., 400.), Color::Blue);
+    let source = geometry::Source::blank(1600, 1000);
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(vec![("original".into(), original.clone())], cx)
+            .unwrap();
+        editor
+            .append_additions(
+                vec![("added".into(), arrow((10., 20.), (80., 90.), Color::Green))],
+                cx,
+            )
+            .unwrap();
+        editor.preview_additions(vec![ghost.clone()], cx).unwrap();
+        let before = source.export(editor.shapes()).unwrap();
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["original", "added"]
+        );
+        assert!(
+            editor
+                .preview_additions(vec![arrow((-1., 0.), (1., 1.), Color::Red)], cx)
+                .is_err()
+        );
+        assert_eq!(editor.preview, vec![ghost.clone()]);
+        assert_eq!(source.export(editor.shapes()).unwrap(), before);
+    });
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    editor.update(cx, |editor, cx| {
+        assert_eq!(editor.selected_ids(), vec!["original"]);
+        editor.undo();
+        assert_eq!(editor.shapes(), &[original]);
+        editor.redo();
+        assert_eq!(editor.shapes().len(), 2);
+        editor.preview_additions(vec![], cx).unwrap();
+        assert_eq!(editor.preview, Vec::<Shape>::new());
+    });
+}
+
+#[ev_gui::test]
 fn scene_additions_are_one_undo_step_and_invalid_batches_are_atomic(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let initial = arrow((10., 20.), (80., 90.), Color::Red);
