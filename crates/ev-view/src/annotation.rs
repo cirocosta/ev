@@ -289,8 +289,17 @@ impl Editor {
     }
 
     fn cancel_stroke(&mut self, cx: &mut Context<Self>) {
-        if self.live.take().is_some() {
-            cx.notify();
+        self.abandon_drag();
+        cx.notify();
+    }
+
+    fn abandon_drag(&mut self) {
+        self.live = None;
+        if let Some(Drag::Move { index, origin, .. } | Drag::Resize { index, origin, .. }) =
+            self.drag.take()
+            && let Some(shape) = self.shapes.get_mut(index)
+        {
+            *shape = origin;
         }
     }
 
@@ -552,7 +561,7 @@ impl Editor {
                 }
                 self.drag = Some(Drag::Move {
                     index,
-                    from: at,
+                    from,
                     origin,
                 });
                 cx.notify();
@@ -633,9 +642,10 @@ impl Editor {
                 if let Some(mut shape) = self.live.take() {
                     match &mut shape.mark {
                         Mark::Freehand(_, points) => {
-                            if points
-                                .last()
-                                .is_none_or(|last| last.distance(at) >= POINT_GAP)
+                            if points.len() < MAX_POINTS
+                                && points
+                                    .last()
+                                    .is_none_or(|last| last.distance(at) >= POINT_GAP)
                             {
                                 Arc::make_mut(points).push(at);
                             }
@@ -666,8 +676,7 @@ impl Editor {
     /// Reverts the newest step. A drag in flight is abandoned: the indices
     /// it holds may no longer name the marks it started on.
     fn undo(&mut self) {
-        self.live = None;
-        self.drag = None;
+        self.abandon_drag();
         self.selected = None;
         let Some(step) = self.history.pop() else {
             return;
@@ -687,8 +696,7 @@ impl Editor {
     }
 
     fn redo(&mut self) {
-        self.live = None;
-        self.drag = None;
+        self.abandon_drag();
         self.selected = None;
         let Some(step) = self.undone.pop() else {
             return;
@@ -752,7 +760,6 @@ impl Editor {
         }
         if event.keystroke.key == "escape" {
             if self.live.is_some() || self.drag.is_some() {
-                self.drag = None;
                 self.cancel_stroke(cx);
             } else if self.selected.take().is_some() {
                 // the first escape drops the selection, the next the editor.
@@ -1435,8 +1442,8 @@ fn selection_layer(low: Point<Pixels>, high: Point<Pixels>) -> impl IntoElement 
             .id(("annotation-handle", corner as usize))
             .debug_selector(move || format!("annotation-handle-{}", corner as usize))
             .absolute()
-            .left(px(f32::from(at.x) - 3.5))
-            .top(px(f32::from(at.y) - 3.5))
+            .left(px(f32::from(at.x - low.x) - 3.5))
+            .top(px(f32::from(at.y - low.y) - 3.5))
             .size(px(7.))
             .rounded(px(2.))
             .bg(theme::accent())
