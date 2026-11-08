@@ -628,9 +628,6 @@ impl ToolSet {
                 "yield_ms":waited.clamp(10_000, MAX_YIELD_MS),
             });
         }
-        if action == ShellAction::Poll && observation.running && observation.output.is_empty() {
-            value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
-        }
         if !observation.running
             && observation.exit_code == Some(0)
             && observation.failure_like_output
