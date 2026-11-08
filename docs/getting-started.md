@@ -147,13 +147,13 @@ total. Full tool results stay in the journal.
 a code-mode program. It shows as a `λ program` row with its calls indented
 beneath it. The closing row counts the calls and gives a failure's reason.
 
-Context that ev adds for the model also takes one line. A memory fact is a
-saved piece of information that a session can recall; compact notices show
-`memory: N recalled` for facts recalled from [Memory](memory.md). `/plan`
-toggles [Plan mode](ev-view/planning.md), where the session drafts a plan for
-you to review before implementation; its notice reads `plan mode context`.
-A skill is a directory with a `SKILL.md` that a session can load; its notice
-reads `skill: NAME`. Read [Skills](tools.md#skills) for details.
+Context that ev adds for the model also takes one line. A memory fact is a saved
+piece of information that a session can recall; compact notices show `memory: N
+recalled` for facts recalled from [Memory](memory.md). `/plan` (`on`, `off`, or
+`implement`) controls [Plan mode](ev-view/planning.md), where the session drafts
+a plan for you to review before implementation; its notice reads `plan mode
+context`. A skill is a directory with a `SKILL.md` that a session can load; its
+notice reads `skill: NAME`. Read [Skills](tools.md#skills) for details.
 
 To see expanded tool previews and the recalled fact text, start with
 `ev --compact=false` or `ev resume --compact=false`. Approval and question

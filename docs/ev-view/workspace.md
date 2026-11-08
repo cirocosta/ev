@@ -80,9 +80,9 @@ recorded messages without nesting under their origins; read [Forks](forks.md).
 
 An expanded tree previews three descendant rows, then **View more (N)**;
 **View less** restores the preview without changing the active session.
-Opening a child reveals its tree. A folded tree shows its hidden children's
-most urgent [attention mark](#attention-marks) in the parent's status text,
-but never over the row's own failed turn. Search and project filters show all
+Opening a child reveals its tree. A folded tree, or rows past the preview, add
+their most urgent [attention mark](#attention-marks) to the hiding row's status;
+hidden running work never covers the row's own failed turn. Search and project filters show all
 matching children without fold buttons; a machine filter keeps folds. Archived
 parents and their descendants appear in **Archives...**; live forks stay listed.
 
