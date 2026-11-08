@@ -59,6 +59,7 @@ impl ShapedLine {
             None,
             &self.decoration_runs,
             &[],
+            None,
             window,
             cx,
         )?;
@@ -82,6 +83,7 @@ impl ShapedLine {
             None,
             &self.decoration_runs,
             &[],
+            None,
             window,
             cx,
         )?;
@@ -123,19 +125,34 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
-        paint_line(
-            origin,
-            &self.layout.unwrapped_layout,
-            line_height,
-            align,
-            align_width,
-            &self.decoration_runs,
-            &self.wrap_boundaries,
-            window,
-            cx,
-        )?;
-
-        Ok(())
+        let mask = self.layout.clamp_width.map(|width| {
+            // every row aligns within the same wrap-width box, even when the
+            // caller paints into wider bounds than it used for shaping.
+            let spare = align_width.unwrap_or(width) - width;
+            let mut mask_origin = origin;
+            mask_origin.x += match align {
+                TextAlign::Left => px(0.),
+                TextAlign::Center => spare / 2.,
+                TextAlign::Right => spare,
+            };
+            crate::ContentMask {
+                bounds: Bounds::new(mask_origin, size(width, self.size(line_height).height)),
+            }
+        });
+        window.with_content_mask(mask, |window| {
+            paint_line(
+                origin,
+                &self.layout.unwrapped_layout,
+                line_height,
+                align,
+                align_width,
+                &self.decoration_runs,
+                &self.wrap_boundaries,
+                self.layout.clamp_width,
+                window,
+                cx,
+            )
+        })
     }
 
     /// Paint the background of line of text to the window.
@@ -153,19 +170,34 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
-        paint_line_background(
-            origin,
-            &self.layout.unwrapped_layout,
-            line_height,
-            align,
-            align_width,
-            &self.decoration_runs,
-            &self.wrap_boundaries,
-            window,
-            cx,
-        )?;
-
-        Ok(())
+        let mask = self.layout.clamp_width.map(|width| {
+            // every row aligns within the same wrap-width box, even when the
+            // caller paints into wider bounds than it used for shaping.
+            let spare = align_width.unwrap_or(width) - width;
+            let mut mask_origin = origin;
+            mask_origin.x += match align {
+                TextAlign::Left => px(0.),
+                TextAlign::Center => spare / 2.,
+                TextAlign::Right => spare,
+            };
+            crate::ContentMask {
+                bounds: Bounds::new(mask_origin, size(width, self.size(line_height).height)),
+            }
+        });
+        window.with_content_mask(mask, |window| {
+            paint_line_background(
+                origin,
+                &self.layout.unwrapped_layout,
+                line_height,
+                align,
+                align_width,
+                &self.decoration_runs,
+                &self.wrap_boundaries,
+                self.layout.clamp_width,
+                window,
+                cx,
+            )
+        })
     }
 }
 
@@ -177,6 +209,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    clamp_width: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -209,6 +242,7 @@ fn paint_line(
                 &align,
                 layout,
                 wraps.peek(),
+                clamp_width,
             ),
             origin.y,
         );
@@ -260,6 +294,7 @@ fn paint_line(
                         &align,
                         layout,
                         wraps.peek(),
+                        clamp_width,
                     );
                     glyph_origin.y += line_height;
                     // rows only go down: the rest would not show.
@@ -423,6 +458,7 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    clamp_width: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -457,6 +493,7 @@ fn paint_line_background(
                 &align,
                 layout,
                 wraps.peek(),
+                clamp_width,
             ),
             origin.y,
         );
@@ -493,6 +530,7 @@ fn paint_line_background(
                         &align,
                         layout,
                         wraps.peek(),
+                        clamp_width,
                     );
                     glyph_origin.y += line_height;
                     // rows only go down: the rest would not show.
@@ -581,6 +619,7 @@ fn aligned_origin_x(
     align: &TextAlign,
     layout: &LineLayout,
     wrap_boundary: Option<&&WrapBoundary>,
+    clamp_width: Option<Pixels>,
 ) -> Pixels {
     let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
         layout.runs[*run_ix].glyphs[*glyph_ix].position.x
@@ -588,11 +627,95 @@ fn aligned_origin_x(
         layout.width
     };
 
-    let line_width = end_of_line - last_glyph_x;
+    let line_width = clamp_width.map_or(end_of_line - last_glyph_x, |width| {
+        width.min(end_of_line - last_glyph_x)
+    });
 
     match align {
         TextAlign::Left => origin.x,
         TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
         TextAlign::Right => origin.x + align_width - line_width,
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+    use crate::{Context, IntoElement, Render, TestAppContext, TextRun, canvas, font, prelude::*};
+
+    struct Display(TextAlign);
+    impl Render for Display {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let align = self.0;
+            canvas(
+                |_, window, _| {
+                    let text: SharedString = "abcdefghijklmnopqrstuvwxyz".into();
+                    let runs = [TextRun {
+                        len: text.len(),
+                        font: font("Helvetica"),
+                        color: black(),
+                        background_color: Some(crate::red()),
+                        underline: Some(UnderlineStyle {
+                            color: Some(crate::red()),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        strikethrough: None,
+                    }];
+                    window
+                        .text_system()
+                        .shape_text(text, px(12.), &runs, Some(px(40.)), Some(1))
+                        .unwrap()
+                        .remove(0)
+                },
+                move |bounds, line, window, cx| {
+                    line.paint_background(bounds.origin, px(20.), align, Some(bounds), window, cx)
+                        .unwrap();
+                    line.paint(bounds.origin, px(20.), align, Some(bounds), window, cx)
+                        .unwrap();
+                },
+            )
+            .w(px(200.))
+            .h(px(20.))
+        }
+    }
+
+    #[ev_gui::test]
+    fn clamped_paint_mask_follows_center_and_right_alignment(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Display(TextAlign::Left));
+        for (align, x) in [
+            (TextAlign::Left, 0.),
+            (TextAlign::Center, 80.),
+            (TextAlign::Right, 160.),
+        ] {
+            view.update(cx, |view, cx| {
+                view.0 = align;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let scene = &window.rendered_frame.scene;
+                assert!(
+                    !scene.quads.is_empty(),
+                    "visible background disappeared at {align:?}"
+                );
+                for quad in &scene.quads {
+                    assert_eq!(
+                        quad.content_mask.bounds.left(),
+                        px(x).scale(window.scale_factor())
+                    );
+                    assert_eq!(
+                        quad.content_mask.bounds.size.width,
+                        px(40.).scale(window.scale_factor())
+                    );
+                }
+                for glyph in &scene.monochrome_sprites {
+                    assert_eq!(
+                        glyph.content_mask.bounds.left(),
+                        px(x).scale(window.scale_factor())
+                    );
+                }
+            });
+        }
     }
 }

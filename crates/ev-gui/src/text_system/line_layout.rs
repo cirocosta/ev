@@ -209,6 +209,8 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+    /// Width of the final row when a clamp prevents further wrapping.
+    pub clamp_width: Option<Pixels>,
 }
 
 /// A boundary at which a line was wrapped
@@ -295,8 +297,15 @@ impl WrappedLineLayout {
             wrapped_line_end_index = glyph.index;
             wrapped_line_end_x = glyph.position.x;
         } else {
-            wrapped_line_end_index = self.unwrapped_layout.len;
-            wrapped_line_end_x = self.unwrapped_layout.width;
+            wrapped_line_end_x = self
+                .clamp_width
+                .map_or(self.unwrapped_layout.width, |width| {
+                    (wrapped_line_start_x + width).min(self.unwrapped_layout.width)
+                });
+            wrapped_line_end_index = self
+                .unwrapped_layout
+                .index_for_x(wrapped_line_end_x)
+                .unwrap_or(self.len());
         };
 
         let mut position_in_unwrapped_line = position;
@@ -309,7 +318,8 @@ impl WrappedLineLayout {
             if closest {
                 Ok(self
                     .unwrapped_layout
-                    .closest_index_for_x(position_in_unwrapped_line.x))
+                    .closest_index_for_x(position_in_unwrapped_line.x)
+                    .min(wrapped_line_end_index))
             } else {
                 Ok(self
                     .unwrapped_layout
@@ -336,12 +346,23 @@ impl WrappedLineLayout {
             let line_y = ix as f32 * line_height;
             if index < line_start_ix {
                 break;
-            } else if index > line_end_ix {
+            } else if index > line_end_ix
+                || (self.clamp_width.is_some()
+                    && index == line_end_ix
+                    && ix < self.wrap_boundaries.len())
+            {
                 line_start_ix = line_end_ix;
                 continue;
             } else {
                 let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
                 let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
+                if ix == self.wrap_boundaries.len()
+                    && self
+                        .clamp_width
+                        .is_some_and(|width| x > width || (x == width && index < self.len()))
+                {
+                    return None;
+                }
                 return Some(point(x, line_y));
             }
         }
@@ -769,7 +790,11 @@ impl LineLayoutCache {
         } else {
             SmallVec::new()
         };
+        let clamp_width = max_lines
+            .filter(|limit| *limit == wrap_boundaries.len() + 1)
+            .and(wrap_width);
         let layout = Arc::new(WrappedLineLayout {
+            clamp_width,
             unwrapped_layout: line.layout.clone(),
             wrap_boundaries,
             wrap_width,
@@ -946,6 +971,37 @@ pub struct FontRun {
 mod tests {
     use super::*;
     use crate::{Hsla, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, blue, font, red};
+
+    #[test]
+    fn clamped_suffix_at_the_exact_edge_has_no_visible_position() {
+        let layout = WrappedLineLayout {
+            unwrapped_layout: Arc::new(LineLayout {
+                width: px(40.),
+                len: 4,
+                runs: vec![ShapedRun {
+                    font_id: FontId(1),
+                    glyphs: (0..4)
+                        .map(|index| ShapedGlyph {
+                            id: crate::GlyphId(1),
+                            position: point(px(index as f32 * 10.), px(0.)),
+                            index,
+                            is_emoji: false,
+                        })
+                        .collect(),
+                }],
+                ..Default::default()
+            }),
+            wrap_width: Some(px(20.)),
+            clamp_width: Some(px(20.)),
+            ..Default::default()
+        };
+        assert!(layout.position_for_index(1, px(20.)).is_some());
+        assert!(layout.position_for_index(2, px(20.)).is_none());
+        assert_eq!(
+            layout.index_for_position(point(px(21.), px(0.)), px(20.)),
+            Err(2)
+        );
+    }
 
     const RUNS: &[FontRun] = &[FontRun {
         len: 5,

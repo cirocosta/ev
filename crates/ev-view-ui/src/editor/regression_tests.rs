@@ -320,6 +320,7 @@ fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut ev_gui::Te
             .into_iter()
             .collect(),
             wrap_width: Some(px(20.)),
+            clamp_width: None,
         });
         line.text = "0123456789".into();
         let shaped = Shaped {
