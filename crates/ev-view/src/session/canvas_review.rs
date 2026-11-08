@@ -390,7 +390,7 @@ impl SessionView {
             return;
         }
         if let Some(pending) = self.canvases.review.pending.clone() {
-            self.send_canvas_decision(pending.request, cx);
+            self.send_canvas_decision(pending.request, true, cx);
             return;
         }
         let Some(proposal) = self
@@ -436,7 +436,7 @@ impl SessionView {
                 proposal,
                 base,
             });
-            self.send_canvas_decision(request, cx);
+            self.send_canvas_decision(request, false, cx);
             return;
         }
         self.prepare_canvas_accept(request, proposal, base, cx);
@@ -488,7 +488,7 @@ impl SessionView {
                             proposal,
                             base,
                         });
-                        view.send_canvas_decision(request, cx);
+                        view.send_canvas_decision(request, false, cx);
                     }
                     Err(error) => view.canvas_failed(error, cx),
                 }
@@ -506,7 +506,12 @@ impl SessionView {
         }
     }
 
-    fn send_canvas_decision(&mut self, request: CanvasDecision, cx: &mut Context<Self>) {
+    fn send_canvas_decision(
+        &mut self,
+        request: CanvasDecision,
+        retrying: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(error) = self.canvas_writable() {
             self.canvas_failed(error.into(), cx);
             return;
@@ -528,8 +533,16 @@ impl SessionView {
                     Err(_) if view.canvases.review.pending.as_ref().is_none_or(|pending| pending.request.operation != request.operation) => {},
                     Err(error) => {
                         if error.code() == Some("not_controller") { view.steering.taken(); }
-                        if matches!(error, ev_client::Error::Refused { .. }) {
+                        let refused = matches!(&error, ev_client::Error::Refused { status: 400..=499, .. })
+                            && !matches!(&error, ev_client::Error::Refused { status: 408, .. });
+                        // admission precedes receipt lookup: a refused retry
+                        // cannot disprove the earlier unknown append.
+                        let checked_receipt = error.code() == Some("conflict")
+                            && matches!(&error, ev_client::Error::Refused { status: 409, .. });
+                        if refused && (!retrying || checked_receipt) {
                             view.canvases.review.pending = None;
+                        }
+                        if refused {
                             view.refresh_canvases(cx);
                         }
                         view.canvas_failed(format!("Could not decide proposal: {error}. Your draft is retained; an unknown outcome retries the same decision."), cx);

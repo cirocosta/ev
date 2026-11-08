@@ -91,6 +91,8 @@ struct Wire {
     uploads: Vec<Vec<u8>>,
     lose_input: bool,
     lose_decision: bool,
+    refuse_decision: bool,
+    decision_refusal_code: Option<&'static str>,
 }
 
 struct Owner {
@@ -210,6 +212,25 @@ impl Owner {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                let refusal = {
+                    let wire = served.lock().unwrap();
+                    wire.decision_refusal_code
+                        .or(wire.refuse_decision.then_some("not_controller"))
+                };
+                if head.contains("/canvas-proposals/decisions ")
+                    && let Some(code) = refusal
+                {
+                    let reply =
+                        serde_json::to_vec(&serde_json::json!({"code":code,"error":code})).unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        reply.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&reply).unwrap();
+                    continue;
+                }
                 let reply = served.lock().unwrap().reply(&head, &body);
                 let Some(reply) = reply else {
                     continue;
@@ -535,6 +556,121 @@ async fn accept_uploads_exact_combined_png_retries_and_undoes_once(cx: &mut Test
         assert!(view.canvas_dirty(cx));
         assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 2);
     });
+}
+
+#[ev_gui::test]
+async fn review_unknown_accept_survives_controller_refusal(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    owner.wire.lock().unwrap().lose_decision = true;
+    let (view, cx) = setup(&owner, cx);
+    click(cx, "canvas-proposal-0");
+    click(cx, "canvas-proposal-accept");
+    settled(&view, cx).await;
+    let original = view.read_with(cx, |view, _| {
+        view.canvases
+            .review
+            .pending
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+    });
+    owner.wire.lock().unwrap().refuse_decision = true;
+    click(cx, "canvas-decision-retry");
+    settled(&view, cx).await;
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.canvases
+                .review
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.request == original)
+                || view.canvas_marks(cx).len() == 3,
+            "a controller refusal must retain the unknown accept or reconcile its receipt"
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+    });
+    view.read_with(cx, |view, cx| {
+        assert!(view.canvases.review.pending.is_none());
+        assert_eq!(view.canvas_marks(cx).len(), 3);
+        assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 2);
+        assert!(!view.canvas_dirty(cx));
+    });
+}
+
+#[ev_gui::test]
+async fn review_unknown_accept_survives_closed_refusal_and_undoes_once(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    owner.wire.lock().unwrap().lose_decision = true;
+    let (view, cx) = setup(&owner, cx);
+    click(cx, "canvas-proposal-0");
+    click(cx, "canvas-proposal-accept");
+    settled(&view, cx).await;
+    let original = view.read_with(cx, |view, _| {
+        view.canvases
+            .review
+            .pending
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+    });
+    owner.wire.lock().unwrap().decision_refusal_code = Some("closed");
+    click(cx, "canvas-decision-retry");
+    settled(&view, cx).await;
+    view.update(cx, |view, cx| {
+        // a status without this exact receipt must not resolve the operation.
+        let mut wrong = owner.wire.lock().unwrap().state.clone();
+        wrong.decisions[0].operation = "0".repeat(32);
+        view.update_canvas_state(wrong, cx);
+        // the automatic refresh may already have read the exact receipt.
+        if let Some(pending) = &view.canvases.review.pending {
+            assert_eq!(pending.request, original);
+        } else {
+            assert_eq!(view.canvas_marks(cx).len(), 3);
+        }
+        view.transcript.state.closed = true;
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+        assert!(view.canvases.review.pending.is_none());
+        assert_eq!(view.canvas_marks(cx).len(), 3);
+        assert!(!view.canvas_dirty(cx));
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+        assert_eq!(view.canvas_marks(cx).len(), 3);
+        view.transcript.state.closed = false;
+    });
+    click(cx, "annotation-Select");
+    let area = cx.debug_bounds("annotation-editor").unwrap();
+    cx.simulate_click(
+        point(area.origin.x + px(5.), area.origin.y + px(5.)),
+        Modifiers::default(),
+    );
+    cx.simulate_keystrokes("cmd-z");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.canvas_marks(cx), scene().marks);
+        assert!(view.canvas_dirty(cx));
+        assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 2);
+    });
+    assert_eq!(owner.wire.lock().unwrap().decisions.len(), 1);
+}
+
+#[ev_gui::test]
+async fn review_first_refusal_releases_the_unrecorded_decision(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    owner.wire.lock().unwrap().refuse_decision = true;
+    let (view, cx) = setup(&owner, cx);
+    click(cx, "canvas-proposal-0");
+    click(cx, "canvas-proposal-accept");
+    settled(&view, cx).await;
+    view.read_with(cx, |view, cx| {
+        assert!(view.canvases.review.pending.is_none());
+        assert_eq!(view.canvas_marks(cx), scene().marks);
+    });
+    assert_eq!(
+        owner.wire.lock().unwrap().decisions,
+        [] as [CanvasDecision; 0]
+    );
 }
 
 #[ev_gui::test]
