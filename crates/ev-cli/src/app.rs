@@ -265,7 +265,7 @@ impl App {
             if !cwd.is_dir() {
                 return Err(Error::Message(format!("{named}: not a directory")));
             }
-            Ok(cwd.to_string_lossy().into_owned())
+            crate::utf8_path(&cwd)
         } else if path.is_empty() || Path::new(path).is_absolute() {
             Ok(path.to_owned())
         } else {

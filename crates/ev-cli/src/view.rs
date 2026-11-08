@@ -90,7 +90,7 @@ pub fn session(
     }
     let request = Create {
         id: ev_client::new_input_id(),
-        cwd: directory.path.to_string_lossy().into_owned(),
+        cwd: crate::utf8_path(&directory.path)?,
         env: environment,
         ..Create::default()
     };

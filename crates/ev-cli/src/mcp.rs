@@ -27,7 +27,7 @@ impl App {
         }
         let here = || -> Result<String> {
             Ok(match args.get("cwd") {
-                "" => std::env::current_dir()?.to_string_lossy().into_owned(),
+                "" => crate::utf8_path(&std::env::current_dir()?)?,
                 cwd => cwd.to_owned(),
             })
         };
