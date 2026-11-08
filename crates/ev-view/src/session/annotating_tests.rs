@@ -982,10 +982,10 @@ fn assert_canvas(bytes: &[u8], dimensions: (u32, u32)) {
 }
 
 #[ev_gui::test]
-async fn pencil_opens_a_canvas_chip_and_cancel_leaves_nothing(cx: &mut TestAppContext) {
+async fn legacy_pencil_opens_a_canvas_chip_and_cancel_leaves_nothing(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
-    click(cx, "composer-draw");
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
     wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     cx.run_until_parked();
     view.read_with(cx, |v, cx| {
@@ -1018,10 +1018,10 @@ async fn pencil_opens_a_canvas_chip_and_cancel_leaves_nothing(cx: &mut TestAppCo
 }
 
 #[ev_gui::test]
-async fn applying_a_canvas_uploads_the_drawn_sheet(cx: &mut TestAppContext) {
+async fn legacy_applying_a_canvas_uploads_the_drawn_sheet(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
-    click(cx, "composer-draw");
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
     wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     cx.run_until_parked();
     let dimensions = view.read_with(cx, |v, _| {
@@ -1071,10 +1071,10 @@ async fn new_session_canvas_stays_local_until_the_session_exists(cx: &mut TestAp
 }
 
 #[ev_gui::test]
-async fn closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
+async fn legacy_closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
-    click(cx, "composer-draw");
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
     wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     cx.run_until_parked();
     let dimensions = view.read_with(cx, |v, _| {
@@ -1103,10 +1103,10 @@ async fn closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-async fn reopening_a_saved_canvas_and_closing_keeps_the_attachment(cx: &mut TestAppContext) {
+async fn legacy_reopening_a_saved_canvas_and_closing_keeps_the_attachment(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
-    click(cx, "composer-draw");
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas(window, cx)));
     wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     cx.run_until_parked();
     click(cx, "annotation-Rectangle");

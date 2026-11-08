@@ -52,10 +52,18 @@ impl SessionView {
     /// Whether an open annotation holds marks or is saving them: a preview
     /// opens ready to draw, and only viewing it loses nothing.
     pub(crate) fn has_image_edit(&self, cx: &ev_gui::App) -> bool {
-        self.attaching
-            .markup
-            .as_ref()
-            .is_some_and(|m| m.saving.is_some() || m.editor.read(cx).has_marks())
+        self.canvas_dirty(cx)
+            || (self.canvases.loading && self.canvases.draft.is_some())
+            || self
+                .canvases
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.pending.is_some())
+            || self
+                .attaching
+                .markup
+                .as_ref()
+                .is_some_and(|m| m.saving.is_some() || m.editor.read(cx).has_marks())
     }
 
     pub(super) fn start_markup(&mut self, cx: &mut Context<Self>) {

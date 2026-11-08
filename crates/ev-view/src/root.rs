@@ -632,7 +632,7 @@ impl Root {
             .values()
             .any(|view| view.read(cx).has_image_edit(cx))
         {
-            "Finish or cancel image annotations before quitting"
+            "Finish or discard unsaved canvas or image edits before quitting"
         } else if self.has_dirty_files(cx) {
             "Save or explicitly discard all file drafts before quitting"
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {

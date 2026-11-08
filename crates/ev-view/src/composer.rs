@@ -339,7 +339,16 @@ impl Composer<'_> {
                         .py_3()
                         .text_xs()
                         .text_color(theme::faint())
-                        .child("This session is closed"),
+                        .child("This session is closed")
+                        .children(self.draw.take().map(|draw| {
+                            footer_action(
+                                "composer-canvases",
+                                Icon::Pencil,
+                                "View saved canvases",
+                                false,
+                                draw,
+                            )
+                        })),
                 ),
             );
         }

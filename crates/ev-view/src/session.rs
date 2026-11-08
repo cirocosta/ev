@@ -290,6 +290,7 @@ pub struct SessionView {
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
     attaching: attaching::Attaching,
+    canvases: canvases::Library,
     diagram_preview: Option<visuals::Preview>,
     /// Jev's verdicts on the turns, shown under each turn's end.
     jev: crate::jev::Verdicts,
@@ -569,6 +570,7 @@ impl SessionView {
             goal_details: goal_details::Details::default(),
             exploring: exploring::Explorer::new(cx),
             attaching: attaching::Attaching::new(cx),
+            canvases: canvases::Library::new(cx),
             diagram_preview: None,
             jev: crate::jev::Verdicts::default(),
             voice,
@@ -755,6 +757,7 @@ impl SessionView {
             })
             .on_drop(|_: &inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .children(preview)
+            .children(self.canvas_overlay(window, cx))
             .children(self.entry_overlay(window, cx))
             .children(self.prompt_overlay(window, &view))
             .children(self.diagram_overlay(window, cx))
@@ -793,6 +796,7 @@ mod annotating;
 mod asking;
 mod attaching;
 mod bar;
+mod canvases;
 mod changing;
 #[cfg(test)]
 mod changing_tests;
