@@ -623,4 +623,51 @@ mod tests {
         assert!(authority.apply(&raw).is_err());
         assert_eq!(authority, before);
     }
+    #[test]
+    fn canvas_limits_preserve_existing_history() {
+        let (mut s, initial) = setup();
+        for i in 2..=128 {
+            let mut save = initial.clone();
+            save["operation"] = json!(format!("{i:032x}"));
+            save["expected_revision"] = json!(i - 1);
+            save["scene"]["revision"] = json!(i);
+            apply(&mut s, crate::TYPE_CANVAS_SAVE, "canvas_save", save);
+        }
+        let mut too_many = initial.clone();
+        too_many["operation"] = json!("8".repeat(32));
+        too_many["expected_revision"] = json!(128);
+        too_many["scene"]["revision"] = json!(129);
+        refuse(&mut s, crate::TYPE_CANVAS_SAVE, "canvas_save", too_many);
+        assert_eq!(s.canvas.latest(&"b".repeat(32)).unwrap().revision, 128);
+
+        let (mut s, initial) = setup();
+        for i in 0..7 {
+            let mut save = initial.clone();
+            save["operation"] = json!(format!("{:032x}", i + 100));
+            save["scene"]["id"] = json!(format!("{:032x}", i + 200));
+            apply(&mut s, crate::TYPE_CANVAS_SAVE, "canvas_save", save);
+        }
+        let mut ninth = initial.clone();
+        ninth["operation"] = json!(format!("{:032x}", 999));
+        ninth["scene"]["id"] = json!(format!("{:032x}", 998));
+        refuse(&mut s, crate::TYPE_CANVAS_SAVE, "canvas_save", ninth);
+
+        let (mut s, _) = setup();
+        for i in 0..32 {
+            let mut request = input();
+            request["id"] = json!(format!("{i:032x}"));
+            apply(&mut s, "input", "input", request);
+        }
+        let mut request = input();
+        request["id"] = json!(format!("{:032x}", 32));
+        refuse(&mut s, "input", "input", request);
+        assert_eq!(s.canvas.requests.len(), 32);
+
+        let (mut s, mut save) = setup();
+        s.canvas.retained_bytes = MAX_BYTES;
+        save["operation"] = json!("8".repeat(32));
+        save["expected_revision"] = json!(1);
+        save["scene"]["revision"] = json!(2);
+        refuse(&mut s, crate::TYPE_CANVAS_SAVE, "canvas_save", save);
+    }
 }
