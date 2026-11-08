@@ -408,7 +408,7 @@ impl SessionView {
                         if view.canvases.draft.as_mut().is_some_and(|draft| draft.saved(scene.clone())) {
                             view.canvases.scenes.push(scene.clone());
                             view.canvases.error = None;
-                            if let Some(surface) = &view.canvases.editor { surface.editor.update(cx, |editor, cx| editor.fail(String::new(), cx)); }
+                            if let Some(surface) = &view.canvases.editor { surface.editor.update(cx, Editor::finish_saving); }
                             if view.canvases.attach_after_save && !view.canvas_dirty(cx) {
                                 view.attaching.restore(std::slice::from_ref(&scene.preview));
                             }
@@ -955,6 +955,10 @@ mod tests {
             assert_eq!(view.canvas_marks(cx)[0].id, mark_id);
         });
         cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-error").is_none(),
+            "a successful save must not leave an empty error banner"
+        );
         let bounds = cx.debug_bounds("canvas-attach").unwrap();
         cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         let pinned = view.read_with(cx, |view, _| view.attaching.capture().0[0].clone());

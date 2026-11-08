@@ -481,6 +481,12 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn finish_saving(&mut self, cx: &mut Context<Self>) {
+        self.saving = false;
+        self.error = None;
+        cx.notify();
+    }
+
     pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         self.saving = false;
         self.error = Some(error);
