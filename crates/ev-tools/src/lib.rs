@@ -1538,6 +1538,28 @@ mod tests {
         assert!(tools.shells.settled());
     }
     #[test]
+    fn a_carried_character_is_not_counted_as_omitted() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        // the buffer then drops one byte of the second write, fewer than
+        // the three carried.
+        let first = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf '\\360\\237\\246'; sleep 0.5; head -c 1048577 /dev/zero","yield_ms":100}),
+        ));
+        assert_eq!(first["output"], "");
+        let mut running = first["running"] == true;
+        while running {
+            let next = observation(&run(
+                &tools,
+                "shell",
+                json!({"action":"poll","id":first["id"],"yield_ms":5000}),
+            ));
+            running = next["running"] == true;
+        }
+    }
+    #[test]
     fn shell_environment_and_directory_do_not_change_process_state() {
         let directory = tempfile::tempdir().unwrap();
         let before = std::env::current_dir().unwrap();

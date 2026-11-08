@@ -62,6 +62,8 @@ pub struct Observation {
     pub truncated: bool,
     #[serde(skip)]
     pub elapsed: Duration,
+    /// The bytes written since the last observation; a character split
+    /// across observations counts where it was written.
     #[serde(skip)]
     output_bytes: u64,
     #[serde(skip)]
@@ -596,10 +598,13 @@ impl Process {
                 .0;
         }
         let mut bytes = std::mem::take(&mut state.carry);
+        // the last observation counted the carried bytes as written.
+        let carried = bytes.len();
         bytes.append(&mut state.head);
         let tail = std::mem::take(&mut state.output);
-        // nothing follows a drained buffer, so it keeps no partial character.
-        let last = state.ended.is_some() && state.drained;
+        // an observation that reports the exit holds nothing back, even
+        // while a descendant keeps the pipe open.
+        let last = state.ended.is_some();
         let output_bytes = std::mem::take(&mut state.written);
         let output_lines = std::mem::take(&mut state.newlines)
             + u64::from(!std::mem::replace(&mut state.ends_line, true));
@@ -619,7 +624,7 @@ impl Process {
         // joining and validating a full buffer need not hold up the reader.
         drop(state);
         if observation.truncated {
-            let omitted = output_bytes - (bytes.len() + tail.len()) as u64;
+            let omitted = output_bytes - (bytes.len() - carried + tail.len()) as u64;
             bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
         }
         bytes.extend(tail);
