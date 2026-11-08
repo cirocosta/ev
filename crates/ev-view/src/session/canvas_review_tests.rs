@@ -323,6 +323,31 @@ fn select_original(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
 }
 
 #[ev_gui::test]
+async fn canvas_ask_keeps_input_when_session_focus_is_restored(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    select_original(&view, cx);
+    click(cx, "canvas-ask");
+    cx.update(|window, cx| view.read(cx).focus_box(window, cx));
+    cx.simulate_input("Add a publishing step");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.canvases
+                .review
+                .ask
+                .as_ref()
+                .unwrap()
+                .editor
+                .read(cx)
+                .text(),
+            "Add a publishing step"
+        );
+        assert!(view.editor.read(cx).text().is_empty());
+        assert!(view.composer_hidden());
+    });
+}
+
+#[ev_gui::test]
 async fn ask_uses_explicit_text_typed_selection_and_exact_input_retry(cx: &mut TestAppContext) {
     let owner = Owner::new();
     owner.wire.lock().unwrap().lose_input = true;

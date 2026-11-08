@@ -64,6 +64,20 @@ struct Surface {
 }
 
 impl Library {
+    pub(super) fn is_open(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &ev_gui::App) -> bool {
+        let Some(surface) = &self.editor else {
+            return false;
+        };
+        if !self.review.focus(window, cx) {
+            surface.editor.read(cx).focus(window);
+        }
+        true
+    }
+
     pub(super) fn new(cx: &mut Context<SessionView>) -> Self {
         cx.on_release(|view, cx| {
             view.canvases.free(cx);

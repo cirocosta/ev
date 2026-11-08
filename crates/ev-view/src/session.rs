@@ -355,6 +355,7 @@ impl SessionView {
             || self.draft.is_some()
             || self.feed_search.is_some()
             || self.attaching.markup.is_some()
+            || self.canvases.is_open()
             || self.prompt_inspector.is_some()
             || self.diagram_preview.is_some()
             || self.answering()
@@ -370,6 +371,9 @@ impl SessionView {
 
     /// Puts the cursor in the surface in front, or else the message box.
     pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
+        if self.canvases.focus(window, cx) {
+            return;
+        }
         if self.presentation.managed && self.file_focused() {
             self.focus_open_file(window, cx);
             return;

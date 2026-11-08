@@ -47,6 +47,12 @@ struct PendingDecision {
 }
 
 impl Review {
+    pub(super) fn focus(&self, window: &mut Window, cx: &ev_gui::App) -> bool {
+        let Some(ask) = &self.ask else { return false };
+        ask.editor.read(cx).focus_handle(cx).focus(window);
+        true
+    }
+
     pub(super) fn replace(&mut self, state: &CanvasState) {
         self.proposals.clone_from(&state.proposals);
         self.requests.clone_from(&state.requests);
