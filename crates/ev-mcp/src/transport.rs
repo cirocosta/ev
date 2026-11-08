@@ -196,7 +196,7 @@ impl Connection {
                     {
                         Ok(value) => value?,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(_) => return Err(err("MCP stdio connection closed").into()),
+                        Err(_) => return Err(err(STDIO_CLOSED).into()),
                     };
                     if value.get("method").and_then(Value::as_str)
                         == Some("notifications/tools/list_changed")
@@ -249,7 +249,7 @@ impl Connection {
                     Ok(value) => value?,
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        return Err(err("MCP stdio connection closed"));
+                        return Err(err(STDIO_CLOSED));
                     }
                 };
                 if value["method"].as_str() == Some("notifications/tools/list_changed") {
@@ -354,6 +354,8 @@ fn rpc_result(mut value: Value) -> Result<Value> {
         .and_then(|value| value.remove("result"))
         .ok_or_else(|| err("MCP response omitted result"))
 }
+/// Where a stdio server's reason for exiting can be read.
+const STDIO_CLOSED: &str = "MCP stdio connection closed; the server's stderr goes to the ev server's stderr (server.log when ev started it)";
 impl Process {
     fn spawn(
         entry: &Entry,
@@ -370,7 +372,9 @@ impl Process {
             .envs(&env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // the server's own account of a failure belongs in ev's log, not
+            // in a reply the model reads, where it could carry a secret.
+            .stderr(Stdio::inherit());
         #[cfg(unix)]
         cmd.process_group(0);
         let child = cmd
@@ -463,7 +467,7 @@ fn read_stdio(
     while !stop_reader.load(Ordering::Acquire) {
         match output.read(&mut chunk) {
             Ok(0) => {
-                let _ = sender.try_send(Err(err("MCP stdio connection closed")));
+                let _ = sender.try_send(Err(err(STDIO_CLOSED)));
                 break;
             }
             Ok(n) => {
