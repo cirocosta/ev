@@ -87,6 +87,11 @@ pub fn run(inbox: Receiver<Msg>, outbox: Sender<Msg>, show: impl Fn(u64, Status)
 
 impl<S: Fn(u64, Status)> Coordinator<S> {
     fn start(&mut self) {
+        // a press already past the tap's own check can arrive here after the
+        // setting went off, which must not open the microphone.
+        if !crate::enabled() {
+            return;
+        }
         // the previous session is still finishing or shutting down.
         if self.current.is_some() {
             return;

@@ -254,8 +254,15 @@ off macOS:
   `dev.ev.view`); `ev-launch` runs `ev view --exec`, so the app goes through
   the same launcher as the command line;
 - places Linux workers, when built, under `Resources/ev-workers`;
-- ad-hoc signs and verifies the bundle, then writes `dist/ev.app` and
+- signs and verifies the bundle, then writes `dist/ev.app` and
   `dist/ev-VERSION-macos-ARCH.zip`.
+
+Signing uses the identity in `SIGN_IDENTITY`, which
+`make signing-setup` pins in the ignored `.signing.local.mk`. A configured
+identity must exist, or the install fails before anything is replaced; with none
+configured both scripts sign ad hoc and warn. Only a stable identity keeps the
+Accessibility and Microphone grants across rebuilds, so an ad-hoc archive may
+need them granted again after an update. See [dictation](dictation.md#permissions).
 
 `MACOS_VERSION` (three numeric parts, default `0.1.0`) and `MACOS_BUILD`
 (a positive integer) set the bundle versions. The result is ad-hoc signed

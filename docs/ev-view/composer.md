@@ -252,8 +252,8 @@ in the `VoiceHub` global, follows it for the whole window. Start it with
 `/voice` or the `app.voice` action (no default key); starting takes
 control, because the voice sends input as this viewer. The bar
 ([voice/bar.rs](../../crates/ev-view/src/voice/bar.rs)) reads Connecting,
-Listening, Speaking, Muted, or "Voice stopped", and dictation is refused
-while a voice is on. The level meter
+Listening, Speaking, Muted, or "Voice stopped". Dictation is independent of
+it and can run at the same time. The level meter
 ([voice/meter.rs](../../crates/ev-view/src/voice/meter.rs)) draws over the
 window in a slot the box leaves for it, so level frames redraw neither the
 feed nor the sidebar.

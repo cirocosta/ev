@@ -14,17 +14,18 @@ separate frontend to the same backend.
 ## Turning it on
 
 A tap that sees every keystroke is not for every viewer, so it is opt-in and
-`"dictation": true` in `settings.json` is what turns it on. A save applies it to
-the running viewer; at launch the saved value applies.
+`"dictation": true` in `settings.json` is what turns it on. The viewer applies the
+saved value at launch, and again whenever Settings loads or successfully saves
+that file.
 
 With the setting off, ev creates no tap, shows no menu bar item and asks for no
 permission, even when Accessibility was already granted for the computer tool.
 
 Closing the last window leaves dictation working, because the process stays
 alive. Quitting ev stops it, and that is expected. Two viewers in different
-`EV_STATE` scopes both install a tap; the newest swallows the key before the
-older one sees it, and the older takes over when the newest quits, because taps
-are inserted at the head of the session tap list.
+`EV_STATE` scopes each install a tap; head insertion should make the newest
+swallow the key before the older one sees it, and the older take over when the
+newest quits, but that handover has not been measured on a Mac.
 
 ## Threads
 
@@ -145,7 +146,7 @@ make dictation-e2e                        # TextEdit and ev's composer; takes th
 | Variable | Effect |
 | --- | --- |
 | `EV_DICTATION_INPUT` | a PCM16 mono 24 kHz WAV replaces the microphone, e.g. `say -o fox.wav --data-format=LEI16@24000 "hello"` |
-| `EV_DICTATION_DEBUG` | also log gestures, update kinds and lengths, `publish` to `render` and tap-to-callback delays |
+| `EV_DICTATION_DEBUG` | also log gestures, update kinds and lengths, `publish` to `render` delays, and tap delays |
 | `EV_DICTATION_PREVIEW_STEADY` | with `dictation-preview`, show one second of quiet listening, then continuous synthetic peaks |
 | `EV_VIEW_DICTATION` | `0` keeps the tap out of a debug build |
 
@@ -158,7 +159,9 @@ keys typed into the debugger, and macOS may not disable the tap. Set
 `EV_VIEW_DICTATION=0` for debug builds.
 
 The state log is `~/Library/Logs/ev-dictation.log`. It records states, lengths,
-gestures and delays, never transcript text.
+gestures and delays, never transcript text. Tap delays are reported once per 500
+keys as `tap delay n=500 p99=<ns> max=<ns>`, because a write per keystroke would
+make every app wait on the log and would perturb the very latency it measures.
 
 ## Cues
 

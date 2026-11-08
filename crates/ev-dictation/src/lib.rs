@@ -39,7 +39,7 @@ use hotkey::Gesture;
 use std::{
     sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread,
@@ -48,15 +48,32 @@ use std::{
 /// Whether the tap acts on keystrokes. The tap reads it on every event and
 /// passes everything through while it is false.
 static ENABLED: AtomicBool = AtomicBool::new(false);
-/// Set by the first enable: grants are asked for and the tap installed once,
-/// because `hotkey::install` leaks a tap per call.
+/// Bumped on every flip. The tap compares it instead of the flag, so turning
+/// dictation off and on with no key in between still drops a stale hold.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Set once Accessibility is trusted; the tap is spawned on demand after that.
+static TRUSTED: AtomicBool = AtomicBool::new(false);
+/// Set when grants were first asked for, so they are asked for once.
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Set while the tap thread runs. A refused tap clears it, so a later enable
+/// can try again instead of needing a relaunch.
+static TAP: AtomicBool = AtomicBool::new(false);
 static OUTBOX: OnceLock<Sender<Msg>> = OnceLock::new();
+/// Set by the first install, so a second one cannot panic on the menu bar.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether dictation is on; read by the coordinator and the tap.
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
 
 /// Builds the overlay and the menu bar, and starts the coordinator thread
 /// every gesture and session update goes through.
 #[cfg(target_os = "macos")]
 pub fn install(mtm: objc2::MainThreadMarker) {
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     overlay::install(mtm);
     menu_bar::install(mtm);
     start_coordinator();
@@ -84,40 +101,42 @@ fn start_coordinator() {
 /// Turns computer-wide dictation on or off. Off by default: with it off ev
 /// creates no tap and shows no permission prompt.
 pub fn set_enabled(enabled: bool) {
-    if !enabled {
-        // stop first, so a hold in progress cannot outlive the setting.
-        stop();
-        ENABLED.store(false, Ordering::SeqCst);
-        return;
-    }
-    ENABLED.store(true, Ordering::SeqCst);
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    // the flag settles first, so a gesture that slips past the tap's check
+    // cannot start a session after the coordinator was told to stop.
+    ENABLED.store(enabled, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
-    menu_bar::set_visible(true);
-    install_once();
+    menu_bar::set_visible(enabled);
+    if enabled {
+        enable();
+    } else {
+        stop();
+    }
 }
 
-/// The grants and the tap are installed by the first enable only, because
-/// `hotkey::install` leaks a tap per call.
+/// Asks for the grants once, then spawns the tap whenever the setting is on.
 #[cfg(target_os = "macos")]
-fn install_once() {
+fn enable() {
     if STARTED.swap(true, Ordering::SeqCst) {
+        // a tap installed while the setting was off passes every event through,
+        // so ask for one now.
+        spawn_tap();
         return;
     }
     permissions::request_microphone();
-    permissions::when_accessibility_trusted(spawn_tap);
+    permissions::when_accessibility_trusted(|| {
+        TRUSTED.store(true, Ordering::SeqCst);
+        spawn_tap();
+    });
 }
 
-/// Nothing to install where there is no panel, menu bar or tap.
+/// Nothing to enable where there is no panel, menu bar or tap.
 #[cfg(not(target_os = "macos"))]
-fn install_once() {
-    STARTED.store(true, Ordering::SeqCst);
-}
+fn enable() {}
 
 /// Ends a hold that is already running, so turning the setting off never
 /// leaves the microphone open.
 fn stop() {
-    #[cfg(target_os = "macos")]
-    menu_bar::set_visible(false);
     if let Some(outbox) = OUTBOX.get() {
         let _ = outbox.send(Msg::Hotkey(Gesture::Cancel));
     }
@@ -127,23 +146,34 @@ fn stop() {
 /// its own run loop instead of ev-view's main thread, which draws frames.
 #[cfg(target_os = "macos")]
 fn spawn_tap() {
+    // Accessibility may have arrived after the user turned dictation off.
+    if !ENABLED.load(Ordering::SeqCst) || !TRUSTED.load(Ordering::SeqCst) {
+        return;
+    }
+    if TAP.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let Some(outbox) = OUTBOX.get().cloned() else {
+        TAP.store(false, Ordering::SeqCst);
         return;
     };
     let spawned = thread::Builder::new()
         .name("dictation-tap".into())
-        .spawn(move || {
-            match hotkey::install(outbox, &ENABLED) {
-                Ok(()) => {
-                    log::write("keyboard tap installed");
-                    show(0, Status::Idle);
-                }
-                Err(error) => show(0, Status::Error(error.into())),
+        .spawn(move || match hotkey::install(outbox, &ENABLED, &EPOCH) {
+            Ok(()) => {
+                log::write("keyboard tap installed");
+                show(0, Status::Idle);
+                // the tap source lives on this thread's run loop, forever.
+                sys::run_current_loop();
             }
-            // the tap source lives on this thread's run loop, forever.
-            sys::run_current_loop();
+            Err(error) => {
+                // nothing was installed, so a later enable may try again.
+                TAP.store(false, Ordering::SeqCst);
+                show(0, Status::Error(error.into()));
+            }
         });
     if let Err(error) = spawned {
+        TAP.store(false, Ordering::SeqCst);
         show(
             0,
             Status::Error(format!("keyboard tap thread did not start: {error}")),
@@ -167,13 +197,12 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_tap_flag_follows_the_setting_and_a_second_enable_is_a_no_op() {
-        use super::{ENABLED, STARTED, set_enabled};
+        use super::{ENABLED, set_enabled};
         use std::sync::atomic::Ordering;
 
         assert!(!ENABLED.load(Ordering::Relaxed));
         set_enabled(true);
         assert!(ENABLED.load(Ordering::Relaxed));
-        assert!(STARTED.load(Ordering::Relaxed));
         set_enabled(true);
         assert!(ENABLED.load(Ordering::Relaxed));
         set_enabled(false);
