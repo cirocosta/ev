@@ -997,7 +997,8 @@ const SUBMIT_PAUSE: Duration = Duration::from_millis(500);
 /// for `bound`, or `REMOTE_SUBMIT_BOUND` without one. The server accepts an
 /// input id once, so a request whose answer was lost is sent again
 /// unchanged. A signal ends the wait between attempts, so `stop_turn` is
-/// not held behind it.
+/// not held behind it. Meanwhile the follow stream is not read; if the
+/// server drops it, the follow loop resumes from its cursor.
 fn submit_until(
     client: &Client,
     session: &str,
@@ -1012,6 +1013,9 @@ fn submit_until(
             Err(error) if error.transient() && !STOPPING.load(Ordering::Acquire) => {
                 server_lost(&mut lost, &error.to_string(), Some(bound), resume)?;
                 std::thread::sleep(SUBMIT_PAUSE);
+                if STOPPING.load(Ordering::Acquire) {
+                    return Err(error.into());
+                }
             }
             sent => return Ok(sent?),
         }
