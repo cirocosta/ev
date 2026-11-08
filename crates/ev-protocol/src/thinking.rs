@@ -26,7 +26,7 @@ impl ThinkingBudget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub enum Thinking {
     Delta {
         turn: String,
@@ -231,6 +231,13 @@ mod tests {
         t.push(&event(4,"thinking",json!({"op":"end","turn":"t","segment":"a","duration_ms":123,"truncated":false,"interrupted":false})));
         assert!(t.state.validate_event(&delta(5, "a", "reused")).is_err());
         assert!(t.state.validate_event(&delta(5, "b", "new")).is_ok());
+    }
+    #[test]
+    fn an_end_with_a_newer_field_closes_the_segment() {
+        let mut t = initial();
+        t.push(&delta(3, "a", "x"));
+        t.push(&event(4,"thinking",json!({"op":"end","turn":"t","segment":"a","duration_ms":5,"truncated":false,"interrupted":false,"deferred_ms":3})));
+        assert!(t.state.thinking.is_none());
     }
     #[test]
     fn thinking_coalesces_without_response_or_model_messages() {
