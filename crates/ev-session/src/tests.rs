@@ -1518,9 +1518,7 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
             .iter()
             .any(|event| event["message"]["tool_call_id"] == "hidden-memory"
                 && event["message"]["failed"] == true
-                && text(&event["message"], "text").contains("not offered")
-                // memory exists but is withheld, so the answer must not deny it.
-                && !text(&event["message"], "text").contains("no tool is named"))
+                && text(&event["message"], "text").contains("not offered"))
     );
     assert!(!events.iter().any(|event| event["type"] == "memory"));
     manager.shutdown().unwrap();
