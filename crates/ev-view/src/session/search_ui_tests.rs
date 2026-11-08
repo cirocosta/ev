@@ -205,7 +205,6 @@ fn search_footer_shares_mode_layout_without_message_controls(cx: &mut TestAppCon
         assert!(indicator.left() >= footer.left() && indicator.right() <= footer.right());
         assert!(cx.debug_bounds("composer-mode-icon").is_none());
         assert!(cx.debug_bounds("composer-send-button").is_none());
-        assert!(cx.debug_bounds("composer-dictation-hint").is_none());
         assert!(cx.debug_bounds("composer-model-menu").is_none());
     }
 }

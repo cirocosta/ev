@@ -116,7 +116,6 @@ impl SessionView {
         let command_draft =
             draft.is_some() && matches!(composer, "/plan implement" | "/plan implement goal");
         if self.plan_draft.submitting
-            || self.dictation.is_some()
             || self.fork_composer.is_some()
             || !self.fork_recoveries.is_empty()
             || self.file_blocks_close(cx)

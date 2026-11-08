@@ -235,16 +235,11 @@ pub enum Chips<'a> {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Dictation {
-    Unavailable,
-    Ready,
-    Recording,
-}
-
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
     pub send_focus: Option<ev_gui::FocusHandle>,
+    /// Whether the session is still being set up, which changes the hint.
+    pub initial: bool,
     pub mode: Mode,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
@@ -270,8 +265,6 @@ pub struct Composer<'a> {
     pub input_height: Option<f32>,
     pub closed: bool,
     pub send_disabled: bool,
-    /// Whether a dictation holds the box: nothing sends until it ends.
-    pub dictation: Dictation,
 }
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
@@ -292,12 +285,7 @@ impl Composer<'_> {
                     },
                 )
                 .into(),
-            _ => crate::shortcuts::hints::composer(
-                self.send_disabled,
-                self.voice.is_some(),
-                self.dictation == Dictation::Recording,
-                cx,
-            ),
+            _ => crate::shortcuts::hints::composer(cx),
         }
     }
 
@@ -308,22 +296,10 @@ impl Composer<'_> {
         destination: Option<AnyElement>,
         mode: Mode,
     ) -> ev_gui::Div {
-        let hint = self.hint(cx);
-        let hint = if self.dictation == Dictation::Unavailable {
-            Hint::Text("@ adds project or working context".into())
-        } else if cfg!(target_os = "macos")
-            && ((self.dictation == Dictation::Recording) || self.voice.is_none())
-            && !matches!(self.chips, Chips::Commands { .. })
-        {
-            let view = self.choice.view.clone();
-            Hint::Dictation {
-                active: (self.dictation == Dictation::Recording),
-                toggle: Box::new(move |_, window, cx| {
-                    view.update(cx, |view, cx| view.toggle_dictation(window, cx));
-                }),
-            }
+        let hint = if self.initial {
+            "@ adds project or working context".into()
         } else {
-            Hint::Text(hint)
+            self.hint(cx)
         };
         let settings = if destination.is_some() {
             div()
@@ -822,11 +798,6 @@ fn control_status(control: &Control) -> Option<String> {
     }
 }
 
-enum Hint {
-    Text(SharedString),
-    Dictation { active: bool, toggle: OnClick },
-}
-
 fn submit_button(
     control: &Control,
     send_disabled: bool,
@@ -931,7 +902,7 @@ pub fn search_footer(
         div()
             .text_color(theme::muted())
             .child(format!("{model}  {effort}")),
-        Hint::Text(hint.to_owned().into()),
+        hint.to_owned().into(),
         div().flex().items_center().children(stop),
         Mode::Search.footer_indicator(),
     )
@@ -941,48 +912,11 @@ pub fn search_footer(
 fn metadata(
     control: &Control,
     pickers: ev_gui::Div,
-    hint: Hint,
+    hint: SharedString,
     actions: ev_gui::Div,
     indicator: Option<AnyElement>,
 ) -> ev_gui::Div {
     let has_indicator = indicator.is_some();
-    let (text, mic) = match hint {
-        Hint::Text(text) => (Some(text), None),
-        Hint::Dictation { active, toggle } => (
-            None,
-            Some(
-                clickable("composer-dictation-hint")
-                    .debug_selector(|| "composer-dictation-hint".into())
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .hover(|button| button.bg(theme::hover()))
-                    .on_click(toggle)
-                    .tooltip(move |_, cx| {
-                        cx.new(move |_| {
-                            crate::cards::Tip(if active {
-                                "Stop dictation"
-                            } else {
-                                "Click to dictate, or hold left Option-Space"
-                            })
-                        })
-                        .into()
-                    })
-                    .child(icons::icon(
-                        Icon::Mic,
-                        15.,
-                        if active {
-                            theme::accent()
-                        } else {
-                            theme::faint()
-                        },
-                    )),
-            ),
-        ),
-    };
     div()
         .debug_selector(|| "composer-footer".into())
         .min_h(px(28.))
@@ -1010,16 +944,15 @@ fn metadata(
                 .text_color(theme::faint())
                 .child(status)
         }))
-        .children(text.map(|text| {
+        .child(
             div()
                 .debug_selector(|| "composer-shortcut-hint".into())
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(text)
-        }))
-        .children(mic)
+                .child(hint),
+        )
         .child(actions.flex_none().ml_auto())
 }
 
@@ -1085,7 +1018,7 @@ mod tests {
         send_disabled: bool,
         send: OnClick,
         pickers: ev_gui::Div,
-        hint: Hint,
+        hint: SharedString,
     ) -> ev_gui::Div {
         metadata(
             control,
@@ -1304,38 +1237,6 @@ mod tests {
         }
     }
 
-    struct DictationFooter(std::rc::Rc<std::cell::Cell<usize>>);
-    impl Render for DictationFooter {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let clicks = self.0.clone();
-            footer(
-                &Control::Mine,
-                true,
-                Box::new(|_, _, _| {}),
-                div(),
-                Hint::Dictation {
-                    active: false,
-                    toggle: Box::new(move |_, _, _| clicks.set(clicks.get() + 1)),
-                },
-            )
-        }
-    }
-
-    #[ev_gui::test]
-    fn empty_dictation_hint_is_a_clickable_icon_not_a_sentence(cx: &mut TestAppContext) {
-        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
-        let (_, cx) = cx.add_window_view(|_, _| DictationFooter(clicks.clone()));
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("composer-shortcut-hint").is_none());
-        let mic = cx.debug_bounds("composer-dictation-hint").unwrap();
-        let send = cx.debug_bounds("composer-send-button").unwrap();
-        assert_eq!(mic.size.width, px(28.));
-        assert!(mic.right() <= send.left());
-        cx.simulate_click(mic.center(), ev_gui::Modifiers::default());
-        cx.simulate_click(mic.center(), ev_gui::Modifiers::default());
-        assert_eq!(clicks.get(), 2);
-    }
-
     struct FooterFixture(Control);
 
     impl Render for FooterFixture {
@@ -1347,7 +1248,7 @@ mod tests {
                 div()
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
-                Hint::Text("Ctrl+Enter".into()),
+                "Ctrl+Enter".into(),
             )
         }
     }
@@ -1414,7 +1315,7 @@ mod tests {
                     open: None,
                     view: &self.view,
                 }),
-                Hint::Text("Enter to send, Cmd+Enter to queue".into()),
+                "Enter to send, Cmd+Enter to queue".into(),
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()

@@ -18,7 +18,6 @@ impl SessionView {
             })
             && !self.transcript.state.closed
             && self.fork_composer.is_none()
-            && self.dictation.is_none()
             && self.reviewing.composing.is_none()
     }
 
@@ -26,7 +25,6 @@ impl SessionView {
         if active
             && (self.asking.draft.is_none()
                 || self.fork_composer.is_some()
-                || self.dictation.is_some()
                 || (self.composer_hidden() && !self.answering()))
         {
             return;
@@ -128,7 +126,6 @@ impl SessionView {
         self.asking.active = draft.is_some()
             && !self.has_local_work(cx)
             && !self.composer_hidden()
-            && self.dictation.is_none()
             && self.draft_count() == 0
             && self.submitting.is_none()
             && crate::composer::Mode::of(

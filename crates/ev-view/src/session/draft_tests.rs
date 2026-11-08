@@ -130,16 +130,14 @@ fn edit_draft_precedes_slash_routing_and_hidden_composer_actions_are_refused(
     view.read_with(cx, |view, _| assert!(view.slash.items.is_some()));
     cx.simulate_keystrokes("ctrl-g");
     draw(cx);
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             assert!(view.draft.is_some());
             assert!(!view.changing.open, "EditDraft must not execute /changes");
             for (queue, take) in [(false, false), (true, false), (false, true)] {
                 view.send(queue, take, cx);
             }
-            view.start_dictation_with(window, cx, || unreachable!("dictation behind draft"));
             assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
-            assert!(view.dictation.is_none());
             assert!(view.attaching.pending.is_empty());
             assert_eq!(view.editor.read(cx).text(), "/changes");
             assert!(!view.changing.open);

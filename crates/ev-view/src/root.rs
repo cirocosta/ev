@@ -599,9 +599,6 @@ impl Root {
 
     fn keep_window_open(&mut self, close_window: bool, cx: &mut Context<Self>) -> bool {
         self.save_workbench(cx);
-        if let Some(session) = &self.session {
-            session.update(cx, SessionView::cancel_dictation);
-        }
         // unsubmitted archive reviews are dismissible, just like navigation away.
         let why = if self
             .archive_review

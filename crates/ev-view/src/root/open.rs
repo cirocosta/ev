@@ -209,10 +209,7 @@ impl Root {
             return;
         }
         if let Some(session) = &self.session {
-            session.update(cx, |view, cx| {
-                view.cancel_dictation(cx);
-                view.workbench_mode(false, cx);
-            });
+            session.update(cx, |view, cx| view.workbench_mode(false, cx));
         }
         self.clear_page();
         self.selected = Some(key.clone());
@@ -572,10 +569,7 @@ impl Root {
         }
         self.hide_settings(cx);
         if let Some(session) = &self.session {
-            session.update(cx, |view, cx| {
-                view.cancel_dictation(cx);
-                view.workbench_mode(false, cx);
-            });
+            session.update(cx, |view, cx| view.workbench_mode(false, cx));
         }
         let retained_events = if same {
             Some(self.page_events.clone())

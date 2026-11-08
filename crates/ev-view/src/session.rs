@@ -200,8 +200,6 @@ pub struct SessionView {
     editor: Entity<Editor>,
     initial: Option<initial::State>,
     draft: Option<crate::draft_editor::Surface>,
-    dictation: Option<dictating::Active>,
-    dictation_generation: u64,
     /// What the view knows of control, and the calls that need it.
     steering: Steering,
     /// Input this viewer sent that the server has not yet recorded.
@@ -349,8 +347,8 @@ impl SessionView {
 
     /// Whether another surface hides the message box: the file editor,
     /// Changes, a draft, search, markup, an inspector, a preview, a question
-    /// or a review comment; its draft stays, but nothing may send, dictate
-    /// or attach into it unseen.
+    /// or a review comment; its draft stays, but nothing may send or
+    /// attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
         !self.conversation_in_front()
             || self.draft.is_some()
@@ -527,8 +525,6 @@ impl SessionView {
             editor,
             initial: None,
             draft: None,
-            dictation: None,
-            dictation_generation: 0,
             steering: Steering::new(cx),
             sending: Vec::new(),
             unsent: None,
@@ -805,7 +801,6 @@ mod compacting_tests;
 mod compaction;
 mod composing;
 mod context_dock;
-mod dictating;
 #[cfg(test)]
 mod draft_tests;
 mod drawing;

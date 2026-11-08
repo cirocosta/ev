@@ -803,7 +803,7 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
 struct RetainedHints(std::rc::Rc<std::cell::RefCell<(String, String)>>);
 impl Render for RetainedHints {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let composer = hints::composer(false, false, false, cx).to_string();
+        let composer = hints::composer(cx).to_string();
         let starting = hints::starting(cx);
         *self.0.borrow_mut() = (composer.clone(), starting.clone());
         div().child(composer).child(starting)

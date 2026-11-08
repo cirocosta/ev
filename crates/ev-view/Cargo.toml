@@ -13,8 +13,6 @@ ev-view-editor = { path = "../ev-view-editor" }
 ev-view-terminal = { path = "../ev-view-terminal" }
 chrono.workspace = true
 ev-client.workspace = true
-ev-voice = { path = "../ev-voice" }
-ev-provider = { path = "../ev-provider" }
 ev-mermaid.workspace = true
 ev-protocol.workspace = true
 ev-gui.workspace = true

@@ -71,9 +71,6 @@ impl Root {
         self.palette = super::palette::State::Closed;
         self.menu = None;
         self.hide_card(cx);
-        if let Some(view) = &self.session {
-            view.update(cx, crate::session::SessionView::cancel_dictation);
-        }
         let view = cx.new(|cx| ConnectMachine::new(scan, cx));
         let events = cx.subscribe(&view, |root, view, event, cx| {
             if root

@@ -97,7 +97,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !draft.is_empty() {
-            let current = self.editor.read(cx).draft_text();
+            let current = self.editor.read(cx).text();
             let text = if current.is_empty() {
                 draft.to_owned()
             } else {
@@ -125,8 +125,6 @@ impl SessionView {
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
                 _ if view.initial_event(*e, cx) => {}
                 _ if view.feed_search.is_some() => {}
-                EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
-                _ if view.dictation.is_some() => {}
                 _ if view.reviewing.composing.is_some() => {}
                 EditorEvent::EditDraft => view.edit_draft(cx),
                 EditorEvent::Pasted => view.attach_pasted(cx),
@@ -145,11 +143,6 @@ impl SessionView {
             // a change of the box redraws this view, an ancestor of the
             // box, but leaves the transcript pane as it was drawn.
             cx.observe(editor, |view, _, cx| {
-                if view.dictation.is_some()
-                    && !view.editor.read(cx).dictation_is(view.dictation_generation)
-                {
-                    view.cancel_dictation(cx);
-                }
                 view.panes.box_changed();
                 view.edited(cx);
             }),
@@ -181,7 +174,7 @@ impl SessionView {
             cx.notify();
             return;
         }
-        if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
+        if self.composer_hidden() || self.submitting.is_some() {
             return;
         }
         if self.fork_composer.is_some() {
@@ -322,7 +315,7 @@ impl SessionView {
         if self.transcript.state.seen(&input.id) {
             return;
         }
-        let text = composer::stack(&input.text, self.editor.read(cx).draft_text());
+        let text = composer::stack(&input.text, self.editor.read(cx).text());
         self.editor
             .update(cx, |editor, cx| editor.set_text(&text, cx));
         self.restore_attachments(&input.attachments);
@@ -422,9 +415,6 @@ impl SessionView {
             self.slash = Slash::default();
             return;
         }
-        if self.dictation.is_some() {
-            return;
-        }
         if self.fork_composer.is_some() {
             self.slash = Slash::default();
             self.editor
@@ -490,9 +480,6 @@ impl SessionView {
 
     /// Takes a suggestion: runs its command, or shows its choices.
     pub fn pick_slash(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         let Some(pick) = self
             .slash
             .items
@@ -532,7 +519,7 @@ impl SessionView {
         draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.is_some() || (draft.is_some() && self.submitting.is_some()) {
+        if draft.is_some() && self.submitting.is_some() {
             return;
         }
         if command == Command::Search {
@@ -965,16 +952,8 @@ impl SessionView {
         let empty = self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0
             && self.attaching.pending.is_empty();
-        let chips = if self.dictation.is_some() {
-            Chips::None
-        } else {
-            self.chips()
-        };
-        let voice = if self.dictation.is_some() {
-            self.dictation_bar(view, cx)
-        } else {
-            self.voice_bar(view, cx)
-        };
+        let chips = self.chips();
+        let voice = self.voice_bar(view, cx);
         let surface_height = f32::from(self.surface_size(window).height);
         Composer {
             editor: &self.editor,
@@ -998,6 +977,7 @@ impl SessionView {
             },
             chips,
             send_focus: self.initial.as_ref().map(|initial| initial.send.clone()),
+            initial: self.initial.is_some(),
             planning: self.planning_document(view),
             attachments: self.attachment_row(view),
             voice,
@@ -1023,7 +1003,6 @@ impl SessionView {
             closed: self.transcript.state.closed,
             send_disabled: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()
-                || self.dictation.is_some()
                 || self.submitting.is_some()
                 || self.initial.as_ref().is_some_and(|initial| initial.pending)
                 || self
@@ -1032,13 +1011,6 @@ impl SessionView {
                     .as_ref()
                     .and_then(|items| items.get(self.slash.at))
                     .is_some_and(|s| s.pick == Pick::Unavailable),
-            dictation: if self.showcase.offline() || self.initial.is_some() {
-                composer::Dictation::Unavailable
-            } else if self.dictation.is_some() {
-                composer::Dictation::Recording
-            } else {
-                composer::Dictation::Ready
-            },
         }
         .render(
             Box::new(cx.listener(|view, _, _, cx| view.send(false, true, cx))),
@@ -1081,15 +1053,12 @@ mod tests {
             assert!(cx.debug_bounds("composer-mode-icon").is_none());
             let footer = cx.debug_bounds("composer-footer").unwrap();
             assert!(footer.top() >= compose.bottom());
-            let mut controls = vec![
+            let controls = vec![
                 "composer-picker-Model",
                 "composer-picker-Effort",
                 "composer-send-button",
             ];
-            if cfg!(target_os = "macos") {
-                assert!(cx.debug_bounds("composer-shortcut-hint").is_none());
-                controls.push("composer-dictation-hint");
-            }
+            assert!(cx.debug_bounds("composer-shortcut-hint").is_some());
             for selector in controls {
                 let bounds = cx.debug_bounds(selector).unwrap();
                 assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");

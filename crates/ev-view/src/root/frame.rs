@@ -363,27 +363,18 @@ impl Root {
     }
 
     /// Lets the voice's meter draw only while the window shows the
-    /// session the voice is on, or the session that dictates, which shows
-    /// the microphone alone.
+    /// session the voice is on.
     fn show_meter(&self, cx: &Context<Self>) {
         let Some(hub) = &self.voice else { return };
         let voice = hub.read(cx);
-        let dictating = self.shows_conversation()
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.read(cx).dictating());
         let shown = !self.settings.visible
-            && (dictating
-                || self.page.is_none()
-                    && voice.state.attached()
-                    && self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|(_, id)| *id == voice.state.session));
-        let meter = voice.meter.read(cx);
-        meter.visible.set(shown);
-        meter.single.set(dictating);
+            && self.page.is_none()
+            && voice.state.attached()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|(_, id)| *id == voice.state.session);
+        voice.meter.read(cx).visible.set(shown);
     }
 }
 

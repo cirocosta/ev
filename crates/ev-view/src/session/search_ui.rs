@@ -169,7 +169,6 @@ impl SessionView {
         if self.file_focused()
             || self.draft.is_some()
             || self.changing.open
-            || self.dictation.is_some()
             || self.editor.read(cx).draft_snapshot().is_none()
         {
             return false;

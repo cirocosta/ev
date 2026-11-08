@@ -143,13 +143,6 @@ pub struct Session {
     control: Control,
 }
 impl Session {
-    pub fn start(
-        configure: impl FnOnce() -> Result<Config, Error> + Send + 'static,
-        update: impl FnMut(Update) + Send + 'static,
-    ) -> Result<Self, Error> {
-        Self::start_inner(configure, update, None)
-    }
-
     /// Opt-in envelope telemetry, independent of transcription and credentials.
     /// Both callbacks run on the session worker and must return promptly. Peaks
     /// use the existing capture input, never a second audio stream.
@@ -1157,7 +1150,7 @@ mod session_tests {
         let (entered, ready) = mpsc::sync_channel(1);
         let (release, released) = mpsc::sync_channel(1);
         let (events, receive) = mpsc::channel();
-        let session = Session::start(
+        let session = Session::start_with_waveform(
             move || {
                 entered.send(()).unwrap();
                 released.recv().unwrap();
@@ -1166,11 +1159,13 @@ mod session_tests {
             move |update| {
                 events.send(update).unwrap();
             },
+            |_| {},
         )
         .unwrap();
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
-        let second = Session::start(
+        let second = Session::start_with_waveform(
             || panic!("busy frontend must not evaluate policy or open capture"),
+            |_| {},
             |_| {},
         );
         assert!(second.err().unwrap().to_string().contains("already active"));

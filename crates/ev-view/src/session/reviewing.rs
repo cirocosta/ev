@@ -259,7 +259,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_dictation(cx);
         // opening a comment keeps its target in view, not the search's old position.
         self.leave_feed_search(cx);
         if matches!(composing.spot.part, review::Part::Block(..)) {
