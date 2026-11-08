@@ -575,6 +575,19 @@ fn a_corner_handle_resizes_the_mark_about_the_opposite_corner(cx: &mut TestAppCo
 }
 
 #[ev_gui::test]
+fn toolbar_undo_restores_the_only_deleted_mark(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    stroke(&editor, cx);
+    let before = editor.read_with(cx, |editor, _| editor.shapes.clone());
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.5, 0.5), Modifiers::default());
+    cx.simulate_keystrokes("backspace");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes, []));
+    click(cx, "annotation-Undo");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes, before));
+}
+
+#[ev_gui::test]
 fn delete_removes_the_selection_and_undo_restores_its_place(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     cx.simulate_keystrokes("r");

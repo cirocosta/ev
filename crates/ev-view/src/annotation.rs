@@ -65,6 +65,7 @@ struct Shown {
     color: Color,
     weight: Weight,
     marks: bool,
+    undo: bool,
     redo: bool,
     saving: bool,
     error: Option<String>,
@@ -859,6 +860,7 @@ impl Editor {
             color: self.color,
             weight: self.weight,
             marks: !self.shapes.is_empty(),
+            undo: self.enabled(Control::Undo),
             redo: !self.undone.is_empty(),
             saving: self.saving,
             error: self.error.clone(),
@@ -873,7 +875,15 @@ impl Editor {
             return false;
         }
         match control {
-            Control::Undo | Control::Done => !self.shapes.is_empty(),
+            Control::Undo => {
+                !self.history.is_empty()
+                    || self
+                        .editing
+                        .and_then(|index| self.shapes.get(index))
+                        .and_then(Shape::label)
+                        .is_some_and(|text| !text.body.is_empty())
+            }
+            Control::Done => !self.shapes.is_empty(),
             Control::Redo => !self.undone.is_empty(),
             _ => true,
         }
