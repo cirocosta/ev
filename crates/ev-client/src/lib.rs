@@ -697,12 +697,18 @@ fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn answer_status(response: http::Response, path: &str, expected: u16) -> Result<Vec<u8>, Error> {
+    answer_status_with_limit(response, path, expected, MAX_RESPONSE)
+}
+
+fn answer_status_with_limit(
+    response: http::Response,
+    path: &str,
+    expected: u16,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
-    response
-        .body
-        .take(MAX_RESPONSE + 1)
-        .read_to_end(&mut body)?;
-    if body.len() as u64 > MAX_RESPONSE {
+    response.body.take(limit + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > limit {
         return Err(Error::Decode(format!("{path}: response too large")));
     }
     if response.status != expected {

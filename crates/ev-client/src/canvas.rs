@@ -1,11 +1,17 @@
 //! Session-owned canvas revisions and proposal decisions.
-use crate::{Client, Error, escape};
+use crate::{Client, Error, HEAD_TIMEOUT, answer_status_with_limit, decode, escape, http};
 use ev_protocol::{CanvasDecision, CanvasProposal, CanvasSave, CanvasScene, CanvasState};
 
 impl Client {
     /// Reads all retained revisions and proposals for a session.
     pub fn canvas_state(&self, session: &str) -> Result<CanvasState, Error> {
-        self.get_json(&format!("/v1/sessions/{}/canvases", escape(session)))
+        let path = format!("/v1/sessions/{}/canvases", escape(session));
+        let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
+        // The retained data budget excludes the JSON envelope and array separators.
+        decode(
+            &path,
+            &answer_status_with_limit(response, &path, 200, 17 << 20)?,
+        )
     }
 
     /// Saves a revision using the request's stable operation identity.
@@ -98,9 +104,27 @@ mod tests {
     }
 
     #[test]
+    fn canvas_state_response_has_bounded_envelope_headroom() {
+        fn response(size: usize) -> http::Response {
+            http::Response {
+                status: 200,
+                etag: None,
+                body: Box::new(std::io::Cursor::new(vec![b' '; size])),
+            }
+        }
+        assert!(
+            answer_status_with_limit(response((16 << 20) + 1), "canvas", 200, 17 << 20).is_ok()
+        );
+        assert!(matches!(
+            answer_status_with_limit(response((17 << 20) + 1), "canvas", 200, 17 << 20),
+            Err(Error::Decode(_))
+        ));
+    }
+
+    #[test]
     fn state_reads_history_and_proposals() {
         let proposal = json!({"request":"r","scene":"scene","revision":1,"selected":["m"],"additions":[],"reason":"why","decision":null});
-        let body = json!({"scenes":[scene(),scene()],"proposals":[proposal]});
+        let body = json!({"scenes":[scene(),scene()],"proposals":[proposal],"requests":[],"saves":[],"decisions":[],"retained_bytes":0});
         exchange(
             "GET /v1/sessions/id/canvases ",
             None,
