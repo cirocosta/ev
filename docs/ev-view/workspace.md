@@ -85,8 +85,9 @@ Only delegated subagents nest under their owners, to depth 3
 sessions. An open branch shows three descendant rows, then **View more (N)**;
 **View less** restores the preview without changing the active session.
 Opening a child reveals its branch. Hidden attention contributes to the owner's
-textual status. Filter results show all matching children and omit fold buttons;
-clearing filters restores stored folds and previews. Archived owners and their
+textual status. Machine-only filtering keeps folds and previews; search and
+project filters show all matching children without fold buttons. Clearing them
+restores stored folds and previews. Archived owners and their
 delegated history appear in Archives, not the live feed. Independent live forks
 stay live. Archive and deletion follow ownership, not fork provenance.
 
@@ -120,8 +121,8 @@ into one `Mark`, most pressing first:
 | `Approval` | An approval waits | Approval |
 | `Question` | A question waits | Question |
 | `Unread` | A turn finished since this viewer last showed the session | New result |
-| `Failed` | The last turn failed, or the session's label says blocked | Failed |
 | `Running` | A turn runs | Working |
+| `Failed` | The last turn failed | Failed |
 | `Quiet` | Idle and seen, or closed | None |
 
 Approval, question, and unread marks "need you" (`Mark::needs_you`).
@@ -130,9 +131,8 @@ showed in `view-seen.json`, so unread marks survive a restart.
 `NextNeedingYou` (Cmd-J) opens the next session whose mark needs you, or
 reports "Nothing needs you".
 
-Sidebar rows use status text rather than dots, including nested sessions.
-These labels request no animation frames. Offline machines show "Offline"
-instead of the session status.
+Sidebar status text does not animate; offline machines show "Offline" instead.
+Active work outranks failed turns in folded branches/previews; generated blocked labels do not mark successful sessions as failed.
 
 ## Tabs, columns, and the workbench
 

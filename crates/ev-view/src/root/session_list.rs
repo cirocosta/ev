@@ -191,7 +191,7 @@ impl Root {
         let full = self
             .forests
             .forest(None, &ownership, &self.seen, self.listing_changes);
-        let filtering = activity.filtering();
+        let auto_expand = activity.auto_expand_branches();
         let filtered: Vec<Entry> = ordered
             .iter()
             .copied()
@@ -212,7 +212,7 @@ impl Root {
             self.listing_changes,
         );
         if let Some(forest) = &mut forest {
-            if filtering {
+            if auto_expand {
                 let open = filtered
                     .iter()
                     .map(|(machine, session)| (machine.to_string(), session.id.clone()))
@@ -222,7 +222,7 @@ impl Root {
                 forest.unfold(&self.unfolded);
             }
         }
-        self.append_session_roots(&filtered, forest.as_ref(), machines, filtering, &mut rows);
+        self.append_session_roots(&filtered, forest.as_ref(), machines, auto_expand, &mut rows);
         self.session_list_messages(machines, &mut rows);
         let found = match place {
             Some(Reveal::Project(key)) => rows.iter().position(|row| match *row {
@@ -241,7 +241,7 @@ impl Root {
         filtered: &[Entry<'a>],
         forest: Option<&super::ancestry::Forest<'a>>,
         machines: &[crate::feed::MachineSessions],
-        filtering: bool,
+        auto_expand: bool,
         rows: &mut Vec<Side>,
     ) {
         // The earliest member promotes its whole branch, including active children.
@@ -259,7 +259,7 @@ impl Root {
         for root in roots {
             let start = rows.len();
             Self::session_tree(root, forest, &at, rows);
-            if !filtering {
+            if !auto_expand {
                 self.limit_children(root, machines, start, rows);
             }
         }

@@ -25,10 +25,10 @@ pub enum Mark {
     Question,
     /// A turn finished since the reader last looked: blue.
     Unread,
-    /// The last turn failed, or its label says it is blocked: red.
-    Failed,
-    /// A turn runs: a still, muted dot.
+    /// A turn runs: a still, muted dot; active work outranks past failures.
     Running,
+    /// The last turn failed: red.
+    Failed,
     /// Idle and seen, or closed: no dot.
     Quiet,
 }
@@ -43,13 +43,13 @@ impl Mark {
 /// The mark of session `s` on `machine`; without `seen`, nothing is
 /// unread.
 pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
-    let blocked = s.label.as_ref().is_some_and(|l| l.state == LABEL_BLOCKED);
+    // generated labels can lag behind recovery; only actual turn outcomes fail.
     match s.status.as_str() {
         SESSION_CLOSED => Mark::Quiet,
         SESSION_APPROVAL => Mark::Approval,
         SESSION_QUESTION => Mark::Question,
         SESSION_RUNNING => Mark::Running,
-        _ if s.failed() || blocked => Mark::Failed,
+        _ if s.failed() => Mark::Failed,
         // subagent results belong to their parent, not the reader's queue.
         _ if s.parent.is_none() && seen.is_some_and(|seen| seen.unread(machine, s)) => Mark::Unread,
         _ => Mark::Quiet,
@@ -512,7 +512,25 @@ mod tests {
             state: LABEL_BLOCKED.into(),
             ..ev_client::Label::default()
         });
-        assert_eq!(mark("m", &child, Some(&seen)), Mark::Failed);
+        assert_eq!(mark("m", &child, Some(&seen)), Mark::Quiet);
+    }
+
+    #[test]
+    fn generated_blocker_does_not_outlive_actual_turn_outcomes() {
+        let mut s = session("recovered", "idle");
+        let seen = Seen::new(at(0));
+        s.label = Some(ev_client::Label {
+            state: LABEL_BLOCKED.into(),
+            ..ev_client::Label::default()
+        });
+        ended(&mut s, 5, "error");
+        assert_eq!(mark("m", &s, Some(&seen)), Mark::Failed);
+        s.status = SESSION_RUNNING.into();
+        assert_eq!(mark("m", &s, Some(&seen)), Mark::Running);
+        s.status = "idle".into();
+        ended(&mut s, 7, "done");
+        assert_eq!(mark("m", &s, Some(&seen)), Mark::Unread);
+        assert_eq!(mark("m", &s, None), Mark::Quiet);
     }
 
     #[test]
