@@ -167,6 +167,30 @@ impl ToolSet {
     /// Where this server keeps `path`, a path the tools resolve: the path
     /// itself, unless the instance keeps the workspace elsewhere; `None`
     /// for a path outside that workspace, which the server lacks.
+    /// The path an approval names for `given`. On an instance whose files
+    /// the server holds elsewhere, the server's links decide what a `..`
+    /// names; one the kernel must resolve is shown as given.
+    fn shown(&self, given: &str) -> PathBuf {
+        let instance = resolve(&self.directory, given);
+        let Some(server) = self.server.as_ref().filter(|s| **s != self.directory) else {
+            return instance;
+        };
+        let raw = self.directory.join(given);
+        let Ok(relative) = raw.strip_prefix(&self.directory) else {
+            return instance;
+        };
+        if !relative.components().any(|c| c == Component::ParentDir) {
+            return instance;
+        }
+        let there = resolve(server, relative);
+        if let Some(mapped) = worker::map_path(server, &self.directory, &there) {
+            PathBuf::from(mapped)
+        } else if there.components().any(|c| c == Component::ParentDir) {
+            raw
+        } else {
+            instance
+        }
+    }
     fn on_server(&self, path: &Path) -> Option<PathBuf> {
         match &self.server {
             Some(server) if *server != self.directory => {
@@ -301,7 +325,7 @@ impl ToolSet {
                     ShellAction::Run => Some(format!(
                         "run {} in {}",
                         a.command,
-                        resolve(&self.directory, &a.cwd).display()
+                        self.shown(&a.cwd).display()
                     )),
                     ShellAction::Stop => Some(format!("stop {}", a.id)),
                     ShellAction::Poll | ShellAction::List => None,
@@ -313,22 +337,19 @@ impl ToolSet {
                 Ok(Some(format!(
                     "run {} in {}",
                     a.command,
-                    resolve(&self.directory, &a.cwd).display()
+                    self.shown(&a.cwd).display()
                 )))
             }
             "write_file" => {
                 let a: files::WriteArgs = decode(&call.arguments)?;
-                Ok(Some(format!(
-                    "write {}",
-                    resolve(&self.directory, &a.path).display()
-                )))
+                Ok(Some(format!("write {}", self.shown(&a.path).display())))
             }
             "edit_file" => {
                 let a: files::EditArgs = decode(&call.arguments)?;
                 if a.old_string.is_empty() {
                     return Err(ToolError("old_string must not be empty".into()));
                 }
-                let path = resolve(&self.directory, &a.path);
+                let path = self.shown(&a.path);
                 let mut effect = format!("edit {}", path.display());
                 // the server holds the same files, maybe at another path;
                 // a link to them is named as the instance sees it.
@@ -1066,6 +1087,23 @@ mod tests {
         assert_eq!(
             edit(&same, &own),
             format!("edit {own} (a link to {})", server.join("target").display())
+        );
+        // a link on the server leaves the rest of the path to the kernel.
+        fs::create_dir_all(server.join("vendor/real/sub")).unwrap();
+        symlink(server.join("vendor/real/sub"), server.join("vendor/link")).unwrap();
+        let write = |tools: &ToolSet, path: &str| {
+            tools
+                .effect(&call("write_file", json!({"path":path,"content":"x"})))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            write(&tools, "vendor/link/../file"),
+            "write /home/dev/.ev/s1/work/vendor/link/../file"
+        );
+        assert_eq!(
+            write(&tools, "vendor/real/../file"),
+            "write /home/dev/.ev/s1/work/vendor/file"
         );
         let outside = tempfile::tempdir().unwrap();
         let elsewhere = outside.path().canonicalize().unwrap().join("link");
