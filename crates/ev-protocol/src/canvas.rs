@@ -277,7 +277,7 @@ impl CanvasMark {
             CanvasMarkKind::Text { at, size, body } => {
                 if !point(*at)
                     || !size.is_finite()
-                    || *size <= 0.
+                    || *size < 1.
                     || *size > 2048.
                     || body.trim().is_empty()
                     || body
@@ -379,7 +379,7 @@ mod tests {
             };
             assert!(scene().append_additions(&[mark.clone()]).is_err());
         }
-        for size in [0., f32::INFINITY, 2049.] {
+        for size in [0., 0.5, f32::INFINITY, 2049.] {
             mark.mark = CanvasMarkKind::Text {
                 at: CanvasPoint { x: 1., y: 1. },
                 size,
@@ -396,7 +396,7 @@ mod tests {
     fn canvas_labels_need_semantic_text_not_font_metrics() {
         let label = serde_json::json!({
             "id": "c".repeat(32), "color": "black",
-            "mark": {"text": {"at": {"x": 1., "y": 1.}, "size": 12., "body": "MMMMMM"}}
+            "mark": {"text": {"at": {"x": 1., "y": 1.}, "size": 1., "body": "MMMMMM"}}
         });
         let mark: CanvasMark = serde_json::from_value(label).expect("text needs no font cache");
         scene().append_additions(&[mark]).unwrap();
