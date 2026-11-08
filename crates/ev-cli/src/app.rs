@@ -344,6 +344,12 @@ impl App {
     }
 
     fn sessions(&self, input: &[String]) -> Result<()> {
+        if let Some(("delete", rest)) = input
+            .split_first()
+            .map(|(word, rest)| (word.as_str(), rest))
+        {
+            return self.delete_session(rest);
+        }
         let args = Args::plain(input, &["remote", "status"], &["top-level"])?;
         no_words(&args)?;
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
@@ -445,6 +451,57 @@ impl App {
         let args = crate::pod::arguments(input)?;
         let (_, session, machine) = self.locate(&args, &args.words[0])?;
         crate::pod::open(&session, !machine.is_empty())
+    }
+
+    /// Removes a closed session and its volume for good, which `ev close`
+    /// keeps. A destructive verb names its session: a full ID or a unique
+    /// prefix, never `last`, and says which machine it reached.
+    fn delete_session(&self, input: &[String]) -> Result<()> {
+        let args = Args::plain(input, &["remote"], &["yes"])?;
+        let [reference] = args.words.as_slice() else {
+            return Err(Error::Usage(
+                "sessions delete requires one session ID or unique prefix".into(),
+            ));
+        };
+        if reference == "last" {
+            return Err(Error::Usage(
+                "sessions delete takes a session ID or unique prefix, not last".into(),
+            ));
+        }
+        let (client, session, machine) = self.locate(&args, reference)?;
+        let place = if machine.is_empty() {
+            "this machine".to_owned()
+        } else {
+            format!("machine {machine}")
+        };
+        let id = &session.id;
+        if session.status != "closed" {
+            return Err(Error::Message(format!(
+                "session {id} on {place} is open; ev close it first"
+            )));
+        }
+        if !args.flag("yes") {
+            if !std::io::stdin().is_terminal() {
+                return Err(Error::Usage(
+                    "pass --yes to delete a session without a terminal".into(),
+                ));
+            }
+            let mut err = std::io::stderr();
+            write!(
+                err,
+                "ev: delete session {id} ({}) on {place} and its volume? This cannot be undone. [y/N] ",
+                session.display_title()
+            )?;
+            err.flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                return Err(Error::Message(format!("session {id} was not deleted")));
+            }
+        }
+        client.delete_session(id)?;
+        say!("ev: deleted {id} on {place}");
+        Ok(())
     }
 
     fn close(&self, input: &[String]) -> Result<()> {
