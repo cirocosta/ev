@@ -4,7 +4,11 @@ use super::{
 };
 
 impl Background {
-    pub(super) fn tick_audits(&self, infos: &[Value], cancel: &AtomicBool) -> Result<()> {
+    pub(super) fn tick_audits(
+        &self,
+        infos: &[impl std::borrow::Borrow<Value>],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         if !self.policy("decisions")?.0 {
             return Ok(());
         }
@@ -13,6 +17,7 @@ impl Background {
             if !self.policy("decisions")?.0 {
                 break;
             }
+            let info = info.borrow();
             if info["parent"].is_object()
                 || text(info, "status") != "idle"
                 || text(&info["ended"], "status") != "done"
