@@ -145,9 +145,7 @@ where
     let owner_domain = identity::load(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
-    // the OS error alone does not say which path, e.g. one longer than sun_path.
-    let unix = tokio::net::UnixListener::bind(&socket)
-        .map_err(|error| ServerError::internal(format!("{}: {error}", socket.display())))?;
+    let unix = bind_socket(&socket)?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     let _socket_guard = SocketGuard(socket);
     let tcp = match config.listen {
@@ -498,6 +496,20 @@ fn prepare_state(directory: &Path) -> Result<std::fs::File, ServerError> {
     Ok(lock)
 }
 
+/// The OS error alone names neither the path nor the remedy, as for one
+/// longer than `sun_path`.
+fn bind_socket(socket: &Path) -> std::result::Result<tokio::net::UnixListener, ServerError> {
+    tokio::net::UnixListener::bind(socket).map_err(|error| {
+        ServerError::internal(if error.kind() == std::io::ErrorKind::InvalidInput {
+            format!(
+                "{}: too long for a Unix socket; set EV_STATE to a shorter directory",
+                socket.display()
+            )
+        } else {
+            format!("{}: {error}", socket.display())
+        })
+    })
+}
 fn remove_stale_socket(path: &Path) -> Result<(), ServerError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => std::fs::remove_file(path)?,
@@ -575,6 +587,16 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn an_overlong_socket_path_names_its_remedy() {
+        let socket = std::env::temp_dir().join("x".repeat(200)).join("ev.sock");
+        let error = bind_socket(&socket).unwrap_err().to_string();
+        assert!(
+            error.contains("set EV_STATE to a shorter directory"),
+            "{error}"
+        );
+        assert!(error.contains("xxxxxxxx"), "{error}");
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
