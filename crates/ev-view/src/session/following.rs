@@ -296,6 +296,7 @@ impl SessionView {
             && !self.strip.open;
         let mut ended = false;
         let mut check_plan = false;
+        let mut check_canvas = false;
         let mut spent = Spent::default();
         // a text frame can lay out the rows as it opens its answer, so what
         // shows is taken before any frame applies.
@@ -310,6 +311,16 @@ impl SessionView {
         for message in batch {
             let this = if let Followed::Signal(Signal::Event(e)) = &message {
                 let kind = e.kind.as_str();
+                check_canvas |= matches!(
+                    kind,
+                    ev_protocol::TYPE_CANVAS_SAVE
+                        | ev_protocol::TYPE_CANVAS_PROPOSAL
+                        | ev_protocol::TYPE_CANVAS_DECISION
+                        | TYPE_INPUT
+                        | TYPE_TURN_END
+                        | TYPE_LIVE
+                        | ev_protocol::TYPE_CLOSE
+                );
                 check_plan |= (kind == TYPE_LIVE && !self.replayed)
                     || (self.replayed
                         && matches!(
@@ -391,6 +402,9 @@ impl SessionView {
             {
                 scope = Some(Scope::All);
             }
+        }
+        if check_canvas || reset {
+            self.update_canvas_state(self.transcript.state.canvas.clone(), cx);
         }
         self.settle_plan_attempt();
         if check_plan && self.replayed {

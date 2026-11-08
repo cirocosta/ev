@@ -53,6 +53,7 @@ impl SessionView {
     /// opens ready to draw, and only viewing it loses nothing.
     pub(crate) fn has_image_edit(&self, cx: &ev_gui::App) -> bool {
         self.canvas_dirty(cx)
+            || self.canvas_review_has_local_work(cx)
             || (self.canvases.loading && self.canvases.draft.is_some())
             || self
                 .canvases
