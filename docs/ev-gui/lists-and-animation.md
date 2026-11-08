@@ -1,58 +1,65 @@
 # Lists, scrolling, overlays, and animation
 
-You will learn how scrolling containers, `uniform_list`, the variable-height
-`list` and its sum tree, the `deferred` and `anchored` overlays, and
-`with_animation` work, and why ev-view routes every animation through
-`ev_view_ui::perf::animate`. It assumes the element phases from
-[elements.md](elements.md) and dirty views from [frames.md](frames.md).
+The ev-gui library is ev's Rust UI framework. It provides scrolling
+containers, lists that render only nearby rows, overlays, and animated
+elements to keep long content responsive and control what redraws. Read
+[ev-gui overview](README.md), [Elements](elements.md), and [Frames](frames.md)
+first for the framework, element phases, and view invalidation.
 
-## Why lists need their own elements
+## Mental model
 
-A scrolling `div` lays out and paints every child each frame it draws. That
-suits a menu, not a transcript of thousands of rows. List elements render
-only rows near the viewport.
+Elements use `request_layout` to build layout nodes, `prepaint` to record
+bounds, and `paint` to emit drawing commands. A scrolling `div` lays out all
+its children. A virtualized list constructs only rows near its viewport,
+the visible area of the container. Choose by row height:
 
 | Element | Row heights | Your closure gets | State you hold |
 | --- | --- | --- | --- |
 | `div().id(..).overflow_y_scroll()` | any | nothing; you add every child | optional `ScrollHandle` |
-| `uniform_list` | all equal | a `Range<usize>` of visible rows | optional `UniformListScrollHandle` |
+| `uniform_list` | all equal | a `Range<usize>` of row indices | optional `UniformListScrollHandle` |
 | `list` | each its own | one row index at a time | a `ListState` |
 
 ## Scrolling in a div
 
-Scrolling lives in `Interactivity`, so it needs a stateful element: call
-`.id(...)`, then `overflow_x_scroll()` or `overflow_y_scroll()` from `StatefulInteractiveElement`
-([div.rs](../../crates/ev-gui/src/elements/div.rs)). The offset is an
-`Rc<RefCell<Point<Pixels>>>` kept in element state under the id, or in the
-`ScrollHandle` you pass to `track_scroll(&handle)`. It is the distance from
-the container's top left to its first child, so it grows more negative as
-you scroll down.
+`Interactivity` holds a `div`'s input and scroll state. Call `.id(...)` to
+retain scroll state under an element ID, then `overflow_x_scroll()` or
+`overflow_y_scroll()` from `StatefulInteractiveElement` in
+[div.rs](../../crates/ev-gui/src/elements/div.rs). The scroll offset is a
+shared `Point<Pixels>` in element state under that ID, or in a `ScrollHandle`
+you pass to `track_scroll(&handle)`. The offset measures from the container's
+top left to its first child, growing more negative as you scroll down.
 
-- In prepaint, `clamp_scroll_position` clamps the offset to content size
-  minus bounds, rounded to two decimals because layout's floats drift. A
-  tracked handle records `bounds`, `max_offset` and every child's bounds,
-  then applies a pending `scroll_to_item`.
-- In paint, `paint_scroll_listener` registers a `ScrollWheelEvent` listener
-  that, in the bubble phase and only if `hitbox.should_handle_scroll(window)`,
-  adds the delta and calls `cx.notify(current_view)` when the offset moved.
+Prepaint clamps the offset to its scrollable range, rounding the maximum
+to 2 decimal places to absorb floating-point layout drift. A tracked handle
+records container bounds, maximum offset, and child bounds, and applies
+pending scroll requests. Paint registers a wheel listener on the
+container's hitbox, its pointer-sensitive region; see
+[Frames](frames.md#hitboxes-and-hit-testing). When the hitbox should handle
+the scroll, the listener applies the delta as the event bubbles up from
+the innermost element and notifies the view if the offset changes.
+[Input](input.md) covers dispatch phases.
 
 `ScrollHandle` offers `offset()`, `set_offset()`, `max_offset()`,
-`scroll_to_bottom()` and `scroll_to_item(ix)`. `set_offset` takes effect at once; the
-`scroll_to_*` requests apply in the next prepaint. For a
-deeper descendant, `.anchor_scroll(Some(ScrollAnchor::for_handle(handle)))`
-records its origin, and `anchor.scroll_to(window, cx)` scrolls to it next
-frame.
+`scroll_to_bottom()`, and `scroll_to_item(ix)`. `set_offset` changes stored
+state immediately; `scroll_to_*` requests apply in prepaint.
+`scroll_to_item(ix)` counts only the container's direct children. To reach
+an element nested deeper, attach
+`.anchor_scroll(Some(ScrollAnchor::for_handle(handle)))` to record its
+origin. Call `anchor.scroll_to(window, cx)` to scroll there on the next frame.
 
-## uniform_list
+## Equal-height rows with uniform_list
 
-[uniform_list.rs](../../crates/ev-gui/src/elements/uniform_list.rs) skips
-layout for its rows. It renders row 0, lays it out, and treats every row as that size:
-content height is `item_height * item_count` plus padding, and the visible
-range is the scroll offset divided by the row height. Only that range
-reaches your closure.
+`uniform_list` measures row 0 and treats every row as that size. In
+[uniform_list.rs](../../crates/ev-gui/src/elements/uniform_list.rs), content
+height is `item_height * item_count` plus padding. Prepaint divides the
+scroll offset by row height to find the visible range. For a nonempty list,
+it calls your closure with `0..1` to measure row 0, then with the visible range.
+
+This excerpt from [changing.rs](../../crates/ev-view/src/session/changing.rs)
+constructs changed-file rows in the viewer, ev's macOS desktop app built on
+ev-gui; read [Viewer overview](../ev-view/README.md).
 
 ```rust
-// from crates/ev-view/src/session/changing.rs
 let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
     range
         .map(|ix| file_row(&rows_model, ix, selected, &rows_view))
@@ -63,143 +70,163 @@ let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
 ```
 
 `UniformListScrollHandle::scroll_to_item(ix, ScrollStrategy::Center)`
-scrolls only if the row is not fully visible. The measured row
-renders in both `request_layout` and `prepaint`, so keep it cheap.
+scrolls only if the row is not fully visible. Row 0 renders twice when it
+is visible; `request_layout` renders no row. Keep measurement cheap.
 
-## list: variable-height rows
+## Variable-height rows with list
 
-[list.rs](../../crates/ev-gui/src/elements/list.rs) backs ev-view's session
-feed, sidebar, archives and file preview.
+`list` in [list.rs](../../crates/ev-gui/src/elements/list.rs) keeps row
+heights and scroll position in `ListState`. Create the state once with
+`ListState::new(item_count, alignment, overdraw)`, then pass a clone to
+`list(state, render_item)` each frame. The viewer's feed, the surface that
+shows a session's events, starts with
+`ListState::new(0, ListAlignment::Top, px(400.))` in
+[session.rs](../../crates/ev-view/src/session.rs). The state holds:
 
-### Mental model
-
-Your view owns a `ListState` (an `Rc<RefCell<StateInner>>`) and passes a
-clone to `list(state, render_item)` each frame, so you can steer it between
-frames. It holds:
-
-- `items: SumTree<ListItem>`: one entry per row, `Unmeasured` with an
-  estimated height or `Measured` with a size.
-- `logical_scroll_top: Option<ListOffset>`: a row index plus
-  `offset_in_item`. `None` means the start for `ListAlignment::Top` and
-  pinned to the end for `ListAlignment::Bottom`.
-- `overdraw`: pixels above and below the viewport whose rows are measured,
-  not painted, so scrolling does not pop.
-
-It knows row counts and heights, never your data, and anchors its position
-to a row, so rows inserted above the viewport do not move the reader.
+- A sum tree, `SumTree<ListItem>`, that caches row counts and heights per
+  subtree. Each row is `Unmeasured` with an estimated height or `Measured`
+  with a size. See [The sum tree](#the-sum-tree).
+- A scroll top stored as `Option<ListOffset>`: `Some` holds `item_ix` and
+  `offset_in_item`; `None` means the start for top or end for bottom alignment.
+- Overdraw: space above and below the viewport where rows with unknown
+  heights are measured but not painted.
 
 ### What happens in a frame
 
+`ListSizingBehavior::Auto` (the default) sizes the list from its style and
+lays out rows only in prepaint. Use `with_sizing_behavior` to select
+`ListSizingBehavior::Infer`, which also lays out rows in `request_layout`
+to size the list to its content within the available space.
+
+`window.request_autoscroll(bounds)` lets a row's descendant ask to be scrolled
+into view during prepaint (autoscroll). For bounds outside the viewport,
+the list adjusts its scroll top and retries prepaint once. `Window::transact`
+in [window.rs](../../crates/ev-gui/src/window.rs) wraps each attempt. A retry
+discards the first attempt's hitboxes, tooltip requests, deferred draws,
+dispatch nodes, accessed element states, and text layouts.
+
 ```mermaid
 flowchart TD
-    A["prepaint: width changed?"] -->|yes| B["mark every row Unmeasured"]
-    A -->|no| C["walk rows from the scroll top"]
-    B --> C
-    C --> D["render visible rows; measure overdraw rows without a height"]
-    D --> E["short of the viewport? render rows above, move the top up"]
-    E --> F["splice measured sizes back into the sum tree"]
-    F --> G["prepaint visible rows"]
-    G -->|"a row requested autoscroll"| H["roll back, retry once at the new top"]
-    G --> I["paint visible rows, register the wheel listener"]
-    H --> I
+    A["Width changed?"] -->|yes| B["Invalidate all cached row sizes"]
+    A -->|no| C["Lay out visible rows and unmeasured overdraw"]
+    B -->|then| C
+    C -->|viewport underfilled| D["Lay out earlier rows and move the top up"]
+    C -->|viewport filled| E["Write changed measurements to the sum tree"]
+    D -->|then| E
+    E -->|then| F["Prepaint visible rows"]
+    F -->|autoscroll request outside viewport| G["Roll back and retry once at the new top"]
+    G -->|retry complete| H["Paint rows and register the wheel listener"]
+    F -->|no retry needed| H
 ```
 
-Visible rows always go through your closure and `layout_as_root`; overdraw
-rows reuse cached heights.
-Prepaint runs inside `window.transact`, which truncates the failed
-attempt's hitboxes, tooltips, deferred draws and dispatch nodes when a
-row's `window.request_autoscroll(bounds)` forces a retry.
-
-The wheel listener adds up deltas that arrive between frames. After
-`reset`, wheel events are dropped until the next prepaint.
+Each prepaint renders and measures visible rows. Overdraw rows reuse heights
+unless unmeasured or needed to keep a row's top fixed after incoming updates.
 
 ### Telling the list about changes
 
-Cached heights are right only if you report changes: rows outside the
-viewport must not change height without `splice` or `reset`.
+Rows outside the viewport must not change height without `splice` or
+`reset`, because the list relies on their cached measurements.
 
-- `splice(old_range, count)` replaces rows with `count` unmeasured ones. A
-  scroll top inside `old_range` moves to its start; one after it shifts by
-  the difference in row count (`count` minus the range's length).
-- `reset(count)` forgets every height and the scroll position.
+- `splice(old_range, count)` replaces a range with `count` unmeasured rows.
+  A scroll top inside the range moves to its start; one after it shifts by
+  the change in row count.
+- `reset(count)` invalidates measured sizes and resets scroll position.
+  Until the next prepaint, wheel events are dropped. Otherwise, the listener
+  applies each delta to the current position, preserving input between frames.
 
-`SessionView::splice` in
-[listing.rs](../../crates/ev-view/src/session/listing.rs) diffs rows by a
-`(Row, u64 shape)` key, splices only the changed range, then calls
-`scroll_to` so a reader inside a row that stayed, or inside the streaming
-tail, keeps their place. The rest of the API:
+For passive updates, such as incoming events rather than navigation, use
+`splice_preserving_item_top(range, count, old_item, new_item, top)`.
+`old_item` and `new_item` are one retained row's indices before and after the
+splice; `top`, an optional `ListOffset`, restores a logical scroll position.
+If that row's top was visible, layout attempts to keep it at the same
+vertical position on screen. While correction is pending, prepaint lays out
+rows from the scroll top through that row, even past the overdraw. If the
+reader is partway through a row taller than the viewport, its top is not
+visible; the scroll top keeps its offset within the row instead.
+`scroll_anchor_item()` inspects a pending correction; `cancel_scroll_anchor()`
+drops it. Do not use this correction for explicit disclosure or navigation.
 
-- `scroll_by(px)`, `scroll_to(ListOffset)`, `scroll_to_reveal_item(ix)`,
-  `logical_scroll_top()`, `bounds_for_item(ix)` (measured rows at or after
-  the scroll top), and scrollbar helpers such as `scroll_px_offset_for_scrollbar()`.
+`SessionView::layout_from` in
+[listing.rs](../../crates/ev-view/src/session/listing.rs) rebuilds the feed's
+rows as `(Row, u64)` pairs: a row and a hash of its rendered shape. It trims
+the prefix and suffix that match previous rows and passes only the changed
+range to `splice_rows`. That function normally calls `splice`, then
+`scroll_to` if the scroll top was inside a surviving row or a reply still
+arriving, to keep the reader's place. For passive updates not at the feed's
+end, with no search or jump pending, it uses `splice_preserving_item_top`
+if it finds a retained row. See [Feed](../ev-view/feed.md) for the row model.
+
+`scroll_by(px)`, `scroll_to(ListOffset)`, and `scroll_to_reveal_item(ix)`
+move the list; `logical_scroll_top()` reads its position. `bounds_for_item(ix)`
+returns bounds only for measured rows at or after the scroll top.
 
 ## The sum tree
 
-The list asks "which row is at pixel y?" and "how many pixels precede row
-i?", and edits replace ranges of rows. A `Vec` of heights answers in O(n); a
-prefix-sum array answers fast but is rebuilt after a middle insert. A sum
-tree does both in time proportional to its height.
+A sum tree maps row indices to pixel offsets and back. `SumTree<T>` in
+[mod.rs](../../crates/ev-gui/src/sum_tree/mod.rs) is a B+ tree: leaves hold
+items, and internal nodes summarize subtrees. Nodes hold at most
+`2 * TREE_BASE` entries; `TREE_BASE` is 6, or 2 in ev-gui's unit-test builds.
+Nodes use `Arc`, so clones and edits can share untouched subtrees.
 
-`SumTree<T>` (`crates/ev-gui/src/sum_tree/`) is a B+ tree. Leaves hold items,
-and every node stores the `Summary` of its subtree: its items' summaries
-added up. A node holds up to `2 * TREE_BASE` children (`TREE_BASE` is 6; 2
-in its own tests). Nodes sit behind `Arc`, so cloning a tree is a
-reference count, and `slice`, `append` and `extend` share untouched
-subtrees.
-
-A list item's summary is `ListItemSummary { count, height }`.
-A `Dimension` is a quantity
-accumulated from summaries that a cursor can seek by: the list defines
-`Count` (rows) and `Height` (pixels), and `Dimensions<Count, Height>` tracks
-both. An illustrative tree of six rows, three per leaf:
+`ListItemSummary { count, height }` summarizes a row. A cursor walks the
+tree in row order. It seeks by a `Dimension`, a quantity accumulated from
+summaries, skipping whole subtrees. The list uses `Count` for rows and
+`Height` for pixels; `Dimensions<Count, Height>` tracks both. This
+illustrative tree has 6 rows, with 3 per leaf:
 
 ```mermaid
 flowchart TD
-    R["root: count 6, height 140"]
-    A["leaf A: count 3, height 80"]
-    B["leaf B: count 3, height 60"]
-    R --> A
-    R --> B
-    A --> A0["row 0: 20px"]
-    A --> A1["row 1: 40px"]
-    A --> A2["row 2: 20px"]
-    B --> B0["row 3: 30px"]
-    B --> B1["row 4: 10px"]
-    B --> B2["row 5: 20px"]
+    R["root: count 6, height 140 px"] -->|first subtree| A["leaf A: count 3, height 80 px"]
+    R -->|second subtree| B["leaf B: count 3, height 60 px"]
+    A -->|contains| A0["row 0: 20 px"]
+    A -->|contains| A1["row 1: 40 px"]
+    A -->|contains| A2["row 2: 20 px"]
+    B -->|contains| B0["row 3: 30 px"]
+    B -->|contains| B1["row 4: 10 px"]
+    B -->|contains| B2["row 5: 20 px"]
 ```
 
-Seeking `Height(95)`, the cursor sees leaf A's height 80 does not reach 95,
-skips the leaf, and carries count 3 and height 80. In leaf B, row 3 spans 80
-to 110, so the answer is `ListOffset { item_ix: 3, offset_in_item: 15 }`.
-Rows 0 to 2 were never visited. `ListState::scroll_by` is exactly this:
-seek `Count(item_ix)` to get the pixel top, add the distance, seek `Height`,
-and read `cursor.start().count` and `.height` back.
+Seeking `Height(px(95.))`, the cursor skips leaf A using its summary, carrying
+count 3 and height 80 px. Row 3 spans 80 px to 110 px, so the result is
+`ListOffset { item_ix: 3, offset_in_item: px(15.) }`. It visits no rows in A.
+`ListState::scroll_by` seeks by count to get the current pixel offset, adds
+the distance, then seeks by height for the new row and offset. Each seek
+takes a `Bias`: `Bias::Right` resolves a row boundary to the following row.
 
-`Bias::Right` attaches a position on a boundary to the item after it.
-Splicing is `slice` to the range start, `seek_forward` past its end,
-`extend`, then `append` the `suffix()`.
+`ListState::splice` takes the prefix with a cursor's `slice`, then calls
+`slice` again to take the replaced range. It adds replacements to the prefix
+tree with `extend`, then joins the cursor's `suffix()` with `append`.
+Replacements estimate heights from the replaced range; equal row counts keep
+each old height as an estimate. Layout must measure the exact sizes again.
 
 ## Overlays: deferred and anchored
 
-Menus and modals must draw above their siblings and stay inside the window.
-`deferred(child)` ([deferred.rs](../../crates/ev-gui/src/elements/deferred.rs))
-keeps the child in layout where you wrote it, but its prepaint calls
-`window.defer_draw(child, element_offset, priority)`. The window
-([window.rs](../../crates/ev-gui/src/window.rs)) saves the id stack, text
-style stack and parent dispatch node, then after the root draws deferred
-elements in a stable sort by `priority`, higher on top; prompts, drags and
-tooltips follow. The saved dispatch node keeps a menu's key dispatch inside
-its owner's key contexts.
+`deferred(child)` draws above siblings while keeping the child in layout
+where you place it. During prepaint, its implementation in
+[deferred.rs](../../crates/ev-gui/src/elements/deferred.rs) calls
+`window.defer_draw(child, element_offset, priority)`. The window saves the
+ID stack, text style stack, current view, and parent dispatch node: the
+parent's place in the keyboard-dispatch tree. That saved node lets a
+deferred menu match its parent's key bindings; see
+[Input](input.md#keymaps-and-key-contexts). After the root, the window draws
+deferred elements in stable priority order, higher on top. The active
+drag, or else a tooltip, paints last. Prompts are native dialogs, not
+elements painted in the window; see [Prompts](frames.md#prompts).
 
-`anchored()` ([anchored.rs](../../crates/ev-gui/src/elements/anchored.rs))
-is absolutely positioned. In prepaint it measures its children, puts
-`anchor(Corner)` at its own origin or at `position(point)`, and fits the
-window: `SwitchAnchor` (default) flips corners on an overflowing axis,
-`snap_to_window()` slides inside, `snap_to_window_with_margin(edges)` keeps a
-margin. The offset is rounded to whole pixels.
+`anchored` in [anchored.rs](../../crates/ev-gui/src/elements/anchored.rs)
+is absolutely positioned. In prepaint, it measures its children and places
+`anchor(Corner)` at its origin or at `position(point)` in window
+coordinates. The default `SwitchAnchor` mode tries flipping corners on an
+overflowing axis, then slides any remaining overflow toward the window
+bounds. `snap_to_window()` skips flipping;
+`snap_to_window_with_margin(edges)` applies margins when correcting
+overflow. Children larger than the window cannot fit entirely. The final
+offset rounds to whole pixels.
+
+This excerpt adapted from [composer.rs](../../crates/ev-view/src/composer.rs)
+opens a menu upward from its anchor:
 
 ```rust
-// adapted from crates/ev-view/src/composer.rs: opens upward from its button
 deferred(
     anchored()
         .anchor(Corner::BottomLeft)
@@ -208,74 +235,66 @@ deferred(
 )
 ```
 
-Modals add `.with_priority(10)` so their scrim covers other popovers
-([modal.rs](../../crates/ev-view-document/src/file_preview/modal.rs)).
+The diagram-preview modal uses `.with_priority(10)` to place its scrim,
+the backdrop covering underlying content, above lower-priority popups in
+[modal.rs](../../crates/ev-view-document/src/file_preview/modal.rs).
 
 ## Animation
 
-In [animation.rs](../../crates/ev-gui/src/elements/animation.rs),
-`Animation::new(duration)` runs once, linearly; `.repeat()` loops;
-`.with_easing(f)` takes any `Fn(f32) -> f32`, such as `ease_out_quint()`.
+`Animation::new(duration)` in
+[animation.rs](../../crates/ev-gui/src/elements/animation.rs) runs once with
+linear progress. `.repeat()` loops; `.with_easing(f)` transforms progress
+with a function such as `ease_out_quint()`.
 
-`element.with_animation(id, animation, |element, delta| ...)`, from
-`AnimationExt` on every `IntoElement`, wraps the element in an
-`AnimationElement`. Its `request_layout` reads an `AnimationState` (start
-`Instant`, animation index) from element state under the id, computes
-`elapsed / duration`, wraps or clamps it, eases it, and lets your closure
-restyle the element. Until done, it calls
-`window.request_animation_frame()`.
+`AnimationExt` provides `with_animation` for every `IntoElement`:
+`element.with_animation(id, animation, |element, delta| ...)`. Its
+`request_layout` reads a start `Instant` from element state, divides elapsed
+time by duration, wraps or clamps progress, applies easing, and passes it to
+your closure. Until done, it calls `window.request_animation_frame()`.
 
-That call is the cost. It schedules `cx.notify(current_view)` for the next
-frame, which marks the view and every ancestor view dirty, so each animation
-frame renders them again. It also keeps the display link running, which
-ev-gui stops in idle windows (see [performance.md](performance.md)). So:
+The next-frame notification marks the current view and its ancestors dirty,
+so they render again. See [Frames](frames.md) for frame scheduling.
 
 - Keep an animated element in a small view, ideally a cached one.
-- A `repeat()` animation never ends: remove it when it stops meaning
-  something, or the window draws at the display rate forever.
-- State is keyed by the id: the same id each frame continues, a new id
-  restarts, and an id that stops rendering loses its state.
-- Time is `Instant::now()`, not the executor clock: `advance_clock` in a
-  test does not advance an animation.
+- Remove a repeating animation when it stops conveying useful information;
+  it keeps requesting redraws while rendered.
+- Keep the same element ID to continue an animation; changing its identity
+  starts fresh state. See [Elements](elements.md#identity-and-element-state).
+- Animation uses `Instant::now()`, not the executor clock. A test's
+  `advance_clock` does not advance it.
 
-Streaming text has a GPU path instead: `StyledText::reveal(Rc<Reveal>)`
-stamps each glyph with when its bytes appeared on `animation_clock()`, and
-the sprite shader fades it in over `FADE_MS` (160 ms)
-([reveal.rs](../../crates/ev-gui/src/reveal.rs)). While a fade runs, the
-window presents frames again without rendering or painting anything anew.
+Text arriving in pieces, such as a model reply in the feed, fades in on the
+graphics processing unit (GPU) instead. `StyledText::reveal(Rc<Reveal>)` uses
+byte arrival times from `animation_clock()` to stamp glyphs. The shader fades
+them over `FADE_MS`, 160 ms, without rerendering views just to advance the
+fade. See [reveal.rs](../../crates/ev-gui/src/reveal.rs) and [Text](text.md).
 
-## How ev-view drives animations
+## How the viewer drives animations
 
-`ev_view_ui::perf::animate(element, id, animation, animator)` in
-[perf.rs](../../crates/ev-view-ui/src/perf.rs) behaves like
-`with_animation` but counts each frame the animation asks for in
-`perf::counters().animated`; a finished one-shot animation draws its end
-without counting. `perf::next_frame(window, view)` does the same for work
-spread over frames.
+Use `ev_view_ui::perf::animate(element, id, animation, animator)` in
+[perf.rs](../../crates/ev-view-ui/src/perf.rs) for viewer animations. Its
+counter feeds the [idle check](testing.md#a-real-example-the-idle-check),
+a headless test that fails when an idle window draws or requests frames.
+The wrapper increments `perf::counters().animated` when the animation
+repeats or its eased progress is below 1. A one-shot at eased progress 1
+draws its state without incrementing that counter. For work spread across
+frames rather than an element animation, use `perf::next_frame(window, view)`:
+it notifies `view` on the next frame to redraw it, counting that frame too.
 
-```rust
-// from crates/ev-view/src/notify/toasts.rs
-crate::perf::animate(
-    card,
-    ev_gui::ElementId::Name(format!("toast-in/{}", t.id).into()),
-    Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-    |card, delta| card.opacity(delta).relative().top(px(10. * (1. - delta))),
-)
-```
-
-The counters feed the idle check in
-[idle.rs](../../crates/ev-view/src/root/idle.rs) (see
-[testing.md](testing.md#a-real-example-the-idle-check)): an idle headless
-window must draw nothing. Its source scan `animations_are_counted` fails if
-a file under `crates/ev-view/src` other than `idle.rs` calls
-`with_animation(` or `request_animation_frame(`. No other viewer crate is
-scanned, so calls there go unnoticed.
+The `animations_are_counted` source test in
+[idle.rs](../../crates/ev-view/src/root/idle.rs) fails on lines containing
+`with_animation(` or `request_animation_frame(` under `crates/ev-view/src`,
+unless the line starts with `//` after whitespace or the file is `idle.rs`.
+It does not scan other viewer crates.
 
 ## Pitfalls and invariants
 
-- A `list` row that changes height off screen without `splice` leaves stale
-  heights. A width change remeasures from scratch, so resizes cost more
-  than scrolls. `uniform_list` rows of other heights overlap or gap.
-- `defer_draw` runs only in prepaint; a `deferred` inside a `deferred`
-  panics ("cannot call defer_draw during deferred drawing"). Give
-  `anchored` children no margin: it measures their layout bounds.
+- Report off-screen height changes with `splice` or `reset`; otherwise
+  `list` retains stale measurements.
+- A width change invalidates all cached row sizes. Layout remeasures rows
+  near the viewport, not the entire collection at once.
+- Unequal `uniform_list` row heights cause overlaps or gaps.
+- Call `defer_draw` only in prepaint.
+- Do not nest `deferred` inside a deferred child: it panics. See
+  [Elements](elements.md#other-built-in-elements).
+- Give `anchored` children no margin: it measures their layout bounds.

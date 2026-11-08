@@ -1,290 +1,300 @@
 # App and entities
 
-This page explains how ev-gui stores state and how state changes travel.
-You will learn what `App` owns, what an `Entity<T>` really is, how
-`update` hands you `&mut T` and `&mut App` at once, how `notify`,
-`observe`, `subscribe` and `emit` work, why their callbacks run later,
-and which mistakes panic. The code is in
-[app.rs](../../crates/ev-gui/src/app.rs) and
-[app/](../../crates/ev-gui/src/app).
+ev-gui is the Rust user interface (UI) framework for ev's macOS viewer.
+`App` owns application state; an `Entity<T>` is a typed, reference-counted
+handle into it. This split lets you change state without conflicting
+borrows and signal redraws. Read the [ev-gui overview](README.md) first.
 
-## Why one owner
+## Mental model
 
 A UI is a graph: a sidebar knows its rows, a row calls back into the
-sidebar, both watch a shared model. In Rust that usually ends in
-`Rc<RefCell<..>>` everywhere and runtime borrow panics far from their
-cause. ev-gui answers with a single owner. `App` holds every piece of
-state in typed slots, and your code holds only ids with a type tag.
-To touch state you must present the owner, so the borrow checker sees
-one `&mut App` at a time, and the framework controls when callbacks run.
+sidebar, and both watch a shared model. `App` holds entity values in typed
+slots; your code holds handles, not pointers to those values. Access needs
+an `App` reference, so the framework controls mutable access and callbacks.
+`App` references are conventionally named `cx`. In entity `new` and `update`
+callbacks, `cx` is a `Context<T>`: an `&mut App` scoped to that entity (see
+[Contexts and the AppContext trait](#contexts-and-the-appcontext-trait)).
+
+Entity updates move values out of their slots, so closures can use `&mut T`
+and the context together. Calling `cx.notify()` or `cx.emit(event)` queues
+an effect: work that waits for the outermost update closure to finish
+(updates can nest) and entities to return to their slots. Running the queue
+is a flush. Observers can then read changed entities without borrow conflicts.
 
 ## Application and App
 
-`Application` is the startup wrapper around `Rc<AppCell>`, a struct
-wrapping a `RefCell<App>`. You configure it, then call `run`:
+`Application` is the startup wrapper around `Rc<AppCell>`, which contains a
+`RefCell<App>`. Configure it, then call `run`:
 
 | Call | Effect |
 | --- | --- |
 | `Application::new()` | builds the app with the macOS platform; asserts the main thread |
-| `.with_assets(source)` | sets the `AssetSource`, also used by the SVG renderer |
+| `.with_assets(source)` | sets the source of application assets |
 | `.run(\|cx: &mut App\| ..)` | starts the platform loop; calls you once launched |
 
-`App` owns, among other things, `entities: EntityMap`, `windows`,
-`globals_by_type`, the subscriber sets (`observers`, `event_listeners`,
-`release_listeners`, `global_observers`, ...), `pending_effects`, the
-keymap, the action registry and both executors.
+`App` owns the entity map, windows, globals, subscriber sets, effect queue,
+keymap, global action listeners (`global_action_listeners`), and the
+foreground and background executors (see [Async](async.md)). The startup
+wrapper and these fields are in [app.rs](../../crates/ev-gui/src/app.rs).
 
 ## Entities
 
-`cx.new(|cx: &mut Context<T>| T)` reserves a slot, runs your closure,
-moves the value into the `EntityMap`, and returns an `Entity<T>`.
+An entity is an application-owned value addressed by a handle.
+`cx.new(|cx: &mut Context<T>| T)` reserves a slot, runs your closure, moves
+the value into the `EntityMap`, and returns an `Entity<T>`.
 
 | Type | What it is |
 | --- | --- |
 | `EntityId` | a `slotmap` key, unique across the app |
-| `AnyEntity` | a strong handle: id, `TypeId`, and a weak pointer to the ref counts |
-| `Entity<T>` | `AnyEntity` plus `PhantomData<fn(T) -> T>`; derefs to `AnyEntity` |
-| `WeakEntity<T>` | a weak handle; `upgrade()` returns `Option<Entity<T>>` |
+| `AnyEntity` | a strong handle: ID, `TypeId`, and a weak pointer to the reference-count storage |
+| `Entity<T>` | `AnyEntity` plus a type marker; dereferences to `AnyEntity` |
+| `WeakEntity<T>` | a non-retaining handle; `upgrade()` returns `Option<Entity<T>>` |
 
-The handle does not point at `T`. It is a reference count in
-`EntityRefCounts` ([entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs)):
-a `SlotMap<EntityId, AtomicUsize>` behind a `parking_lot::RwLock`.
-Cloning increments; dropping decrements, and the last drop pushes the
-id onto `dropped_entity_ids`. The value stays in the map until the app
-next flushes effects (below). A `WeakEntity` cannot resurrect it in
-between: `upgrade` uses `atomic_incr_if_not_zero`, and the test
-`test_entity_map_weak_upgrade_before_cleanup` pins that behavior.
-Because ownership is counted, two entities holding strong handles to
-each other are never released; hold back-references as `WeakEntity`.
+The handle does not point at `T`. `EntityRefCounts` holds a
+`SlotMap<EntityId, AtomicUsize>` of counts and a list of dropped IDs, both
+protected by a `parking_lot::RwLock`. Cloning a strong handle increments
+its count. Dropping it decrements the count, and the last drop adds the ID
+to the dropped list. The value stays in the map until a flush releases it.
+A weak handle cannot resurrect it in between: `upgrade` returns `None`
+when the count is zero, even before cleanup.
+
+Because ownership is counted, two entities holding strong handles to each
+other are never released. Use `WeakEntity` for back-references. The handle,
+lease, and cleanup implementations are in
+[entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs).
 
 ## Leases: how update works
 
-`entity.update(cx, |state, cx| ..)` calls `App::update_entity` (the
-`Context` it builds is covered [below](#contexts-and-the-appcontext-trait)):
+`entity.update(cx, |state, cx| ..)` calls `App::update_entity`. It takes a
+*lease*: `EntityMap::lease` removes the boxed value from the map and wraps
+it in a `Lease<T>` on the stack. While your closure runs, the map no longer
+contains that value, so the closure can use `&mut T` and the context
+together without aliasing. `end_lease` puts the value back.
 
-```rust
-// app.rs, AppContext for App
-self.update(|cx| {
-    let mut entity = cx.entities.lease(handle);
-    let result = update(&mut entity, &mut Context::new_context(cx, handle.downgrade()));
-    cx.entities.end_lease(entity);
-    result
-})
-```
+Reading or updating that entity through a handle while it is leased
+panics: `double_lease_panic` reports that it cannot read or update the type
+while it is already being updated. A `Lease` dropped without `end_lease`
+also panics unless the thread is already unwinding.
 
-`EntityMap::lease` removes the boxed value from the map and wraps it in
-a `Lease<T>` on the stack. While the closure runs, the map no longer
-contains that entity, so the closure can take `&mut T` and `&mut App`
-together without aliasing. `end_lease` puts it back.
+`update` does not notify automatically. Call `cx.notify()` after a change
+that observers or rendered views need to see. The other access methods
+have different notification behavior:
 
-The price is reentrancy. Reading or updating an entity that is
-currently leased finds an empty slot and panics through
-`double_lease_panic`: "cannot update `T` while it is already being
-updated" (or "cannot read"). A `Lease` dropped without `end_lease`
-panics too, unless the thread is already unwinding.
+| Call | Behavior |
+| --- | --- |
+| `entity.read(cx)` | borrows `&T` in place, tied to `&App` |
+| `entity.read_with(cx, \|state, cx\| ..)` | reads through an `AppContext` closure |
+| `entity.write(cx, value)` | replaces the value and notifies automatically |
+| `entity.as_mut(cx)` | returns an `EntityBorrow` guard; dropping it notifies, ends the lease, and finishes the update |
 
-`read` borrows in place: `entity.read(cx)` returns `&T` tied to `&App`.
-`read_with(cx, |state, cx| ..)` does the same through `AppContext`.
-`entity.write(cx, value)` replaces the value and notifies.
-`entity.as_mut(cx)` returns a `EntityBorrow` guard; dropping it notifies,
-ends the lease and finishes the update.
+Use `as_mut` with an `App` or entity `Context`. It panics on test contexts
+and returns an error on async contexts. In those contexts, call `update`
+and borrow through the `App` passed to its closure instead.
 
 ## Contexts and the AppContext trait
 
-Inside `update` and `new` you get a `Context<'_, T>`: an `&mut App`
-plus the `WeakEntity<T>` it is for. It derefs to `App` and adds
-entity-scoped services ([context.rs](../../crates/ev-gui/src/app/context.rs)):
-`entity()`, `weak_entity()`, `notify()`, `emit()`, `spawn()`,
-`listener()`, `observe*`, `subscribe*`, `on_release`.
-`subscribe_in` also hands the callback the `Window`.
+`Context<'_, T>` pairs an `&mut App` with the `WeakEntity<T>` it is for.
+It dereferences to `App` and adds entity-scoped methods such as `entity`,
+`weak_entity`, `notify`, `emit`, `spawn`, `listener`, `observe`, `subscribe`,
+and `on_release`. `subscribe_in` also gives its callback the `Window`.
+These methods are in [context.rs](../../crates/ev-gui/src/app/context.rs).
 
-The `AppContext` trait in [lib.rs](../../crates/ev-gui/src/lib.rs)
-lets generic code (`Entity::update`, `read_with`, `new`) run on any
-context. Its associated `Result<T>` says whether the operation can fail:
+`AppContext` lets generic code use `Entity::update`, `read_with`, and `new`
+across contexts. Its `Result<T>` distinguishes direct and fallible access:
 
 | Implementor | `Result<T>` | Why |
 | --- | --- | --- |
 | `App`, `Context<T>` | `T` | you hold the app |
 | `TestAppContext`, `VisualTestContext` | `T` | tests own the app |
-| `AsyncApp`, `AsyncWindowContext` | `anyhow::Result<T>` | they hold a weak app pointer ([async.md](async.md)) |
+| `AsyncApp`, `AsyncWindowContext` | `anyhow::Result<T>` | they hold a weak app pointer |
 
-`VisualContext` adds window operations (`update_window_entity`). `BorrowAppContext` gives anything that borrows `App`
-`set_global` and `update_global`.
+`VisualContext` adds window operations (`update_window_entity`).
+`BorrowAppContext` gives contexts that mutably borrow `App` the methods
+`set_global` and `update_global`. These traits are in
+[lib.rs](../../crates/ev-gui/src/lib.rs). Read [Async](async.md) for access
+across await points and [Testing](testing.md) for test contexts.
 
-## Notify, observe, subscribe, emit
+## Notify, observe, subscribe, and emit
 
-There are two ways to announce change:
+There are two ways to announce change from an entity context:
 
-- `cx.notify()` says "my state changed". Observers registered with
-  `cx.observe(&entity, |this, entity, cx| ..)` run with a handle to it.
-- `cx.emit(event)` sends a typed event. The emitter type must declare
-  `impl EventEmitter<Event> for T {}`; subscribers registered with
-  `cx.subscribe(&entity, |this, entity, event: &Event, cx| ..)` run for
-  that event type only (matched by `TypeId`).
+- `cx.notify()` says the entity's state changed. Register an observer with
+  `cx.observe(&entity, |this, entity, cx| ..)` to receive a handle to it.
+- `cx.emit(event)` queues a typed event. The emitter type must declare
+  `impl EventEmitter<Event> for T {}`. Register a subscriber with
+  `cx.subscribe(&entity, |this, entity, event: &Event, cx| ..)` to receive
+  events of that type, matched by `TypeId`.
 
-The viewer uses both. `Root` subscribes to typed page events
-([root/directory.rs](../../crates/ev-view/src/root/directory.rs)), and
-follows the voice hub by notifying itself on its events:
-
-```rust
-// crates/ev-view/src/root.rs
-self.subscriptions
-    .push(cx.subscribe(&hub, |_, _, e: &VoiceEvent, cx| {
-        if *e == VoiceEvent::Changed {
-            cx.notify();
-        }
-    }));
-```
+`observe` and `subscribe` register callbacks; they do not announce a change.
+The callbacks receive the observing entity's mutable state as `this`.
+If the callback changes that state, call `cx.notify()` there too when views
+or observers need to see it.
 
 ## The effect queue
 
-`notify`, `emit`, `defer`, global writes, `refresh_windows` and entity
-creation do not run callbacks. They push an `Effect` onto
-`App::pending_effects`:
+`notify`, `emit`, `defer`, global writes, `refresh_windows`, and entity
+creation queue work in `App::pending_effects` rather than calling observers
+or subscribers inline.
 
-| Effect | Pushed by | Applied as |
+| Effect | Queued by | Applied as |
 | --- | --- | --- |
-| `Notify` | `notify` | run `observers` of the entity |
-| `Emit` | `emit` | run `event_listeners` whose event type matches |
-| `NotifyGlobalObservers` | `set_global`, `update_global`, ... | run `global_observers` |
-| `Defer` | `defer`, observer activation | call the closure |
-| `RefreshWindows` | `refresh_windows` | mark every window dirty |
-| `EntityCreated` | `new` | drop the handle it held, so a new entity lives until its turn |
+| `Notify` | `notify`, subject to [redraw tracking](#how-windows-learn-what-to-redraw) | run the entity's observers |
+| `Emit` | `emit` | run event listeners whose event type matches |
+| `NotifyGlobalObservers` | global writes | run observers for the global's type |
+| `Defer` | `cx.defer(f)`, new observers activating (see [Subscriptions](#subscriptions)) | run the closure `f` later in the flush |
+| `RefreshWindows` | `refresh_windows`, `bind_keys`, `clear_key_bindings` | mark every window dirty and refreshing |
+| `EntityCreated` | `new` | drop the queued strong handle, which keeps the new entity alive until the flush reaches this effect |
 
-Entity `new` and `update`, window updates, `open_window`,
-`AsyncApp::update` and the test contexts' `update` all go through
-`App::update`, which counts nesting in `pending_updates`.
-`finish_update` flushes only when the outermost update ends and no
-flush is running. (The `run` callback itself is not an update.)
-`App::on_next_update` runs a callback once in the flush of the next outermost
-update, which lets work wait for a change without a timer. If the registering
-update queued effects, the callback runs in that update's own flush instead,
-because those effects may still change things. A callback registered during a
-flush always waits for the next update.
+Entity creation and updates, window updates, `open_window`,
+`AsyncApp::update`, and test-context updates go through `App::update`.
+It counts nesting in `pending_updates`. Effects flush when the outermost
+update closure finishes, after every entity is back in its slot and before
+that update call returns. Nested updates and updates inside a flush do not
+start a flush. The `Application::run` callback is not an update: effects it
+queues outside one, such as a `set_global` call, wait for the next update.
 
 ```mermaid
 sequenceDiagram
-    participant U as your code
+    participant U as Caller
     participant A as App
-    participant Q as pending_effects
-    U->>A: entity.update (depth 1)
-    A->>A: lease entity, run closure
-    U->>Q: cx.notify() pushes Notify
-    U->>A: other.update (depth 2), returns without flushing
-    A->>A: end lease
-    A->>Q: depth 1 ends, flush_effects
-    loop until the queue is empty
-        A->>A: release dropped entities and focus handles
-        Q->>A: pop front effect
-        A->>U: run observer (nested updates queue more effects)
+    participant C as Update closure
+    participant Q as Effect queue
+    U->>A: entity.update
+    A->>A: Lease entity
+    A->>C: Run closure
+    C->>Q: cx.notify() queues Notify
+    C-->>A: Closure finishes
+    A->>A: Return entity to its slot
+    A->>A: Finish outermost update and flush
+    loop Until the queue is empty
+        A->>A: Release dropped entities and focus handles
+        A->>Q: Pop front effect
+        Q-->>A: Notify
+        A->>A: Run active observers
     end
     A-->>U: update returns
 ```
 
-Why defer instead of calling observers on the spot:
+Deferring callbacks lets observers read the changed entity after its lease
+ends. The queue processes effects in first-in, first-out order, including
+effects queued by callbacks in the same flush. Pending entity notifications
+are coalesced by ID, and global notifications by type. Repeated `notify`
+calls before an entity's pending notification runs share one effect. Once
+that effect starts, a callback can queue another notification for it.
 
-- **No double leases.** An observer usually updates its own entity and
-  reads the one that changed. Run inline, either may still be leased up
-  the stack. After the outermost update, every lease has ended. `defer`
-  documents this: it lets "entities that are currently on the stack"
-  return to the app.
-- **Coalescing.** `push_effect` drops a `Notify` for an entity that
-  already has one pending (`pending_notifications`), and the same for
-  globals. Ten `notify` calls in one update run each observer once.
-  `emit` is not coalesced; every event is delivered.
-- **Order.** The queue is FIFO and effects queued by callbacks run in
-  the same flush, so when a top-level `update` returns, all observers
-  have run.
+`emit` is not coalesced: each call queues its own event. Queuing does not
+guarantee delivery. A subscriber dropped before dispatch, or still inactive,
+receives nothing. Dropping a subscription during dispatch may still let its
+callback run for that event. Releasing the emitter removes its event
+listeners before processing the next effect.
 
-In builds with `test-support`, when the queue drains `flush_effects`
-also draws every dirty window and loops again if that queued more. In
-production, windows draw on the platform's frame callback instead
-([frames.md](frames.md)).
+`App::on_next_update` schedules a callback once in the next outermost
+update's flush, so work can wait for a change without a timer. Call it
+during an update. If that update queues effects, the callback runs in the
+same update's flush instead, because those effects may still change state.
+A callback registered during a flush waits for the next update.
+
+In builds with `test-support`, `flush_effects` also draws dirty windows when
+the queue drains, then processes any effects those draws queue. Production
+windows draw on the platform's frame callback. [Frames](frames.md) explains
+that path. Update nesting and effect processing are in
+[app.rs](../../crates/ev-gui/src/app.rs).
 
 ## Releasing entities
 
-`release_dropped_entities` runs at the top of every flush iteration.
-For each dropped id it removes the entity's observers and event
-listeners, calls its release listeners with `&mut T`, and then drops
-the value. Register a release listener with `cx.on_release` for the
-entity itself (as
-[session/attaching.rs](../../crates/ev-view/src/session/attaching.rs)
-does to free resources).
+`release_dropped_entities` runs at the top of each flush iteration. For each
+dropped ID, it removes the entity's observers and event listeners, calls
+its release listeners with `&mut T`, and then drops the value. Register a
+release listener with `cx.on_release` for cleanup tied to the entity's
+lifetime. Releasing one entity can drop handles to others; cleanup repeats
+until there are no dropped entities left.
 
 ## How windows learn what to redraw
 
 Views do not need to observe the models they render. `EntityMap::read`,
-`lease` and `insert` record every id they touch in `accessed_entities`,
-so an entity created during a draw also counts as read by that window.
-`Window::draw` clears that set when it starts and, when it ends, calls
-`App::record_entities_accessed`, which maps each id to the window's
-`WindowInvalidator` in `window_invalidators_by_entity`.
+`lease`, and `insert` record the IDs they touch in `accessed_entities`, so
+an entity created during a draw also counts as accessed by that window.
+`Window::draw` clears the set at the start and records the accessed entities
+near the end. `App::record_entities_accessed` maps each ID to the windows
+that accessed it.
 
-`App::notify(id)` then takes one of two paths. If no window read the
-entity, it queues a `Notify`. If some did, it calls
-`invalidate_view` on each window's invalidator, which marks the view
-dirty, sets the window dirty, queues the `Notify`, and (an ev change)
-wakes an idle display link. If the window is mid-draw,
-`invalidate_view` records the view but neither dirties the window nor
-queues the `Notify`, so observers of that entity do not run.
+`App::notify(id)` uses this mapping. If no window accessed the entity, it
+queues a `Notify`. Otherwise, it calls each window's invalidator, the object
+that tracks dirty views and requests a redraw. An invalidator records the
+view and, when its window is not drawing, marks the window dirty, queues a
+`Notify`, and wakes the [frame clock](frames.md#the-frame-clock) if it is idle.
 
-`App::detect_accessed_entities` captures the reads made inside one
-callback; cached views use it to remember their dependencies. Upstream
-computed the capture as "accessed after minus accessed before", which
-missed entities already read earlier in the frame. Commit `87adcb54`
-captures from an empty set and restores the union afterwards, even on
-unwind; the tests at the bottom of `app.rs` cover nested captures and
-panics. [frames.md](frames.md) covers the rest of the redraw path.
+A window that is mid-draw records the view but neither marks the window
+dirty nor queues a `Notify` for this call. Another tracked window that is
+not drawing can still queue one, and an earlier pending notification can
+still run. Do not rely on notifications during drawing to reach observers.
+The per-window rule is in [window.rs](../../crates/ev-gui/src/window.rs).
+
+`App::detect_accessed_entities` captures accesses inside one callback so
+cached views can track dependencies. Each capture starts with an empty set:
+an entity read earlier in the frame still counts if read again. Afterward
+it merges captured IDs back into the frame's accessed set, even if the
+callback unwinds. `capture_*` tests in [app.rs](../../crates/ev-gui/src/app.rs)
+cover nested captures and panics. [View caching](frames.md#view-caching) in
+Frames shows how cached views use these captures.
 
 ## Globals
 
-A global is one value per type, stored in `globals_by_type`. Mark the
-type with `impl Global for T {}` ([global.rs](../../crates/ev-gui/src/global.rs)).
+A global is one value per type, stored in `globals_by_type`. Mark its type
+with `impl Global for T {}`; the marker trait is in
+[global.rs](../../crates/ev-gui/src/global.rs).
 
 | Call | Behavior |
 | --- | --- |
-| `cx.set_global(v)` | insert or replace; queues a global notification |
-| `cx.global::<G>()` / `try_global` | read; `global` panics if unset |
-| `cx.update_global(\|g, cx\| ..)` | leases `G` out of the map, then restores and notifies |
-| `cx.default_global::<G>()` | inserts `G::default()` if missing; always queues a notification |
-| `cx.observe_global::<G>(\|cx\| ..)` | runs after notifications for `G` |
+| `cx.set_global(v)` | insert or replace; queue a global notification |
+| `cx.global::<G>()`, `cx.try_global::<G>()` | read; `global` panics if unset, while `try_global` returns `None` |
+| `cx.update_global(\|g, cx\| ..)` | lease `G` out of the map, then restore and notify |
+| `cx.default_global::<G>()` | insert `G::default()` if missing; always queue a notification |
+| `cx.remove_global::<G>()` | remove the value and queue a notification; panic if unset |
+| `cx.observe_global::<G>(\|this, cx\| ..)` | on `Context<T>` only; run after notifications for `G` |
 
-`update_global` is a lease like `update`: the global is out of the map while the
-closure runs, so reading or updating it again inside panics. Note that
-`remove_global`'s doc comment says it does not notify observers, but
-the code queues a notification.
+During `update_global`, the global is out of the map. Calling `global` or
+`update_global` on it panics; `try_global` returns `None`, and `has_global`
+returns `false`. Global writes queue effects but do not establish an update
+boundary themselves. Use them within an update to flush their notifications.
 
 ## Subscriptions
 
-Every `observe*`, `subscribe*` and `on_*` call returns a
-`Subscription` ([subscription.rs](../../crates/ev-gui/src/subscription.rs)),
-which is `#[must_use]`:
+A `Subscription` is a handle that controls a callback's lifetime. Methods
+such as `observe`, `subscribe`, `on_release`, `on_blur`, `on_app_quit`, and
+`intercept_keystrokes` return one. Keep the handle to keep the callback:
 
-- **Drop it** and the callback is removed. Viewer types keep them in a
-  `subscriptions: Vec<Subscription>` field so they live as long as the
-  view.
-- **`detach()` it** and the callback lives until it is removed: when
-  the observed entity is released, or when the callback returns
-  `false`. The `Context` variants return `false` once the observing
-  entity cannot be upgraded.
+- Dropping it removes the callback after any current dispatch finishes.
+  A view can store subscriptions in a `Vec<Subscription>` so they live as
+  long as the view.
+- Calling `detach()` gives up cancellation through that handle. Detached
+  entity observers and event subscribers stop when the observed entity is
+  released. With `Context::observe` and `Context::subscribe`, they also
+  stop when the observing entity is released.
 
-`SubscriberSet::insert` returns the subscription inert plus an
-activation closure. Entity observers, event subscribers and global
-observers activate through `defer`, so they miss effects that were
-queued before them in the same flush. Release, new-entity and
-keyboard-layout listeners activate immediately. Subscribing or
-unsubscribing from inside a callback is safe: `retain` merges
-subscribers added meanwhile and removes those dropped meanwhile.
+`on_action` and `on_next_update` return nothing, so there is no subscription
+to drop or detach for them.
+
+Entity observers, event subscribers, and global observers activate through
+`defer`. They miss effects ahead of their activation in the queue. Release
+listeners, quit observers, keystroke interceptors, and window activation
+and appearance observers activate immediately. Adding or dropping
+subscriptions inside callbacks is supported: `SubscriberSet::retain`
+merges additions and removes dropped subscriptions after invoking callbacks.
+The handle and subscriber storage are in
+[subscription.rs](../../crates/ev-gui/src/subscription.rs).
 
 ## Pitfalls and invariants
 
-- Never read or update an entity from inside its own `update`, and
-  never update a global from inside its own `update_global`. Pass data
-  down, or `cx.defer` the second step.
-- A window is also taken out of `App::windows` while it updates.
-  Updating it again returns a "window not found" error; `read_window`
-  panics with "attempted to read a window that is already on the
-  stack".
-- `notify` from inside `render`, `prepaint` or `paint`, on an entity the
-  drawing window has read, queues no `Notify`: its observers never run.
-- Dropped entities are freed only at the next flush.
+- Never read or update an entity through a handle inside its own `update`.
+  Pass data down, or use `cx.defer` for a second step after the lease ends.
+- Do not access a leased global through `global` or `update_global`. Use
+  the value passed to the `update_global` closure.
+- A window is out of `App::windows` while it updates. Updating it again
+  returns `window not found`; `read_window` panics with
+  `attempted to read a window that is already on the stack`.
+- A mid-draw window does not queue a `Notify` for an entity it tracks.
+  Only another non-drawing tracked window or a pending effect can deliver
+  the notification to observers.
+- Dropping the last strong entity handle makes weak upgrades fail
+  immediately, but the app releases the value only during an effect flush.

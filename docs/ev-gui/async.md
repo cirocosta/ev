@@ -1,171 +1,186 @@
 # Async
 
-This page explains how ev-gui runs futures. You will learn the two
-executors and why there are two, what a `Task` is and how dropping it
-cancels work, how `cx.spawn` lets a future reach UI state across
-`await` points, how the macOS dispatcher maps all of this onto Grand
-Central Dispatch, and how the test dispatcher makes async tests
-deterministic. Read [app-and-entities.md](app-and-entities.md) first:
-async code is a client of the same `App`.
+The macOS viewer builds on ev-gui, ev's Rust UI framework. Two executors
+keep input and frames moving while views wait: a foreground executor on
+the main thread that can reach `App`, and a background thread pool that
+cannot. Read the [ev-gui overview](README.md) and
+[App and entities](app-and-entities.md) first.
 
-## Why two executors
+## Mental model
 
-UI state lives in one `App` behind an `Rc<RefCell<..>>` on the main
-thread ([app-and-entities.md](app-and-entities.md#application-and-app)).
-Nothing in it is `Send`. Yet views must wait for sockets, files and
-timers without freezing the window. ev-gui splits async work in two:
+An executor schedules polls of a future, the Rust value that represents
+work that may not be ready yet. A future yields at an `await` when it must
+wait; a waker tells the executor to poll it again when it can proceed.
+Async code does not automatically run on another thread.
 
-| Executor | Runs | Future bound | Can touch `App` |
+UI state lives in one `App` behind an `Rc<RefCell<..>>` on the main thread.
+See [App and entities](app-and-entities.md#application-and-app) for that
+ownership boundary. Views must wait for sockets, files, and timers without
+holding up that thread:
+
+| Executor | Runs | Future bound | Can access `App` |
 | --- | --- | --- | --- |
 | `ForegroundExecutor` | on the main thread, between frames and events | `'static`, need not be `Send` | yes, through `AsyncApp` between awaits |
 | `BackgroundExecutor` | on a thread pool | `Send + 'static` | no |
 
-Both are thin layers in [executor.rs](../../crates/ev-gui/src/executor.rs)
-over the `async-task` crate. Spawning creates an `async_task::Runnable`
-and its `Task`; scheduling the runnable hands it to the
-`PlatformDispatcher` ([platform.rs](../../crates/ev-gui/src/platform.rs)):
+`AsyncApp` is a handle to the app that a foreground task can hold across
+awaits. [Async contexts](#async-contexts) covers it.
 
-```rust
-// platform.rs, without the test-only `as_test`
-pub trait PlatformDispatcher: Send + Sync {
-    fn is_main_thread(&self) -> bool;
-    fn dispatch(&self, runnable: Runnable);
-    fn dispatch_on_main_thread(&self, runnable: Runnable);
-    fn dispatch_after(&self, duration: Duration, runnable: Runnable);
-    fn now(&self) -> Instant { Instant::now() }
-}
-```
+`Send` permits moving a value to another thread. The `'static` bound rules
+out borrowing short-lived local state into a task. Both executors wrap
+`async-task` in [executor.rs](../../crates/ev-gui/src/executor.rs).
+Spawning creates a `Runnable`, which polls the future when run, and a
+`Task`, which lets you await or cancel it. The `PlatformDispatcher` trait
+in [platform.rs](../../crates/ev-gui/src/platform.rs) routes runnables to
+the platform's queues.
+
+On macOS, that routing uses Grand Central Dispatch (GCD):
 
 ```mermaid
 flowchart LR
-    %% macOS; the test dispatcher replaces the GCD queues
-    F["ForegroundExecutor::spawn"] --> M["dispatch_on_main_thread"]
-    B["BackgroundExecutor::spawn"] --> D["dispatch"]
-    T["BackgroundExecutor::timer"] --> A["dispatch_after"]
-    M --> MQ["GCD main queue"]
-    D --> GQ["GCD global queue, high priority"]
-    A --> GQ
-    MQ --> R["trampoline: Runnable::run polls the future"]
-    GQ --> R
+    F["ForegroundExecutor::spawn"] -->|schedule| M["dispatch_on_main_thread"]
+    B["BackgroundExecutor::spawn"] -->|schedule| D["dispatch"]
+    T["BackgroundExecutor::timer"] -->|schedule after delay| A["dispatch_after"]
+    M -->|enqueue| MQ["GCD main queue"]
+    D -->|enqueue| GQ["GCD global queue"]
+    A -->|enqueue when due| GQ
+    MQ -->|run| R["Runnable::run polls the future"]
+    GQ -->|run| R
 ```
 
-A waker that fires reschedules the same runnable through the same
-path, so a foreground future is always polled on the main thread.
+A wakeup reschedules the runnable through the same executor, so a
+foreground future stays on the main thread.
 
-## Tasks
+## Tasks and cancellation
 
-`Task<T>` is `#[must_use]` and is itself a `Future<Output = T>`. It is
-either `Ready(Option<T>)` (from `Task::ready(value)`) or a spawned
-`async_task::Task`.
+`Task<T>` is a `Future<Output = T>` marked `#[must_use]`. It holds either
+a ready value from `Task::ready(value)` or a spawned `async_task::Task`.
 
-- **Dropping a task cancels it.** The future is never polled again
-  and is dropped (after the current poll, if one is running).
-- **`detach()`** lets it run to completion with no one waiting.
-- **`.await`** waits for the output.
+- Dropping a spawned task cancels it. Its future is not polled again. The
+  executor drops the future on its own queue after any poll in progress
+  finishes, so foreground futures are dropped on the main thread. Dropping
+  the handle need not release captured resources immediately.
+- `detach()` lets the task continue without retaining a handle to its
+  output. It does not move a foreground task to the background executor.
+- `.await` waits for the output.
 
-Because dropping cancels, the usual way to own async work is to store
-the task in the struct that cares about it. When the struct goes, the
-work goes. The machine view cancels an old health poll by replacing it
-([machine.rs](../../crates/ev-view/src/machine.rs)):
-
-```rust
-// old health answers must not finish this new check.
-self.poll = Task::ready(());
-self.refresh_task = Some(cx.spawn(async move |this, cx| { /* ... */ }));
-```
+Store a task in the struct whose lifetime should bound the work. Replacing
+or dropping its field cancels it. Detach only to let work outlive that
+handle. These rules apply to both executors and timers.
 
 ## Spawning from contexts
 
-You rarely call an executor directly. Contexts wrap them and give the
-future a context it can hold across awaits. The closures are Rust
-async closures (`AsyncFnOnce`).
+`App`, `Context<T>`, and `Window` are the synchronous UI contexts described
+in [App and entities](app-and-entities.md). Their `spawn` methods use the
+foreground executor and pass Rust async closures (`AsyncFnOnce`) an async
+context that can live across awaits. The background executor takes a future:
 
-| Call | Executor | The closure receives |
+| Call | Executor | Input supplied to the async closure |
 | --- | --- | --- |
 | `App::spawn(async move \|cx\| ..)` | foreground | `&mut AsyncApp` |
 | `Context::<T>::spawn(async move \|this, cx\| ..)` | foreground | `WeakEntity<T>`, `&mut AsyncApp` |
 | `Window::spawn(cx, async move \|cx\| ..)` | foreground | `&mut AsyncWindowContext` |
-| `cx.background_executor().spawn(fut)` | background | nothing |
+| `cx.background_executor().spawn(fut)` | background | no closure; it takes a `Send + 'static` future |
 
-`Context::spawn` passes a `WeakEntity`, not an `Entity`, on purpose:
-a long-running future must not keep its own view alive. Spawning only
-schedules the future; its first poll happens on a later turn of the
-main queue, after the current update has returned.
+`Context::spawn` supplies a `WeakEntity<T>`, which does not keep its entity
+alive. A view can own the task without keeping itself alive. Spawning
+schedules the future, not an inline poll. On macOS, its first foreground
+poll runs on a later turn of the main queue, after the update returns.
 
-## AsyncApp and AsyncWindowContext
+Implementation: [app.rs](../../crates/ev-gui/src/app.rs),
+[context.rs](../../crates/ev-gui/src/app/context.rs), and
+[window.rs](../../crates/ev-gui/src/window.rs).
 
-`AsyncApp` ([async_context.rs](../../crates/ev-gui/src/app/async_context.rs))
-is `Clone` and `'static`. It holds a `Weak<AppCell>` and both
-executors. It cannot lend you `&mut App` across an await, because the
-app must stay borrowable by events and frames in between. Instead each
-call upgrades the weak pointer, borrows the app for the duration of
-the call, and returns:
+## Async contexts
 
-- `AppContext::Result<T>` is `anyhow::Result<T>`; "app was released" is
-  the error once the app is gone.
-- `AsyncApp::update(|cx| ..)` and every entity update run inside
-  `App::update`, so effects flush when the call returns.
-- `WeakEntity::update(cx, ..)` flattens both failures (entity released,
-  app released) into one `Result<R>`.
-- `as_mut` always fails: a `EntityBorrow` cannot outlive the call.
-- `update_window` uses `try_borrow_mut`, so a reentrant call returns an
-  error instead of panicking.
+`AsyncApp` is a cloneable context that can live across `await` points. It
+holds `Weak<AppCell>`, a weak pointer to the app's shared cell wrapping
+`RefCell<App>` (see [Mental model](#mental-model)), and the
+`BackgroundExecutor`, not a foreground executor. It has no `spawn`: use
+`cx.update(|cx| cx.spawn(..))` to start more foreground work from a task.
+It cannot lend you `&mut App` across an await: events and frames need access
+in between. Each access upgrades the weak pointer and borrows the app for
+that call.
 
-`AsyncWindowContext` is an `AsyncApp` plus an `AnyWindowHandle`. Its
-`update(|window, cx| ..)` updates that window and fails if the window
-closed. It also implements `VisualContext`.
+`AsyncApp` implements `AppContext`, the trait that lets generic code read
+and update entities through different contexts. The trait has an associated
+`Result<T>` type. For `AsyncApp` it is `anyhow::Result<T>`, so every access
+can fail. Access fails with "app was released" if the app is gone.
+`WeakEntity::update(cx, ..)` also fails if the entity is gone, flattening
+either failure into one `Result<R>`. Ignore that result with `let _ =` only
+when losing the target is acceptable.
 
-The resulting shape: do pure work in the background, then come back to
-the foreground and apply the result through a weak handle. This is the
-restore path in
-[work_project_manager.rs](../../crates/ev-view/src/work_project_manager.rs),
-abridged:
+Use `AsyncApp::update` or an entity update for short synchronous changes.
+[App and entities](app-and-entities.md) explains effect timing.
+`AppContext::as_mut`, which lends out a borrowed entity, always returns an
+error on an async context: that borrow cannot outlive one synchronous call.
+Use `update` instead. `AsyncApp::update_window` uses `try_borrow_mut`, so
+calling it while the app is already borrowed returns an error instead of
+panicking.
+
+`AsyncWindowContext` combines an `AsyncApp` with an `AnyWindowHandle`.
+Its `update(|window, cx| ..)` accesses that window and fails if it has
+closed. It also implements `VisualContext`, the trait for window-specific
+entity operations such as `update_window_entity`. Both context traits are
+defined in [lib.rs](../../crates/ev-gui/src/lib.rs).
+
+Implementation:
+[async_context.rs](../../crates/ev-gui/src/app/async_context.rs) and
+[entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs).
+
+## Bringing results back to the foreground
+
+Run blocking work in the background, then apply its result through a weak
+entity handle on the foreground executor. The viewer's `ev-view` crate
+wraps this order in `off_main` in
+[feed.rs](../../crates/ev-view/src/feed.rs):
 
 ```rust
+let work = cx.background_executor().spawn(async move { work() });
 cx.spawn(async move |this, cx| {
-    let result = cx.background_executor().spawn(async move {
-        // blocking client calls, off the main thread
-        place.client.work_projects().map_err(|e| e.to_string())
-    }).await;
-    let _ = this.update(cx, |this, cx| {
-        this.pending = false;
-        // apply `result`, maybe cx.emit(Changed { .. })
-        cx.notify();
-    });
-}).detach();
+    let result = work.await;
+    let _ = this.update(cx, |view, cx| done(view, result, cx));
+})
 ```
+
+Here `work` is a `Send + 'static` closure, its output is also
+`Send + 'static`, and `done` applies the result to the entity. The helper
+returns the foreground `Task<()>`; the caller must store or detach it.
+Background work is scheduled before the foreground task, so it need not
+wait for that task's first poll to start.
 
 ```mermaid
 sequenceDiagram
-    participant V as view on main thread
-    participant FG as foreground task
-    participant BG as background task
-    V->>FG: cx.spawn, then return
-    FG->>BG: background_executor().spawn
-    Note over V: frames and input keep running
-    BG-->>FG: result, waker schedules FG on the main queue
-    FG->>V: this.update(cx, ..) leases the view
-    V->>V: cx.notify() redraws on the next frame
+    participant V as View on main thread
+    participant BG as Background task
+    participant FG as Foreground task
+    V->>BG: background_executor().spawn(work)
+    V->>FG: cx.spawn, then return the task
+    FG->>BG: Await the task handle
+    Note over V: Frames and input keep running between polls
+    BG-->>FG: Result ready, wake foreground task
+    FG->>V: this.update(cx, done)
 ```
 
-Ignoring the `Result` of `this.update` (`let _ =`) is the idiom for
-"the view may be gone by now, and that is fine".
+[Architecture](../ev-view/architecture.md#how-results-reach-the-ui)
+explains how the viewer uses this helper.
 
 ## Timers
 
-`BackgroundExecutor::timer(duration)` returns a `Task<()>` that
-completes after `duration`. It spawns an empty future whose runnable
-goes through `dispatch_after`; a zero duration returns
-`Task::ready(())`. Like any task, dropping it cancels the wait.
-`BackgroundExecutor::now()` returns the dispatcher's clock, which tests
-control.
+`BackgroundExecutor::timer(duration)` returns a `Task<()>` that completes
+no earlier than the delay, possibly later if other work delays it. It
+schedules an empty future through `dispatch_after`; zero returns
+`Task::ready(())`. Dropping it cancels the wait. `BackgroundExecutor::now()`
+reads the dispatcher's clock, which tests control. Both methods live in
+[executor.rs](../../crates/ev-gui/src/executor.rs).
 
-The toast stack hides a toast later and keeps the task in the toast, so
-closing the toast early cancels the timer
-([notify/toasts.rs](../../crates/ev-view/src/notify/toasts.rs)):
+The viewer's toast stack, which shows short-lived notifications, stores a
+task in each expiring toast. Removing the toast drops its task and cancels
+the wait. This is `Toasts::hide_later` in
+[toasts.rs](../../crates/ev-view/src/notify/toasts.rs):
 
 ```rust
-fn hide_later(key: Key, after: Duration, cx: &mut Context<Self>) -> Task<()> {
+fn hide_later(key: NotificationKey, after: Duration, cx: &mut Context<Self>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         cx.background_executor().timer(after).await;
         let _ = this.update(cx, |toasts, cx| toasts.expire(&key, cx));
@@ -173,13 +188,20 @@ fn hide_later(key: Key, after: Duration, cx: &mut Context<Self>) -> Task<()> {
 }
 ```
 
-Work that waits for a change needs no timer running. The workbench writer arms
-one 750 ms tick from `App::on_next_update`, so an idle window has no timer
-([root/persistence.rs](../../crates/ev-view/src/root/persistence.rs)):
+Work that waits for a change needs no continuously running timer. The
+workbench, the viewer's columns and tabs, uses one 750 ms save tick, then
+waits for `App::on_next_update` before arming another. This excerpt from
+`Root::start_workbench_writer` in
+[persistence.rs](../../crates/ev-view/src/root/persistence.rs) runs inside
+the foreground task that `start_workbench_writer` stores in
+`root.persistence.timer`:
 
 ```rust
 cx.background_executor().timer(Duration::from_millis(750)).await;
 let _ = this.update(cx, |root, cx| {
+    if let Some(ticking) = root.persistence.timer.take() {
+        ticking.detach();
+    }
     root.save_workbench(cx);
     let root = cx.weak_entity();
     cx.on_next_update(move |cx| {
@@ -188,89 +210,91 @@ let _ = this.update(cx, |root, cx| {
 });
 ```
 
-## Priorities
-
-There are none beyond one fixed choice. The macOS dispatcher sends all
-background work and all timers to the global queue at
-`DISPATCH_QUEUE_PRIORITY_HIGH`.
+The task detaches its own handle before arranging the next tick, so taking
+that handle does not cancel the task while it is still running.
 
 ## The macOS dispatcher
 
-`MacDispatcher` ([platform/mac/dispatcher.rs](../../crates/ev-gui/src/platform/mac/dispatcher.rs))
-is a unit struct. Each method converts the runnable to a raw pointer
-and calls a GCD function with an `extern "C" fn trampoline` that turns
-it back into a `Runnable` and runs it:
+`MacDispatcher` in
+[mac/dispatcher.rs](../../crates/ev-gui/src/platform/mac/dispatcher.rs)
+passes each runnable to GCD as a raw pointer. A C-compatible `trampoline`
+turns it back into a `Runnable` and runs it:
 
-| Method | GCD call |
+| Method | Platform operation |
 | --- | --- |
-| `dispatch` | `dispatch_async_f` on `dispatch_get_global_queue(HIGH)` |
+| `dispatch` | `dispatch_async_f` on the global queue |
 | `dispatch_on_main_thread` | `dispatch_async_f` on the main queue |
-| `dispatch_after` | `dispatch_after_f` with `dispatch_time(NOW, nanos)` on the global queue |
+| `dispatch_after` | `dispatch_after_f` with a deadline on the global queue |
 | `is_main_thread` | `[NSThread isMainThread]` |
 
-The GCD bindings are generated by `bindgen` from
-[dispatch.h](../../crates/ev-gui/src/platform/mac/dispatch.h) in
-[build.rs](../../crates/ev-gui/build.rs). The main queue is drained by
-the AppKit run loop that `Application::run` starts, so foreground
-tasks interleave with input events. Window frames arrive the same way:
-the display link merges into a dispatch source on the main queue
-([display_link.rs](../../crates/ev-gui/src/platform/mac/display_link.rs)).
-A long synchronous poll of a foreground future therefore delays
-frames; keep blocking work in the background.
-
-## The test dispatcher
-
-`TestDispatcher` ([platform/test/dispatcher.rs](../../crates/ev-gui/src/platform/test/dispatcher.rs))
-runs everything on the test's own thread, in an order chosen by a
-seeded `StdRng`:
-
-- `dispatch` pushes to a `background` list, `dispatch_on_main_thread`
-  to a per-dispatcher `foreground` queue, `dispatch_after` to a
-  `delayed` list sorted by deadline on a fake clock.
-- `tick` moves due timers to `background`, then picks foreground or
-  background at random, weighted by queue lengths, and runs one
-  runnable, setting `is_main_thread` to match.
-- `run_until_parked` ticks until nothing is ready. Timers that are not
-  due stay queued.
-- `advance_clock(d)` runs until parked, moves the clock to each due
-  timer in turn, and finally to `now + d`. It never sleeps.
-
-`#[ev_gui::test]` builds the dispatcher from a seed: 0 by default, or the
-`SEED` environment variable, for `ITERATIONS` seeds
-(see `run_test` in [test.rs](../../crates/ev-gui/src/test.rs)). The
-same seed gives the same interleaving, so a failing seed reproduces.
-With `test-support`, `block_with_timeout` counts a random number of
-ticks (`0..=1000`) instead of time,
-`block_test` advances the fake clock to the next timer when nothing else
-can run. An editor test moves time explicitly
-([mapping_tests.rs](../../crates/ev-view-editor/src/file_editor/mapping_tests.rs)):
-
-```rust
-cx.executor().advance_clock(Duration::from_millis(199));
-```
-
-See [testing.md](testing.md) for the test contexts themselves.
+The framework exposes no task priorities: background work and timers use
+the global queue at `DISPATCH_QUEUE_PRIORITY_HIGH`. A long synchronous
+foreground poll delays input and frames. An `await` yields only while its
+future is pending; put blocking work on the background executor.
 
 ## Blocking
 
+Outside test builds, with the ev-gui `test-support` Cargo feature disabled
+(see [Testing](testing.md)),
 `BackgroundExecutor::block_with_timeout(d, fut)` polls a future on the
-current thread, parking between wakeups, gives up after `d` and returns
-the unfinished future as `Err`. `App::shutdown` uses it to give
-`on_app_quit` futures `SHUTDOWN_TIMEOUT` (100 ms).
+current thread and parks between wakeups. It returns
+`Ok(output)` on completion or `Err(unfinished_future)` on timeout. A zero
+duration returns `Err` without polling. The timeout cannot interrupt a
+synchronous poll. `App::shutdown` uses this function to give `on_app_quit`
+futures `SHUTDOWN_TIMEOUT` (100 ms).
 
-## Pitfalls
+Implementation: [executor.rs](../../crates/ev-gui/src/executor.rs) and
+[app.rs](../../crates/ev-gui/src/app.rs).
 
-- A `Task` you neither store nor detach is cancelled at once; the
-  `#[must_use]` warning is the hint.
-- Never hold an `Entity<T>` of the spawning view inside its own
-  long-running task; use the `WeakEntity` you are given.
-- `ForegroundExecutor` is `!Send`, and its futures check at run time
-  that they are polled and dropped on the thread that spawned them
-  ("local task polled by a thread that didn't spawn it").
-- While the app shuts down, `App::spawn` panics in debug builds (it logs
-  in release).
-- Blocking the main thread on work that needs the main queue cannot
-  finish: the queue only drains when the main thread returns to the
-  run loop.
-- In tests, a future waiting on something outside the dispatcher (a
-  real thread, a socket) panics with "parked with nothing left to run".
+## The test dispatcher
+
+`TestDispatcher` in
+[test/dispatcher.rs](../../crates/ev-gui/src/platform/test/dispatcher.rs)
+runs tasks on the test's own thread. A seeded random number generator
+chooses their order:
+
+- `dispatch` queues background work. `dispatch_on_main_thread` uses a
+  separate foreground queue for each dispatcher clone; each test app context
+  holds its own clone. `dispatch_after` queues timers by fake-clock deadline.
+- `tick` moves due timers to the background queue, picks foreground or
+  background work with probability weighted by queue lengths, and runs one
+  runnable. It sets `is_main_thread` to match the chosen queue.
+- `run_until_parked` runs ready tasks until none remain. Timers whose
+  deadlines have not arrived stay queued.
+- `advance_clock(d)` runs until parked, moves through each timer deadline
+  up to `now + d`, and runs the work made ready there. It never sleeps.
+
+`#[ev_gui::test]` runs `ITERATIONS` consecutive seeds (default 1), starting
+at `SEED` (default 0). With multiple iterations, failure prints
+`failing seed: N`; rerun with `SEED=N` for that scheduling order. The macro in
+[ev-gui-macros/src/test.rs](../../crates/ev-gui-macros/src/test.rs)
+calls `run_test` in [ev-gui/src/test.rs](../../crates/ev-gui/src/test.rs).
+
+With `test-support` on, `block_with_timeout` and `block_test`, which runs an
+async test body, both require a `TestDispatcher` and never wait for external
+threads or sockets:
+
+| Function | Runs | Budget | With a real dispatcher |
+| --- | --- | --- | --- |
+| `block_with_timeout` | background tasks only | random `0..=1000` ticks for a nonzero duration, not elapsed time | returns `Err` without polling |
+| `block_test` | foreground and background tasks | none | panics |
+
+When no eligible work is ready, both advance the fake clock to the next
+timer. If a future is still pending with no runnable, timer, or wakeup left
+before the budget runs out, the test panics with "parked with nothing left
+to run". [Testing](testing.md) covers test contexts and headless limits.
+
+## Pitfalls and invariants
+
+- Store or detach every task you want to run. An unretained task is
+  canceled when its handle drops; `#[must_use]` warns about this.
+- Do not capture a strong `Entity<T>` of a view in its own long-running
+  task. Use the supplied `WeakEntity<T>` so the view can be released.
+- `ForegroundExecutor` is `!Send`, so it cannot move to another thread. Its
+  futures panic if polled or dropped on a thread other than the one that
+  spawned them.
+- `App::spawn` panics in debug builds while `App::shutdown` waits for quit
+  futures; release builds log the error. Do not spawn foreground work in
+  that phase.
+- Do not block the main thread waiting for work that requires the main
+  queue. The queue needs that thread to return to its run loop.
