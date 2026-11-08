@@ -197,7 +197,8 @@ preparation is a separate step described in [Documents](documents.md#images).
 
 Click **Apply** to save. It is disabled when no marks exist and while saving.
 The viewer exports a PNG on a background executor and updates the chip's
-image, thumbnail, and byte size only after the save succeeds.
+image, thumbnail, and byte size only after the save succeeds. A successful
+save also closes the preview.
 
 For an existing session, saving uploads a new blob, a stored image on the
 server. Editing a pending attachment replaces that chip in place without

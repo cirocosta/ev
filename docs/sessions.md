@@ -174,11 +174,11 @@ including Tailscale (a private network linking your devices), refuse them.
 Use a network Git URL or `volume:` when connecting over the network; see
 [Reach the server](http-api.md#reach-the-server).
 
-A volume input requires a settled source: archive the session that owns or
-works in the source volume before copying it. See [Volumes](volumes.md)
-for copy behavior. Preparation prints a session ID; if it fails, repeat the
-same request with `--id ID` to finish preparation without resetting a ready
-volume or following a newer Git commit.
+A volume input requires a settled source: archive the session that owns or works
+in the source volume before copying it. See [Volumes](volumes.md) for copy
+behavior. Preparation prints a session ID; if it fails, repeat the same request
+with `--id ID`, the session's full ID (a prefix or `last` is refused), to finish
+preparation without resetting a ready volume or following a newer Git commit.
 
 Input syntax: [event.rs](../crates/ev-protocol/src/event.rs). Composition:
 [ev-session/volumes.rs](../crates/ev-session/src/volumes.rs).
@@ -272,7 +272,7 @@ Replace `H` with a full handle and `MACHINE` with a source the server can reach.
 | --- | --- |
 | `ev volumes` | List handles, creation times, copy modes, and descriptions. |
 | `ev volumes show H` | Show one volume's summary, path, and labels. |
-| `ev volumes remove H` | Remove a volume only if no session owns or works in it. Session-owned volumes require `ev sessions delete`, even after archive. |
+| `ev volumes remove H` | Remove a volume unless a session owns it or an open session works in it. Session-owned volumes require `ev sessions delete`, even after archive. |
 | `ev volumes export H > output.tar` | Write a tar stream to standard output; refuse when standard output is a terminal or the source is still in use. |
 | `ev volumes pull MACHINE H` | Copy from another machine into the selected server and print the handle; the source must not be in use. |
 

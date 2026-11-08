@@ -210,6 +210,35 @@ long session replay work out of rendering; see
 [Feed](../ev-view/feed.md) and
 [following.rs](../../crates/ev-view/src/session/following.rs).
 
+## Approaches that cost more than they save
+
+These look like wins but measure slower, so check new ideas against them.
+Figures are instruction counts from the stress and session cases.
+
+- A stable counting sort of scene primitives, applied by swapping: fresh
+  frames improve 2% to 4%, but `stress.windows_idle` grows 4.3%. Swapping
+  sprites of about 100 bytes costs more than merging sorted chunks.
+- Sorting (key, index) pairs, then permuting primitives: 2% to 46% more
+  instructions, because a frame is mostly sorted chunks that the merging
+  sort joins in about one pass.
+- Counting diff lines in the background prefold: replay applies 16% faster,
+  but opening a session costs 12% more, since the prefold counts every diff
+  and the view counts only those in open turns.
+- Moving replay events into the prefold instead of copying them: the prefold
+  gets cheaper, but applying the replay on the view's thread costs 5% to 23%
+  more.
+- Dropping invisible quads in `paint_quad`: no GPU time saved, because flat
+  quads shade cheaply, and 1.6% to 3.2% more CPU.
+- Keeping each div's computed style in the frame arena: 1% to 3% slower,
+  because cloning the 624-byte `Style` costs more than it saves.
+
+Reusing unchanged rows between scroll frames would cut an estimated 60% to
+70% of transcript draw, about 2.5% of a 120 Hz frame on macOS. It needs a
+content key per row and translation of absolute-positioned output, so it
+pays only if a macOS `EV_VIEW_TRACE=chrome:PATH` trace shows scroll frames
+missing cadence. Scrolling as a scene property below the view tree saves
+less still and adds a second owner of the scroll offset.
+
 ## Rules for your views
 
 - **Keep idle windows idle.** Do not notify from a timer when nothing changes.
