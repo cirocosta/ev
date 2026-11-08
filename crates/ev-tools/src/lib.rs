@@ -164,9 +164,6 @@ impl ToolSet {
         self.server = Some(server);
         self
     }
-    /// Where this server keeps `path`, a path the tools resolve: the path
-    /// itself, unless the instance keeps the workspace elsewhere; `None`
-    /// for a path outside that workspace, which the server lacks.
     /// The path an approval names for `given`. On an instance whose files
     /// the server holds elsewhere, the server's links decide what a `..`
     /// names; one the kernel must resolve is shown as given.
@@ -191,6 +188,9 @@ impl ToolSet {
             instance
         }
     }
+    /// Where this server keeps `path`, a path the tools resolve: the path
+    /// itself, unless the instance keeps the workspace elsewhere; `None`
+    /// for a path outside that workspace, which the server lacks.
     fn on_server(&self, path: &Path) -> Option<PathBuf> {
         match &self.server {
             Some(server) if *server != self.directory => {
