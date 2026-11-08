@@ -91,6 +91,9 @@ pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
 /// A pod session's pod was gone, and the server started another from the
 /// session volume; `pod_restart.uid` names the new pod.
 pub const TYPE_POD_RESTART: &str = "pod.restart";
+pub const TYPE_CANVAS_SAVE: &str = "canvas.scene_saved";
+pub const TYPE_CANVAS_PROPOSAL: &str = "canvas.proposal_created";
+pub const TYPE_CANVAS_DECISION: &str = "canvas.proposal_decided";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";
@@ -220,6 +223,12 @@ pub struct Event {
     pub workspace_error: Option<Box<WorkspaceError>>,
     #[serde(default)]
     pub input: Option<Box<Input>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_save: Option<Box<crate::CanvasSave>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_proposal: Option<Box<crate::CanvasProposal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_decision: Option<Box<crate::CanvasDecision>>,
     #[serde(default)]
     pub discard: Option<Box<Discard>>,
     #[serde(default)]
@@ -584,6 +593,8 @@ pub struct Input {
     pub id: String,
     pub text: String,
     pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<crate::CanvasContext>,
     /// Comments on parts of the session, whose text the server writes;
     /// dropped when malformed.
     #[serde(

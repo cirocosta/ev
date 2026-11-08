@@ -39,6 +39,9 @@ impl State {
             "project.association" => self.check_project_association(e),
             crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
             crate::TYPE_SHELL_LIFECYCLE => self.check_shell_lifecycle(e),
+            crate::TYPE_CANVAS_SAVE | crate::TYPE_CANVAS_PROPOSAL | crate::TYPE_CANVAS_DECISION => {
+                self.check_canvas_event(e)
+            }
             TYPE_INPUT => self.check_input_event(e.input.as_deref()),
             TYPE_DISCARD => self.check_discard_event(e),
             TYPE_TURN_START => self.check_turn_start_event(e),
@@ -145,6 +148,7 @@ impl State {
             .filter(|input| !input.id.is_empty())
             .ok_or("missing input")?;
         input.check_implementation()?;
+        self.check_canvas_input(input)?;
         if self.seen.contains_key(&input.id) {
             return Err(format!("duplicate input {}", input.id));
         }
@@ -193,6 +197,18 @@ impl State {
             {
                 return Err("message must deliver a pending terminal delegation result".into());
             }
+        }
+        if !message.input.is_empty()
+            && self.canvas.requests.iter().any(|r| r.id == message.input)
+            && self.turn.as_ref().is_some_and(|id| id.len() > 128)
+        {
+            return Err("canvas request turn id too large".into());
+        }
+        if !message.input.is_empty()
+            && message.role != crate::ROLE_USER
+            && self.canvas.requests.iter().any(|r| r.id == message.input)
+        {
+            return Err("canvas input requires a user message".into());
         }
         if !message.input.is_empty() && !self.queue.iter().any(|input| input.id == message.input) {
             return Err(format!(

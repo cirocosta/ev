@@ -225,6 +225,7 @@ impl SessionView {
             id,
             text,
             mode: if queue { QUEUE } else { STEER }.into(),
+            canvas: None,
             review,
             attachments,
             voice: None,

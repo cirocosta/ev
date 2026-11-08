@@ -1,4 +1,5 @@
 mod admission;
+mod canvas;
 use admission::{check_meta_event, check_settings_event};
 
 use std::borrow::Cow;
@@ -24,6 +25,7 @@ const TITLE_CHARS: usize = 80;
 pub struct State {
     pub shell_processes: HashMap<String, crate::ShellLifetime>,
     pub session: Session,
+    pub canvas: crate::CanvasState,
     /// Effective grouping; the creation description is immutable.
     pub project_association: Option<crate::ProjectAssociation>,
     pub project_revision: u64,
@@ -197,6 +199,9 @@ impl State {
             }),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
             crate::TYPE_SHELL_LIFECYCLE => self.apply_shell_lifecycle(e),
+            crate::TYPE_CANVAS_SAVE | crate::TYPE_CANVAS_PROPOSAL | crate::TYPE_CANVAS_DECISION => {
+                self.apply_canvas(e)
+            }
             TYPE_INPUT => self.apply_input(
                 e.seq,
                 match moved.input {
@@ -236,6 +241,9 @@ impl State {
             }),
             crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e).map(|()| {
                 self.fork_origin = e.fork_origin.as_deref().cloned();
+                for request in &mut self.canvas.requests {
+                    request.inherited = true;
+                }
             }),
             TYPE_META => check_meta_event(e).map(|()| {
                 self.meta
@@ -571,6 +579,21 @@ impl State {
         if self.title.is_empty() {
             self.title = title(&input.text);
         }
+        if let Some(context) = &input.canvas {
+            let request = crate::CanvasRequest {
+                id: input.id.clone(),
+                context: context.clone(),
+                turn: None,
+                active: false,
+                discarded: false,
+                inherited: false,
+            };
+            self.canvas.retained_bytes += serde_json::to_vec(&request)
+                .expect("serializable request")
+                .len()
+                + 1024;
+            self.canvas.requests.push(request);
+        }
         self.seen.insert(input.id.clone(), seq);
         self.compaction_paused = None;
         self.queue.push(input.into_owned());
@@ -579,7 +602,11 @@ impl State {
 
     fn apply_discard(&mut self, e: &Event) -> Result<(), String> {
         self.check_discard_event(e)?;
-        self.dequeue(&e.discard.as_ref().expect("validated discard").input);
+        let id = &e.discard.as_ref().expect("validated discard").input;
+        if let Some(request) = self.canvas.requests.iter_mut().find(|r| &r.id == id) {
+            request.discarded = true;
+        }
+        self.dequeue(id);
         Ok(())
     }
 
@@ -643,6 +670,16 @@ impl State {
             }
         }
         if !message.input.is_empty() {
+            if message.role == crate::ROLE_USER
+                && let Some(request) = self
+                    .canvas
+                    .requests
+                    .iter_mut()
+                    .find(|r| r.id == message.input)
+            {
+                request.turn.clone_from(&self.turn);
+                request.active = true;
+            }
             self.dequeue(&message.input);
         }
         if message.role == ROLE_TOOL
@@ -768,6 +805,9 @@ impl State {
             self.compaction_paused = Some(end.id.clone());
         }
         self.thinking = None;
+        for request in &mut self.canvas.requests {
+            request.active = false;
+        }
         self.turn = None;
         if self
             .approval

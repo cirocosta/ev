@@ -120,6 +120,9 @@ fn decodes_alike(e: &Event) -> bool {
         workspace_ready,
         workspace_error,
         input: _,
+        canvas_save,
+        canvas_proposal,
+        canvas_decision,
         discard: _,
         turn_start: _,
         mail,
@@ -150,7 +153,10 @@ fn decodes_alike(e: &Event) -> bool {
         control,
         child_activity,
     } = e;
-    session.is_none()
+    canvas_save.is_none()
+        && canvas_proposal.is_none()
+        && canvas_decision.is_none()
+        && session.is_none()
         && project_association.is_none()
         && file_edit.is_none()
         && shell_lifecycle.is_none()

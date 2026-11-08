@@ -130,6 +130,33 @@ pub struct CanvasProposal {
 pub struct CanvasState {
     pub scenes: Vec<CanvasScene>,
     pub proposals: Vec<CanvasProposal>,
+    pub requests: Vec<CanvasRequest>,
+    pub saves: Vec<CanvasSave>,
+    pub decisions: Vec<CanvasDecision>,
+    pub retained_bytes: usize,
+}
+
+/// A human request's delivery and origin are retained for replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasRequest {
+    pub id: String,
+    pub context: CanvasContext,
+    pub turn: Option<String>,
+    pub active: bool,
+    pub discarded: bool,
+    pub inherited: bool,
+}
+
+impl CanvasState {
+    pub fn scene(&self, id: &str, revision: u64) -> Option<&CanvasScene> {
+        self.scenes
+            .iter()
+            .find(|s| s.id == id && s.revision == revision)
+    }
+
+    pub fn latest(&self, id: &str) -> Option<&CanvasScene> {
+        self.scenes.iter().rev().find(|s| s.id == id)
+    }
 }
 
 impl CanvasScene {
@@ -142,7 +169,10 @@ impl CanvasScene {
         if !crate::is_lower_hex(&self.id, 32) || self.revision == 0 {
             return Err("invalid canvas identity or revision".into());
         }
-        if self.name.len() > 200 || self.name.trim().is_empty() {
+        if self.name.len() > 200
+            || self.name.trim().is_empty()
+            || self.name.chars().any(char::is_control)
+        {
             return Err("invalid canvas name".into());
         }
         if !(1..=2048).contains(&self.width) || !(1..=2048).contains(&self.height) {
@@ -186,91 +216,6 @@ impl CanvasScene {
         next.marks.extend_from_slice(additions);
         next.validate()?;
         Ok(next)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scene() -> CanvasScene {
-        CanvasScene {
-            schema: CANVAS_SCHEMA,
-            id: "a".repeat(32),
-            name: "drawing".into(),
-            width: 100,
-            height: 100,
-            revision: 1,
-            marks: vec![],
-            preview: Attachment {
-                reference: "b".repeat(64),
-                mime: "image/png".into(),
-                width: 100,
-                height: 100,
-                ..Attachment::default()
-            },
-        }
-    }
-
-    fn line() -> CanvasMark {
-        CanvasMark {
-            id: "c".repeat(32),
-            color: CanvasColor::Black,
-            mark: CanvasMarkKind::Line(CanvasStroke {
-                start: CanvasPoint { x: 1., y: 1. },
-                end: CanvasPoint { x: 5., y: 5. },
-                width: 2.,
-            }),
-        }
-    }
-
-    #[test]
-    fn canvas_scene_roundtrip_and_additions_are_independent() {
-        let base = scene();
-        let next = base.append_additions(&[line()]).unwrap();
-        assert!(base.marks.is_empty());
-        assert_eq!(next.marks.len(), 1);
-        let bytes = serde_json::to_vec(&next).unwrap();
-        let restored: CanvasScene = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(restored, next);
-        restored.validate().unwrap();
-    }
-
-    #[test]
-    fn canvas_rejects_unknown_schema_and_fields() {
-        let mut bad = scene();
-        bad.schema = 2;
-        assert!(bad.validate().is_err());
-        let mut value = serde_json::to_value(scene()).unwrap();
-        value["future"] = true.into();
-        assert!(serde_json::from_value::<CanvasScene>(value).is_err());
-    }
-
-    #[test]
-    fn canvas_rejects_duplicate_ids_and_invalid_geometry() {
-        let base = scene();
-        assert!(base.append_additions(&[line(), line()]).is_err());
-        let mut invalid = line();
-        if let CanvasMarkKind::Line(stroke) = &mut invalid.mark {
-            stroke.end.x = f32::NAN;
-        }
-        assert!(base.append_additions(&[invalid]).is_err());
-    }
-
-    #[test]
-    fn canvas_rejects_bad_preview_and_too_many_marks() {
-        let mut bad = scene();
-        bad.preview.width += 1;
-        assert!(bad.validate().is_err());
-        bad = scene();
-        bad.marks = (0..=CANVAS_MAX_MARKS)
-            .map(|i| {
-                let mut mark = line();
-                mark.id = format!("{i:032x}");
-                mark
-            })
-            .collect();
-        assert!(bad.validate().is_err());
     }
 }
 
@@ -340,15 +285,128 @@ impl CanvasMark {
                     || !size.is_finite()
                     || *size <= 0.
                     || *size > 2048.
-                    || body.is_empty()
+                    || body.trim().is_empty()
+                    || body.chars().any(char::is_control)
                     || body.len() > 512
                     || !text_width.is_finite()
-                    || *text_width < 0.
+                    || *text_width <= 0.
+                    || *text_width > 1_048_576.
                 {
                     return Err(invalid());
                 }
                 Ok(0)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene() -> CanvasScene {
+        CanvasScene {
+            schema: CANVAS_SCHEMA,
+            id: "a".repeat(32),
+            name: "drawing".into(),
+            width: 100,
+            height: 100,
+            revision: 1,
+            marks: vec![],
+            preview: Attachment {
+                reference: "b".repeat(64),
+                mime: "image/png".into(),
+                width: 100,
+                height: 100,
+                ..Attachment::default()
+            },
+        }
+    }
+
+    fn line() -> CanvasMark {
+        CanvasMark {
+            id: "c".repeat(32),
+            color: CanvasColor::Black,
+            mark: CanvasMarkKind::Line(CanvasStroke {
+                start: CanvasPoint { x: 1., y: 1. },
+                end: CanvasPoint { x: 5., y: 5. },
+                width: 2.,
+            }),
+        }
+    }
+
+    #[test]
+    fn canvas_scene_roundtrip_and_additions_are_independent() {
+        let base = scene();
+        let next = base.append_additions(&[line()]).unwrap();
+        assert_eq!(base.marks.len(), 0);
+        assert_eq!(next.marks.len(), 1);
+        let bytes = serde_json::to_vec(&next).unwrap();
+        let restored: CanvasScene = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored, next);
+        restored.validate().unwrap();
+    }
+
+    #[test]
+    fn canvas_rejects_unknown_schema_and_fields() {
+        let mut bad = scene();
+        bad.schema = 2;
+        assert!(bad.validate().is_err());
+        let mut value = serde_json::to_value(scene()).unwrap();
+        value["future"] = true.into();
+        assert!(serde_json::from_value::<CanvasScene>(value).is_err());
+    }
+
+    #[test]
+    fn canvas_rejects_duplicate_ids_and_invalid_geometry() {
+        let base = scene();
+        assert!(base.append_additions(&[line(), line()]).is_err());
+        let mut invalid = line();
+        if let CanvasMarkKind::Line(stroke) = &mut invalid.mark {
+            stroke.end.x = f32::NAN;
+        }
+        assert!(base.append_additions(&[invalid]).is_err());
+    }
+
+    #[test]
+    fn canvas_rejects_invisible_or_unrenderable_labels() {
+        let mut mark = line();
+        for body in ["", "   ", "hello\nworld", "a\0b"] {
+            mark.mark = CanvasMarkKind::Text {
+                at: CanvasPoint { x: 1., y: 1. },
+                size: 12.,
+                body: body.into(),
+                width: 10.,
+            };
+            assert!(scene().append_additions(&[mark.clone()]).is_err());
+        }
+        for width in [0., f32::INFINITY, 1_048_577.] {
+            mark.mark = CanvasMarkKind::Text {
+                at: CanvasPoint { x: 1., y: 1. },
+                size: 12.,
+                body: "visible".into(),
+                width,
+            };
+            assert!(scene().append_additions(&[mark.clone()]).is_err());
+        }
+        let mut bad = scene();
+        bad.name = "bad\nname".into();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn canvas_rejects_bad_preview_and_too_many_marks() {
+        let mut bad = scene();
+        bad.preview.width += 1;
+        assert!(bad.validate().is_err());
+        bad = scene();
+        bad.marks = (0..=CANVAS_MAX_MARKS)
+            .map(|i| {
+                let mut mark = line();
+                mark.id = format!("{i:032x}");
+                mark
+            })
+            .collect();
+        assert!(bad.validate().is_err());
     }
 }

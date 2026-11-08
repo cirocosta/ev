@@ -451,6 +451,7 @@ impl From<InputRequest> for Input {
             id: value.id,
             text: value.text,
             mode: value.mode,
+            canvas: None,
             resume: value.resume,
             implementation: value.implementation,
             review: value.review,
