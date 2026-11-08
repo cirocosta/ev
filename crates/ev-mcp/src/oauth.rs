@@ -274,7 +274,12 @@ impl Auth {
                 .environment
                 .get(&oauth.client_secret_env)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err("OAuth client secret environment missing"))?;
+                .ok_or_else(|| {
+                    err(format!(
+                        "OAuth client secret variable {} is not set",
+                        oauth.client_secret_env
+                    ))
+                })?;
             values.insert("client_secret".into(), secret.clone());
         }
         let token = http_json("POST", &record.token_url, None, Some(values), cancel)?;
