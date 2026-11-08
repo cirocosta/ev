@@ -799,16 +799,17 @@ fn shell_args(arguments: &Value) -> Result<ShellArgs> {
     if a.action.is_empty() && !a.command.is_empty() {
         a.action = "run".into();
     }
-    match (a.yield_ms, a.yield_time_ms) {
-        (Some(ms), Some(alias)) if ms != alias => {
-            return Err(ToolError(
-                "yield_time_ms disagrees with yield_ms; pass only yield_ms".into(),
-            ));
-        }
-        (None, alias) => a.yield_ms = alias,
-        _ => {}
-    }
+    a.yield_ms = yield_alias(a.yield_ms, a.yield_time_ms)?;
     Ok(a)
+}
+/// `yield_time_ms` stands in for `yield_ms` unless the two disagree.
+fn yield_alias(ms: Option<u64>, alias: Option<u64>) -> Result<Option<u64>> {
+    match (ms, alias) {
+        (Some(ms), Some(alias)) if ms != alias => Err(ToolError(
+            "yield_time_ms disagrees with yield_ms; pass only yield_ms".into(),
+        )),
+        (ms, alias) => Ok(ms.or(alias)),
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShellAction {
@@ -865,15 +866,7 @@ impl ExperimentArgs {
         }
         // a wait longer than one call can observe is the shell's business: it
         // clamps and says so, where a rejection here only costs a round trip.
-        match (self.yield_ms, self.yield_time_ms) {
-            (Some(ms), Some(alias)) if ms != alias => {
-                return Err(ToolError(
-                    "yield_time_ms disagrees with yield_ms; pass only yield_ms".into(),
-                ));
-            }
-            (None, alias) => self.yield_ms = alias,
-            _ => {}
-        }
+        self.yield_ms = yield_alias(self.yield_ms, self.yield_time_ms)?;
         Ok(())
     }
 }
