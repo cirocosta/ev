@@ -1507,6 +1507,37 @@ mod tests {
         assert_eq!(result["output"], "later");
     }
     #[test]
+    fn a_character_split_across_polls_arrives_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        // \303\251 is é, written in two parts with a poll between them.
+        let first = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf '\\303'; sleep 0.5; printf '\\251'","yield_ms":100}),
+        ));
+        let mut output = first["output"].as_str().unwrap().to_owned();
+        let mut running = first["running"] == true;
+        while running {
+            let next = observation(&run(
+                &tools,
+                "shell",
+                json!({"action":"poll","id":first["id"],"yield_ms":2000}),
+            ));
+            output.push_str(next["output"].as_str().unwrap());
+            running = next["running"] == true;
+        }
+        assert_eq!(output, "é");
+        // a shell that ends inside a character still delivers what it wrote.
+        let ended = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf 'a\\303'","yield_ms":5000}),
+        ));
+        assert_eq!(ended["output"], "a\u{fffd}");
+        assert!(tools.shells.settled());
+    }
+    #[test]
     fn shell_environment_and_directory_do_not_change_process_state() {
         let directory = tempfile::tempdir().unwrap();
         let before = std::env::current_dir().unwrap();
