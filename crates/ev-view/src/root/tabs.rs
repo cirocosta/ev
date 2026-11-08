@@ -483,9 +483,6 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return false;
         }
-        if let Some(previous) = &self.session {
-            previous.update(cx, crate::session::SessionView::cancel_dictation);
-        }
         self.hide_settings(cx);
         self.clear_page();
         self.open = None;

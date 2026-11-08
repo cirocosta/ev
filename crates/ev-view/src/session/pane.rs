@@ -317,12 +317,7 @@ impl Panes {
                     .child(child)
                     .into_any_element();
             }
-            Measure {
-                child,
-                size,
-                session: entity.downgrade(),
-            }
-            .into_any_element()
+            Measure { child, size }.into_any_element()
         });
         let notify = cx.observe_self(|view, cx| {
             let panes = &view.panes;
@@ -482,7 +477,6 @@ fn fill(width: Option<f32>) -> StyleRefinement {
 struct Measure {
     child: AnyElement,
     size: Rc<BoxSize>,
-    session: WeakEntity<SessionView>,
 }
 
 impl IntoElement for Measure {
@@ -544,7 +538,6 @@ impl Element for Measure {
         window: &mut Window,
         cx: &mut App,
     ) {
-        SessionView::paint_dictation_keys(&self.session, window);
         self.child.paint(window, cx);
     }
 }

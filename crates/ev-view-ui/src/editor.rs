@@ -204,7 +204,6 @@ pub struct Editor {
     /// Images pasted and not yet taken; `None` when the owner takes no
     /// images.
     pasted: Option<Vec<ev_gui::Image>>,
-    dictation: Option<dictating::Transaction>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -238,13 +237,17 @@ impl Editor {
             goal: None,
             suggesting: false,
             pasted: None,
-            dictation: None,
         }
     }
 
     /// Whether an input method has provisional text in this editor.
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
+    }
+
+    /// The input-method text, if composition is active.
+    pub fn provisional_range(&self) -> Option<&Range<usize>> {
+        self.marked.as_ref()
     }
 
     /// binds shift-enter to the previous match in a Find input.
@@ -275,7 +278,7 @@ impl Editor {
         if self.provisional_range().is_some() {
             drop(window.prompt(
                 ev_gui::PromptLevel::Info,
-                "Finish dictation or text composition before opening the draft editor.",
+                "Finish text composition before opening the draft editor.",
                 None,
                 &["OK"],
             ));
@@ -401,11 +404,10 @@ impl Editor {
         end
     }
 
-    /// Whether `text` may not go in: while dictating, disabled, or a control
-    /// character in a single line.
+    /// Whether `text` may not go in: disabled, or a control character in
+    /// a single line.
     fn refuses(&self, text: &str) -> bool {
-        self.dictation.is_some()
-            || matches!(self.editing, Editing::Disabled)
+        matches!(self.editing, Editing::Disabled)
             || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
     }
 
@@ -462,7 +464,6 @@ impl Editor {
 
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.cancel_dictation(cx);
         self.text = text.to_string();
         self.mentions.clear();
         self.revision += 1;
@@ -510,9 +511,6 @@ impl Editor {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         self.selected = offset..offset;
         self.reversed = false;
         self.goal = None;
@@ -520,9 +518,6 @@ impl Editor {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -696,9 +691,6 @@ impl Editor {
 
     /// Selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         self.selected = 0..self.text.len();
         self.reversed = false;
         cx.notify();
@@ -706,9 +698,6 @@ impl Editor {
 
     /// Deletes the selection, or else the text from the cursor to `to`.
     fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         if self.selected.is_empty() {
             self.select_to(to, cx);
         }
@@ -755,9 +744,6 @@ impl Editor {
     /// Pastes text as it always did; an image without text goes to the
     /// session as an attachment.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -780,9 +766,9 @@ impl Editor {
         }
     }
 
-    /// What a copy takes: nothing from a secret or while dictating.
+    /// What a copy takes: nothing from a secret.
     fn selected_text(&self) -> Option<String> {
-        (!self.secret && self.dictation.is_none() && !self.selected.is_empty())
+        (!self.secret && !self.selected.is_empty())
             .then(|| self.text[self.selected.clone()].to_string())
     }
 
@@ -800,9 +786,6 @@ impl Editor {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.is_some() {
-            return;
-        }
         window.focus(&self.focus);
         let Some(offset) = self.offset_at(e.position) else {
             return;
@@ -1556,7 +1539,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn draft_save_rejects_stale_disabled_and_provisional_origins(cx: &mut ev_gui::TestAppContext) {
+    fn draft_save_rejects_stale_and_disabled_origins(cx: &mut ev_gui::TestAppContext) {
         cx.new(|cx| {
             let mut editor = Editor::new("", cx).composer();
             editor.set_text("original", cx);
@@ -1567,13 +1550,6 @@ mod tests {
             editor.set_enabled(false, cx);
             assert!(editor.apply_draft(editor.revision, "disabled", cx).is_err());
             editor.set_enabled(true, cx);
-            editor.begin_dictation(1, cx);
-            assert!(
-                editor
-                    .apply_draft(editor.revision, "provisional", cx)
-                    .is_err()
-            );
-            editor.cancel_dictation(cx);
             let revision = editor.apply_draft(editor.revision, "saved", cx).unwrap();
             assert!(editor.apply_draft(revision, "saved twice", cx).is_ok());
             assert_eq!(editor.text(), "saved twice");
@@ -1605,8 +1581,6 @@ mod tests {
         assert_eq!(byte_to_utf16("ab", 9), 2);
     }
 }
-
-mod dictating;
 
 #[cfg(test)]
 #[path = "editor/regression_tests.rs"]

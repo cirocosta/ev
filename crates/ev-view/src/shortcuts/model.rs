@@ -73,8 +73,7 @@ pub const CATALOG: &[Entry] = &[
         "cmd-r",
         crate::layout::ToggleInspector
     ),
-    // voice has no default key; only dictation keeps one, held left
-    // Option-Space, which the composer handles itself.
+    // voice has no default key; /voice starts it.
     Entry {
         id: "app.voice",
         name: "Start or End Voice",

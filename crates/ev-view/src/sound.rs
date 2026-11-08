@@ -16,20 +16,11 @@ pub enum Cue {
     Success,
     Attention,
     Error,
-    DictationStart,
-    DictationStop,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl Cue {
-    const ALL: [Self; 6] = [
-        Self::Ready,
-        Self::Success,
-        Self::Attention,
-        Self::Error,
-        Self::DictationStart,
-        Self::DictationStop,
-    ];
+    const ALL: [Self; 4] = [Self::Ready, Self::Success, Self::Attention, Self::Error];
 
     fn bit(self) -> u8 {
         1 << (self as u8 - 1)
@@ -42,8 +33,6 @@ impl Cue {
             Self::Success => "success",
             Self::Attention => "attention",
             Self::Error => "error",
-            Self::DictationStart => "dictation-start",
-            Self::DictationStop => "dictation-stop",
         }
     }
 
@@ -53,8 +42,6 @@ impl Cue {
             Self::Success => include_bytes!("../assets/sounds/success.wav"),
             Self::Attention => include_bytes!("../assets/sounds/attention.wav"),
             Self::Error => include_bytes!("../assets/sounds/error.wav"),
-            Self::DictationStart => include_bytes!("../assets/sounds/dictation-start.wav"),
-            Self::DictationStop => include_bytes!("../assets/sounds/dictation-stop.wav"),
         }
     }
 }
@@ -89,7 +76,7 @@ struct Queue {
 #[cfg(any(target_os = "macos", test))]
 impl Queue {
     fn request_mask(&mut self, mask: u8) -> Option<Cue> {
-        Cue::ALL[..4]
+        Cue::ALL
             .iter()
             .copied()
             .rev()
@@ -128,7 +115,7 @@ fn duration(wav: &[u8]) -> std::time::Duration {
 /// System Sound Services plays files, so the cues are written once to a
 /// per-user cache directory, named by content length.
 #[cfg(target_os = "macos")]
-fn files() -> Result<[std::path::PathBuf; 6], String> {
+fn files() -> Result<[std::path::PathBuf; 4], String> {
     use std::io::Write;
     let dir = std::env::temp_dir().join("ev-view-sounds");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -145,8 +132,8 @@ fn files() -> Result<[std::path::PathBuf; 6], String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(path)
     };
-    let [ready, success, attention, error, start, stop] = Cue::ALL.map(write);
-    Ok([ready?, success?, attention?, error?, start?, stop?])
+    let [ready, success, attention, error] = Cue::ALL.map(write);
+    Ok([ready?, success?, attention?, error?])
 }
 
 /// Whether Settings leaves notification sounds on. The settings file is
@@ -181,7 +168,7 @@ mod service {
     use ev_gui::BorrowAppContext;
     use std::sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicU8, Ordering},
         mpsc,
     };
     use std::thread::JoinHandle;
@@ -193,8 +180,6 @@ mod service {
     struct Requests {
         // a single priority slot, not a FIFO; the channel only wakes the worker.
         pending: Arc<AtomicU8>,
-        microphone: Arc<AtomicU64>,
-        next_generation: AtomicU64,
         wake: mpsc::SyncSender<()>,
     }
 
@@ -219,24 +204,17 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let pending = Arc::new(AtomicU8::new(0));
             let slot = pending.clone();
-            let microphone = Arc::new(AtomicU64::new(0));
-            let mic = microphone.clone();
             let worker = std::thread::Builder::new()
                 .name("notification-sound".into())
                 .spawn(move || {
-                    if let Err(err) = run(&rx, &slot, &mic) {
+                    if let Err(err) = run(&rx, &slot) {
                         // no recursive error toast if audio itself is unavailable.
                         eprintln!("ev-view: notification sounds unavailable: {err}");
                     }
                 });
             match worker {
                 Ok(worker) => Self {
-                    requests: Some(Arc::new(Requests {
-                        pending,
-                        microphone,
-                        next_generation: AtomicU64::new(0),
-                        wake,
-                    })),
+                    requests: Some(Arc::new(Requests { pending, wake })),
                     worker: Some(worker),
                 },
                 Err(err) => {
@@ -263,36 +241,18 @@ mod service {
         rx.recv_timeout(remaining)
     }
 
-    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8, microphone: &AtomicU64) -> Result<(), String> {
-        let mut sounds: Option<[macos::Sound; 6]> = None;
+    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8) -> Result<(), String> {
+        let mut sounds: Option<[macos::Sound; 4]> = None;
         let mut enabled = Enabled::default();
         let mut queue = Queue::default();
         let mut deadline = None;
-        let mut microphone_seen = 0;
         loop {
             let next = match receive(rx, deadline) {
                 Ok(()) => {
                     let request = slot.swap(0, Ordering::AcqRel);
-                    let mic = microphone.load(Ordering::Acquire);
                     if enabled.check() {
-                        if mic != microphone_seen {
-                            // capture cues never wait behind notification bursts. only
-                            // the latest state survives if capture stops before playback.
-                            if sounds.is_none() {
-                                sounds = Some(register()?);
-                            }
-                            let mic = microphone.load(Ordering::Acquire);
-                            microphone_seen = mic;
-                            let cue = if mic & 1 == 1 {
-                                Cue::DictationStart
-                            } else {
-                                Cue::DictationStop
-                            };
-                            sounds.as_ref().unwrap()[cue as usize - 1].play();
-                        }
                         queue.request_mask(request)
                     } else {
-                        microphone_seen = mic;
                         None
                     }
                 }
@@ -314,52 +274,9 @@ mod service {
         }
     }
 
-    fn register() -> Result<[macos::Sound; 6], String> {
-        let [ready, success, attention, error, start, stop] =
-            files()?.map(|path| macos::Sound::new(&path));
-        Ok([ready?, success?, attention?, error?, start?, stop?])
-    }
-
-    /// Owned by a helper, so cancellation still sounds after the view is gone.
-    #[derive(Default)]
-    pub struct Dictation {
-        requests: Option<std::sync::Weak<Requests>>,
-        generation: u64,
-        recording: bool,
-    }
-
-    impl Dictation {
-        pub fn new(cx: &ev_gui::App) -> Self {
-            let Some(requests) = cx.try_global::<Sounds>().and_then(|s| s.requests.as_ref()) else {
-                return Self::default();
-            };
-            Self {
-                requests: Some(Arc::downgrade(requests)),
-                generation: requests.next_generation.fetch_add(1, Ordering::Relaxed) + 1,
-                recording: false,
-            }
-        }
-
-        pub fn recording(&mut self, recording: bool) {
-            if self.recording == recording {
-                return;
-            }
-            self.recording = recording;
-            if let Some(requests) = self.requests.as_ref().and_then(std::sync::Weak::upgrade) {
-                // a canceled helper may finish after a newer recording is ready.
-                // its late cut must not announce that the new microphone is off.
-                let state = self.generation << 1 | u64::from(recording);
-                if requests
-                    .microphone
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                        (current >> 1 <= self.generation).then_some(state)
-                    })
-                    .is_ok()
-                {
-                    let _ = requests.wake.try_send(());
-                }
-            }
-        }
+    fn register() -> Result<[macos::Sound; 4], String> {
+        let [ready, success, attention, error] = files()?.map(|path| macos::Sound::new(&path));
+        Ok([ready?, success?, attention?, error?])
     }
 
     /// Only normal window startup calls this, never shared setup, tests or perf.
@@ -397,27 +314,15 @@ mod service {
     pub fn test_sink(cx: &mut ev_gui::App) -> impl Fn() -> Option<Cue> + use<> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(AtomicU8::new(0));
-        let microphone = Arc::new(AtomicU64::new(0));
         cx.set_global(Sounds {
             requests: Some(Arc::new(Requests {
                 pending: pending.clone(),
-                microphone: microphone.clone(),
-                next_generation: AtomicU64::new(0),
                 wake,
             })),
             worker: None,
         });
-        let microphone_seen = std::cell::Cell::new(0);
         move || {
             rx.try_recv().ok()?;
-            let mic = microphone.load(Ordering::Acquire);
-            if mic != microphone_seen.replace(mic) {
-                return Some(if mic & 1 == 1 {
-                    Cue::DictationStart
-                } else {
-                    Cue::DictationStop
-                });
-            }
             let value = pending.swap(0, Ordering::AcqRel);
             Cue::ALL.into_iter().rev().find(|c| value & c.bit() != 0)
         }
@@ -426,44 +331,6 @@ mod service {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[ev_gui::test]
-        fn late_canceled_helper_cannot_sound_a_cut_during_new_recording(
-            cx: &mut ev_gui::TestAppContext,
-        ) {
-            let (take, mut old, mut new) = cx.update(|cx| {
-                let take = super::test_sink(cx);
-                (take, Dictation::new(cx), Dictation::new(cx))
-            });
-            old.recording(true);
-            assert_eq!(take(), Some(Cue::DictationStart));
-            new.recording(true);
-            assert_eq!(take(), Some(Cue::DictationStart));
-            old.recording(false);
-            assert_eq!(take(), None, "the old helper no longer owns capture cues");
-            new.recording(false);
-            assert_eq!(take(), Some(Cue::DictationStop));
-        }
-
-        #[ev_gui::test]
-        fn helper_cues_coalesce_to_latest_state_and_do_not_keep_service_alive(
-            cx: &mut ev_gui::TestAppContext,
-        ) {
-            let (take, mut cues) = cx.update(|cx| {
-                let take = super::test_sink(cx);
-                (take, Dictation::new(cx))
-            });
-            cues.recording(true);
-            cues.recording(false);
-            assert_eq!(take(), Some(Cue::DictationStop));
-            assert_eq!(take(), None);
-            cx.update(|cx| {
-                cx.set_global(Sounds::default());
-            });
-            assert!(cues.requests.as_ref().unwrap().upgrade().is_none());
-            cues.recording(true);
-            assert_eq!(take(), None);
-        }
 
         #[test]
         fn queued_requests_cannot_starve_the_playback_deadline() {
@@ -497,8 +364,6 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
-                microphone: Arc::new(AtomicU64::new(0)),
-                next_generation: AtomicU64::new(0),
                 wake,
             };
             let mut queue = Queue::default();
@@ -516,8 +381,6 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
-                microphone: Arc::new(AtomicU64::new(0)),
-                next_generation: AtomicU64::new(0),
                 wake,
             };
             for _ in 0..1000 {
@@ -539,24 +402,12 @@ mod service {
 #[cfg(all(test, target_os = "macos"))]
 pub use service::test_sink;
 #[cfg(target_os = "macos")]
-pub use service::{Dictation, init, notify};
+pub use service::{init, notify};
 
 #[cfg(not(target_os = "macos"))]
 pub fn init(_: &mut ev_gui::App) {}
 #[cfg(not(target_os = "macos"))]
 pub fn notify(_: &Notification, _: &ev_gui::App) {}
-
-#[cfg(not(target_os = "macos"))]
-#[derive(Default)]
-pub struct Dictation;
-#[cfg(not(target_os = "macos"))]
-impl Dictation {
-    pub fn new(_: &ev_gui::App) -> Self {
-        Self
-    }
-    #[allow(clippy::unused_self)] // the macOS cue player's signature
-    pub fn recording(&mut self, _: bool) {}
-}
 
 /// Explicitly audible, separate from tests: plays each cue through the
 /// production path without a server or a window, at the alert volume.
@@ -566,9 +417,8 @@ pub fn demo() -> Result<(), String> {
         use std::time::{Duration, Instant};
         println!("{}", include_str!("../assets/sounds/LICENSE.cuelume"));
         let started = Instant::now();
-        let [ready, success, attention, error, start, stop] =
-            files()?.map(|path| macos::Sound::new(&path));
-        let sounds = [ready?, success?, attention?, error?, start?, stop?];
+        let [ready, success, attention, error] = files()?.map(|path| macos::Sound::new(&path));
+        let sounds = [ready?, success?, attention?, error?];
         println!("registration: {:?}", started.elapsed());
         for cue in Cue::ALL {
             let trigger = Instant::now();
@@ -624,24 +474,6 @@ mod tests {
         assert_eq!(queue.request(Cue::Error), None);
         assert_eq!(queue.complete(), None);
         assert_eq!(queue.request(Cue::Attention), Some(Cue::Attention));
-    }
-
-    #[test]
-    fn dictation_cues_are_quiet_and_brief() {
-        for cue in [Cue::DictationStart, Cue::DictationStop] {
-            assert_eq!(duration(cue.wav()), std::time::Duration::from_millis(100));
-            let peak = cue.wav()[44..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs())
-                .max()
-                .unwrap();
-            assert!(
-                peak > 0 && peak <= 1_147,
-                "capture cues peak below -29 dBFS"
-            );
-        }
     }
 
     #[test]

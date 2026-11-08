@@ -51,9 +51,6 @@ impl Root {
             self.remember_navigation(cx);
         }
         self.connection_selection = None;
-        if let Some(session) = &self.session {
-            session.update(cx, crate::session::SessionView::cancel_dictation);
-        }
         if !self.settings.visible {
             self.settings.capture_return = true;
         }
@@ -316,78 +313,6 @@ mod tests {
         cx.simulate_keystrokes("y cmd-shift-]");
         input.read_with(cx, |input, _| assert_eq!(input.text(), "xy"));
         assert_eq!(navigation.get(), 2);
-    }
-
-    #[ev_gui::test]
-    fn settings_immediately_cancels_every_dictation_phase(cx: &mut TestAppContext) {
-        let voice = cx.new(crate::voice::Voice::offline);
-        cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));
-        let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root =
-                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
-            root.watch_window(window, cx);
-            root.voice = Some(voice.clone());
-            root.machines = Ok(super::super::fixture::listing(std::iter::once(
-                super::super::fixture::session(5),
-            )));
-            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
-            window.activate_window();
-            root
-        });
-        cx.update(|_, cx| {
-            cx.on_action(|_: &crate::settings::OpenSettings, cx| crate::settings::open(cx));
-        });
-        cx.run_until_parked();
-        let session = root.read_with(cx, |root, _| root.session.clone().unwrap());
-        for phase in ["starting", "recording", "finishing"] {
-            root.update(cx, Root::hide_settings);
-            cx.run_until_parked();
-            let output = cx.update(|window, cx| {
-                session.update(cx, |session, cx| session.test_start_dictation(window, cx))
-            });
-            if phase != "starting" {
-                {
-                    let mut output = output.lock().unwrap();
-                    output.ready = true;
-                    output.preview = Some(" provisional".into());
-                    output.finishing = phase == "finishing";
-                }
-                session.update(cx, |session, cx| {
-                    assert!(session.test_dictation_woke(cx));
-                    assert_eq!(session.test_dictation_text(cx), "original provisional");
-                });
-            }
-            // draw the active dispatch tree, but do not yield after opening:
-            // cancellation must precede the deferred Settings focus change.
-            cx.update(|window, cx| window.draw(cx).clear());
-            voice.read_with(cx, |voice, cx| {
-                assert!(voice.meter.read(cx).visible.get(), "{phase}");
-                assert!(voice.meter.read(cx).single.get(), "{phase}");
-            });
-            cx.dispatch_action(crate::settings::OpenSettings);
-            root.read_with(cx, |root, _| assert!(root.settings.visible, "{phase}"));
-            session.read_with(cx, |session, cx| {
-                assert!(!session.dictating(), "{phase}");
-                assert_eq!(session.test_dictation_text(cx), "original", "{phase}");
-            });
-            {
-                let mut output = output.lock().unwrap();
-                output.ready = true;
-                output.preview = Some(" late preview".into());
-                output.terminal = Some(Ok(" late final".into()));
-            }
-            session.update(cx, |session, cx| {
-                assert!(!session.test_dictation_woke(cx), "{phase}");
-                assert_eq!(session.test_dictation_text(cx), "original", "{phase}");
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
-            voice.read_with(cx, |voice, cx| {
-                let meter = voice.meter.read(cx);
-                assert!(!meter.visible.get(), "{phase}: hide both meter channels");
-                assert!(!meter.single.get(), "{phase}: clear dictation meter mode");
-            });
-        }
     }
 
     #[ev_gui::test]

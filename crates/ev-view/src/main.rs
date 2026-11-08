@@ -23,7 +23,6 @@ mod connect_machine;
 mod crumbs;
 #[cfg(target_os = "macos")]
 mod dictate;
-mod dictation;
 mod diff;
 mod directory_session;
 mod draft_editor;

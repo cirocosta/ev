@@ -55,7 +55,6 @@ impl SessionView {
                 .flatten()
         });
         let Some(block) = block else { return };
-        self.cancel_dictation(cx);
         let preview = Preview {
             block,
             focus: cx.focus_handle(),

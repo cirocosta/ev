@@ -406,7 +406,7 @@ fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
 #[ev_gui::test]
 fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
-    let edits: [fn(&mut Editor, &mut Window, &mut Context<Editor>); 7] = [
+    let edits: [fn(&mut Editor, &mut Window, &mut Context<Editor>); 5] = [
         |e, _, cx| e.set_text("one @r", cx),
         |e, w, cx| e.replace_text_in_range(None, "two", w, cx),
         |e, w, cx| e.replace_and_mark_text_in_range(None, "語", None, w, cx),
@@ -415,11 +415,6 @@ fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
             let end = e.text.len();
             e.insert_mention(end - 1..end, "repo", "id".into(), cx);
         },
-        |e, _, cx| {
-            e.begin_dictation(1, cx);
-            e.preview_dictation(1, "spoken", cx);
-        },
-        |e, _, cx| e.cancel_dictation(cx),
     ];
     let mut drawn = Vec::new();
     for edit in edits {
