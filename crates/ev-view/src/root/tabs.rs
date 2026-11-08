@@ -78,7 +78,7 @@ impl Render for Strip {
 
 impl Root {
     pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
-        let shown = self.tabs_shown(window);
+        let shown = self.tabs_shown(window, cx);
         let view = self
             .tab_view
             .get_or_insert_with(|| {
@@ -117,7 +117,7 @@ impl Root {
             .filter(|key| column.tabs.contains(key))
             .hash(&mut hash);
         for key in &column.tabs {
-            self.hash_tab(key, &mut hash);
+            self.hash_tab(key, &mut hash, cx);
         }
         let shown = hash.finish();
         let view = self
@@ -133,21 +133,27 @@ impl Root {
 
     /// A digest of everything the strip draws, so that other root frames
     /// leave it cached without keeping a copy.
-    fn tabs_shown(&self, window: &Window) -> u64 {
+    fn tabs_shown(&self, window: &Window, cx: &App) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
         self.tab_destination.hash(&mut hash);
         for key in self.workbench.local_tabs() {
-            self.hash_tab(key, &mut hash);
+            self.hash_tab(key, &mut hash, cx);
         }
         hash.finish()
     }
 
     /// Adds what one tab draws to a strip's digest. a borrowed file tab
     /// hashes as an owned one, so nothing is cloned to hash it.
-    fn hash_tab(&self, surface: &Surface, hash: &mut std::collections::hash_map::DefaultHasher) {
+    fn hash_tab(
+        &self,
+        surface: &Surface,
+        hash: &mut std::collections::hash_map::DefaultHasher,
+        cx: &App,
+    ) {
         surface.hash(hash);
+        self.terminal_title(surface, cx).hash(hash);
         let key = surface.owner();
         self.tab_title(key).hash(hash);
         self.tab_mark(key).hash(hash);
@@ -522,6 +528,7 @@ impl Root {
                     self.session = None;
                     if let Some(next) = next {
                         self.activate_surface(&next, cx);
+                        self.focus_composer(cx);
                     }
                 }
                 self.prune_terminals();

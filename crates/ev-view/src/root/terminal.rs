@@ -78,7 +78,10 @@ impl Root {
             Surface::Terminal { owner: key, id } if key == owner => self
                 .terminals
                 .get(id)
-                .filter(|terminal| terminal.read(cx).exit().is_none())
+                .filter(|terminal| {
+                    let terminal = terminal.read(cx);
+                    terminal.exit().is_none() && terminal.failure().is_none()
+                })
                 .map(|_| tab.clone()),
             _ => None,
         })
