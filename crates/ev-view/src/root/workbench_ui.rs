@@ -9,7 +9,11 @@ impl Root {
         self.bind_retained(cx);
         self.peer_tab_views
             .retain(|id, _| self.workbench.columns.iter().any(|column| column.id == *id));
-        if self.workbench.columns.len() == 1 {
+        if self.workbench.columns.len() == 1
+            // a dragged tab needs the column laid out as a pane: the drop
+            // target, its bounds, and the split overlay live there.
+            && cx.active_drag::<PaneTab>().is_none()
+        {
             let column = &self.workbench.columns[0];
             let focused = self.workbench.focused == column.active;
             let tabbed = column.tabs.len() > 1;
@@ -190,9 +194,6 @@ impl Root {
         } else {
             self.tab_strip_view(window, cx)
         };
-        if let Some(overlay) = self.split_overlay(column_id, cx) {
-            pane = pane.child(overlay);
-        }
         if let Some(view) = key.session().and_then(|key| self.retained.get(key)) {
             view.update(cx, |view, cx| view.set_tab_strip(Some(strip), cx));
         } else {
@@ -235,6 +236,10 @@ impl Root {
                     },
                 ))
                 .child(Self::peer_divider(id, widths));
+        }
+        // last, or the pane it covers would paint over it.
+        if let Some(overlay) = self.split_overlay(column_id, cx) {
+            pane = pane.child(overlay);
         }
         if self.tab_destination == Some(TabDestination::Column(column_id)) {
             pane = pane.child(
@@ -432,25 +437,19 @@ impl Root {
                     if !bounds.contains(&position) {
                         return None;
                     }
-                    // the tab strip only ever means "into this column".
-                    let strip = ev_gui::Bounds::new(
-                        bounds.origin,
-                        ev_gui::size(bounds.size.width, ev_gui::px(theme::TABS)),
-                    );
-                    let zone = if strip.contains(&position) {
+                    // the bar and the strip under it only ever mean "into this
+                    // column": a press-and-wobble on a tab must not split.
+                    let header = px(theme::BAR + theme::TABS);
+                    let zone = if position.y < bounds.origin.y + header {
                         split::Zone::Middle
                     } else {
                         split::zone(position.x, bounds)
                     };
-                    // a move needs a column the tab is not already in; a split
-                    // gives it a new one, so its own column is a fine target.
                     let accepts = match zone {
                         split::Zone::Middle => self.accepts_tab(&tab.0, column.id),
-                        split::Zone::Left | split::Zone::Right => self
-                            .workbench
-                            .columns
-                            .iter()
-                            .any(|held| held.tabs.contains(&tab.0)),
+                        split::Zone::Left | split::Zone::Right => {
+                            self.workbench.can_split(&tab.0, column.id)
+                        }
                     };
                     accepts.then(|| zone.destination(column.id))
                 })
@@ -1358,19 +1357,10 @@ mod tests {
                 "cleanup must not end a still-held drag"
             );
             assert_eq!(root.workbench, before);
-            if wheel {
-                // the pointer stayed and the columns moved under it, so the
-                // target is wherever it now is; the move cues are what must go.
-                assert!(
-                    !matches!(root.tab_destination, Some(TabDestination::Column(_))),
-                    "the move cue tracks layout changes without a mouse move"
-                );
-            } else {
-                assert_eq!(
-                    root.tab_destination, None,
-                    "a pointer outside the window offers nothing"
-                );
-            }
+            assert_eq!(
+                root.tab_destination, None,
+                "cue tracks exit/layout changes without a mouse move"
+            );
         });
         cx.redraw();
         assert!(cx.debug_bounds("tab-append-cue").is_none());
