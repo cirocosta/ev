@@ -50,11 +50,10 @@ shared by every session and saved to `view-layout.json`:
 | Inspector | 280 | 220 to 640 | `ToggleInspector` (Cmd-R) |
 
 Dragging either edge below 150 hides the pane but keeps the width the drag
-started from for when it shows again. An inspector drag never leaves the
-transcript under 420, and a double click on the sidebar edge resets it. The
-record is written when a drag ends and on each Cmd-B or Cmd-R toggle. While
-the sidebar is hidden, each page's top bar leaves room for the window
-controls (`chrome_inset`).
+started from. An inspector drag never leaves the transcript under 420, and a
+double click on the sidebar edge resets it. The record is written when a drag
+ends and on each Cmd-B or Cmd-R toggle. While the sidebar is hidden, each
+page's top bar leaves room for the window controls (`chrome_inset`).
 
 ## The sidebar
 
@@ -91,13 +90,13 @@ delegated history appear in Archives, not the live feed. Independent live forks
 stay live. Archive and deletion follow ownership, not fork provenance.
 
 [activity.rs](../../crates/ev-view/src/root/activity.rs) ranks waiting approvals
-and questions, running work, unread results/failures, then quiet sessions.
-Within a tier, it uses the latest created/started/ended timestamp, then machine
-and id. Generic updates and streamed text do not promote rows. An active child
-promotes its whole branch. Pointer presence or list keyboard focus holds the
-identity order while metadata refreshes; leaving both resumes activity order.
-Up/Down selects a visible row, Enter activates it, and Escape leaves the list.
-A listing refresh preserves the scroll anchor by identity, not row index.
+and questions, running work, unread results/failures, then quiet sessions,
+tie-broken by the latest created/started/ended timestamp, then machine and id.
+Generic updates and streamed text do not promote rows; an active child promotes
+its whole branch. Pointer presence or list keyboard focus holds the identity
+order while metadata refreshes, and leaving both resumes activity order. Up/Down
+selects a row, Enter activates it, Escape leaves the list, and a refresh keeps
+the scroll anchor by identity rather than row index.
 
 Hover and context-menu actions use
 [card.rs](../../crates/ev-view/src/root/card.rs). Review records open Archives;
@@ -164,27 +163,28 @@ The window actions map onto small `Workbench` operations:
 | Widen/Narrow Pane (Cmd-Alt-= / Cmd-Alt--) | Change the focused column's width by 40. |
 | Focus Next/Previous Pane (Cmd-Alt-] / Cmd-Alt-[) | `adjacent`: select the active tab of the neighboring column. |
 
-Dragging a tab onto another column calls `place_in_column`. When a session
-creates a companion, such as a fork opened in a pane, `open_right` places it
-in the column to the right without taking focus from the tab you are reading.
+Dragging a tab reads the pointer: the middle third calls `place_in_column`, and
+either outer third `split_with`, which gives the tab a column of its own on
+that side, dimmed while dragging. The strip means "into this column".
+
+A session's companion, such as a fork opened in a pane, uses `open_right`: the
+column to the right, without taking focus from the tab you are reading.
 
 [workbench_ui.rs](../../crates/ev-view/src/root/workbench_ui.rs) draws the
 columns. With one column, the active session view fills the main pane and
 draws its own inspector; a tab strip shows only when the column has more than
-one tab or a file tab. With several columns, the row scrolls horizontally,
-each column has its own tab strip, and the inspector of the focused session
-sits once at the right edge.
+one tab or a file tab. With several columns the row scrolls horizontally, each
+column has a strip, and the focused session's inspector sits at the right edge.
 
 A session view ([session.rs](../../crates/ev-view/src/session.rs)) stacks
 its bar, tab strip, goal line, timeline strip, transcript (or Changes, or a
 file pane), and composer, with the inspector to the right. [Feed](feed.md)
 and [Panels](panels.md) describe these parts.
 
-The workbench, each surface's local state, and composer drafts are restored
-at startup through the workbench store; see
-[What the viewer stores locally](architecture.md#what-the-viewer-stores-locally).
-If another viewer process owns the store, this window says so and keeps its
-drafts in recovery files.
+The workbench, each surface's local state, and composer drafts are restored at
+startup through the workbench store; see [What the viewer stores
+locally](architecture.md#what-the-viewer-stores-locally). A window whose store
+another viewer owns says so and keeps its drafts in recovery files.
 
 ## Crumbs
 

@@ -1,5 +1,5 @@
 //! Independent session columns with aligned compact navigation.
-use super::{Key, Root, workbench::Surface};
+use super::{Key, Root, TabDestination, split, workbench::Surface};
 use crate::theme;
 use ev_gui::{
     AnyElement, AnyView, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
@@ -167,8 +167,11 @@ impl Root {
             .min_w(px(400.))
             .relative()
             .on_drop(cx.listener(move |root, tab: &PaneTab, _, cx| {
+                let at = root
+                    .tab_destination
+                    .unwrap_or(TabDestination::Column(column_id));
                 root.tab_destination = None;
-                root.drop_tab(&tab.0, column_id, cx);
+                root.drop_tab(&tab.0, at, cx);
                 cx.notify();
             }))
             .border_l_1()
@@ -187,6 +190,9 @@ impl Root {
         } else {
             self.tab_strip_view(window, cx)
         };
+        if let Some(overlay) = self.split_overlay(column_id, cx) {
+            pane = pane.child(overlay);
+        }
         if let Some(view) = key.session().and_then(|key| self.retained.get(key)) {
             view.update(cx, |view, cx| view.set_tab_strip(Some(strip), cx));
         } else {
@@ -230,7 +236,7 @@ impl Root {
                 ))
                 .child(Self::peer_divider(id, widths));
         }
-        if self.tab_destination == Some(column_id) {
+        if self.tab_destination == Some(TabDestination::Column(column_id)) {
             pane = pane.child(
                 div()
                     .debug_selector(|| "tab-body-cue".into())
@@ -423,8 +429,30 @@ impl Root {
                 .find_map(|(index, column)| {
                     let mut bounds = self.workbench_scroll.bounds_for_item(index)?;
                     bounds.origin += self.workbench_scroll.offset();
-                    (bounds.contains(&position) && self.accepts_tab(&tab.0, column.id))
-                        .then_some(column.id)
+                    if !bounds.contains(&position) {
+                        return None;
+                    }
+                    // the tab strip only ever means "into this column".
+                    let strip = ev_gui::Bounds::new(
+                        bounds.origin,
+                        ev_gui::size(bounds.size.width, ev_gui::px(theme::TABS)),
+                    );
+                    let zone = if strip.contains(&position) {
+                        split::Zone::Middle
+                    } else {
+                        split::zone(position.x, bounds)
+                    };
+                    // a move needs a column the tab is not already in; a split
+                    // gives it a new one, so its own column is a fine target.
+                    let accepts = match zone {
+                        split::Zone::Middle => self.accepts_tab(&tab.0, column.id),
+                        split::Zone::Left | split::Zone::Right => self
+                            .workbench
+                            .columns
+                            .iter()
+                            .any(|held| held.tabs.contains(&tab.0)),
+                    };
+                    accepts.then(|| zone.destination(column.id))
                 })
         });
         if self.tab_destination == destination {
@@ -432,6 +460,18 @@ impl Root {
         }
         self.tab_destination = destination;
         true
+    }
+
+    /// The dimmed half a drop here would take, while a tab is dragged over it.
+    fn split_overlay(&self, column: u64, cx: &ev_gui::App) -> Option<impl IntoElement> {
+        let Some(TabDestination::Split { column: at, side }) = self.tab_destination else {
+            return None;
+        };
+        if at != column {
+            return None;
+        }
+        let held = cx.active_drag::<PaneTab>()?.0.clone();
+        Some(split::overlay(side, self.surface_title(&held, cx)))
     }
 
     fn accepts_tab(&self, key: &Surface, column: u64) -> bool {
@@ -443,11 +483,20 @@ impl Root {
                 .any(|c| c.id == column && !c.tabs.contains(key))
     }
 
-    fn drop_tab(&mut self, key: &Surface, column: u64, cx: &mut Context<Self>) {
-        if !self.accepts_tab(key, column) {
-            return;
+    fn drop_tab(&mut self, key: &Surface, at: TabDestination, cx: &mut Context<Self>) {
+        match at {
+            TabDestination::Column(column) => {
+                if !self.accepts_tab(key, column) {
+                    return;
+                }
+                self.workbench.place_in_column(key, column);
+            }
+            TabDestination::Split { column, side } => {
+                if self.workbench.split_with(key, column, side).is_none() {
+                    return;
+                }
+            }
         }
-        self.workbench.place_in_column(key, column);
         self.activate_surface(key, cx);
         self.focus_composer(cx);
     }
@@ -494,9 +543,10 @@ impl Root {
                         )
                     })),
             )
-            .when(self.tab_destination == Some(id), |strip| {
-                strip.child(Self::tab_append_cue())
-            })
+            .when(
+                self.tab_destination == Some(TabDestination::Column(id)),
+                |strip| strip.child(Self::tab_append_cue()),
+            )
             .into_any_element()
     }
 }
@@ -1209,7 +1259,11 @@ mod tests {
         root.update(cx, |root, cx| {
             let column = root.workbench.columns[0].id;
             let before = root.workbench.columns[0].tabs.clone();
-            root.drop_tab(&Surface::Session(key(7)), column, cx);
+            root.drop_tab(
+                &Surface::Session(key(7)),
+                TabDestination::Column(column),
+                cx,
+            );
             assert_eq!(root.workbench.columns[0].tabs, before);
             assert_eq!(
                 root.workbench.columns[0].active,
@@ -1261,11 +1315,14 @@ mod tests {
         cx.run_until_parked();
         cx.redraw();
         let row = cx.debug_bounds("workbench-columns").unwrap();
-        let to = ev_gui::point(row.left() + px(100.), row.center().y);
+        // the middle third of that column: the zone that moves rather than splits.
+        let to = ev_gui::point(row.left() + px(300.), row.center().y);
         cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
         cx.run_until_parked();
         cx.redraw();
-        root.read_with(cx, |root, _| assert_eq!(root.tab_destination, Some(2)));
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.tab_destination.map(TabDestination::column), Some(2));
+        });
         cx.update(|window, cx| {
             if wheel {
                 window.dispatch_event(
@@ -1301,10 +1358,19 @@ mod tests {
                 "cleanup must not end a still-held drag"
             );
             assert_eq!(root.workbench, before);
-            assert_eq!(
-                root.tab_destination, None,
-                "cue tracks exit/layout changes without a mouse move"
-            );
+            if wheel {
+                // the pointer stayed and the columns moved under it, so the
+                // target is wherever it now is; the move cues are what must go.
+                assert!(
+                    !matches!(root.tab_destination, Some(TabDestination::Column(_))),
+                    "the move cue tracks layout changes without a mouse move"
+                );
+            } else {
+                assert_eq!(
+                    root.tab_destination, None,
+                    "a pointer outside the window offers nothing"
+                );
+            }
         });
         cx.redraw();
         assert!(cx.debug_bounds("tab-append-cue").is_none());
@@ -1414,7 +1480,9 @@ mod tests {
         cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
         cx.run_until_parked();
         cx.redraw();
-        root.read_with(cx, |root, _| assert_eq!(root.tab_destination, Some(2)));
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.tab_destination.map(TabDestination::column), Some(2));
+        });
         let cue = cx.debug_bounds("tab-append-cue").unwrap();
         assert!(
             cue.right() <= target.right(),

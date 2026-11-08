@@ -109,7 +109,12 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
-        (self.tab_destination == Some(column.id)).hash(&mut hash);
+        matches!(
+            self.tab_destination,
+            Some(super::TabDestination::Column(id) | super::TabDestination::Split { column: id, .. })
+                if id == column.id
+        )
+        .hash(&mut hash);
         // explicit navigation must prepaint even when this column stays active.
         self.tab_reveal
             .as_ref()
@@ -164,6 +169,27 @@ impl Root {
         } else {
             "Close tab (keeps the conversation)"
         }
+    }
+
+    /// What a surface's tab says: a terminal names itself, a file names its
+    /// path, and everything else borrows the session's title.
+    pub(super) fn surface_title(&self, surface: &Surface, cx: &App) -> String {
+        if let Surface::Terminal { id, .. } = surface
+            && let Some(terminal) = self.terminals.get(id)
+        {
+            return terminal.read(cx).title();
+        }
+        if let Surface::File { owner } = surface
+            && let Some(file) = self.file_tabs.get(owner)
+        {
+            return file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.path)
+                .to_owned();
+        }
+        self.tab_title(surface.owner()).to_owned()
     }
 
     /// a terminal names its own tab; every other surface borrows the session's.
@@ -234,9 +260,10 @@ impl Root {
                         },
                     )),
             )
-            .when(self.tab_destination.is_some(), |strip| {
-                strip.child(Self::tab_append_cue())
-            })
+            .when(
+                matches!(self.tab_destination, Some(super::TabDestination::Column(_))),
+                |strip| strip.child(Self::tab_append_cue()),
+            )
     }
 
     // outside the scrolling tabs: the label means append even with hidden tabs.
