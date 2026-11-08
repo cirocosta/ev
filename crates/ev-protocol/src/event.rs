@@ -2361,6 +2361,7 @@ impl Input {
             || self.text != IMPLEMENT_PLAN_TEXT
             || self.resume.is_some()
             || self.review.is_some()
+            || self.canvas.is_some()
             || self.voice.is_some()
             || !self.attachments.is_empty()
             || plan.version.is_empty()

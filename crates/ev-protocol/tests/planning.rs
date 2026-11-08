@@ -392,6 +392,14 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
         ..Default::default()
     };
     assert!(input.check_implementation().is_ok());
+    input.canvas = Some(ev_protocol::CanvasContext {
+        scene: "a".repeat(32),
+        revision: 1,
+        selected: vec!["b".repeat(32)],
+    });
+    assert!(input.check_implementation().is_err());
+    input.canvas = None;
+    assert!(input.check_implementation().is_ok());
     assert!(serde_json::to_vec(&input).unwrap().len() < 2 * 1024 * 1024);
     assert!(
         serde_json::to_value(&input).unwrap()["implementation"]
