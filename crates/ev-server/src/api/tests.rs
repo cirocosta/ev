@@ -2431,7 +2431,10 @@ async fn canvas_routes_enforce_client_and_decode_before_mutation() {
     );
     let state = request(app.clone(), "GET", &path, "").await;
     assert_eq!(state.status(), StatusCode::OK);
-    assert_eq!(value(state).await, json!({"scenes":[],"proposals":[]}));
+    assert_eq!(
+        value(state).await,
+        json!({"scenes":[],"proposals":[],"requests":[],"saves":[],"decisions":[],"retained_bytes":0})
+    );
     for route in [
         format!("{path}/revisions"),
         format!("/v1/sessions/{id}/canvas-proposals/decisions"),
