@@ -68,7 +68,6 @@ struct Shown {
     undo: bool,
     redo: bool,
     saving: bool,
-    error: Option<String>,
 }
 
 /// One change, small enough to revert exactly.
@@ -578,9 +577,10 @@ impl Editor {
                     y: keep_from(anchor.y, at.y, MIN_MARK).clamp(0., self.height as f32),
                 };
                 let usable = (moved.x - anchor.x).abs() >= 1. && (moved.y - anchor.y).abs() >= 1.;
-                if let (true, Some(shape)) = (usable, self.shapes.get_mut(index)) {
-                    *shape = origin.clone();
-                    shape.set_bounds(
+                if usable && let Some(current) = self.shapes.get(index) {
+                    let remaining = self.segments().saturating_sub(current.segment_count());
+                    let mut candidate = origin.clone();
+                    candidate.set_bounds(
                         Position {
                             x: anchor.x.min(moved.x),
                             y: anchor.y.min(moved.y),
@@ -591,8 +591,16 @@ impl Editor {
                         },
                     );
                     // a resized label sets wider, so its box follows its size.
-                    if let Mark::Text(text) = &mut shape.mark {
+                    if let Mark::Text(text) = &mut candidate.mark {
                         text.width = text::width(&text.body, text.size);
+                    }
+                    if remaining.saturating_add(candidate.segment_count()) <= MAX_SEGMENTS {
+                        self.shapes[index] = candidate;
+                        self.error = None;
+                    } else {
+                        self.error = Some(
+                            "This drawing is full. Remove a mark before adding another.".into(),
+                        );
                     }
                 }
                 cx.notify();
@@ -842,15 +850,6 @@ impl Editor {
             .gap_1()
             .child(div().flex().items_center().gap_0p5().children(tools))
             .child(div().flex().items_center().gap_0p5().children(styles))
-            .children(self.error.clone().filter(|_| self.inline).map(|error| {
-                div()
-                    .id("annotation-error")
-                    .debug_selector(|| "annotation-error".into())
-                    .max_w(px(280.))
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(error)
-            }))
     }
 
     /// What the toolbar shows of the editor.
@@ -863,7 +862,6 @@ impl Editor {
             undo: self.enabled(Control::Undo),
             redo: !self.undone.is_empty(),
             saving: self.saving,
-            error: self.error.clone(),
         }
     }
 
@@ -1304,12 +1302,6 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
-            .children(
-                self.error
-                    .clone()
-                    .filter(|_| !self.inline)
-                    .map(|error| div().px_2().text_color(theme::danger()).child(error)),
-            )
             .child(self.drawing(cx, selection, &labels))
     }
 }
@@ -1380,6 +1372,24 @@ impl Editor {
             )
             .children(selection.map(|(low, high)| selection_layer(low, high)))
             .children(text_layer(labels, self.local(), self.width))
+            // feedback must not resize the viewport and cancel an active drag.
+            .children(self.error.clone().map(|error| {
+                div()
+                    .id("annotation-error")
+                    .debug_selector(|| "annotation-error".into())
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .bottom(px(8.))
+                    .px_2()
+                    .py_1()
+                    .bg(theme::panel())
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(error)
+            }))
     }
 
     /// The marks a frame paints, the one being drawn last.
