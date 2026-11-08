@@ -677,7 +677,7 @@ async fn conflict_keeps_local_editor_and_saved_base(cx: &mut ev_gui::TestAppCont
             scene: next,
         };
         view.canvases.draft.as_mut().unwrap().pending = Some(save.clone());
-        view.send_canvas(save, cx);
+        view.send_canvas(save, false, cx);
     });
     for _ in 0..400 {
         cx.run_until_parked();

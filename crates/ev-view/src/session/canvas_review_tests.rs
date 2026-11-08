@@ -2,7 +2,9 @@
 
 use super::*;
 use ev_gui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
-use ev_protocol::{Attachment, CanvasColor, CanvasMark, CanvasMarkKind, CanvasPoint, CanvasStroke};
+use ev_protocol::{
+    Attachment, CanvasColor, CanvasMark, CanvasMarkKind, CanvasPoint, CanvasSave, CanvasStroke,
+};
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::sync::{
     Arc, Mutex,
@@ -93,6 +95,9 @@ struct Wire {
     lose_decision: bool,
     refuse_decision: bool,
     decision_refusal_code: Option<&'static str>,
+    saves: Vec<CanvasSave>,
+    saves_to_lose: usize,
+    save_refusal_code: Option<&'static str>,
 }
 
 struct Owner {
@@ -125,6 +130,22 @@ impl Wire {
                 height: 640,
             })
             .unwrap()
+        } else if head.contains("/canvases/revisions ") {
+            let save: CanvasSave = serde_json::from_slice(body).unwrap();
+            if !self
+                .state
+                .saves
+                .iter()
+                .any(|s| s.operation == save.operation)
+            {
+                self.state.scenes.push(save.scene.clone());
+                self.state.saves.push(save.clone());
+            }
+            if self.saves_to_lose > 0 {
+                self.saves_to_lose -= 1;
+                return None;
+            }
+            serde_json::to_vec(&save.scene).unwrap()
         } else if head.contains("/canvas-proposals/decisions ") {
             let request: CanvasDecision = serde_json::from_slice(body).unwrap();
             self.decisions.push(request.clone());
@@ -213,13 +234,18 @@ impl Owner {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let refusal = {
-                    let wire = served.lock().unwrap();
-                    wire.decision_refusal_code
-                        .or(wire.refuse_decision.then_some("not_controller"))
+                    let mut wire = served.lock().unwrap();
+                    if head.contains("/canvases/revisions ") {
+                        wire.saves.push(serde_json::from_slice(&body).unwrap());
+                        wire.save_refusal_code
+                    } else if head.contains("/canvas-proposals/decisions ") {
+                        wire.decision_refusal_code
+                            .or(wire.refuse_decision.then_some("not_controller"))
+                    } else {
+                        None
+                    }
                 };
-                if head.contains("/canvas-proposals/decisions ")
-                    && let Some(code) = refusal
-                {
+                if let Some(code) = refusal {
                     let reply =
                         serde_json::to_vec(&serde_json::json!({"code":code,"error":code})).unwrap();
                     write!(
@@ -671,6 +697,156 @@ async fn review_first_refusal_releases_the_unrecorded_decision(cx: &mut TestAppC
         owner.wire.lock().unwrap().decisions,
         [] as [CanvasDecision; 0]
     );
+}
+
+fn add_local_mark(view: &Entity<SessionView>, cx: &mut VisualTestContext, id: char) {
+    view.update(cx, |view, cx| {
+        view.canvases
+            .editor
+            .as_ref()
+            .unwrap()
+            .editor
+            .update(cx, |editor, cx| {
+                editor
+                    .append_additions(crate::canvas_adapter::into_shapes(vec![mark(id, 10.)]), cx)
+                    .unwrap();
+            });
+    });
+}
+
+async fn normal_save_unknown_survives_refusal(code: &'static str, cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    owner.wire.lock().unwrap().saves_to_lose = 1;
+    let (view, cx) = setup(&owner, cx);
+    add_local_mark(&view, cx, '6');
+    click(cx, "canvas-save");
+    settled(&view, cx).await;
+    let original = view.read_with(cx, |view, _| {
+        view.canvases
+            .draft
+            .as_ref()
+            .unwrap()
+            .pending
+            .clone()
+            .unwrap()
+    });
+    owner.wire.lock().unwrap().save_refusal_code = Some(code);
+    click(cx, "canvas-save");
+    settled(&view, cx).await;
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.canvases.draft.as_ref().unwrap().pending.as_ref(),
+            Some(&original),
+            "admission refusal cannot disprove the earlier save"
+        );
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+        let draft = view.canvases.draft.as_ref().unwrap();
+        assert!(draft.pending.is_none());
+        assert_eq!(draft.saved.as_ref(), Some(&original.scene));
+        assert_eq!(view.canvas_marks(cx), original.scene.marks);
+        assert!(!view.canvas_dirty(cx));
+    });
+    let wire = owner.wire.lock().unwrap();
+    assert_eq!(wire.saves, vec![original.clone(), original]);
+    assert_eq!(wire.state.saves.len(), 1);
+    assert_eq!(wire.uploads.len(), 1);
+}
+
+#[ev_gui::test]
+async fn normal_save_unknown_survives_controller_refusal(cx: &mut TestAppContext) {
+    normal_save_unknown_survives_refusal("not_controller", cx).await;
+}
+
+#[ev_gui::test]
+async fn normal_save_unknown_survives_closed_refusal(cx: &mut TestAppContext) {
+    normal_save_unknown_survives_refusal("closed", cx).await;
+}
+
+#[ev_gui::test]
+async fn normal_save_receipt_requires_exact_payload_and_preserves_new_edits(
+    cx: &mut TestAppContext,
+) {
+    let owner = Owner::new();
+    owner.wire.lock().unwrap().saves_to_lose = 1;
+    let (view, cx) = setup(&owner, cx);
+    add_local_mark(&view, cx, '6');
+    click(cx, "canvas-save");
+    settled(&view, cx).await;
+    let original = owner.wire.lock().unwrap().state.saves[0].clone();
+    add_local_mark(&view, cx, '7');
+    view.update(cx, |view, cx| {
+        let dirty = view.canvas_marks(cx);
+        for changed in ["operation", "expected_revision", "payload"] {
+            let mut state = owner.wire.lock().unwrap().state.clone();
+            let receipt = &mut state.saves[0];
+            match changed {
+                "operation" => receipt.operation = "0".repeat(32),
+                "expected_revision" => receipt.expected_revision = 0,
+                _ => receipt.scene.name = "different payload".into(),
+            }
+            view.update_canvas_state(state, cx);
+            assert_eq!(
+                view.canvases.draft.as_ref().unwrap().pending.as_ref(),
+                Some(&original)
+            );
+            assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 1);
+        }
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+        let draft = view.canvases.draft.as_ref().unwrap();
+        assert!(
+            draft.pending.is_none(),
+            "an exact save receipt settles the lost response"
+        );
+        assert_eq!(draft.saved.as_ref(), Some(&original.scene));
+        assert_eq!(
+            view.canvas_marks(cx),
+            dirty,
+            "receipt changes the baseline, not local marks"
+        );
+        assert!(view.canvas_dirty(cx));
+        view.update_canvas_state(owner.wire.lock().unwrap().state.clone(), cx);
+        assert_eq!(view.canvas_marks(cx), dirty);
+    });
+    assert_eq!(owner.wire.lock().unwrap().saves.len(), 1);
+}
+
+#[ev_gui::test]
+async fn normal_save_receipt_before_response_ignores_late_completion(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    add_local_mark(&view, cx, '6');
+    view.update(cx, |view, cx| {
+        let mut next = scene();
+        next.revision = 2;
+        next.marks = view.canvas_marks(cx);
+        let save = CanvasSave {
+            operation: "1".repeat(32),
+            expected_revision: 1,
+            scene: next,
+        };
+        let mut state = state();
+        state.scenes.push(save.scene.clone());
+        state.saves.push(save.clone());
+        owner.wire.lock().unwrap().state = state.clone();
+        view.canvases.draft.as_mut().unwrap().pending = Some(save.clone());
+        view.send_canvas(save, true, cx);
+        // resolve the follow receipt before the queued HTTP completion can run.
+        view.update_canvas_state(state, cx);
+        assert!(view.canvases.draft.as_ref().unwrap().pending.is_none());
+        assert!(!view.canvas_dirty(cx));
+    });
+    add_local_mark(&view, cx, '7');
+    settled(&view, cx).await;
+    view.read_with(cx, |view, cx| {
+        assert!(
+            view.canvases.error.is_none(),
+            "a late reply cannot undo receipt resolution"
+        );
+        assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 2);
+        assert_eq!(view.canvas_marks(cx).len(), 3);
+        assert!(view.canvas_dirty(cx));
+        assert_eq!(view.canvases.scenes.len(), 2);
+    });
 }
 
 #[ev_gui::test]

@@ -350,8 +350,18 @@ impl SessionView {
 
     pub(super) fn update_canvas_state(&mut self, mut state: CanvasState, cx: &mut Context<Self>) {
         self.canvases.history_generation += 1;
+        let saved = self
+            .canvases
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.pending.as_ref())
+            .and_then(|pending| state.saves.iter().find(|save| *save == pending))
+            .cloned();
         let decisions = std::mem::take(&mut state.decisions);
         self.canvases.replace_history(state);
+        if let Some(saved) = saved {
+            self.complete_canvas_save(&saved.operation, &saved.scene, cx);
+        }
         self.reconcile_canvas_review(&decisions, cx);
         self.canvas_history_changed(cx);
         self.panes.box_changed();
@@ -412,7 +422,7 @@ impl SessionView {
             return;
         };
         if let Some(save) = draft.pending.clone() {
-            self.send_canvas(save, cx);
+            self.send_canvas(save, true, cx);
             return;
         }
         let marks = self.canvas_marks(cx);
@@ -469,7 +479,7 @@ impl SessionView {
                         if let Some(draft) = view.canvases.draft.as_mut() {
                             draft.pending = Some(save.clone());
                         }
-                        view.send_canvas(save, cx);
+                        view.send_canvas(save, false, cx);
                     }
                     Err(error) => view.canvas_failed(error, cx),
                 }
@@ -478,7 +488,7 @@ impl SessionView {
         .detach();
     }
 
-    fn send_canvas(&mut self, save: CanvasSave, cx: &mut Context<Self>) {
+    fn send_canvas(&mut self, save: CanvasSave, retrying: bool, cx: &mut Context<Self>) {
         if self.transcript.state.closed || self.takes().is_some() {
             self.canvas_failed(
                 "Canvas is read-only while another client controls the session".into(),
@@ -489,37 +499,32 @@ impl SessionView {
         let client = self.client.clone();
         let session = self.id.clone();
         self.canvases.loading = true;
+        let operation = save.operation.clone();
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { client.canvas_save(&session, &save) }).await;
             let _ = this.update(cx, |view, cx| {
                 view.canvases.loading = false;
+                // a follow receipt may already have settled this exact save.
+                if view.canvases.draft.as_ref().and_then(|draft| draft.pending.as_ref()).is_none_or(|pending| pending.operation != operation) {
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Ok(scene) => {
-                        if view.canvases.draft.as_mut().is_some_and(|draft| draft.saved(scene.clone())) {
-                            view.canvases.scenes.push(scene.clone());
-                            view.canvas_history_changed(cx);
-                            view.canvases.error = None;
-                            if let Some(surface) = &view.canvases.editor { surface.editor.update(cx, Editor::finish_saving); }
-                            if view.canvases.attach_after_save && !view.canvas_dirty(cx) {
-                                view.attaching.restore(std::slice::from_ref(&scene.preview));
-                            }
-                            view.canvases.attach_after_save = false;
-                            if view.canvases.close_after_save && !view.canvas_dirty(cx) {
-                                view.discard_canvas(cx);
-                            }
-                            view.canvases.close_after_save = false;
-                        } else {
-                            view.canvases.error = Some("Save returned a different scene; local work was retained".into());
-                        }
-                        cx.notify();
-                    }
+                    Ok(scene) => view.complete_canvas_save(&operation, &scene, cx),
                     Err(error) => {
                         if error.code() == Some("not_controller") {
                             view.steering.taken();
                         }
-                        if matches!(&error, ev_client::Error::Refused { status: 409, .. }) {
+                        let refused = matches!(&error, ev_client::Error::Refused { status: 400..=499, .. })
+                            && !matches!(&error, ev_client::Error::Refused { status: 408, .. });
+                        // admission precedes receipt lookup: a refused retry
+                        // cannot disprove the earlier unknown append.
+                        let checked_receipt = error.code() == Some("conflict")
+                            && matches!(&error, ev_client::Error::Refused { status: 409, .. });
+                        if refused && (!retrying || checked_receipt) {
                             if let Some(draft) = view.canvases.draft.as_mut() { draft.pending = None; }
-                            view.canvas_failed(format!("Canvas conflict: {error}. Your draft is retained."), cx);
+                            let outcome = if checked_receipt { "Canvas conflict" } else { "Canvas refused" };
+                            view.canvas_failed(format!("{outcome}: {error}. Your draft is retained."), cx);
                         } else {
                             view.canvas_failed(format!("Could not save canvas: {error}. Retry retains the same operation."), cx);
                         }
@@ -527,6 +532,51 @@ impl SessionView {
                 }
             });
         }).detach();
+    }
+
+    fn complete_canvas_save(
+        &mut self,
+        operation: &str,
+        scene: &CanvasScene,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.canvases.draft.as_mut().filter(|draft| {
+            draft
+                .pending
+                .as_ref()
+                .is_some_and(|save| save.operation == operation)
+        }) else {
+            return;
+        };
+        if !draft.saved(scene.clone()) {
+            self.canvases.error =
+                Some("Save returned a different scene; local work was retained".into());
+            cx.notify();
+            return;
+        }
+        // receipt reconciliation updates only the saved baseline, never the editor.
+        if !self
+            .canvases
+            .scenes
+            .iter()
+            .any(|old| old.id == scene.id && old.revision == scene.revision)
+        {
+            self.canvases.scenes.push(scene.clone());
+        }
+        self.canvas_history_changed(cx);
+        self.canvases.error = None;
+        if let Some(surface) = &self.canvases.editor {
+            surface.editor.update(cx, Editor::finish_saving);
+        }
+        if self.canvases.attach_after_save && !self.canvas_dirty(cx) {
+            self.attaching.restore(std::slice::from_ref(&scene.preview));
+        }
+        self.canvases.attach_after_save = false;
+        if self.canvases.close_after_save && !self.canvas_dirty(cx) {
+            self.discard_canvas(cx);
+        }
+        self.canvases.close_after_save = false;
+        cx.notify();
     }
 
     fn canvas_failed(&mut self, error: String, cx: &mut Context<Self>) {
