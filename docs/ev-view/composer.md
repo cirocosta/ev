@@ -189,8 +189,8 @@ progress updates in steps of 5 percent. On success the prepared thumbnail is
 cached under the attachment's reference, so the sent message shows without a
 download.
 
-The footer's pencil marks up an attached image or opens a blank sheet: see
-[Canvas and markup](canvas.md). Send is refused while a markup is open.
+The footer's pencil opens a blank sheet. Image previews use the same editor:
+see [Canvas and markup](canvas.md). Send is refused while a markup is open.
 
 ## The draft editor
 

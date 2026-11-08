@@ -185,11 +185,12 @@ a new session's blank sheet the same way.
 
 Sending is refused while any markup is open ("Finish or cancel the image
 annotation before sending"), and quitting the viewer with a drawn or saving
-markup asks first ("Finish or cancel image annotations before quitting"). An
-empty sheet is not counted as work: it loses nothing.
+markup asks first ("Finish or cancel image annotations before quitting"). A
+blank editor has no drawn marks, though its chip remains local composer work.
 
 A failed save keeps the marks and shows its reason in the toolbar, where Apply
-stays available to try again.
+stays available to try again. Apply flattens the marks into the PNG: reopening
+it lets you add marks, but not select or edit marks from the previous save.
 
 ## Applying, canceling, closing
 
@@ -202,9 +203,9 @@ markup sits on, in `close_preview` and `free_preview` of
   sheet that holds marks and drops one that does not.
 - An image is still there after the markup closes, so closing or canceling its
   markup discards the marks.
-- Cancel always discards, drawn marks included, and so does `Esc` on the
-  sheet, which is the same request. On a canvas it drops the chip with its
-  textures, so a canceled sheet leaves nothing behind.
+- Cancel discards this editor's new marks, and so does `Esc` after it drops any
+  active drag or selection. A never-applied canvas also loses its blank chip.
+  A previously applied canvas keeps its chip and saved pixels.
 
 ## Testing it
 
