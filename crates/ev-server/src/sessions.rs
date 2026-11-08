@@ -142,6 +142,7 @@ pub(crate) fn submit(call: &Call) -> Reply {
         "mode",
         "review",
         "attachments",
+        "canvas",
         "voice",
         "resume",
         "implementation",
@@ -467,6 +468,7 @@ struct InputRequest {
     implementation: Option<ev_protocol::PlanImplementation>,
     review: Option<ev_protocol::Review>,
     attachments: Vec<ev_protocol::Attachment>,
+    canvas: Option<ev_protocol::CanvasContext>,
     voice: Option<ev_protocol::VoiceInput>,
 }
 impl From<InputRequest> for Input {
@@ -475,7 +477,7 @@ impl From<InputRequest> for Input {
             id: value.id,
             text: value.text,
             mode: value.mode,
-            canvas: None,
+            canvas: value.canvas,
             resume: value.resume,
             implementation: value.implementation,
             review: value.review,

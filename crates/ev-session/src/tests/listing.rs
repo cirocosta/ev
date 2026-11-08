@@ -15,6 +15,8 @@ fn fresh(session: &Session) -> Value {
     );
     drop(owner);
     info["shells"] = json!(shells);
+    info["canvas_unavailable_reason"] =
+        json!(session.canvas_unavailable_reason(text(&info, "provider")));
     info
 }
 

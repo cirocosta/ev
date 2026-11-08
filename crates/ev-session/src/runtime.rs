@@ -487,6 +487,20 @@ impl Session {
                 &settings.provider
             }) && connection.adapter == "claude"
             {
+                // a queued input can predate a provider switch or recovery.
+                if lock(&self.inner)
+                    .state
+                    .view
+                    .canvas
+                    .requests
+                    .iter()
+                    .any(|request| request.active && !request.inherited && !request.discarded)
+                {
+                    return (
+                        Usage::default(),
+                        Some(crate::canvas::NATIVE_CLAUDE_CANVAS_REASON.into()),
+                    );
+                }
                 if lock(&self.inner).state.has_pod() {
                     // the Claude CLI runs its own tools where it runs, which is
                     // the server, not the session's pod.

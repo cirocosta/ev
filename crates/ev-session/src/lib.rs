@@ -1221,6 +1221,8 @@ impl Session {
         let shells = self.shells().iter().filter(|s| s.running).count();
         let mut info = self.summary();
         info["shells"] = json!(shells);
+        info["canvas_unavailable_reason"] =
+            json!(self.canvas_unavailable_reason(text(&info, "provider")));
         info
     }
     /// The summary of `info` without its running `shells`, reused while
@@ -1350,6 +1352,12 @@ impl Session {
             return resubmitted(&owner, seq, &input);
         }
         self.action(&owner, client)?;
+        if input.canvas.is_some()
+            && let Some(reason) =
+                self.canvas_unavailable_reason(text(&owner.state.session["settings"], "provider"))
+        {
+            return Err(SessionError::invalid(reason));
+        }
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
