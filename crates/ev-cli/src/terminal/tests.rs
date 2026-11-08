@@ -1492,7 +1492,7 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
     );
     let worker = std::thread::spawn(move || {
         let mut posts = Vec::new();
-        while posts.len() < 5 {
+        while posts.len() < 7 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -1522,12 +1522,14 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/inputs "));
                 posts.push(body);
+                // the client sends a cut request three times, and three
+                // times again for a 503 before the terminal sees it.
                 match posts.len() {
-                    4 => Some((
+                    4..=6 => Some((
                         "503 Service Unavailable",
                         r#"{"code":"unavailable","error":"storage outcome unresolved"}"#,
                     )),
-                    5 => Some((
+                    7 => Some((
                         "409 Conflict",
                         r#"{"code":"conflict","error":"review again"}"#,
                     )),

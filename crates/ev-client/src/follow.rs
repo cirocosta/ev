@@ -485,7 +485,7 @@ fn unreadable_seq(line: &[u8]) -> Option<u64> {
 }
 
 /// A status a proxy answers with during a cut, which says nothing of the server.
-fn transient(status: u16) -> bool {
+pub(crate) fn transient(status: u16) -> bool {
     matches!(status, 408 | 429 | 502 | 503 | 504)
 }
 

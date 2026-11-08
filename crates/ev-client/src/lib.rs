@@ -201,21 +201,30 @@ impl Client {
         &self.id
     }
 
-    /// Takes control of a session from whoever has it.
+    /// Takes control of a session from whoever has it. Claiming again is
+    /// harmless, so a cut request is sent again.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        self.post_bytes(&format!("/v1/sessions/{session}/claim"), b"")
-            .map(drop)
+        self.post_again(&format!("/v1/sessions/{session}/claim"), b"")
     }
 
     /// Sends input. The server accepts an input id once, so a request
     /// that failed in transit is sent again with the same id.
     pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let path = format!("/v1/sessions/{session}/inputs");
-        let body = encode(input)?;
+        self.post_again(&format!("/v1/sessions/{session}/inputs"), &encode(input)?)
+    }
+
+    /// POSTs a request that is safe to repeat, again after a transport error
+    /// or a status a proxy answers with during a cut. Three attempts keep it
+    /// bounded: callers hold a terminal or a one-shot submit while it runs.
+    fn post_again(&self, path: &str, body: &[u8]) -> Result<(), Error> {
         let mut tries = 0;
         loop {
-            match self.post_bytes(&path, &body) {
+            match self.post_bytes(path, body) {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
+                Err(Error::Refused { status, .. }) if tries < 2 && follow::transient(status) => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200 * tries));
+                }
                 result => return result.map(drop),
             }
         }
