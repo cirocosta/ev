@@ -58,10 +58,10 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Respon
         let mut shutdown = app.shutdown.subscribe();
         let mut buffer = Vec::with_capacity(64 << 10);
         for event in replay {
-            let Ok(bytes) = line(&event) else {
+            if serde_json::to_writer(&mut buffer, &event).is_err() {
                 return;
-            };
-            buffer.extend_from_slice(&bytes);
+            }
+            buffer.push(b'\n');
             if buffer.len() >= 64 << 10 && !send(&sender, std::mem::take(&mut buffer)).await {
                 return;
             }
@@ -115,16 +115,16 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             let (replay, live, next) = match &mut attached {
                 ev_session::Attached::Live(subscription) => (
                     std::mem::take(&mut subscription.replay),
-                    subscription.live.clone(),
+                    &subscription.live,
                     subscription.next,
                 ),
                 ev_session::Attached::Dormant(dormant) => (
                     std::mem::take(&mut dormant.replay),
-                    dormant.live.clone(),
+                    &dormant.live,
                     dormant.next,
                 ),
             };
-            if !send_replay(&sender, replay, &live).await {
+            if !send_replay(&sender, replay, live).await {
                 return;
             }
             // the first replay's end flushes a compressed stream.
