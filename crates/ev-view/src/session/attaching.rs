@@ -387,6 +387,16 @@ impl SessionView {
             )
         });
         let pending = self.pending_mut(key).unwrap();
+        // local placeholders have no cache owner after Apply replaces them.
+        // ready thumbnails remain in `thumbs` for their attachment references.
+        if matches!(pending.state, Upload::Local) {
+            if let Some(old) = pending.prepared.take() {
+                cx.drop_image(old.thumb.image.clone());
+            }
+            if let Some(icon) = pending.icon.take() {
+                cx.drop_image(icon);
+            }
+        }
         pending.size = prepared.bytes.len() as u64;
         pending.icon = Some(prepared.thumb.icon.clone());
         pending.source = Some(Source::Bytes(bytes));
