@@ -1522,8 +1522,8 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/inputs "));
                 posts.push(body);
-                // the client sends a cut request three times, and three
-                // times again for a 503 before the terminal sees it.
+                // the client retries the 503 twice before the terminal
+                // sees it.
                 match posts.len() {
                     4..=6 => Some((
                         "503 Service Unavailable",

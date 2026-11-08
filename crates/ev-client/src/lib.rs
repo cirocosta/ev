@@ -215,7 +215,7 @@ impl Client {
 
     /// POSTs a request that is safe to repeat, again after a transport error
     /// or a status a proxy answers with during a cut. Three attempts keep it
-    /// bounded: callers hold a terminal or a one-shot submit while it runs.
+    /// bounded: callers hold a request worker or a one-shot submit meanwhile.
     fn post_again(&self, path: &str, body: &[u8]) -> Result<(), Error> {
         let mut tries = 0;
         loop {
