@@ -93,6 +93,7 @@ pub struct Settings {
     controls: Vec<ev_gui::FocusHandle>,
     snapshot: Option<store::Snapshot>,
     sounds_off: bool,
+    dictation_on: bool,
     busy: bool,
     confirming: bool,
     conflict: bool,
@@ -152,9 +153,10 @@ impl Settings {
             tab: Tab::General,
             providers: cx.new(providers::Providers::new),
             shortcuts: cx.new(crate::shortcuts::Shortcuts::new),
-            controls: (0..10).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            controls: (0..11).map(|_| cx.focus_handle().tab_stop(true)).collect(),
             snapshot: None,
             sounds_off: false,
+            dictation_on: false,
             busy: false,
             confirming: false,
             conflict: false,
@@ -180,6 +182,7 @@ impl Settings {
     fn dirty(&self, cx: &App) -> bool {
         self.snapshot.as_ref().is_some_and(|s| {
             s.form.sounds_off != self.sounds_off
+                || s.form.dictation_on != self.dictation_on
                 || s.form.ssh_workers != self.worker_form(cx)
                 || s.form.ssh_invalid != self.ssh_invalid
         })
@@ -276,6 +279,7 @@ impl Settings {
         self.providers.update(cx, providers::Providers::discard);
         if let Some(s) = self.snapshot.clone() {
             self.sounds_off = s.form.sounds_off;
+            self.dictation_on = s.form.dictation_on;
             self.reset_workers(&s.form, cx);
         }
         self.confirming = false;
@@ -323,6 +327,9 @@ impl Settings {
         match result {
             Ok(s) => {
                 self.sounds_off = s.form.sounds_off;
+                self.dictation_on = s.form.dictation_on;
+                #[cfg(target_os = "macos")]
+                crate::dictate::apply(s.form.dictation_on);
                 self.reset_workers(&s.form, cx);
                 self.snapshot = Some(s);
                 self.status.clear();
@@ -343,6 +350,7 @@ impl Settings {
         };
         let mut form = snapshot.form.clone();
         form.sounds_off = self.sounds_off;
+        form.dictation_on = self.dictation_on;
         form.ssh_workers = self.worker_form(cx);
         form.ssh_invalid.clone_from(&self.ssh_invalid);
         self.set_busy(true, cx);
@@ -370,11 +378,7 @@ impl Settings {
                     self.finish_close(window, cx);
                 }
             }
-            5 => {
-                if !self.busy && self.snapshot.is_some() {
-                    self.sounds_off = !self.sounds_off;
-                }
-            }
+            5 if !self.busy && self.snapshot.is_some() => self.sounds_off = !self.sounds_off,
             6 => self.save(cx),
             7 => self.load(cx),
             8 => {
@@ -383,6 +387,9 @@ impl Settings {
                 self.sync_workers(cx);
             }
             9 => self.discard_close(window, cx),
+            10 if !self.busy && self.snapshot.is_some() => {
+                self.dictation_on = !self.dictation_on;
+            }
             _ => {}
         }
         cx.notify();
@@ -447,6 +454,7 @@ impl Settings {
     fn traverse(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == Tab::General && !self.confirming {
             let mut handles: Vec<_> = self.controls[..8].to_vec();
+            handles.insert(6, self.controls[10].clone());
             if !self.busy && self.snapshot.is_some() {
                 handles.push(self.workers_toggle.clone());
                 if self.workers_open {
@@ -495,7 +503,7 @@ impl Settings {
         let ids: Vec<usize> = if self.confirming {
             vec![8, 9]
         } else if self.tab == Tab::General {
-            vec![0, 1, 2, 3, 4, 5, 6, 7]
+            vec![0, 1, 2, 3, 4, 5, 10, 6, 7]
         } else {
             vec![0, 1, 2, 3, 4]
         };
@@ -547,7 +555,7 @@ impl Render for Settings {
         div().size_full().flex().flex_col().font_family(theme::SANS).text_size(px(13.)).bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
             .child(div().px_8().py_3().when(self.embedded,|s|s.pt(px(crate::layout::Panes::chrome_inset(cx)))).child(div().text_size(px(18.)).child("Settings")).child(div().flex().flex_wrap().gap_2().mt_3().children([(0,"General",Tab::General),(1,"Providers",Tab::Providers),(2,"Defaults",Tab::Defaults),(3,"Shortcuts",Tab::Shortcuts)].into_iter().map(|(i,label,tab)|self.button(i,label,!self.confirming,cx).when(self.tab==tab,|s|s.bg(theme::selected())))).child(self.button(4,if self.embedded{"Back"}else{"Close"},true,cx))))
             .when(self.confirming,|s|s.child(div().p_4().bg(theme::raised()).child("Unsaved settings. Keep editing to save in each tab, or discard all edits.").child(div().flex().gap_2().child(self.button(8,"Keep editing",true,cx)).child(self.button(9,"Discard and close",!self.busy&&!self.providers.read(cx).is_busy(),cx)))))
-            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
+            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(div().flex().flex_wrap().gap_2().child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(self.button(10,if self.dictation_on{"Dictation: On"}else{"Dictation: Off"},!self.busy&&self.snapshot.is_some(),cx))).child("Dictation holds left Option-Space in any app and types what you say. It asks for Accessibility and Microphone access, and sees every keystroke's keycode and modifiers, never the text.").child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
             .when(matches!(self.tab,Tab::Providers|Tab::Defaults),|s|s.child(self.providers.clone()))
             .when(self.tab==Tab::Shortcuts,|s|s.child(self.shortcuts.clone()))
     }

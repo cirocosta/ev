@@ -28,6 +28,8 @@ pub struct Form {
     pub off: bool,
     /// The viewer's notification sounds are off (`"notification_sounds": false`).
     pub sounds_off: bool,
+    /// Computer-wide dictation is on (`"dictation": true`), off by default.
+    pub dictation_on: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -86,6 +88,9 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
             .map(|on| !on)
             .map_err(|_| format!("{SOUNDS} must be boolean"))
     })?;
+    let dictation_on = root.get(DICTATION).map_or(Ok(false), |v| {
+        serde_json::from_str::<bool>(v.get()).map_err(|_| format!("{DICTATION} must be boolean"))
+    })?;
     let (ssh_workers, ssh_invalid) = root.get("ssh_workers").map_or((Vec::new(), None), |raw| {
         match serde_json::from_str::<Vec<SSHWorker>>(raw.get()) {
             Ok(workers) => (workers, None),
@@ -94,6 +99,7 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     });
     let form = Form {
         sounds_off,
+        dictation_on,
         ssh_workers,
         ssh_invalid,
         model: text(&root, "model")?,
@@ -105,6 +111,7 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     Ok(Snapshot { path, bytes, form })
 }
 const SOUNDS: &str = "notification_sounds";
+const DICTATION: &str = "dictation";
 fn set(map: &mut Object, key: &str, value: &str) {
     if value.trim().is_empty() {
         map.remove(key);
@@ -202,6 +209,7 @@ pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
         budget: changed(&original.budget, &form.budget),
         off: form.off,
         sounds_off: form.sounds_off,
+        dictation_on: form.dictation_on,
         ssh_workers: if original.ssh_workers == form.ssh_workers {
             Vec::new()
         } else {
@@ -320,6 +328,12 @@ fn save_with(
         root.insert(
             SOUNDS.into(),
             RawValue::from_string((!form.sounds_off).to_string()).unwrap(),
+        );
+    }
+    if form.dictation_on != snapshot.form.dictation_on {
+        root.insert(
+            DICTATION.into(),
+            RawValue::from_string(form.dictation_on.to_string()).unwrap(),
         );
     }
     if form.routine_model != snapshot.form.routine_model
@@ -520,6 +534,28 @@ mod tests {
         assert_eq!(saved.form.budget, "0");
         form.budget = "-2".into();
         assert!(save(&saved, &form).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn dictation_defaults_off_and_saves_only_when_changed() {
+        let path = fixture();
+        fs::write(&path, br#"{"model":"m"}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        assert!(!snapshot.form.dictation_on);
+        let mut form = snapshot.form.clone();
+        form.effort = "low".into();
+        let saved = save(&snapshot, &form).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains(DICTATION));
+        form.dictation_on = true;
+        let saved = save(&saved, &form).unwrap();
+        assert!(saved.form.dictation_on);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""dictation": true"#)
+        );
+        fs::write(&path, br#"{"dictation":"yes"}"#).unwrap();
+        assert!(load(path.clone()).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]

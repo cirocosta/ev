@@ -2050,6 +2050,7 @@ dependencies = [
  "chrono",
  "ev-client",
  "ev-computer",
+ "ev-dictation",
  "ev-gui",
  "ev-mermaid",
  "ev-protocol",
