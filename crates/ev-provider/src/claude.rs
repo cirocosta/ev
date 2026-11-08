@@ -396,8 +396,13 @@ pub fn history(request: &Request) -> Result<Value, Error> {
         let mut images = Vec::new();
         for message in group {
             let quoted = Message {
+                role: message.role.clone(),
+                phase: message.phase.clone(),
+                text: message.text.clone(),
+                tool_calls: message.tool_calls.clone(),
+                tool_call_id: message.tool_call_id.clone(),
                 replay: None,
-                ..(**message).clone()
+                attachments: message.attachments.clone(),
             };
             lines.push_str(&serde_json::to_string(&quoted)?);
             lines.push('\n');
@@ -410,7 +415,7 @@ pub fn history(request: &Request) -> Result<Value, Error> {
             blocks.push(json!({"type":"text","text":format!("[image {} omitted; retained in session]", &attachment.r#ref[..attachment.r#ref.len().min(12)])}));
         }
     }
-    let mut used = serde_json::to_vec(&blocks)?.len();
+    let mut used = json_len(&blocks)?;
     if used > 8 << 20 {
         return Err(Error::Protocol(
             "Claude history exceeds 8 MiB; start a new session or fork from an earlier message"
@@ -420,18 +425,33 @@ pub fn history(request: &Request) -> Result<Value, Error> {
     // prefer recent visual context without encoding every historical screenshot.
     for (index, attachment) in slots.into_iter().rev() {
         let size = usize::try_from(attachment.size).unwrap_or(usize::MAX);
-        let room = (8 << 20) - used + serde_json::to_vec(&blocks[index])?.len();
+        let room = (8 << 20) - used + json_len(&blocks[index])?;
         if size > 8 << 20 || size.div_ceil(3).saturating_mul(4) > room {
             continue;
         }
         let candidate = image(attachment, request)?;
-        let candidate_size = serde_json::to_vec(&candidate)?.len();
+        let candidate_size = json_len(&candidate)?;
         if candidate_size <= room {
             used = (8 << 20) - room + candidate_size;
             blocks[index] = candidate;
         }
     }
     Ok(json!(blocks))
+}
+fn json_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
 }
 fn validate_image(attachment: &Attachment) -> Result<(), Error> {
     if attachment.r#ref.len() != 64
@@ -456,4 +476,18 @@ fn image(attachment: &Attachment, request: &Request) -> Result<Value, Error> {
     Ok(
         json!({"type":"image","source":{"type":"base64","media_type":attachment.mime,"data":STANDARD.encode(bytes)}}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_len_matches_encoded_bytes_with_escapes_and_non_ascii() {
+        let value = json!({"text": "quoted \"text\", backslash \\, newline\n, tab\t, control\u{0000}, café 日本語 🦀"});
+        assert_eq!(
+            json_len(&value).unwrap(),
+            serde_json::to_vec(&value).unwrap().len()
+        );
+    }
 }
