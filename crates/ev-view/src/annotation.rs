@@ -580,16 +580,7 @@ impl Editor {
                 if usable && let Some(current) = self.shapes.get(index) {
                     let remaining = self.segments().saturating_sub(current.segment_count());
                     let mut candidate = origin.clone();
-                    candidate.set_bounds(
-                        Position {
-                            x: anchor.x.min(moved.x),
-                            y: anchor.y.min(moved.y),
-                        },
-                        Position {
-                            x: anchor.x.max(moved.x),
-                            y: anchor.y.max(moved.y),
-                        },
-                    );
+                    candidate.set_bounds(anchor, moved);
                     // a resized label sets wider, so its box follows its size.
                     if let Mark::Text(text) = &mut candidate.mark {
                         text.width = text::width(&text.body, text.size);

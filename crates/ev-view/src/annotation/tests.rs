@@ -1075,3 +1075,54 @@ fn selection_handles_center_on_the_selection_corners(cx: &mut TestAppContext) {
     assert!((f32::from(handle.center().x - selected.origin.x)).abs() < 2.);
     assert!((f32::from(handle.center().y - selected.origin.y)).abs() < 2.);
 }
+
+#[ev_gui::test]
+fn axis_aligned_lines_resize_without_moving_the_fixed_endpoint(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    for tool in [Tool::Line, Tool::Arrow] {
+        for vertical in [false, true] {
+            for reversed in [false, true] {
+                for moved in [Position { x: 800., y: 800. }, Position { x: 100., y: 100. }] {
+                    let fixed = Position { x: 320., y: 200. };
+                    let old = if vertical {
+                        Position { x: 320., y: 600. }
+                    } else {
+                        Position { x: 640., y: 200. }
+                    };
+                    let (start, end) = if reversed { (old, fixed) } else { (fixed, old) };
+                    let original = Shape::stroke(
+                        tool,
+                        Color::Red,
+                        Stroke {
+                            start,
+                            end,
+                            width: 4.,
+                        },
+                    )
+                    .unwrap();
+                    editor.update(cx, |editor, cx| {
+                        editor.shapes = vec![original.clone()];
+                        editor.selected = Some(0);
+                        editor.tool = Tool::Select;
+                        editor.history.clear();
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    drag_from(
+                        at(&editor, cx, old.x / 1600., old.y / 1000.),
+                        at(&editor, cx, moved.x / 1600., moved.y / 1000.),
+                        cx,
+                    );
+                    editor.read_with(cx, |editor, _| {
+                        let expected = if reversed { (moved, fixed) } else { (fixed, moved) };
+                        let actual = ends(&editor.shapes[0]);
+                        assert!(actual.0.distance(expected.0) < 0.1 && actual.1.distance(expected.1) < 0.1,
+                            "{tool:?}, vertical={vertical}, reversed={reversed}: {actual:?} != {expected:?}");
+                    });
+                    cx.simulate_keystrokes("cmd-z");
+                    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes, vec![original]));
+                }
+            }
+        }
+    }
+}
