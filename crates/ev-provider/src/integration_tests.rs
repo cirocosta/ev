@@ -285,6 +285,57 @@ fn cancellation_aborts_http_response_wait() {
     assert!(start.elapsed() < Duration::from_secs(1));
     handle.join().unwrap();
 }
+/// A status whose body ends early still decides the error, without a retry.
+#[test]
+fn a_refusal_with_a_cut_body_keeps_its_status() {
+    let temp = tempfile::tempdir().unwrap();
+    for codex in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut accepted = 0;
+            let start = Instant::now();
+            // stay open past the first answer to catch a retry.
+            while start.elapsed() < Duration::from_secs(2) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        accepted += 1;
+                        read_request(&mut stream);
+                        stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{}").unwrap();
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            accepted
+        });
+        let cancel = AtomicBool::new(false);
+        let error = if codex {
+            codex_fixture(&temp, &format!("http://{address}/responses")).complete(
+                &Request::default(),
+                &cancel,
+                &mut |_| {},
+            )
+        } else {
+            chat(format!("http://{address}/v1/chat/completions")).complete(
+                &Request::default(),
+                &cancel,
+                &mut |_| {},
+            )
+        }
+        .unwrap_err();
+        // codex turns a refused login into its login diagnostic.
+        assert!(
+            if codex {
+                matches!(error.cause(), Error::Credentials(m) if m.contains("codex login"))
+            } else {
+                matches!(error.cause(), Error::Provider { status: 401, .. })
+            },
+            "{error:?}"
+        );
+        assert_eq!(handle.join().unwrap(), 1);
+    }
+}
 #[test]
 fn credential_echo_is_masked_in_provider_errors() {
     let (address, handle, _) = server(vec![(
@@ -1342,8 +1393,16 @@ fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
             }
             .unwrap_err();
             handle.join().unwrap();
-            assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
-            assert!(error.to_string().contains("timed out"), "{error}");
+            if head.contains("503") {
+                // the stalled body ends at the timeout; the status decides.
+                assert!(
+                    matches!(error.cause(), Error::Provider { status: 503, .. }),
+                    "{error:?}"
+                );
+            } else {
+                assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
+                assert!(error.to_string().contains("timed out"), "{error}");
+            }
         }
     }
 }

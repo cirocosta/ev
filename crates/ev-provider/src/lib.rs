@@ -970,6 +970,19 @@ pub(crate) fn fault(
 #[cfg(test)]
 mod integration_tests;
 
+/// The JSON body of a refused request, or null when it cannot be read in
+/// full: the status decides the error and the body only details it.
+pub(crate) async fn refusal_body(
+    response: reqwest::Response,
+    cancel: &AtomicBool,
+) -> Result<serde_json::Value, Error> {
+    match read_response(response, 64 << 10, cancel).await {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(_) => Ok(serde_json::Value::Null),
+    }
+}
+
 pub(crate) async fn read_response(
     mut response: reqwest::Response,
     limit: usize,
