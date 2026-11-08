@@ -1449,6 +1449,11 @@ mod tests {
         assert_eq!(grep("out"), "h.txt:1: needle\nout/h.txt:1: needle");
         // the workspace search still leaves them out.
         assert_eq!(grep(""), "no matches");
+        // a nested rule is anchored at its own directory.
+        fs::create_dir_all(ws.join("a/build")).unwrap();
+        fs::write(ws.join("a/.gitignore"), "build/*\n").unwrap();
+        fs::write(ws.join("a/build/b.txt"), "needle").unwrap();
+        assert_eq!(grep("a/build"), "b.txt:1: needle");
     }
     #[test]
     fn an_allowlist_keeps_filtering_an_explicit_root() {
@@ -1456,8 +1461,9 @@ mod tests {
         let ws = directory.path();
         let tools = set(ws);
         fs::create_dir(ws.join(".git")).unwrap();
-        // everything is ignored except files with a dot and directories.
-        fs::write(ws.join(".gitignore"), "*\n!*.*\n!*/\n").unwrap();
+        // everything is ignored except files with a dot and directories;
+        // `**/*` names no directory either.
+        fs::write(ws.join(".gitignore"), "**/*\n!*.*\n!*/\n").unwrap();
         fs::create_dir_all(ws.join("build")).unwrap();
         fs::write(ws.join("build/binary"), "needle").unwrap();
         fs::write(ws.join("build/main.rs"), "needle").unwrap();

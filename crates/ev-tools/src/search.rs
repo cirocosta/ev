@@ -580,9 +580,11 @@ fn search_root(directory: &Path, given: &str) -> Result<PathBuf> {
 }
 /// Whether the repository's ignore rules above `root` leave it out: it is
 /// ignored itself, as by `out/`, or its contents are, by a rule that names
-/// a path, as `logs/*` does. A root named explicitly is then searched
-/// without those rules. A rule naming no path, as an allowlist's `*`,
-/// filters every directory alike and stays.
+/// a directory, as `logs/*` does. A root named explicitly is then searched
+/// without the rules above it, which drops their other patterns there too.
+/// A rule naming no directory, as an allowlist's `*` or `**/*`, filters
+/// every directory alike and stays. As in git, each directory's rules are
+/// anchored at it and the nearest one that decides wins.
 fn ignored_by_parents(root: &Path) -> bool {
     let Some(repository) = root
         .ancestors()
@@ -591,25 +593,41 @@ fn ignored_by_parents(root: &Path) -> bool {
     else {
         return false;
     };
-    let mut rules = ignore::gitignore::GitignoreBuilder::new(repository);
-    rules.add(repository.join(".git/info/exclude"));
-    let Ok(below) = root.strip_prefix(repository) else {
-        return false;
-    };
-    let mut dir = repository.to_path_buf();
-    rules.add(dir.join(".gitignore"));
-    for part in below.parent().into_iter().flat_map(Path::components) {
-        dir.push(part);
+    let probe = root.join("ev-probe");
+    for dir in root.ancestors().skip(1) {
+        let mut rules = ignore::gitignore::GitignoreBuilder::new(dir);
+        // later files win: exclude, then .gitignore, then .ignore.
+        if dir == repository {
+            rules.add(dir.join(".git/info/exclude"));
+        }
         rules.add(dir.join(".gitignore"));
+        rules.add(dir.join(".ignore"));
+        if let Ok(rules) = rules.build() {
+            match rules.matched_path_or_any_parents(root, true) {
+                ignore::Match::Ignore(_) => return true,
+                ignore::Match::Whitelist(_) => return false,
+                ignore::Match::None => {}
+            }
+            match rules.matched(&probe, false) {
+                ignore::Match::Ignore(rule) => return names_directory(rule.original()),
+                ignore::Match::Whitelist(_) => return false,
+                ignore::Match::None => {}
+            }
+        }
+        if dir == repository {
+            break;
+        }
     }
-    let Ok(rules) = rules.build() else {
-        return false;
-    };
-    rules.matched_path_or_any_parents(root, true).is_ignore()
-        || matches!(
-            rules.matched(root.join("ev-probe"), false),
-            ignore::Match::Ignore(rule) if rule.original().contains('/')
-        )
+    false
+}
+/// Whether an ignore pattern over a directory's contents names that
+/// directory literally, as `logs/*` or `/build/**` do.
+fn names_directory(pattern: &str) -> bool {
+    let anchored = pattern.trim_start_matches('/');
+    anchored
+        .strip_suffix("/**")
+        .or_else(|| anchored.strip_suffix("/*"))
+        .is_some_and(|stem| !stem.is_empty() && !stem.contains(['*', '?', '[']))
 }
 /// Visit files under `root` in name order, honoring the repository's ignore
 /// files as Git does, but not hidden files, symlinks, or private trees.
@@ -660,6 +678,22 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_literal_directory_pattern_names_one() {
+        for (pattern, named) in [
+            ("logs/*", true),
+            ("/build/**", true),
+            ("a/b/*", true),
+            ("*", false),
+            ("**/*", false),
+            ("/logs", false),
+            ("*.log", false),
+            ("cache-*/*", false),
+        ] {
+            assert_eq!(names_directory(pattern), named, "{pattern}");
+        }
+    }
 
     #[test]
     fn whole_file_prefilter_admits_every_file_with_a_matching_line() {
