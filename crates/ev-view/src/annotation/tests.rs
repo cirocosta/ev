@@ -158,6 +158,35 @@ impl Render for Overlay {
 }
 
 #[ev_gui::test]
+fn selection_reprojects_after_viewport_resize_without_another_input(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor
+            .shapes
+            .push(rectangle((200., 180.), (600., 400.), Color::Red));
+        editor.selected = Some(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(700.), px(900.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    cx.run_until_parked();
+    let expected = editor.read_with(cx, |editor, _| {
+        editor.origin() + point(px(200. * editor.scale()), px(180. * editor.scale()))
+    });
+    let selection = cx.debug_bounds("annotation-selection").unwrap();
+    assert!(
+        (f32::from(selection.origin.x - expected.x)).abs() < 3.,
+        "{selection:?} vs {expected:?}"
+    );
+    assert!(
+        (f32::from(selection.origin.y - expected.y)).abs() < 3.,
+        "{selection:?} vs {expected:?}"
+    );
+}
+
+#[ev_gui::test]
 fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppContext) {
     let (overlay, cx) = cx.add_window_view(|window, cx| {
         cx.bind_keys(ev_view_ui::editor::bindings());

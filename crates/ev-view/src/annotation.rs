@@ -1863,15 +1863,22 @@ impl Editor {
                 canvas(
                     {
                         let prepaint = entity.clone();
-                        move |area, _, cx| {
+                        move |area, window, cx| {
                             let bounds = fitted(area, width, height);
-                            prepaint.update(cx, |this, cx| {
+                            let changed = prepaint.update(cx, |this, cx| {
+                                let changed = this.area != area || this.bounds != bounds;
                                 if this.bounds != bounds {
                                     this.cancel_stroke(cx);
                                 }
                                 this.area = area;
                                 this.bounds = bounds;
+                                changed
                             });
+                            if changed {
+                                // render-time labels and handles must use this layout's sheet.
+                                let view = prepaint.entity_id();
+                                window.on_next_frame(move |_, cx| cx.notify(view));
+                            }
                             bounds
                         }
                     },
