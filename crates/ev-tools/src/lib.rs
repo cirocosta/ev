@@ -1671,6 +1671,54 @@ mod tests {
         assert_eq!(result["output"], "later");
     }
     #[test]
+    fn a_graceful_stop_lets_the_group_clean_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        // the compound command's leader dies at once; its child traps.
+        let started = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"bash -c 'trap \"touch cleaned; exit 0\" TERM; while :; do sleep 0.05; done'; echo after","yield_ms":300}),
+        ));
+        assert_eq!(started["running"], true);
+        let stopped = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"stop","id":started["id"]}),
+        ));
+        assert_eq!(stopped["running"], false);
+        assert!(
+            directory.path().join("cleaned").exists(),
+            "the trap never ran"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_run_that_leaves_a_background_job_says_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let job = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"sleep 30 > /dev/null 2>&1 &","yield_ms":2000}),
+        ));
+        assert_eq!(job["running"], false);
+        let note = job["background"].as_str().unwrap_or_default();
+        assert!(note.contains("1 process"), "{job}");
+        assert!(note.contains("without &"), "{job}");
+        let plain = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"true && true 2>&1"}),
+        ));
+        assert!(plain.get("background").is_none(), "{plain}");
+        run(
+            &tools,
+            "shell",
+            json!({"action":"stop","id":job["id"],"force":true}),
+        );
+    }
+    #[test]
     fn a_run_says_it_ignored_an_id() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
