@@ -211,6 +211,30 @@ fn an_observer_reads_locally_whatever_is_pending() {
 }
 
 #[test]
+fn detaching_names_lines_the_server_has_not_confirmed() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("first line");
+    ui.send_line("first line".into(), "queue").unwrap();
+    let departure = ui.departure();
+    assert!(departure.contains("1 sent line"), "{departure}");
+    assert!(departure.contains("first line"), "{departure}");
+    assert!(departure.contains("before resending"), "{departure}");
+    // once the session records it, it is not mentioned.
+    let id = ui.unconfirmed[0].0.clone();
+    for event in [
+        serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc"}}),
+        serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":id,"text":"first line","mode":"queue"}}),
+    ] {
+        ui.state
+            .apply(&serde_json::from_value(event).unwrap())
+            .unwrap();
+    }
+    assert!(!ui.departure().contains("sent line"), "{}", ui.departure());
+}
+
+#[test]
 fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
     let app = test_app();
     let mut ui = test_ui(&app);

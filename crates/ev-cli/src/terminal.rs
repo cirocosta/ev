@@ -181,6 +181,9 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    /// Lines sent this run, by input id, until the session records them;
+    /// a detach names any left, as they may not have arrived.
+    unconfirmed: Vec<(String, String)>,
     implementation_pending: bool,
     transition: bool,
     retry_decision: Option<RetryDraft>,
@@ -360,6 +363,7 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            unconfirmed: Vec::new(),
             implementation_pending: false,
             transition: false,
             retry_decision: None,
@@ -401,18 +405,46 @@ impl<'a> Ui<'a> {
             }
         } else if self.disconnected {
             // what was running is unknown: recovery ends a turn the server lost.
-            format!("ev: detached; the server is unreachable; try {resume} to return")
+            format!(
+                "ev: detached; the server is unreachable; try {resume} to return{}",
+                self.unconfirmed_note()
+            )
         } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
             format!(
-                "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts"
+                "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts{}",
+                self.unconfirmed_note()
             )
         } else {
-            format!("ev: detached; {resume} returns")
+            format!("ev: detached; {resume} returns{}", self.unconfirmed_note())
         }
     }
 
     /// What the composer holds that no send carried: each line's text where
     /// it differs from history, ending with the draft past the newest.
+    /// Lines sent but not yet recorded by the session. On a slow link one may
+    /// still land, so resending it unchecked could send it twice.
+    fn unconfirmed_note(&self) -> String {
+        let lines: Vec<&str> = self
+            .unconfirmed
+            .iter()
+            .filter(|(id, _)| !self.state.seen(id))
+            .map(|(_, text)| text.as_str())
+            .collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let noun = if lines.len() == 1 {
+            "line was"
+        } else {
+            "lines were"
+        };
+        format!(
+            "\nev: {} sent {noun} not yet confirmed and may not have arrived; check after you return, before resending:\n{}",
+            lines.len(),
+            lines.join("\n")
+        )
+    }
+
     fn unsent(&self) -> Vec<&str> {
         (0..=self.history.len())
             .filter_map(|line| {
@@ -703,6 +735,12 @@ impl<'a> Ui<'a> {
         self.generation += 1;
         self.current_generation
             .store(self.generation, Ordering::Release);
+        // the next session never records the last one's lines.
+        let note = self.unconfirmed_note();
+        if !note.is_empty() {
+            self.print(note.trim_start())?;
+        }
+        self.unconfirmed.clear();
         self.forget_history();
         self.retry_input = None;
         self.implementation_pending = false;
