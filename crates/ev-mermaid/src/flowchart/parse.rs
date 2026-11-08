@@ -531,7 +531,7 @@ fn parse_link(s: &str, num: usize) -> Result<(Link, String, &str), Error> {
             _ => "--",
         };
         let at = outside(rest, close).ok_or_else(bad)?;
-        let label = crate::label::clean(unquote(&rest[..at]));
+        let label = unquote(&rest[..at]).to_owned();
         let (end, after) = link_token(&rest[at..]).ok_or_else(bad)?;
         link.head = end.head;
         link.length = end.length;
@@ -541,7 +541,7 @@ fn parse_link(s: &str, num: usize) -> Result<(Link, String, &str), Error> {
     if let Some(piped) = rest.strip_prefix('|') {
         let end =
             outside(piped, "|").ok_or_else(|| Error::syntax(num, "unterminated edge label"))?;
-        let label = crate::label::clean(unquote(&piped[..end]));
+        let label = unquote(&piped[..end]).to_owned();
         return Ok((link, label, piped[end + 1..].trim_start()));
     }
     Ok((link, String::new(), rest))
