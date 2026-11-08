@@ -477,6 +477,80 @@ fn moving_a_label_wider_than_the_sheet_does_not_panic(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
+fn resizing_an_ellipse_keeps_the_segment_budget_and_drag_history(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        let ellipse = |start, end| {
+            Shape::stroke(
+                Tool::Ellipse,
+                Color::Red,
+                Stroke {
+                    start,
+                    end,
+                    width: 4.,
+                },
+            )
+            .unwrap()
+        };
+        editor.shapes =
+            vec![ellipse(Position { x: 0., y: 0. }, Position { x: 1000., y: 1000. }); 46];
+        editor.shapes.push(ellipse(
+            Position { x: 800., y: 100. },
+            Position { x: 820., y: 120. },
+        ));
+        editor.selected = Some(46);
+        editor.tool = Tool::Select;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let original = editor.read_with(cx, |editor, _| editor.shapes[46].clone());
+    let start = at(&editor, cx, 0.5125, 0.12);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        at(&editor, cx, 0.51875, 0.13),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    let valid = editor.read_with(cx, |editor, _| editor.shapes[46].clone());
+    cx.simulate_mouse_move(
+        at(&editor, cx, 0.9375, 0.9),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.segments() <= MAX_SEGMENTS, "{}", editor.segments());
+        assert_eq!(editor.shapes[46], valid);
+        assert!(editor.error.is_some());
+    });
+    let end = at(&editor, cx, 0.525, 0.14);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.len(), 1);
+        assert!(editor.error.is_none());
+        assert!(
+            geometry::Source::blank(1600, 1000)
+                .export(&editor.shapes)
+                .is_ok()
+        );
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes[46], original));
+    editor.update(cx, |editor, cx| {
+        editor.selected = Some(46);
+        cx.notify();
+    });
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        at(&editor, cx, 0.9375, 0.9),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes[46], original));
+}
+
+#[ev_gui::test]
 fn a_stroke_that_would_pass_the_segment_budget_is_not_kept(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     editor.update(cx, |editor, cx| {
