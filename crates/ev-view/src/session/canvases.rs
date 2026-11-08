@@ -237,21 +237,26 @@ impl SessionView {
         {
             return false;
         }
-        self.canvases
-            .editor
+        self.canvases.editor.as_ref().is_some_and(|surface| {
+            let editor = surface.editor.read(cx);
+            editor.is_editing_label() || editor.has_active_mark()
+        }) || self
+            .canvases
+            .draft
             .as_ref()
-            .is_some_and(|surface| surface.editor.read(cx).is_editing_label())
-            || self
-                .canvases
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.dirty(&self.canvas_marks(cx)))
+            .is_some_and(|draft| draft.dirty(&self.canvas_marks(cx)))
     }
 
     fn finish_canvas_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(surface) = &self.canvases.editor else {
             return false;
         };
+        if surface.editor.read(cx).has_active_mark() {
+            self.canvases.error =
+                Some("Finish the drawing gesture before saving or closing this canvas".into());
+            cx.notify();
+            return false;
+        }
         surface.editor.update(cx, Editor::finish_label_edit)
     }
 
@@ -1419,6 +1424,51 @@ mod tests {
             assert!(!view.canvases.editor.as_ref().unwrap().editor.read(cx).is_editing_label());
             assert!(matches!(&view.canvas_marks(cx)[0].mark, ev_protocol::CanvasMarkKind::Text { body, .. } if body == "hello canvas"));
         });
+    }
+
+    #[ev_gui::test]
+    fn in_progress_stroke_is_unsaved_work(cx: &mut ev_gui::TestAppContext) {
+        let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            SessionView::with_feed(
+                "local".into(),
+                "canvas-session".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
+        let saved = scene(&"a".repeat(32), 1);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_canvas_draft(Draft::from_scene(saved), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("annotation-editor").unwrap();
+        let start = bounds.center();
+        let end = start + point(px(50.), px(50.));
+        cx.simulate_mouse_down(
+            start,
+            ev_gui::MouseButton::Left,
+            ev_gui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            end,
+            Some(ev_gui::MouseButton::Left),
+            ev_gui::Modifiers::default(),
+        );
+        view.read_with(cx, |view, cx| {
+            assert!(
+                view.has_image_edit(cx),
+                "an unfinished stroke must guard close and quit"
+            )
+        });
+        cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
     }
 
     #[test]

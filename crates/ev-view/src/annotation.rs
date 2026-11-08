@@ -457,6 +457,15 @@ impl Editor {
         self.editing.is_some()
     }
 
+    /// Whether a pointer gesture holds an uncommitted mark or transformation.
+    pub fn has_active_mark(&self) -> bool {
+        self.live.is_some()
+            || matches!(
+                self.drag,
+                Some(Drag::Move { .. } | Drag::GroupMove { .. } | Drag::Resize { .. })
+            )
+    }
+
     /// Whether closing the editor would lose a mark, drawn or in progress.
     pub fn has_marks(&self) -> bool {
         !self.shapes.is_empty() || self.live.is_some()
