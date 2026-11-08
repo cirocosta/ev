@@ -93,7 +93,11 @@ struct Nested(Entity<Editor>);
 
 impl Render for Nested {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().p(px(53.)).pt(px(127.)).child(self.0.clone())
+        div()
+            .size_full()
+            .p(px(53.))
+            .pt(px(127.))
+            .child(self.0.clone())
     }
 }
 
@@ -1125,4 +1129,52 @@ fn axis_aligned_lines_resize_without_moving_the_fixed_endpoint(cx: &mut TestAppC
             }
         }
     }
+}
+
+#[ev_gui::test]
+fn zoomed_labels_stay_clipped_to_the_drawing_viewport(cx: &mut TestAppContext) {
+    let (overlay, cx) = cx.add_window_view(|window, cx| {
+        Nested(cx.new(|cx| {
+            let mut editor = Editor::new(image(), 1600, 1000, cx);
+            editor.inline = true;
+            editor.focus(window);
+            editor
+        }))
+    });
+    let editor = overlay.read_with(cx, |overlay, _| overlay.0.clone());
+    cx.run_until_parked();
+    editor.update(cx, |editor, cx| {
+        editor.zoom = 4.;
+        editor.pan = Position { x: 0., y: 250. };
+        editor.editing = Some(0);
+        editor.shapes = vec![Shape::text(
+            Color::Red,
+            Position { x: 200., y: 235. },
+            32.,
+            "Clip".into(),
+            text::width("Clip", 32.),
+        )];
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let area = editor.read_with(cx, |editor, _| editor.area);
+    assert!(area.size.height > px(0.));
+    cx.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        // headless glyph rasters are empty; the caret shares their label layer.
+        let carets = window.quad_paints();
+        assert!(
+            !carets.is_empty(),
+            "partially visible label caret must paint"
+        );
+        for (_, mask) in carets {
+            assert!(
+                mask.origin.x >= area.origin.x
+                    && mask.origin.y >= area.origin.y
+                    && mask.right() <= area.right()
+                    && mask.bottom() <= area.bottom(),
+                "glyph clip {mask:?} escapes drawing viewport {area:?}"
+            );
+        }
+    });
 }

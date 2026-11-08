@@ -1313,6 +1313,7 @@ impl Editor {
             .id("annotation-image")
             .cursor(self.cursor())
             .relative()
+            .overflow_hidden()
             .flex_1()
             .min_h_0()
             .w_full()

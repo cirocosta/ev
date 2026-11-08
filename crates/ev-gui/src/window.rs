@@ -3477,6 +3477,28 @@ impl Window {
         self.platform_window.titlebar_double_click();
     }
 
+    /// for testing: quad draw orders and clipping bounds in the last frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quad_paints(&self) -> Vec<(u32, Bounds<ScaledPixels>)> {
+        self.rendered_frame
+            .scene
+            .quads
+            .iter()
+            .map(|quad| (quad.order, quad.content_mask.bounds))
+            .collect()
+    }
+
+    /// for testing: path draw orders in the last frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn path_draw_orders(&self) -> Vec<u32> {
+        self.rendered_frame
+            .scene
+            .paths
+            .iter()
+            .map(|path| path.order)
+            .collect()
+    }
+
     /// For testing: how many path batches the last frame draws. The GPU
     /// ends its main pass for each, so paths should batch.
     #[cfg(any(test, feature = "test-support"))]
