@@ -596,12 +596,16 @@ impl Runtime {
         }
         error
     }
-    fn session(&self) -> Result<String> {
+    /// The attached active tab. `active` may index past `tabs` after the
+    /// active target vanished, so every action reads it through here first.
+    fn active(&self) -> Result<&Tab> {
         self.tabs
             .get(self.active)
             .filter(|t| !t.session.is_empty())
-            .map(|t| t.session.clone())
             .ok_or_else(|| err("no tab is active; use tabs and tab_switch or tab_new"))
+    }
+    fn session(&self) -> Result<String> {
+        self.active().map(|t| t.session.clone())
     }
     fn new_tab(&mut self, url: &str, halt: Halt<'_>) -> Result<String> {
         self.sync_tabs(halt)?;
@@ -709,13 +713,9 @@ impl Runtime {
     }
     fn backend(&mut self, selector: &str, halt: Halt<'_>) -> Result<u64> {
         if let Some(reference) = selector.strip_prefix('@') {
-            return self.tabs[self.active]
-                .refs
-                .get(reference)
-                .copied()
-                .ok_or_else(|| {
-                    err("unknown or stale snapshot ref; request a new snapshot for this tab")
-                });
+            return self.active()?.refs.get(reference).copied().ok_or_else(|| {
+                err("unknown or stale snapshot ref; request a new snapshot for this tab")
+            });
         }
         let session = self.session()?;
         let root = self.call(Some(&session), "DOM.getDocument", json!({"depth":0}), halt)?["root"]
@@ -751,7 +751,7 @@ impl Runtime {
         args: Vec<Value>,
         halt: Halt<'_>,
     ) -> Result<Value> {
-        let epoch = self.tabs[self.active].epoch;
+        let epoch = self.active()?.epoch;
         let backend = self.backend(selector, halt)?;
         let session = self.session()?;
         let object = self.call(
@@ -1055,7 +1055,7 @@ impl Runtime {
         }
     }
     fn click(&mut self, selector: &str, halt: Halt<'_>) -> Result<String> {
-        let epoch = self.tabs[self.active].epoch;
+        let epoch = self.active()?.epoch;
         let point = self.on_node(selector, INPUT_POINT_JS, vec![], halt)?;
         if self.tabs[self.active].epoch != epoch {
             return Err(err("document changed before click; take a new snapshot"));
