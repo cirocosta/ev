@@ -346,7 +346,12 @@ impl Root {
         }
     }
 
-    fn select_surface(&mut self, key: &Surface, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_surface(
+        &mut self,
+        key: &Surface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.workbench.focused.as_ref() == Some(key) {
             return;
         }

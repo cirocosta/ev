@@ -427,44 +427,18 @@ impl Root {
         match surface {
             Surface::Session(key) => self.select_tab(key, cx),
             Surface::Terminal { owner, id } => {
-                if !self.leave_archive_review(cx) {
+                if !self.reveal_surface(surface, owner, cx) {
                     return;
                 }
-                if let Some(previous) = &self.session {
-                    previous.update(cx, crate::session::SessionView::cancel_dictation);
-                }
-                self.hide_settings(cx);
-                self.clear_page();
-                self.open = None;
-                self.selected = Some(owner.clone());
-                self.session = self.retained.get(owner).cloned();
-                self.workbench.focus(surface);
-                self.tab_reveal = Some(surface.clone());
-                self.reveal_focused_column();
-                self.sync_focus(cx);
-                self.sync_label(cx);
                 // the terminal takes the keys as soon as it is shown.
                 if let Some(terminal) = self.terminals.get(id) {
                     terminal.update(cx, |terminal, _| terminal.request_focus());
                 }
             }
             Surface::File { owner } => {
-                if !self.leave_archive_review(cx) {
+                if !self.reveal_surface(surface, owner, cx) {
                     return;
                 }
-                if let Some(previous) = &self.session {
-                    previous.update(cx, crate::session::SessionView::cancel_dictation);
-                }
-                self.hide_settings(cx);
-                self.clear_page();
-                self.open = None;
-                self.selected = Some(owner.clone());
-                self.session = self.retained.get(owner).cloned();
-                self.workbench.focus(surface);
-                self.tab_reveal = Some(surface.clone());
-                self.reveal_focused_column();
-                self.sync_focus(cx);
-                self.sync_label(cx);
             }
         }
         self.sync_surface_focus(cx);
@@ -479,6 +453,28 @@ impl Root {
             });
         }
         cx.notify();
+    }
+
+    /// Show a surface that borrows a session's services, keeping that session
+    /// selected. False when a review is open and nothing may be shown yet.
+    fn reveal_surface(&mut self, surface: &Surface, owner: &Key, cx: &mut Context<Self>) -> bool {
+        if !self.leave_archive_review(cx) {
+            return false;
+        }
+        if let Some(previous) = &self.session {
+            previous.update(cx, crate::session::SessionView::cancel_dictation);
+        }
+        self.hide_settings(cx);
+        self.clear_page();
+        self.open = None;
+        self.selected = Some(owner.clone());
+        self.session = self.retained.get(owner).cloned();
+        self.workbench.focus(surface);
+        self.tab_reveal = Some(surface.clone());
+        self.reveal_focused_column();
+        self.sync_focus(cx);
+        self.sync_label(cx);
+        true
     }
 
     pub(super) fn sync_surface_focus(&self, cx: &mut Context<Self>) {
