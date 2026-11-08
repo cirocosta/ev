@@ -30,6 +30,13 @@ pub struct Health {
     /// At most 16 tools that cannot be offered, and why.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skipped: BTreeMap<String, String>,
+    /// How many tools cannot be offered, `skipped` naming only some.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped_total: usize,
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 #[derive(Clone, Debug)]
 pub struct ToolResult {
@@ -368,6 +375,10 @@ impl Manager {
                     .flat_map(|catalog| catalog.skipped.iter().take(16))
                     .map(|(name, why)| (name.clone(), why.clone()))
                     .collect(),
+                skipped_total: peer
+                    .tools
+                    .as_ref()
+                    .map_or(0, |catalog| catalog.skipped.len()),
             })
             .collect()
     }
