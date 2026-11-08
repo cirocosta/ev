@@ -88,8 +88,14 @@ impl Ui<'_> {
             .filter(|input| input.implementation.is_some())
             .cloned();
         if retry.is_none() {
-            if self.retry_input.take().is_some() {
-                return self.print("ev: an earlier message may not have been sent; it is in the Up history. /plan implement again goes on without it");
+            if let Some(earlier) = self.retry_input.take() {
+                // a full queue keeps the text in the draft, out of history.
+                let place = if *self.draft == *earlier.text {
+                    "it is in the draft"
+                } else {
+                    "Up recalls it"
+                };
+                return self.print(&format!("ev: an earlier message may not have been sent; {place}. /plan implement again goes on without it"));
             }
             if let Err(error) = self.state.planning_switch_ready() {
                 return self.print(&format!("ev: {error}"));
