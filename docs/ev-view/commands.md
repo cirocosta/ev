@@ -1,299 +1,300 @@
-# Commands, shortcuts and the palette
+# Commands, shortcuts, and the palette
 
-This page covers every way you issue a command in ev-view: keyboard shortcuts,
-the menu bar, the Cmd-K palette and the `/` commands of the message box. You
-learn where actions are declared, where the one list of key bindings is
-assembled, how user overrides are validated and saved, and how to add a
-shortcut without breaking typing. The framework side (keystroke matching, key
-contexts, dispatch order) is in [input.md](../ev-gui/input.md); the message
-box itself is in [composer.md](composer.md).
+The viewer is ev's macOS desktop app. Keys, menus, the command palette,
+and slash commands in the composer (message input) direct sessions, units
+of agent work the ev server owns. Read [Viewer overview](README.md) first.
+Read [Composer](composer.md) for input and [Input](../ev-gui/input.md) for keys.
 
 ## Mental model
 
-Everything runs through ev-gui *actions*: small types declared with the
-`actions!` macro. A key binding maps one keystroke, optionally scoped to a key
-context, to an action. The menu bar, the palette and the keymap all produce
-the same action values, so the same handlers run whichever one fired.
+An *action* is a named command, such as **Open Palette**. In code, it is a
+type declared with the `actions!` macro in ev-gui, the viewer's user
+interface framework ([ev-gui overview](../ev-gui/README.md)). A key binding
+maps a keystroke to an action. A key context restricts it by names on the
+focus path: elements from the window's root to the focused element. Menus,
+palette picks, and key bindings reach the same action handlers.
 
 ```mermaid
 flowchart LR
-  K["Keystroke"] --> M["Keymap (model::bindings)"]
-  M --> A["Action value"]
-  Menu["Menu item"] --> A
-  P["Palette Actions scope"] --> A
-  A --> D["Dispatch along the focus path"]
-  D --> E["Element on_action handlers"]
-  D --> G["App-wide cx.on_action handlers"]
+  K["Keystroke"] -->|matches| M["Keymap"]
+  M -->|produces| A["Action value"]
+  Menu["Menu item"] -->|produces| A
+  P["Palette action pick"] -->|produces| A
+  A -->|dispatches| D["Focus path"]
+  D -->|handled by| E["Element action handlers"]
+  D -->|falls back to| G["App-wide action handlers"]
 ```
 
-Slash commands are the exception: they are parsed from the message box text
-by [commands.rs](../../crates/ev-view/src/commands.rs), not dispatched.
-
-## Declaring and handling actions
-
-Actions live next to the code that owns their behavior:
-
-| Module | Actions |
-| --- | --- |
-| [main.rs](../../crates/ev-view/src/main.rs) | `Quit` |
-| [root.rs](../../crates/ev-view/src/root.rs) | tabs, panes, `NewSession`, `Back`, `Forward`, `Home`, `TogglePalette`, `OpenFilePicker`, `NextNeedingYou`, `FocusComposer`, `RecoveryDrafts`, ... |
-| [session.rs](../../crates/ev-view/src/session.rs) | `ToggleChanges`, `ToggleFilePreview`, `OpenExplorer`, `FindFeed` |
-| [layout.rs](../../crates/ev-view/src/layout.rs), [settings.rs](../../crates/ev-view/src/settings.rs), [voice.rs](../../crates/ev-view/src/voice.rs) | `ToggleInspector`, `ToggleSidebar`, `OpenSettings`, `ToggleVoice` |
-| [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) | `SaveAndClose`, `Close` |
-| [editor.rs](../../crates/ev-view-ui/src/editor.rs) (ev-view-ui) | text editing, `Send`, `Queue`, `Newline`, `Interrupt`, `Complete`, `EditDraft`, clipboard |
-| [file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs) (ev-view-editor) | file editing, `Save`, `Undo`, `Redo`, `VisualBlock`, ... |
-
-Handlers attach in two ways, and the choice matters:
-
-- **App-wide**, with `cx.on_action`. `layout::init` handles the sidebar and
-  inspector toggles, `main.rs` handles `Quit` and `OpenSettings`, and
-  `window_keys` in [root/tabs.rs](../../crates/ev-view/src/root/tabs.rs)
-  registers the File, Window, tab and pane actions through an `on::<A>`
-  helper. Its comment gives the reason: these keys "act on the window wherever
-  the focus is, even in a view that is not drawn". The helper does nothing
-  while the recovery drafts overlay is open.
-- **On an element**, with `.on_action`. In
-  [root/frame.rs](../../crates/ev-view/src/root/frame.rs),
-  `Root::session_actions` forwards `ToggleChanges`, `OpenExplorer`,
-  `ToggleFilePreview` and `ToggleVoice` to the selected session, and
-  `Root::render` handles `FindFeed`, plus `NextTab` and `PreviousTab` only
-  when tabs exist. The session view handles its own actions first while it
-  holds the focus.
-
-## Where the bindings live
-
-There is one keymap function, `bindings` in
-[shortcuts/model.rs](../../crates/ev-view/src/shortcuts/model.rs). It
-concatenates `editor::bindings()`, `file_editor::bindings()`,
-`draft_editor::bindings()`, `session::search_bindings()` (Cmd-F),
-`fixed_bindings()` (keys users cannot change), and every `CATALOG` entry whose
-effective key is not unbound. `shortcuts::init`, called from `open_window` in
-[main.rs](../../crates/ev-view/src/main.rs), binds the defaults once, stores
-an `Owner` entity in the `Shared` global, then loads user overrides in the
-background.
-
-Key contexts keep these sets from colliding:
-
-| Context | Set by | Bindings |
-| --- | --- | --- |
-| `Editor` | every ev-view-ui `Editor` | editing keys |
-| `Editor Composer` | `Editor::composer()` | composer catalog entries (`Editor && Composer`) |
-| `FileEditor` | the file editor viewport | file editing keys |
-| `DraftEditor` | [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) | Cmd-Enter, Cmd-W |
-| `FilePreviewSave` | file preview, [session/files.rs](../../crates/ev-view/src/session/files.rs) | Cmd-S |
-
-The editor binds Enter, Shift-Enter, Cmd-Enter and Escape only under
-`Editor && !Composer`. Plain fields (search boxes, forms) keep a fixed "Enter
-submits" behavior, while the composer's submit keys come from the
-customizable catalog. `noncomposer_retains_legacy_submit` in
-[shortcuts/tests.rs](../../crates/ev-view/src/shortcuts/tests.rs) pins this.
+Slash commands parse `/` text in the composer rather than dispatching an
+ev-gui action; they change a session's work or its presentation.
 
 ## Default shortcuts
 
-From `CATALOG` and `fixed_bindings` in
-[shortcuts/model.rs](../../crates/ev-view/src/shortcuts/model.rs). `CATALOG` is
-the full configurable list; editing keys are in each editor's `bindings`.
+A catalog id, such as `app.palette`, names a configurable shortcut in
+**Settings** and the [override file](#customizing-shortcuts). These tables
+omit editing keys from the shared text editor and file editor.
 
 ### Application (configurable)
 
 | Key | Action | Catalog id |
 | --- | --- | --- |
-| Cmd-K | Open Palette | `app.palette` |
-| Cmd-P | Open File | `app.files` |
-| Cmd-N / Cmd-Shift-N | New Session / New Directory Session | `app.new_session`, `app.new_directory` |
-| Cmd-W | Close Tab | `app.close_tab` |
-| Cmd-Shift-T | Reopen Closed Tab | `app.reopen_tab` |
-| Cmd-J | Next Session Needing You | `app.next` |
-| Cmd-B | Toggle Sidebar | `app.sidebar` |
-| Cmd-R | Toggle Inspector | `app.inspector` |
-| Cmd-E | Toggle Files | `app.explorer` |
-| Cmd-Shift-C | Toggle Changes | `app.changes` |
-| Cmd-Shift-V | Toggle File Preview | `app.file_preview` |
-| Cmd-, | Open Settings | `app.settings` |
-| Cmd-M / Cmd-Q | Minimize / Quit | `app.minimize`, `app.quit` |
-| Cmd-Alt-Shift-R | Recovery Drafts | `app.recovery_drafts` |
-| (unbound) | Start or End Voice | `app.voice` |
-| (unbound) | Focus Message Box | `app.focus_composer` |
+| Cmd-K | **Open Palette** | `app.palette` |
+| Cmd-P | **Open File** | `app.files` |
+| Ctrl-Backtick | **Open Terminal** | `app.terminal` |
+| Cmd-T | **New Terminal** | `app.new_terminal` |
+| Cmd-N and Cmd-Shift-N | **New Session** and **New Directory Session** | `app.new_session`, `app.new_directory` |
+| Cmd-W | **Close Tab** | `app.close_tab` |
+| Cmd-Shift-T | **Reopen Closed Tab** | `app.reopen_tab` |
+| Cmd-J | **Next Session Needing You** | `app.next` |
+| Cmd-B | **Toggle Sidebar** | `app.sidebar` |
+| Cmd-R | **Toggle Inspector** | `app.inspector` |
+| Cmd-E | **Toggle Files** | `app.explorer` |
+| Cmd-Shift-C outside a terminal | **Toggle Changes** | `app.changes` |
+| Cmd-Shift-V | **Toggle File Preview** | `app.file_preview` |
+| Cmd-, | **Open Settings** | `app.settings` |
+| Cmd-M and Cmd-Q | **Minimize** and **Quit** | `app.minimize`, `app.quit` |
+| Cmd-Option-Shift-R | **Recovery Drafts** | `app.recovery_drafts` |
+| Unbound | **Start or End Voice** | `app.voice` |
+| Unbound | **Focus Message Box** | `app.focus_composer` |
 
-Pane and tab placement (see [workspace.md](workspace.md)), also configurable
-`CATALOG` entries with ids such as `app.swap_companion`:
+**Next Session Needing You** jumps to a session awaiting approval or an answer,
+or with an unread result. **Recovery Drafts** opens drafts and interrupted
+[fork requests](forks.md#retry-and-recover) the viewer could not restore.
 
-| Key | Action |
-| --- | --- |
-| Cmd-Alt-Shift-Left / Right | Move Tab Left / Right |
-| Cmd-Ctrl-Alt-Left / Right | Move Tab to Previous / Next Column |
-| Cmd-Alt-Right / Cmd-Alt-Up | Move Session Beside / Move Tab Beside |
-| Cmd-Alt-Down / Cmd-Alt-W | Merge Pane / Merge Pane (Keep Tabs) |
-| Cmd-Alt-S | Swap Panes |
-| Cmd-Alt-= / Cmd-Alt-- | Widen / Narrow Pane |
-| Cmd-Alt-] / Cmd-Alt-[ | Focus Next / Previous Pane |
-
-### Composer (configurable, `Editor && Composer`)
+The following application entries move tabs and panes in the workbench,
+the viewer's columns and tabs, described in [Workspace](workspace.md).
+The terminal tab is in [Terminal](terminal.md).
 
 | Key | Action | Catalog id |
 | --- | --- | --- |
-| Enter | Send Message | `composer.send` |
-| Cmd-Enter | Queue Message | `composer.queue` |
-| Shift-Enter | Insert Newline | `composer.newline` |
-| Escape | Stop Turn | `composer.interrupt` |
-| Ctrl-G | Edit Message in Editor | `composer.edit` |
-| hold left Option-Space | Dictate anywhere, when the Dictation setting is on (the system-wide tap owns it, so it is not configurable) | none |
+| Cmd-Option-Shift-Left and Cmd-Option-Shift-Right | **Move Tab Left** and **Move Tab Right** | `app.move_tab_left`, `app.move_tab_right` |
+| Cmd-Ctrl-Option-Left and Cmd-Ctrl-Option-Right | **Move Tab to Previous Column** and **Move Tab to Next Column** | `app.move_previous_column`, `app.move_next_column` |
+| Cmd-Option-Right and Cmd-Option-Up | **Move Session Beside** and **Move Tab Beside** | `app.move_beside`, `app.promote_surface` |
+| Cmd-Option-Down and Cmd-Option-W | **Merge Pane** and **Merge Pane (Keep Tabs)** | `app.collapse_auxiliary`, `app.close_column` |
+| Cmd-Option-S | **Swap Panes** | `app.swap_companion` |
+| Cmd-Option-= and Cmd-Option-- | **Widen Pane** and **Narrow Pane** | `app.widen_pane`, `app.narrow_pane` |
+| Cmd-Option-] and Cmd-Option-[ | **Focus Next Pane** and **Focus Previous Pane** | `app.next_pane`, `app.previous_pane` |
+
+### Composer (configurable)
+
+| Key | Action | Catalog id |
+| --- | --- | --- |
+| Enter | **Send Message** | `composer.send` |
+| Cmd-Enter | **Queue Message** | `composer.queue` |
+| Shift-Enter | **Insert Newline** | `composer.newline` |
+| Escape | **Stop Turn** | `composer.interrupt` |
+| Ctrl-G | **Edit Message in Editor** | `composer.edit` |
+
+When enabled, computer-wide [Dictation](dictation.md) listens for held left
+Option-Space outside the viewer's keymap, so you cannot rebind it here.
 
 ### Fixed
 
 | Key | Action |
 | --- | --- |
-| Cmd-Shift-] / Cmd-Shift-[, Cmd-} / Cmd-{ | Next / Previous Tab |
-| Cmd-1 ... Cmd-8, Cmd-9 | Select tab 1 to 8, select last tab |
-| Cmd-[ / Cmd-] | Back / Forward |
-| Ctrl-W | Close Tab |
-| Cmd-F | Find in the feed (`FindFeed`) |
-| Cmd-S | Save, in the file preview |
-| Cmd-Enter / Cmd-W | Save and close / close, in the draft editor |
+| Cmd-Shift-] or Cmd-}, and Cmd-Shift-[ or Cmd-{ | Next tab and previous tab |
+| Cmd-1 through Cmd-8; Cmd-9 | Select tab 1 through 8; select the last tab |
+| Cmd-[ and Cmd-] | Back and forward |
+| Ctrl-W outside a terminal | Close tab |
+| Cmd-F | Find in the feed, the session's event display |
+| Cmd-S | Save in the file preview |
+| Cmd-Enter and Cmd-W | In the [draft editor](composer.md#the-draft-editor), the larger editor opened by Ctrl-G by default: save and close, or close |
 
-Next/Previous Tab traverse panes left to right and wrap at workspace ends; numbered tabs stay local.
-Both bracket pairs handle macOS Shift-folded punctuation (`fixed_bindings`). `Home` has no key.
+Tab cycling wraps across panes left to right; numbered keys use the focused
+pane. The **Home** menu item opens the new-session draft and has no key.
 
 ## Customizing shortcuts
 
-**Settings > Shortcuts** shows the `Shortcuts` view from
-[shortcuts.rs](../../crates/ev-view/src/shortcuts.rs): one row per catalog
-entry with its group, effective key or "Unbound", "Default" or "Modified", and
-**Record**, **Clear** and **Reset**. A search field filters by name, id, key.
+Open **Settings**, then **Shortcuts**. Each entry shows its group, current
+key (default or override) or **Unbound**, and **Default** or **Modified**.
+Use **Record**, **Clear**, and **Reset**, or search by name, id, or key.
 
-**Record** focuses the panel and installs `cx.intercept_keystrokes`, so the
-next keystroke never reaches the keymap; even Cmd-Q or Escape becomes a
-candidate instead of quitting or closing. The first non-held, non-modifier key
-is the candidate. After that only Tab, Shift-Tab, Enter and Space pass through
-so you can reach **Save** or **Cancel**. Recording stops if the window
-deactivates or the panel loses focus.
+**Record** captures the next key you press before any shortcut runs, so
+Cmd-Q and Escape are recorded instead of acted on. It ignores key repeats
+and modifier keys pressed alone. Only Tab, Shift-Tab, Enter, and Space reach
+**Save** or **Cancel**. Recording stops if the window or panel loses focus.
 
-Overrides are a `BTreeMap<String, Option<String>>` (`Overrides`): a catalog id
-maps to a key, or to `null` for unbound; a missing id means the default.
-`model::validate` rejects unknown ids, chords and modifier-only keys,
-application keys without Command or Control ("to protect typing"), printable
-composer keys (one character or Space) without Command or Control, keys
-reserved by the fixed bindings, Cmd-F or text editing (`fixed_conflict`;
-application keys are also checked against file editing, composer keys are
-not), and duplicate keys.
+The viewer stores `view-shortcuts.json` in `$EV_STATE`, ev's state directory
+(default `~/.local/state/ev`). The directory also holds the socket described
+in [Reach the server](../http-api.md#reach-the-server). See `record::path` in
+[record.rs](../../crates/ev-view/src/record.rs). Illustrative override:
 
-### Persistence
+```json
+{"composer.send": "ctrl-enter"}
+```
 
-The file is `view-shortcuts.json`, located by `record::path` in
-[record.rs](../../crates/ev-view/src/record.rs): beside the local server's
-socket (`default_socket` in
-[ev-client](../../crates/ev-client/src/lib.rs)), so in `$EV_STATE`, or
-`~/.local/state/ev` when that is unset. For example (illustrative),
-`{ "composer.send": "ctrl-enter", "app.quit": null }` rebinds send and
-unbinds quit.
+Overrides map catalog ids to keys, or to `null` to unbind. An omitted id
+uses its default. The `model::validate` function rejects:
 
-[shortcuts/store.rs](../../crates/ev-view/src/shortcuts/store.rs) reads and
-writes it on the background executor. `save` compares the bytes on disk with
-the bytes it loaded, writes a temporary file, checks again and renames; if the
-file changed elsewhere it fails with "Shortcuts changed on disk. Reload before
-saving again." Its comment calls this external-change detection, not a
-cross-process compare-and-swap.
+- Unknown ids, multi-keystroke chords, and modifier-only keys.
+- Application keys without Command or Control, to protect typing.
+- Printable composer keys, including Space, without Command or Control.
+- Keys reserved by fixed bindings, Cmd-F, or text editing. Application
+  entries also cannot take file-editing keys; composer entries can.
+- Duplicate keys across catalog entries.
 
-After a load or save, `Owner::finish` clears the key bindings, binds
-`model::bindings(&active)` again and calls `cx.set_menus(crate::menus())`,
-because native menu accelerators snapshot the keymap at install time.
+[store.rs](../../crates/ev-view/src/shortcuts/store.rs) loads and saves in
+the background. If saving detects external changes, it reports
+"Shortcuts changed on disk. Reload before saving again."
 
-### Hints
-
-UI text never hardcodes a key.
-[shortcuts/hints.rs](../../crates/ev-view/src/shortcuts/hints.rs) derives
-labels from the same effective bindings used for dispatch: `hints::key(id, cx)`
-returns, say, `Cmd-Shift-C`, or `None` when unbound. Helpers build sentences
-such as the composer placeholder "Enter to send, Cmd-Enter to queue, Ctrl-G to
-edit", with fallbacks when a key is cleared. Palette rows use the same labels.
+Successful loads and saves update shortcuts, menu keys, and on-screen hints.
 
 ## The command palette
 
-Cmd-K (`TogglePalette`) opens the palette over the window. Cmd-P
-(`OpenFilePicker`) opens it in the Files scope; it works while a session is
-open, or when the palette is already open. Pressing either key while the
-palette is open switches to its scope, or closes the palette if it is
-already there. The code is
-[root/palette.rs](../../crates/ev-view/src/root/palette.rs) with its `search`
-and `view` submodules. `Root::palette_items` builds the candidates:
+The command palette is a searchable overlay with scope tabs for sessions,
+slash commands, actions, machines (reachable hosts running an ev server),
+and files. By default, Cmd-K opens **All**; Cmd-P opens **Files**, but does
+nothing unless a session or the palette is already open. Either shortcut
+switches scope, or closes the palette if that scope is selected.
+Implementation: [palette.rs](../../crates/ev-view/src/root/palette.rs).
 
-| Kind | Source | Enter does |
+| Kind | Candidates | Enter does |
 | --- | --- | --- |
-| Session | machine listing, recently used tabs first | opens the session |
-| Command | `commands::catalog()`, only with a session open | writes `/name ` into the message box; never runs it |
-| Action | `shortcuts::actions(cx)`: catalog minus composer entries and `app.palette` | focuses the composer, then `window.dispatch_action` |
-| Machine | machine listing | shows the machine page |
-| File | `client.all_files(session)`, loaded on demand | opens the file in the session |
+| Session | Sessions listed by discovered servers, recently used tabs first | Opens the session |
+| Command | Slash commands, when a session is open | Writes `/name ` into the composer; does not run it |
+| Action | Application actions, except **Open Palette** | Focuses the composer, then dispatches the action |
+| Machine | Discovered servers | Opens the machine page |
+| File | The session's files, loaded when **Files** first opens | Opens the file in the session |
 
-Scopes are **All**, **Sessions**, **Commands**, **Actions**, **Machines** and
-**Files**, selected by click or Ctrl-1 through Ctrl-6; All excludes files. A
-query may start with `session:`, `command:`, `action:`, `machine:` or `file:`;
-an unknown prefix is ordinary text. Arrows move the selection and wrap, Enter
-runs it, and Escape or a click outside closes the palette.
+Select **All**, **Sessions**, **Commands**, **Actions**, **Machines**, or
+**Files** by click or Ctrl-1 through Ctrl-6. **All** excludes files.
+A leading `session:`, `command:`, `action:`, `machine:`, or `file:` narrows
+the query; unknown prefixes remain text. Arrows wrap the selection. Enter
+activates it; Escape or a click outside closes the palette.
 
-Matching in [root/palette/search.rs](../../crates/ev-view/src/root/palette/search.rs)
-is case-insensitive and token-based: every whitespace-separated token must
-match the name or, failing that, the context text. `Rank` orders exact names
-first, then results needing fewer context matches, then by match class
-(prefix, word boundary, substring, greedy subsequence) and gaps. An empty
-query hides the current and archived sessions in every scope; in All it also
-interleaves sessions, actions, commands and machines round-robin.
+Matching ignores case. Each whitespace-separated token must match the
+name or searchable details, such as a session's status, directory, or ID.
+Rank favors exact names, fewer detail matches, then prefix, word-boundary,
+substring, and greedy-subsequence matches, with gaps breaking ties. Empty
+queries hide the selected session and archived sessions, which stay
+searchable. With no query, **All** interleaves sessions, actions, commands,
+and machines. Typed queries sort all matches by rank. See
+[search.rs](../../crates/ev-view/src/root/palette/search.rs).
 
-Results render in a `uniform_list` of at most ten 36px rows. The palette
-closes if the session it opened for changes, so a file result cannot open
-in another session. When the listing refreshes, the
-selection follows its target's identity; if the target is gone, Enter is
-disarmed until you move or edit the query.
+The result list shows at most ten 36 px rows; scroll to reach the rest.
+The palette closes when the selected session changes. Refreshes retain the
+selected target; if it disappears, Enter is disarmed until you navigate
+or edit the query. See [view.rs](../../crates/ev-view/src/root/palette/view.rs).
 
 ## Slash commands
 
-Typing `/` in the message box shows suggestion chips from
-[commands.rs](../../crates/ev-view/src/commands.rs):
+Type `/` in the composer to show suggestion chips from
+[commands.rs](../../crates/ev-view/src/commands.rs). In the table, a turn is
+one model turn, from the input sent to the model through its final reply.
+
+While chips show, arrows move the highlight. Tab or the **Send Message**
+or **Queue Message** key picks the highlighted command, running it or
+showing its choices; **Stop Turn** clears the composer. Only Tab is fixed.
+`slash_key` is in [composing.rs](../../crates/ev-view/src/session/composing.rs).
 
 | Command | What it does |
 | --- | --- |
 | `/new`, `/stop` | Start a session in this directory; stop the running turn |
-| `/model`, `/effort` | Switch the model or reasoning effort; lists choices |
-| `/goal` | Keep working toward an objective until Jev verifies it |
-| `/plan` | Plan before implementing; `on`, `off`, [`implement` until verified](planning.md) |
-| `/voice` | Talk to this session |
-| `/fold`, `/unfold`, `/timeline` | Fold or unfold every turn; toggle the timeline |
-| `/changes`, `/files` | Toggle Changes; browse the workspace files |
-| `/fork` | Compose a fork from the last message, optional prompt |
-| `/rename`, `/archive` | Rename; archive directly and remove the managed workspace |
-| `/help` | List the commands |
+| `/model`, `/effort` | Choose the model or reasoning effort for subsequent messages |
+| `/goal` | Work toward an objective until Jev, ev's judge, verifies it; an unavailable goal shows a reason. For setup, read [Enable Jev](../decide.md#enable-jev) |
+| `/plan` | Enter Plan mode to draft before implementing; accepts `on`, `off`, and `implement`. Read [Plan mode](planning.md) for implementation |
+| `/voice` | Start a spoken conversation with the session (not Dictation); read [Voice and sound](composer.md#voice-and-sound) |
+| `/fold`, `/unfold`, `/timeline` | Fold or unfold every turn; toggle the [**Timeline**](panels.md#timeline) |
+| `/changes`, `/files`, `/search` | Toggle [**Changes**](panels.md#changes-and-diffs), the diff panel; browse session files; search the feed |
+| `/fork` | Compose a fork, an independent continuation from the last recorded message, with an optional prompt; read [Forks](forks.md) |
+| `/rename` | Rename the session |
+| `/archive` | Archive the session and remove its managed workspace, subject to the review rules that follow |
+| `/help` | List commands |
 
-While chips show, the editor is in "suggesting" mode: arrows move the
-highlighted chip, Enter, Cmd-Enter or Tab picks it, and Escape clears the box
-(`slash_key` in [session/composing.rs](../../crates/ev-view/src/session/composing.rs)).
-A `/goal` the server cannot run shows its reason instead
-(`Pick::Unavailable`).
+Archiving sets a session's status to `closed`, removes its managed workspace
+(the Git checkout provisioned from its Git input), and archives descendants:
+child sessions started with the `subagent` tool and their children. Descendants
+archive first; the first failure stops the sequence, keeping a parent from
+archiving before descendant cleanup is confirmed. Only one client controls
+a session at a time; the viewer takes control first if another client has it.
+If every request succeeds, the session archives directly. Any failure opens
+[Archive review](panels.md#archive-review), listing failed sessions and errors,
+such as dirty workspaces with uncommitted files or unpushed commits, control
+changes since the last listing, or network errors. **Discard permanently**
+appears only for `workspace_dirty`; the server sends 409 `conflict` for a
+dirty workspace instead, so that control does not appear. This is a bug.
+See [archive_review.rs](../../crates/ev-view/src/root/archive_review.rs) and
+[error.rs](../../crates/ev-server/src/error.rs).
+
+## Declaring and handling actions
+
+The rest is for contributors. Modules declare actions with `actions!`:
+
+| Source | Actions |
+| --- | --- |
+| [main.rs](../../crates/ev-view/src/main.rs) | `Quit` |
+| [root.rs](../../crates/ev-view/src/root.rs) | tabs, panes, navigation, palette, and terminal actions |
+| [session.rs](../../crates/ev-view/src/session.rs) | `ToggleChanges`, `ToggleFilePreview`, `OpenExplorer`, `FindFeed` |
+| [layout.rs](../../crates/ev-view/src/layout.rs), [settings.rs](../../crates/ev-view/src/settings.rs), [voice.rs](../../crates/ev-view/src/voice.rs) | sidebar, inspector, settings, and voice actions |
+| [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) | `SaveAndClose`, `Close` |
+| [editor.rs](../../crates/ev-view-ui/src/editor.rs) | text editing, `Send`, `Queue`, `Newline`, `Interrupt`, `Complete`, `EditDraft` |
+| [file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs) | file editing, `Save`, `Undo`, `Redo`, `VisualBlock` |
+| [actions.rs](../../crates/ev-view-terminal/src/actions.rs) | terminal `Copy`, `Paste` |
+
+`window_keys` in [window_keys.rs](../../crates/ev-view/src/root/window_keys.rs)
+uses `cx.on_action` for window, tab, pane, and terminal actions at any focus.
+Its `on::<A>` helper skips execution while **Recovery Drafts** is open. The
+`layout.rs` and `main.rs` files register other app-wide handlers.
+
+In [frame.rs](../../crates/ev-view/src/root/frame.rs), `Root::session_actions`
+uses `.on_action` for the selected session, which handles actions first when
+focused. The root frame forwards `FindFeed` to that session unless a page,
+**Settings**, the connection dialog, or archive review is showing. It handles
+`NextTab` and `PreviousTab` when the workbench has a column.
+
+## Where the bindings live
+
+The `model::bindings` function in
+[model.rs](../../crates/ev-view/src/shortcuts/model.rs) assembles the keymap:
+`editor::bindings()`, `file_editor::bindings()`,
+`ev_view_terminal::actions::bindings()`, `draft_editor::bindings()`,
+`session::search_bindings()` (Cmd-F), `fixed_bindings()`, and bound entries
+of `CATALOG`, the shortcuts you can rebind. The effective key is the default
+or your override; unbound entries add no binding.
+
+Once at startup, before the first window opens, `shortcuts::init` in
+[shortcuts.rs](../../crates/ev-view/src/shortcuts.rs) binds defaults, stores
+state as an `Owner` entity in the app-wide `Shared` global, and loads overrides
+in the background. Read [App and entities](../ev-gui/app-and-entities.md).
+
+`Owner::finish` rebuilds bindings and menus after a successful load or save.
+`hints::key` in [hints.rs](../../crates/ev-view/src/shortcuts/hints.rs) follows
+current bindings; unbound keys get fallbacks, while fixed hints may be literal.
+
+Key contexts separate editing, composer, file, and terminal behavior:
+
+| Context or predicate | Set by | Bindings |
+| --- | --- | --- |
+| `Editor` | every shared `Editor` | text editing and completion |
+| `Editor && Composer` | `Editor::composer()` sets `Editor Composer` | configurable composer entries |
+| `Editor && Find` | `Editor::find_input()` sets `Editor Find` | Shift-Enter emits `Queue` for the previous match |
+| `FileEditor` | file editor viewport | file editing |
+| `DraftEditor` | draft editor | Cmd-Enter and Cmd-W |
+| `FilePreviewSave` | file preview | Cmd-S |
+| `Terminal` | terminal tab | Cmd-C and Cmd-Shift-C copy; Cmd-V pastes |
+
+Any `Editor` that is not the composer keeps fixed Enter, Cmd-Enter, and
+Escape bindings under `Editor && !Composer`. Shift-Enter adds a newline
+only under `Editor && !Composer && !Find`; composer keys use the catalog.
+Cmd-Shift-C (**Toggle Changes**) and Ctrl-W use `!Terminal`, preserving
+terminal copy and shell word erase.
 
 ## Adding a shortcut
 
-```rust
-// illustrative: a new configurable application action
-// 1. declare the action beside its owner, e.g. in root.rs
-actions!(ev_view, [ToggleSomething]);
-// 2. add a catalog entry in shortcuts/model.rs
-entry!("app.something", "Toggle Something", "cmd-shift-y", crate::root::ToggleSomething),
-// 3. register a handler: app-wide in window_keys, or .on_action on an element
-on::<super::ToggleSomething>(root, cx, Root::toggle_something);
-```
+Declare an action beside its behavior and add a `CATALOG` entry. Register
+an app-wide handler in `window_keys` or an element's `.on_action` handler.
+For a menu-bar action, add a `MenuItem` in `menus()` in
+[main.rs](../../crates/ev-view/src/main.rs). The palette's **Actions** scope
+picks up application entries automatically. Cover defaults and conflicts in
+[tests.rs](../../crates/ev-view/src/shortcuts/tests.rs).
 
-The defaults must still validate (`defaults_unbind_reset_and_conflicts`). Add a
-`MenuItem` in `menus()` if it belongs
-in the menu bar. The palette's Actions scope picks the entry up automatically.
+## Pitfalls and invariants
 
-## Invariants and pitfalls
-
-- Never default to Cmd-Alt-D: macOS takes it for the Dock
-  (`workbench_defaults_leave_the_macos_dock_shortcut_alone`).
-- Composer entries bind under `Editor && Composer`; an editor that should use
-  them must be built with `Editor::composer()`.
+- Do not default to Cmd-Option-D: macOS consumes it for the Dock.
+- Build an editor with `Editor::composer()` to use composer catalog keys.
 - Modal surfaces block actions with `capture_action` and
-  `cx.stop_propagation()`: `Root::recovery_actions` (recovery overlay) and
-  `connection_actions` (connection dialog). App-wide handlers registered
-  through `window_keys`' `on` helper already skip while the recovery overlay
-  is open; a new element-level action that must be inert there belongs in
-  their `capture!` lists.
+  `cx.stop_propagation()`. When a modal must block a new element-level
+  action, add it to that modal's `capture!` list in
+  [frame.rs](../../crates/ev-view/src/root/frame.rs).
+  Use `recovery_actions` for recovery drafts and `connection_actions` for
+  the connection dialog; the lists differ.

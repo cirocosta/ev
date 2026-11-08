@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <g font-family="sans-serif" font-size="16" fill="#172033">
+    <text x="20" y="28" font-size="20">Viewer window schematic</text>
+    <text x="20" y="51" fill="#596579">Illustrative titles and content; not to scale</text>
+    <rect x="20" y="70" width="1160" height="510" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+    <rect x="21" y="71" width="258" height="508" rx="8" fill="#f1f5f9"/>
+    <path d="M280 70V580 M940 70V580 M610 70V580" fill="none" stroke="#94a3b8"/>
+    <text x="36" y="100" font-size="13" fill="#596579">Window controls</text>
+    <text x="36" y="132">Back   Forward   Home</text>
+    <rect x="36" y="147" width="228" height="32" rx="5" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="47" y="169" fill="#596579">Search sessions</text>
+    <rect x="36" y="189" width="110" height="30" rx="5" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="154" y="189" width="110" height="30" rx="5" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="44" y="210" font-size="14">All machines</text>
+    <text x="165" y="210" font-size="14">All projects</text>
+    <text x="47" y="247">New</text>
+    <text x="198" y="247">More</text>
+    <path d="M36 261H264 M36 530H264" fill="none" stroke="#cbd5e1"/>
+    <text x="36" y="287" font-size="13" fill="#596579">One activity list</text>
+    <rect x="29" y="300" width="242" height="62" rx="5" fill="#e2e8f0"/>
+    <text x="40" y="323">Fix parser</text>
+    <text x="40" y="347" font-size="14" fill="#596579">Working</text>
+    <path d="M47 370V419H59" fill="none" stroke="#94a3b8"/>
+    <text x="65" y="389">Check edge cases</text>
+    <text x="65" y="414" font-size="14" fill="#596579">Working</text>
+    <text x="65" y="438" font-size="12" fill="#596579">Child session</text>
+    <text x="40" y="477">Review docs</text>
+    <text x="40" y="501" font-size="14" fill="#2454a6">New result</text>
+    <text x="40" y="559">Archive</text>
+    <text x="296" y="100">Demo project &gt; Fix parser</text>
+    <text x="626" y="100">Demo project &gt; Review docs</text>
+    <path d="M280 112H940 M280 156H940" fill="none" stroke="#cbd5e1"/>
+    <rect x="288" y="119" width="99" height="30" rx="4" fill="#e2e8f0"/>
+    <text x="298" y="140" font-size="14">Session</text>
+    <text x="400" y="140" font-size="14">File: parser.rs</text>
+    <rect x="618" y="119" width="99" height="30" rx="4" fill="#e2e8f0"/>
+    <text x="628" y="140" font-size="14">Session</text>
+    <text x="735" y="140" font-size="14">Terminal</text>
+    <text x="296" y="187" font-size="13" fill="#596579">Column 1</text>
+    <text x="626" y="187" font-size="13" fill="#596579">Column 2</text>
+    <text x="308" y="269">Session feed</text>
+    <path d="M308 291H570 M308 307H551 M308 323H562" fill="none" stroke="#cbd5e1"/>
+    <text x="638" y="269">Session feed</text>
+    <path d="M638 291H900 M638 307H881 M638 323H892" fill="none" stroke="#cbd5e1"/>
+    <rect x="296" y="478" width="298" height="84" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+    <rect x="626" y="478" width="298" height="84" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="310" y="510">Composer</text>
+    <text x="640" y="510">Composer</text>
+    <rect x="941" y="71" width="238" height="508" rx="8" fill="#f8fafc"/>
+    <text x="960" y="102">Inspector</text>
+    <text x="960" y="132" font-size="14" fill="#596579">Focused session</text>
+    <path d="M960 161H1159 M960 177H1138 M960 193H1149" fill="none" stroke="#cbd5e1"/>
+  </g>
+</svg>

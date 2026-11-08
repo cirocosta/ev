@@ -99,13 +99,13 @@ fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppCo
             assert!(!editor.search_quads(shaped).is_empty());
         });
     };
-    check(cx, 68);
-    for row in [150, 176, 68] {
+    check(cx, 99);
+    for row in [132, 251, 99] {
         cx.simulate_keystrokes("enter");
         settle(&editor, cx);
         check(cx, row);
     }
-    for row in [176, 150, 68] {
+    for row in [251, 132, 99] {
         cx.simulate_keystrokes("shift-enter");
         settle(&editor, cx);
         check(cx, row);
