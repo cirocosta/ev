@@ -88,7 +88,6 @@ pub(super) enum TabDestination {
 
 impl TabDestination {
     /// The column this destination is about, however the tab lands in it.
-    /// The drag tests ask this; nothing else needs to look past the variant.
     #[cfg(test)]
     pub(super) fn column(self) -> u64 {
         match self {

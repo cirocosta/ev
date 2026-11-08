@@ -241,7 +241,7 @@ impl Workbench {
         self.insert_column(self.columns.len(), 560.);
     }
 
-    /// A column of its own for `key`, at `at`, with the width a split deserves.
+    /// A new empty column at `at`, `width` wide; its id is returned.
     fn insert_column(&mut self, at: usize, width: f32) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         while self.columns.iter().any(|column| column.id == self.next_id) {
@@ -260,32 +260,40 @@ impl Workbench {
         id
     }
 
+    /// Whether a drop beside `target` would change anything: the tab must be
+    /// mounted, and the target must hold some other tab, or the split would
+    /// only renumber and narrow the column the tab is already alone in.
+    pub fn can_split(&self, key: &Surface, target: u64) -> bool {
+        self.contains(key)
+            && self
+                .columns
+                .iter()
+                .any(|column| column.id == target && column.tabs.iter().any(|tab| tab != key))
+    }
+
     /// Give a surface a column of its own beside `target`, which is what
-    /// dropping a tab outside a pane's middle third asks for.
+    /// dropping a tab outside a pane's middle third asks for. The new column
+    /// is half the target's width, never narrower than a column may be.
     pub fn split_with(&mut self, key: &Surface, target: u64, side: Side) -> Option<u64> {
-        let index = self.columns.iter().position(|column| column.id == target)?;
-        if !self.contains(key) {
+        if !self.can_split(key, target) {
             return None;
         }
+        let index = self.columns.iter().position(|column| column.id == target)?;
         let width = (self.columns[index].width / 2.).clamp(400., 1600.);
         self.detach(key, None);
-        // a column left with no tabs is not a column: the tab was its own.
+        // the column the tab came from may be empty now; the target is not,
+        // so it is still there. a detached tab must land somewhere regardless.
         self.columns.retain(|column| !column.tabs.is_empty());
         let at = match self.columns.iter().position(|column| column.id == target) {
-            Some(at) => match side {
-                Side::Left => at,
-                Side::Right => at + 1,
-            },
-            // the target went away with the tab, so the new column takes its
-            // place rather than landing at the end.
-            None => index.min(self.columns.len()),
+            Some(at) if side == Side::Right => at + 1,
+            Some(at) => at,
+            None => self.columns.len(),
         };
         let id = self.insert_column(at, width);
-        let column = self.columns.iter_mut().find(|column| column.id == id)?;
+        let column = &mut self.columns[at];
         column.tabs.push(key.clone());
         column.active = Some(key.clone());
         self.focused = Some(key.clone());
-        self.next_id = self.columns.iter().map(|c| c.id).max().unwrap_or(0);
         Some(id)
     }
 
@@ -865,6 +873,118 @@ mod file_surface_tests {
     fn file(id: &str) -> Surface {
         Surface::File { owner: key(id) }
     }
+    /// Every placement a split can meet, as columns of session ids before and
+    /// after; the tab must land once, beside its target, and focused.
+    #[test]
+    fn split_with_places_the_tab_beside_its_target() {
+        fn bench(columns: &[&[&str]]) -> Workbench {
+            let mut bench = Workbench::default();
+            for (index, tabs) in columns.iter().enumerate() {
+                let id = bench.insert_column(index, 560.);
+                let column = bench.columns.iter_mut().find(|c| c.id == id).unwrap();
+                column.tabs = tabs.iter().map(|tab| Surface::Session(key(tab))).collect();
+                column.active = column.tabs.first().cloned();
+            }
+            bench
+        }
+        fn shape(bench: &Workbench) -> Vec<Vec<String>> {
+            bench
+                .columns
+                .iter()
+                .map(|c| c.tabs.iter().map(|t| t.owner().1.clone()).collect())
+                .collect()
+        }
+        // (name, columns before, tab, target column, side, columns after)
+        type Case = (&'static str, Columns, &'static str, u64, Side, Columns);
+        type Columns = &'static [&'static [&'static str]];
+        let cases: &[Case] = &[
+            (
+                "own column, right",
+                &[&["a", "b"]],
+                "b",
+                1,
+                Side::Right,
+                &[&["a"], &["b"]],
+            ),
+            (
+                "own column, left",
+                &[&["a", "b"]],
+                "b",
+                1,
+                Side::Left,
+                &[&["b"], &["a"]],
+            ),
+            (
+                "from the left",
+                &[&["a"], &["b", "c"]],
+                "a",
+                2,
+                Side::Right,
+                &[&["b", "c"], &["a"]],
+            ),
+            (
+                "from the right",
+                &[&["a", "b"], &["c"]],
+                "c",
+                1,
+                Side::Left,
+                &[&["c"], &["a", "b"]],
+            ),
+            (
+                "last column",
+                &[&["a"], &["b", "c"]],
+                "b",
+                2,
+                Side::Right,
+                &[&["a"], &["c"], &["b"]],
+            ),
+        ];
+        for (name, before, tab, target, side, after) in cases {
+            let mut bench = bench(before);
+            let tab = Surface::Session(key(tab));
+            assert!(bench.split_with(&tab, *target, *side).is_some(), "{name}");
+            let expected: Vec<Vec<String>> = after
+                .iter()
+                .map(|c| c.iter().map(|t| (*t).to_owned()).collect())
+                .collect();
+            assert_eq!(shape(&bench), expected, "{name}");
+            assert_eq!(bench.focused, Some(tab), "{name}");
+        }
+
+        // a tab alone in its column has nothing to split from: no change.
+        let mut lone = bench(&[&["a"], &["b"]]);
+        let before = lone.clone();
+        assert_eq!(
+            lone.split_with(&Surface::Session(key("a")), 1, Side::Right),
+            None
+        );
+        assert_eq!(lone, before);
+        // nor does a tab that is not mounted, or a column that does not exist.
+        assert_eq!(
+            lone.split_with(&Surface::Session(key("z")), 1, Side::Left),
+            None
+        );
+        assert_eq!(
+            lone.split_with(&Surface::Session(key("a")), 9, Side::Left),
+            None
+        );
+
+        // splitting twice keeps every id unique and every tab mounted once.
+        let mut twice = bench(&[&["a", "b", "c"]]);
+        twice.split_with(&Surface::Session(key("b")), 1, Side::Right);
+        twice.split_with(&Surface::Session(key("c")), 1, Side::Right);
+        assert_eq!(shape(&twice), [vec!["a"], vec!["c"], vec!["b"]]);
+        let mut ids: Vec<u64> = twice.columns.iter().map(|c| c.id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+        twice.validate();
+        assert_eq!(
+            shape(&twice),
+            [vec!["a"], vec!["c"], vec!["b"]],
+            "validate agrees"
+        );
+    }
+
     #[test]
     fn file_open_keeps_the_focused_column() {
         let mut bench = Workbench::default();

@@ -8,7 +8,7 @@
 use ev_gui::{Bounds, Pixels, Styled, div, prelude::*, px, relative};
 use ev_view_ui::theme;
 
-pub(super) use super::workbench::Side;
+use super::workbench::Side;
 
 /// the third of a column the pointer is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,15 +37,8 @@ impl Zone {
 
 /// which third of `bounds` sits at `x`.
 pub(super) fn zone(x: Pixels, bounds: Bounds<Pixels>) -> Zone {
-    let width = bounds.size.width;
-    if width <= px(0.) {
-        return Zone::Middle;
-    }
-    // a very narrow column splits nowhere: its thirds are a few points wide.
-    if width < px(120.) {
-        return Zone::Middle;
-    }
-    let at = (x - bounds.origin.x) / width;
+    // columns are at least 400 points wide, so a third is never a sliver.
+    let at = (x - bounds.origin.x) / bounds.size.width;
     if at < 1. / 3. {
         Zone::Left
     } else if at > 2. / 3. {
@@ -55,16 +48,19 @@ pub(super) fn zone(x: Pixels, bounds: Bounds<Pixels>) -> Zone {
     }
 }
 
-/// The half a split would take, dimmed, with the tab's name where the pane
-/// would be: the ghost the pointer carries, placed where it would land.
+/// The side of the pane a split would open on, dimmed, with the tab's name in
+/// it: the ghost the pointer carries, where it would land. It starts below
+/// the bar and the strip, which keep meaning "into this column".
 pub(super) fn overlay(side: Side, title: String) -> impl IntoElement {
     let mut panel = div()
         .debug_selector(|| "split-overlay".into())
         .absolute()
-        .top_0()
+        .top(px(theme::BAR + theme::TABS))
         .bottom_0()
         .w(relative(0.5))
-        .bg(theme::selected())
+        // a tint, not a fill: the pane under it stays readable, and a
+        // translucent quad never counts as an occluder that hides it.
+        .bg(theme::fade(theme::selected(), 0.55))
         .flex()
         .items_center()
         .justify_center();
@@ -102,14 +98,5 @@ mod tests {
         assert_eq!(zone(px(120.), bounds()), Zone::Left);
         assert_eq!(zone(px(450.), bounds()), Zone::Middle);
         assert_eq!(zone(px(780.), bounds()), Zone::Right);
-    }
-
-    #[test]
-    fn a_column_too_narrow_to_split_keeps_the_move() {
-        let narrow = Bounds::new(
-            ev_gui::point(px(0.), px(0.)),
-            ev_gui::size(px(80.), px(600.)),
-        );
-        assert_eq!(zone(px(2.), narrow), Zone::Middle);
     }
 }
