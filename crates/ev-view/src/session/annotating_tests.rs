@@ -1,6 +1,6 @@
 use super::super::attaching::Upload;
 use super::*;
-use ev_gui::{TestAppContext, VisualTestContext, point, px};
+use ev_gui::{Styled as _, TestAppContext, VisualTestContext, point, px};
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -1377,4 +1377,62 @@ fn current_canvas_error_clears_its_request_and_reports_failure(cx: &mut TestAppC
         assert!(v.attaching.preview.is_none());
         assert!(v.begin_canvas().is_some(), "failure allows retry");
     });
+}
+
+struct CanvasIcon(Arc<ev_gui::RenderImage>);
+
+impl ev_gui::Render for CanvasIcon {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut Context<Self>,
+    ) -> impl ev_gui::IntoElement {
+        ev_gui::img(self.0.clone()).size(px(32.))
+    }
+}
+
+#[ev_gui::test]
+fn applying_a_local_canvas_retires_its_painted_placeholder(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let view = cx.new(|cx| SessionView::empty("local".into(), client, cx));
+    let (blank, bytes, _) = saved("blank");
+    let key = view.update(cx, |v, _| {
+        v.initial = None;
+        v.id = "existing".into();
+        v.attaching
+            .add_canvas("Canvas 1".into(), blank.clone(), bytes)
+    });
+    let (probe, cx) = cx.add_window_view(|_, _| CanvasIcon(blank.thumb.icon.clone()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notifications.clone();
+    let _observe = cx.update(|_, cx| cx.observe(&probe, move |_, _| count.set(count.get() + 1)));
+    let (prepared, bytes, attachment) = saved("drawn");
+    view.update(cx, |v, cx| {
+        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx))
+    });
+    cx.run_until_parked();
+    assert!(
+        notifications.get() > 0,
+        "retiring the old atlas image must invalidate its painted view"
+    );
+
+    // a ready thumbnail is still cache-owned; another Apply must not retire it.
+    probe.update(cx, |probe, cx| {
+        probe.0 = prepared.thumb.icon.clone();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let before = notifications.get();
+    let (prepared, bytes, attachment) = saved("redrawn");
+    view.update(cx, |v, cx| {
+        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notifications.get(),
+        before,
+        "ready thumbnails remain owned by the attachment cache"
+    );
 }
