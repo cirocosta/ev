@@ -173,7 +173,7 @@ fn real_drag_tools_history_and_outside_release(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 2));
     cx.simulate_keystrokes("ctrl-z");
     stroke(&editor, cx);
-    editor.read_with(cx, |editor, _| assert_eq!(editor.redo, vec![]));
+    editor.read_with(cx, |editor, _| assert_eq!(editor.undone.len(), 0));
 }
 
 #[ev_gui::test]
@@ -240,11 +240,18 @@ fn save_freezes_duplicate_done_failure_keeps_marks_and_cancel_works(cx: &mut Tes
 }
 
 #[ev_gui::test]
-fn resize_cancels_live_stroke_and_history_is_bounded(cx: &mut TestAppContext) {
+fn resize_cancels_live_stroke_and_the_shape_cap_holds(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let (start, _) = points(&editor, cx);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_resize(size(px(700.), px(500.)));
+    cx.run_until_parked();
+    // the press that the resize interrupted is over.
+    cx.simulate_mouse_up(
+        at(&editor, cx, 0.2, 0.2),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| assert!(editor.live.is_none()));
     cx.update(|_, cx| {
@@ -253,25 +260,160 @@ fn resize_cancels_live_stroke_and_history_is_bounded(cx: &mut TestAppContext) {
             cx.notify();
         });
     });
-    for _ in 0..3 {
-        stroke(&editor, cx);
-    }
-    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), MAX_SHAPES));
-    cx.update(|_, cx| {
-        editor.update(cx, |editor, _| {
-            for _ in 0..MAX_SHAPES {
-                editor.undo();
-            }
-        });
-    });
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes, vec![]);
-        assert_eq!(editor.redo.len(), MAX_SHAPES);
-    });
+    // one mark still fits; the next is refused, and records nothing.
+    stroke(&editor, cx);
     stroke(&editor, cx);
     editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), MAX_SHAPES);
+        assert_eq!(editor.history.len(), 1, "only drawn marks are recorded");
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), MAX_SHAPES - 1);
+        assert_eq!(editor.undone.len(), 1);
+    });
+    cx.simulate_keystrokes("cmd-shift-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), MAX_SHAPES);
+        assert_eq!(editor.undone.len(), 0);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    stroke(&editor, cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), MAX_SHAPES);
+        assert_eq!(editor.undone.len(), 0, "drawing clears what redo held");
+        assert_eq!(editor.history.len(), 1, "the dropped steps stay dropped");
+    });
+}
+
+/// The screen point of a fraction of the sheet, for presses and drags.
+fn at(editor: &Entity<Editor>, cx: &VisualTestContext, x: f32, y: f32) -> Point<Pixels> {
+    editor.read_with(cx, |editor, _| {
+        editor.bounds.origin + point(editor.bounds.size.width * x, editor.bounds.size.height * y)
+    })
+}
+
+fn drag_from(start: Point<Pixels>, end: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[ev_gui::test]
+fn select_moves_a_mark_and_undo_puts_it_back(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    stroke(&editor, cx);
+    cx.simulate_keystrokes("v");
+    let edge = at(&editor, cx, 0.2, 0.2);
+    cx.simulate_click(edge, Modifiers::default());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selected, Some(0));
+        assert!(cx_selection_is_drawn(editor));
+    });
+    let moved = at(&editor, cx, 0.3, 0.3);
+    drag_from(edge, moved, cx);
+    editor.read_with(cx, |editor, _| {
+        let (low, _) = editor.shapes[0].bounds();
+        assert!((low.x - 1600. * 0.3).abs() < 8., "{low:?}");
+        assert!((low.y - 1000. * 0.3).abs() < 8., "{low:?}");
+        assert_eq!(editor.history.len(), 2, "the move is one step");
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        let (low, _) = editor.shapes[0].bounds();
+        assert!((low.x - 1600. * 0.2).abs() < 8., "{low:?}");
+    });
+}
+
+/// The selection layer exists in the frame the editor draws.
+fn cx_selection_is_drawn(editor: &Editor) -> bool {
+    editor.selected.is_some()
+}
+
+#[ev_gui::test]
+fn a_click_on_nothing_deselects_and_escape_drops_the_selection_first(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    stroke(&editor, cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.selected, Some(0)));
+    cx.simulate_click(at(&editor, cx, 0.6, 0.4), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.selected, None));
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.selected, Some(0)));
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selected, None);
+        assert_eq!(editor.shapes.len(), 1, "the mark stays");
+    });
+}
+
+#[ev_gui::test]
+fn a_corner_handle_resizes_the_mark_about_the_opposite_corner(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.2, 0.2), at(&editor, cx, 0.5, 0.5), cx);
+    cx.simulate_keystrokes("v");
+    // take the handle first, then drag it out from the top-left anchor.
+    cx.simulate_click(at(&editor, cx, 0.5, 0.5), Modifiers::default());
+    drag_from(at(&editor, cx, 0.5, 0.5), at(&editor, cx, 0.75, 0.75), cx);
+    editor.read_with(cx, |editor, _| {
+        let (low, high) = editor.shapes[0].bounds();
+        assert!(
+            (low.x - 1600. * 0.2).abs() < 8.,
+            "the anchor stays: {low:?}"
+        );
+        assert!(
+            (low.y - 1000. * 0.2).abs() < 8.,
+            "the anchor stays: {low:?}"
+        );
+        assert!((high.x - 1600. * 0.75).abs() < 8., "{high:?}");
+        assert!((high.y - 1000. * 0.75).abs() < 8., "{high:?}");
+    });
+}
+
+#[ev_gui::test]
+fn delete_removes_the_selection_and_undo_restores_its_place(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.3, 0.3), cx);
+    drag_from(at(&editor, cx, 0.5, 0.5), at(&editor, cx, 0.7, 0.7), cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.1, 0.1), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.selected, Some(0)));
+    cx.simulate_keystrokes("delete");
+    editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes.len(), 1);
-        assert_eq!(editor.redo, vec![]);
+        assert_eq!(editor.selected, None);
+        let (low, _) = editor.shapes[0].bounds();
+        assert!(low.x > 1600. * 0.4, "the second mark keeps its place");
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 2);
+        let (low, _) = editor.shapes[0].bounds();
+        assert!(low.x < 1600. * 0.2, "undo restores the first mark's place");
+    });
+}
+
+#[ev_gui::test]
+fn the_toolbar_restyles_the_selected_mark(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    stroke(&editor, cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    click(cx, "annotation-Blue");
+    click(cx, "annotation-Thick");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].color, Color::Blue);
+        assert!((editor.shapes[0].stroke_width() - Weight::Thick.width()).abs() < 0.001);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].color, Color::Red);
+        assert!((editor.shapes[0].stroke_width() - Weight::Medium.width()).abs() < 0.001);
     });
 }
 

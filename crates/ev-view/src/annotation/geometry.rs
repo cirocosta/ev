@@ -44,6 +44,17 @@ impl Tool {
         Tool::Text,
     ];
 
+    /// Every tool a reader can pick, in toolbar order.
+    pub const ALL: [Tool; 7] = [
+        Tool::Select,
+        Tool::Arrow,
+        Tool::Rectangle,
+        Tool::Ellipse,
+        Tool::Line,
+        Tool::Freehand,
+        Tool::Text,
+    ];
+
     /// The key that picks the tool, for tooltips and tests.
     pub fn key(self) -> char {
         match self {
@@ -188,6 +199,122 @@ impl Shape {
         }
     }
 
+    /// The box the mark covers, with zero size for a single point.
+    pub fn bounds(&self) -> (Position, Position) {
+        match &self.mark {
+            Mark::Arrow(stroke)
+            | Mark::Line(stroke)
+            | Mark::Rectangle(stroke)
+            | Mark::Ellipse(stroke) => box_of(stroke.start, stroke.end),
+            Mark::Freehand(_, points) => points.iter().fold(
+                match points.first() {
+                    Some(first) => (*first, *first),
+                    None => (Position { x: 0., y: 0. }, Position { x: 0., y: 0. }),
+                },
+                |(low, high), point| {
+                    (
+                        Position {
+                            x: low.x.min(point.x),
+                            y: low.y.min(point.y),
+                        },
+                        Position {
+                            x: high.x.max(point.x),
+                            y: high.y.max(point.y),
+                        },
+                    )
+                },
+            ),
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        let shift = |p: &mut Position| {
+            p.x += dx;
+            p.y += dy;
+        };
+        match &mut self.mark {
+            Mark::Arrow(stroke)
+            | Mark::Line(stroke)
+            | Mark::Rectangle(stroke)
+            | Mark::Ellipse(stroke) => {
+                shift(&mut stroke.start);
+                shift(&mut stroke.end);
+            }
+            Mark::Freehand(stroke, points) => {
+                shift(&mut stroke.start);
+                shift(&mut stroke.end);
+                for point in Arc::make_mut(points) {
+                    shift(point);
+                }
+            }
+        }
+    }
+
+    /// Fits the mark into the box `from`..`to`, keeping its proportions
+    /// relative to the box it covers now.
+    pub fn set_bounds(&mut self, from: Position, to: Position) {
+        let (low, high) = self.bounds();
+        let (old_w, old_h) = (high.x - low.x, high.y - low.y);
+        let (new_w, new_h) = (to.x - from.x, to.y - from.y);
+        let scale = |value: f32, old: f32, new: f32, origin: f32, target: f32| {
+            if old.abs() < f32::EPSILON {
+                target
+            } else {
+                target + (value - origin) / old * new
+            }
+        };
+        match &mut self.mark {
+            Mark::Arrow(stroke) | Mark::Line(stroke) => {
+                stroke.start = Position {
+                    x: scale(stroke.start.x, old_w, new_w, low.x, from.x),
+                    y: scale(stroke.start.y, old_h, new_h, low.y, from.y),
+                };
+                stroke.end = Position {
+                    x: scale(stroke.end.x, old_w, new_w, low.x, from.x),
+                    y: scale(stroke.end.y, old_h, new_h, low.y, from.y),
+                };
+            }
+            Mark::Rectangle(stroke) | Mark::Ellipse(stroke) => {
+                stroke.start = from;
+                stroke.end = to;
+            }
+            Mark::Freehand(stroke, points) => {
+                for point in Arc::make_mut(points) {
+                    point.x = scale(point.x, old_w, new_w, low.x, from.x);
+                    point.y = scale(point.y, old_h, new_h, low.y, from.y);
+                }
+                if let Some(first) = points.first() {
+                    stroke.start = *first;
+                }
+                if let Some(last) = points.last() {
+                    stroke.end = *last;
+                }
+            }
+        }
+    }
+
+    /// How thick the stroke of a mark that draws lines is.
+    pub fn set_width(&mut self, width: f32) {
+        match &mut self.mark {
+            Mark::Arrow(stroke)
+            | Mark::Line(stroke)
+            | Mark::Rectangle(stroke)
+            | Mark::Ellipse(stroke)
+            | Mark::Freehand(stroke, _) => stroke.width = width,
+        }
+    }
+
+    /// Whether `at` is on the mark, within `tolerance` image pixels.
+    pub fn hit(&self, at: Position, tolerance: f32) -> bool {
+        if !self.valid() {
+            return false;
+        }
+        let reach = self.stroke_width() / 2. + tolerance;
+        self.segments()
+            .into_iter()
+            .any(|(start, end)| distance_to_segment(at, start, end) <= reach)
+    }
+
     /// Every point of the mark: the ones the export bounds rule checks.
     pub fn points(&self) -> Vec<Position> {
         match &self.mark {
@@ -323,6 +450,20 @@ fn arrow_segments(stroke: &Stroke) -> Vec<(Position, Position)> {
         (stroke.end, wing(1.)),
         (stroke.end, wing(-1.)),
     ]
+}
+
+/// The distance from `at` to the segment `start`..`end`.
+fn distance_to_segment(at: Position, start: Position, end: Position) -> f32 {
+    let (dx, dy) = (end.x - start.x, end.y - start.y);
+    let length = dx * dx + dy * dy;
+    if length < f32::EPSILON {
+        return at.distance(start);
+    }
+    let t = (((at.x - start.x) * dx + (at.y - start.y) * dy) / length).clamp(0., 1.);
+    at.distance(Position {
+        x: start.x + t * dx,
+        y: start.y + t * dy,
+    })
 }
 
 /// The two corners of a two-point mark, lowest first.

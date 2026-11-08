@@ -69,6 +69,90 @@ struct Shown {
     error: Option<String>,
 }
 
+/// One change, small enough to revert exactly.
+#[derive(Clone)]
+enum Step {
+    Add(Shape),
+    Remove {
+        index: usize,
+        shape: Shape,
+    },
+    Replace {
+        index: usize,
+        before: Shape,
+        after: Shape,
+    },
+}
+
+/// What a drag moves, by index, so a stack change cannot retarget it.
+#[derive(Clone)]
+enum Drag {
+    Create,
+    Move {
+        index: usize,
+        from: Position,
+        origin: Shape,
+    },
+    Resize {
+        index: usize,
+        corner: Corner,
+        origin: Shape,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::TopLeft => Self::BottomRight,
+            Self::TopRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopRight,
+            Self::BottomRight => Self::TopLeft,
+        }
+    }
+
+    fn at(self, (low, high): (Position, Position)) -> Position {
+        Position {
+            x: match self {
+                Self::TopLeft | Self::BottomLeft => low.x,
+                Self::TopRight | Self::BottomRight => high.x,
+            },
+            y: match self {
+                Self::TopLeft | Self::TopRight => low.y,
+                Self::BottomLeft | Self::BottomRight => high.y,
+            },
+        }
+    }
+
+    fn cursor(self) -> ev_gui::CursorStyle {
+        match self {
+            Self::TopLeft | Self::BottomRight => ev_gui::CursorStyle::ResizeUpLeftDownRight,
+            Self::TopRight | Self::BottomLeft => ev_gui::CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
+}
+
+/// The smallest box a resize leaves, in image pixels.
+const MIN_MARK: f32 = 8.;
+/// How close a press must be to a mark or a handle, in screen points.
+const REACH: f32 = 6.;
+/// Steps kept for undo: enough for a sheet, bounded for memory.
+const MAX_HISTORY: usize = 512;
+
 pub struct Editor {
     image: Arc<RenderImage>,
     inline: bool,
@@ -80,8 +164,13 @@ pub struct Editor {
     color: Color,
     weight: Weight,
     shapes: Vec<Shape>,
-    redo: Vec<Shape>,
+    /// What undo would revert and redo would replay, newest last.
+    history: Vec<Step>,
+    undone: Vec<Step>,
     live: Option<Shape>,
+    /// The mark the Select tool holds, by index into `shapes`.
+    selected: Option<usize>,
+    drag: Option<Drag>,
     saving: bool,
     error: Option<String>,
     activation: Option<Subscription>,
@@ -101,8 +190,11 @@ impl Editor {
             color: Color::Red,
             weight: Weight::Medium,
             shapes: Vec::new(),
-            redo: Vec::new(),
+            history: Vec::new(),
+            undone: Vec::new(),
             live: None,
+            selected: None,
+            drag: None,
             saving: false,
             error: None,
             activation: None,
@@ -164,6 +256,57 @@ impl Editor {
         }
     }
 
+    /// Screen points per image pixel: the fitted scale.
+    fn scale(&self) -> f32 {
+        if self.width == 0 {
+            return 0.;
+        }
+        f32::from(self.bounds.size.width) / self.width as f32
+    }
+
+    /// How far a press can miss and still reach what it aims at.
+    fn reach(&self) -> f32 {
+        if self.scale() > 0. {
+            REACH / self.scale()
+        } else {
+            REACH
+        }
+    }
+
+    /// The handle under `at`, when the selection has one there.
+    fn handle_at(&self, at: Position) -> Option<(usize, Corner)> {
+        let index = self.selected?;
+        let box_of = self.shapes.get(index)?.bounds();
+        Corner::ALL
+            .into_iter()
+            .find(|corner| corner.at(box_of).distance(at) <= self.reach())
+            .map(|corner| (index, corner))
+    }
+
+    /// The mark under `at`, the newest first.
+    fn mark_at(&self, at: Position) -> Option<usize> {
+        let reach = self.reach();
+        self.shapes.iter().rposition(|shape| shape.hit(at, reach))
+    }
+
+    /// `delta` moved no further than the sheet allows.
+    fn inside(&self, shape: &Shape, delta: Position) -> Position {
+        let (low, high) = shape.bounds();
+        let (w, h) = (self.width as f32, self.height as f32);
+        Position {
+            x: delta.x.clamp(-low.x, w - high.x),
+            y: delta.y.clamp(-low.y, h - high.y),
+        }
+    }
+
+    fn record(&mut self, step: Step) {
+        self.undone.clear();
+        self.history.push(step);
+        if self.history.len() > MAX_HISTORY {
+            self.history.remove(0);
+        }
+    }
+
     /// The segments drawn so far, which bounds every stroke a frame paints.
     fn segments(&self) -> usize {
         self.shapes
@@ -175,8 +318,30 @@ impl Editor {
 
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window);
-        if self.saving || self.shapes.len() == MAX_SHAPES || !self.bounds.contains(&event.position)
-        {
+        if self.saving || !self.bounds.contains(&event.position) {
+            return;
+        }
+        let at = self.position(event.position);
+        if self.tool == Tool::Select {
+            if let Some((index, corner)) = self.handle_at(at) {
+                self.drag = Some(Drag::Resize {
+                    index,
+                    corner,
+                    origin: self.shapes[index].clone(),
+                });
+            } else {
+                self.selected = self.mark_at(at);
+                self.drag = self.selected.map(|index| Drag::Move {
+                    index,
+                    from: at,
+                    origin: self.shapes[index].clone(),
+                });
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.shapes.len() == MAX_SHAPES {
             return;
         }
         if self.segments() >= MAX_SEGMENTS {
@@ -184,21 +349,22 @@ impl Editor {
             cx.notify();
             return;
         }
-        let start = self.position(event.position);
         let width = self.weight.width();
         self.live = match self.tool {
-            Tool::Freehand => Some(Shape::freehand(self.color, start, width)),
+            Tool::Freehand => Some(Shape::freehand(self.color, at, width)),
             tool => Shape::stroke(
                 tool,
                 self.color,
                 Stroke {
-                    start,
-                    end: start,
+                    start: at,
+                    end: at,
                     width,
                 },
             ),
         };
         if self.live.is_some() {
+            self.drag = Some(Drag::Create);
+            self.selected = None;
             cx.stop_propagation();
         }
         cx.notify();
@@ -206,21 +372,74 @@ impl Editor {
 
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.position(event.position);
-        if let Some(shape) = &mut self.live {
-            match &mut shape.mark {
-                Mark::Freehand(_, points) => {
-                    let last = points.last().copied().unwrap_or(at);
-                    if points.len() >= MAX_POINTS || last.distance(at) < POINT_GAP {
-                        return;
-                    }
-                    Arc::make_mut(points).push(at);
+        match self.drag.clone() {
+            Some(Drag::Move {
+                index,
+                from,
+                origin,
+            }) => {
+                let moved = self.inside(
+                    &origin,
+                    Position {
+                        x: at.x - from.x,
+                        y: at.y - from.y,
+                    },
+                );
+                if let Some(shape) = self.shapes.get_mut(index) {
+                    *shape = origin.clone();
+                    shape.translate(moved.x, moved.y);
                 }
-                Mark::Arrow(stroke)
-                | Mark::Line(stroke)
-                | Mark::Rectangle(stroke)
-                | Mark::Ellipse(stroke) => stroke.end = at,
+                self.drag = Some(Drag::Move {
+                    index,
+                    from: at,
+                    origin,
+                });
+                cx.notify();
             }
-            cx.notify();
+            Some(Drag::Resize {
+                index,
+                corner,
+                origin,
+            }) => {
+                let anchor = corner.opposite().at(origin.bounds());
+                let moved = Position {
+                    x: keep_from(anchor.x, at.x, MIN_MARK).clamp(0., self.width as f32),
+                    y: keep_from(anchor.y, at.y, MIN_MARK).clamp(0., self.height as f32),
+                };
+                let usable = (moved.x - anchor.x).abs() >= 1. && (moved.y - anchor.y).abs() >= 1.;
+                if let (true, Some(shape)) = (usable, self.shapes.get_mut(index)) {
+                    *shape = origin.clone();
+                    shape.set_bounds(
+                        Position {
+                            x: anchor.x.min(moved.x),
+                            y: anchor.y.min(moved.y),
+                        },
+                        Position {
+                            x: anchor.x.max(moved.x),
+                            y: anchor.y.max(moved.y),
+                        },
+                    );
+                }
+                cx.notify();
+            }
+            _ => {
+                if let Some(shape) = &mut self.live {
+                    match &mut shape.mark {
+                        Mark::Freehand(_, points) => {
+                            let last = points.last().copied().unwrap_or(at);
+                            if points.len() >= MAX_POINTS || last.distance(at) < POINT_GAP {
+                                return;
+                            }
+                            Arc::make_mut(points).push(at);
+                        }
+                        Mark::Arrow(stroke)
+                        | Mark::Line(stroke)
+                        | Mark::Rectangle(stroke)
+                        | Mark::Ellipse(stroke) => stroke.end = at,
+                    }
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -231,48 +450,111 @@ impl Editor {
             return;
         }
         let at = self.position(event.position);
-        if let Some(mut shape) = self.live.take() {
-            match &mut shape.mark {
-                Mark::Freehand(_, points) => {
-                    if points
-                        .last()
-                        .is_none_or(|last| last.distance(at) >= POINT_GAP)
-                    {
-                        Arc::make_mut(points).push(at);
-                    }
+        match self.drag.take() {
+            Some(Drag::Move { index, origin, .. } | Drag::Resize { index, origin, .. }) => {
+                // a click that moved nothing changes nothing.
+                if self.shapes.get(index).is_some_and(|shape| *shape != origin) {
+                    let after = self.shapes[index].clone();
+                    self.record(Step::Replace {
+                        index,
+                        before: origin,
+                        after,
+                    });
                 }
-                Mark::Arrow(stroke)
-                | Mark::Line(stroke)
-                | Mark::Rectangle(stroke)
-                | Mark::Ellipse(stroke) => stroke.end = at,
+                cx.notify();
             }
-            if shape.valid() {
-                self.redo.clear();
-                self.shapes.push(shape);
-                self.error = None;
+            _ => {
+                if let Some(mut shape) = self.live.take() {
+                    match &mut shape.mark {
+                        Mark::Freehand(_, points) => {
+                            if points
+                                .last()
+                                .is_none_or(|last| last.distance(at) >= POINT_GAP)
+                            {
+                                Arc::make_mut(points).push(at);
+                            }
+                        }
+                        Mark::Arrow(stroke)
+                        | Mark::Line(stroke)
+                        | Mark::Rectangle(stroke)
+                        | Mark::Ellipse(stroke) => stroke.end = at,
+                    }
+                    if shape.valid() {
+                        self.record(Step::Add(shape.clone()));
+                        self.shapes.push(shape);
+                        self.error = None;
+                    }
+                    cx.notify();
+                }
             }
-            cx.notify();
         }
     }
 
+    /// Reverts the newest step. A drag in flight is abandoned: the indices
+    /// it holds may no longer name the marks it started on.
     fn undo(&mut self) {
         self.live = None;
-        if let Some(shape) = self.shapes.pop() {
-            self.redo.push(shape);
+        self.drag = None;
+        self.selected = None;
+        let Some(step) = self.history.pop() else {
+            return;
+        };
+        match &step {
+            Step::Add(_) => {
+                self.shapes.pop();
+            }
+            Step::Remove { index, shape } => self.shapes.insert(*index, shape.clone()),
+            Step::Replace { index, before, .. } => {
+                if let Some(slot) = self.shapes.get_mut(*index) {
+                    *slot = before.clone();
+                }
+            }
         }
+        self.undone.push(step);
     }
 
     fn redo(&mut self) {
         self.live = None;
-        if let Some(shape) = self.redo.pop() {
-            self.shapes.push(shape);
+        self.drag = None;
+        self.selected = None;
+        let Some(step) = self.undone.pop() else {
+            return;
+        };
+        match &step {
+            Step::Add(shape) => self.shapes.push(shape.clone()),
+            Step::Remove { index, .. } => {
+                if *index < self.shapes.len() {
+                    self.shapes.remove(*index);
+                }
+            }
+            Step::Replace { index, after, .. } => {
+                if let Some(slot) = self.shapes.get_mut(*index) {
+                    *slot = after.clone();
+                }
+            }
         }
+        self.history.push(step);
+    }
+
+    /// Removes the selected mark, keeping the place it can return to.
+    fn delete(&mut self) {
+        let Some(index) = self.selected.take() else {
+            return;
+        };
+        if index >= self.shapes.len() {
+            return;
+        }
+        let shape = self.shapes.remove(index);
+        self.record(Step::Remove { index, shape });
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            if self.live.is_some() {
+            if self.live.is_some() || self.drag.is_some() {
+                self.drag = None;
                 self.cancel_stroke(cx);
+            } else if self.selected.take().is_some() {
+                // the first escape drops the selection, the next the editor.
             } else {
                 cx.emit(EditorEvent::Cancel);
             }
@@ -305,9 +587,10 @@ impl Editor {
             }
         }
         match key.key.as_str() {
-            "1" => self.weight = Weight::Thin,
-            "2" => self.weight = Weight::Medium,
-            "3" => self.weight = Weight::Thick,
+            "delete" | "backspace" if self.selected.is_some() => self.delete(),
+            "1" => self.choose_weight(Weight::Thin),
+            "2" => self.choose_weight(Weight::Medium),
+            "3" => self.choose_weight(Weight::Thick),
             _ => {}
         }
     }
@@ -315,7 +598,7 @@ impl Editor {
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         // two rows keep every control inside the preview's caption row.
         let mut tools = Vec::new();
-        for tool in Tool::DRAWING {
+        for tool in Tool::ALL {
             tools.push(self.button(Control::Tool(tool), cx));
         }
         tools.push(self.button(Control::Undo, cx));
@@ -354,7 +637,7 @@ impl Editor {
             color: self.color,
             weight: self.weight,
             marks: !self.shapes.is_empty(),
-            redo: !self.redo.is_empty(),
+            redo: !self.undone.is_empty(),
             saving: self.saving,
             error: self.error.clone(),
         }
@@ -369,7 +652,7 @@ impl Editor {
         }
         match control {
             Control::Undo | Control::Done => !self.shapes.is_empty(),
-            Control::Redo => !self.redo.is_empty(),
+            Control::Redo => !self.undone.is_empty(),
             _ => true,
         }
     }
@@ -377,8 +660,8 @@ impl Editor {
     fn selected(&self, control: Control) -> bool {
         match control {
             Control::Tool(tool) => self.tool == tool,
-            Control::Color(color) => self.color == color,
-            Control::Weight(weight) => self.weight == weight,
+            Control::Color(color) => self.shown_color() == color,
+            Control::Weight(weight) => self.shown_weight() == weight,
             _ => false,
         }
     }
@@ -459,14 +742,62 @@ impl Editor {
         }
         match control {
             Control::Tool(tool) => self.tool = tool,
-            Control::Color(color) => self.color = color,
-            Control::Weight(weight) => self.weight = weight,
+            Control::Color(color) => {
+                self.color = color;
+                self.restyle(|shape| shape.color = color);
+            }
+            Control::Weight(weight) => self.choose_weight(weight),
             Control::Undo => self.undo(),
             Control::Redo => self.redo(),
             Control::Cancel => cx.emit(EditorEvent::Cancel),
             Control::Done => self.done(cx),
         }
         cx.notify();
+    }
+
+    fn choose_weight(&mut self, weight: Weight) {
+        self.weight = weight;
+        self.restyle(|shape| shape.set_width(weight.width()));
+    }
+
+    /// Applies `change` to the selected mark as one undoable step.
+    fn restyle(&mut self, change: impl FnOnce(&mut Shape)) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        let Some(before) = self.shapes.get(index).cloned() else {
+            return;
+        };
+        let mut after = before.clone();
+        change(&mut after);
+        if after == before {
+            return;
+        }
+        self.shapes[index] = after.clone();
+        self.record(Step::Replace {
+            index,
+            before,
+            after,
+        });
+    }
+
+    /// The color the toolbar shows: the selection's, or the tool's.
+    fn shown_color(&self) -> Color {
+        self.selected
+            .and_then(|index| self.shapes.get(index))
+            .map_or(self.color, |shape| shape.color)
+    }
+
+    fn shown_weight(&self) -> Weight {
+        self.selected
+            .and_then(|index| self.shapes.get(index))
+            .and_then(|shape| {
+                let width = shape.stroke_width();
+                Weight::ALL
+                    .into_iter()
+                    .find(|weight| (weight.width() - width).abs() < f32::EPSILON)
+            })
+            .unwrap_or(self.weight)
     }
 
     fn observe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -563,6 +894,16 @@ impl Control {
     }
 }
 
+/// `value` pushed away from `anchor` until the box is `min` wide on that
+/// axis, so a resize cannot collapse a mark to nothing.
+fn keep_from(anchor: f32, value: f32, min: f32) -> f32 {
+    if value >= anchor {
+        value.max(anchor + min)
+    } else {
+        value.min(anchor - min)
+    }
+}
+
 fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
     let scale = (f32::from(bounds.size.width) / width as f32)
         .min(f32::from(bounds.size.height) / height as f32);
@@ -610,6 +951,13 @@ impl Render for Editor {
             .chain(self.live.iter())
             .cloned()
             .collect();
+        let selection = self.selected.and_then(|index| {
+            let (low, high) = self.shapes.get(index)?.bounds();
+            let scale = self.scale();
+            let origin = self.bounds.origin;
+            let map = |p: Position| origin + point(px(p.x * scale), px(p.y * scale));
+            Some((map(low), map(high)))
+        });
         div()
             .id("annotation-editor")
             .debug_selector(|| "annotation-editor".into())
@@ -679,7 +1027,48 @@ impl Render for Editor {
                         .top_0()
                         .left_0()
                         .size_full(),
-                    ),
+                    )
+                    .children(selection.map(|(low, high)| selection_layer(low, high))),
             )
     }
+}
+
+/// The box and handles of the selected mark. They sit inside the drawing
+/// element, so a press on one still reaches the editor to start a resize.
+fn selection_layer(low: Point<Pixels>, high: Point<Pixels>) -> impl IntoElement {
+    let size = point(
+        px(f32::from(high.x - low.x).max(0.)),
+        px(f32::from(high.y - low.y).max(0.)),
+    );
+    let handle = |corner: Corner, at: Point<Pixels>| {
+        div()
+            .id(("annotation-handle", corner as usize))
+            .debug_selector(move || format!("annotation-handle-{}", corner as usize))
+            .absolute()
+            .left(px(f32::from(at.x) - 3.5))
+            .top(px(f32::from(at.y) - 3.5))
+            .size(px(7.))
+            .rounded(px(2.))
+            .bg(theme::accent())
+            .border_1()
+            .border_color(theme::ground())
+            .cursor(corner.cursor())
+    };
+    let corners = [
+        (Corner::TopLeft, low),
+        (Corner::TopRight, point(high.x, low.y)),
+        (Corner::BottomLeft, point(low.x, high.y)),
+        (Corner::BottomRight, point(high.x, high.y)),
+    ];
+    div()
+        .id("annotation-selection")
+        .debug_selector(|| "annotation-selection".into())
+        .absolute()
+        .left(px(f32::from(low.x)))
+        .top(px(f32::from(low.y)))
+        .w(px(f32::from(size.x)))
+        .h(px(f32::from(size.y)))
+        .border_1()
+        .border_color(theme::accent())
+        .children(corners.map(|(corner, at)| handle(corner, at)))
 }
