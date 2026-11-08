@@ -276,8 +276,10 @@ impl Editor {
         cx.notify();
     }
 
-    /// Applies the marks, as the Apply button does.
+    /// Applies the marks, as the Apply button does. A label still being
+    /// typed is part of them, and an empty one leaves nothing to apply.
     pub fn done(&mut self, cx: &mut Context<Self>) {
+        self.commit_text();
         if !self.enabled(Control::Done) {
             return;
         }

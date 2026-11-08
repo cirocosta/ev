@@ -487,6 +487,46 @@ fn a_label_reaches_the_export_as_glyphs(_cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
+fn applying_a_label_being_typed_commits_it_first(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if let EditorEvent::Save(shapes) = event {
+                events.borrow_mut().push(shapes.len());
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.simulate_keystrokes("hi");
+    // a label that is still being typed is a mark, so Apply takes it.
+    click(cx, "annotation-Apply");
+    assert_eq!(*events.borrow(), [1]);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, None);
+        assert!(editor.saving);
+        let label = editor.shapes[0].label().expect("the label is applied");
+        assert_eq!(label.body.as_ref(), "hi");
+    });
+}
+
+#[ev_gui::test]
+fn an_empty_label_being_typed_leaves_nothing_to_apply(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    click(cx, "annotation-Apply");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 0);
+        assert!(!editor.saving);
+        assert_eq!(editor.history.len(), 0);
+    });
+}
+
+#[ev_gui::test]
 fn the_wheel_zooms_about_the_pointer_and_zero_fits_the_sheet(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let pointer = at(&editor, cx, 0.3, 0.4);
