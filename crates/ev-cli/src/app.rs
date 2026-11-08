@@ -469,6 +469,28 @@ impl App {
             ));
         }
         let (client, session, machine) = self.locate(&args, reference)?;
+        // locate stops at a local match; a prefix that deletes must be
+        // unique on every machine it could reach.
+        if args.get("remote").is_empty() && *reference != session.id {
+            let servers: Vec<_> = ev_client::discover(&client)?
+                .into_iter()
+                .filter(|server| !server.local)
+                .collect();
+            let elsewhere = crate::selection::lists(&servers)
+                .into_iter()
+                .any(|(_, sessions)| {
+                    sessions.is_ok_and(|sessions| {
+                        sessions
+                            .iter()
+                            .any(|s| s.id.starts_with(reference.as_str()))
+                    })
+                });
+            if elsewhere {
+                return Err(Error::Usage(format!(
+                    "session prefix {reference:?} also matches on another machine; give the full ID"
+                )));
+            }
+        }
         let place = if machine.is_empty() {
             "this machine".to_owned()
         } else {
@@ -481,7 +503,7 @@ impl App {
             )));
         }
         if !args.flag("yes") {
-            if !std::io::stdin().is_terminal() {
+            if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
                 return Err(Error::Usage(
                     "pass --yes to delete a session without a terminal".into(),
                 ));
