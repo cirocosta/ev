@@ -157,7 +157,7 @@ fn statements(lines: &[Line]) -> Result<Vec<Line>, Error> {
                 return Err(Error::syntax(line.num, "unexpected closing bracket"));
             }
             if depth == 0 {
-                if text[i..].starts_with("%%") {
+                if bytes[i..].starts_with(b"%%") {
                     end = i;
                     break;
                 }
@@ -623,6 +623,15 @@ mod tests {
         parse(&prepare(source).expect("prepares"))
             .expect_err("fails")
             .to_string()
+    }
+
+    #[test]
+    fn a_non_ascii_node_id_parses() {
+        let g = graph("flowchart TD\né --> B %% note");
+        let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["é", "B"]);
+        assert_eq!(g.edges.len(), 1);
+        assert!(crate::parse("swimlane-beta TD\né --> B").is_ok());
     }
 
     #[test]
