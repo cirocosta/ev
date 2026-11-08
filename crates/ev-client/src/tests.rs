@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 #[test]
 fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
-    for body in [r#"{"api":8}"#, r#"{"api":8,"host":{}}"#] {
+    for body in [r#"{"api":9}"#, r#"{"api":9,"host":{}}"#] {
         let info: Info = serde_json::from_str(body).unwrap();
         assert!(info.host.and_then(|host| host.disk).is_none());
     }
     let info: Info = serde_json::from_str(
-        r#"{"api":8,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
+        r#"{"api":9,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -89,13 +89,13 @@ fn refresh_machines_requests_fresh_discovery() {
 #[test]
 fn discover_fresh_reports_failure_and_allows_retry() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             503,
             r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             200,
@@ -118,13 +118,13 @@ fn discover_fresh_reports_failure_and_allows_retry() {
 #[test]
 fn discovery_preserves_local_without_a_tailnet() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
         (
             "/v1/machines",
             503,
             r#"{"error":"unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             404,
@@ -145,7 +145,7 @@ fn ssh_discovery_is_remote_despite_unix_transport() {
         )
     };
     let (endpoint, server) = serve(vec![
-        answer(r#"{"api":8,"name":"local"}"#),
+        answer(r#"{"api":9,"name":"local"}"#),
         answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
     ]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
@@ -180,7 +180,7 @@ fn discover_accepts_the_compaction_attempt_api() {
             body.len()
         )
     };
-    let (endpoint, server) = serve(vec![answer(r#"{"api":8,"name":"fixture"}"#), answer("[]")]);
+    let (endpoint, server) = serve(vec![answer(r#"{"api":9,"name":"fixture"}"#), answer("[]")]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
     assert_eq!(servers.len(), 1);
     assert!(servers[0].local);
@@ -285,12 +285,15 @@ fn discard_deletes_the_input_without_claiming_control() {
     let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
     client.discard("session-1", "input-1").unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("DELETE /v1/sessions/session-1/inputs/input-1 HTTP/1.1\r\n"));
+    assert!(head.starts_with("POST /v1/sessions/session-1/commands HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
     );
-    assert_eq!(body, b"");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"type":"discard","input":"input-1"})
+    );
 }
 
 #[test]
@@ -326,14 +329,14 @@ fn planning_puts_only_mode_with_client_identity() {
     let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
     client.set_planning("session-1", true).unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("PUT /v1/sessions/session-1/planning HTTP/1.1\r\n"));
+    assert!(head.starts_with("POST /v1/sessions/session-1/commands HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"enabled": true})
+        serde_json::json!({"type":"planning","enabled":true})
     );
 }
 
@@ -1137,7 +1140,7 @@ fn general_creation_retry_accepts_effective_project_after_move() {
         expected_revision: 0,
         project_id: "c".repeat(32),
     };
-    let ack = serde_json::json!({"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id});
+    let ack = serde_json::json!({"seq":2,"project":{"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id}});
     let mut moved = original.clone();
     moved["project_id"] = change.project_id.clone().into();
     moved["project_revision"] = 1.into();
@@ -1210,19 +1213,22 @@ fn session_commands_use_their_resource_routes() {
     assert_eq!(
         heads,
         [
-            "PATCH /v1/sessions/s/settings",
-            "PATCH /v1/sessions/s/meta",
-            "PUT /v1/sessions/s/approvals/a%2F1",
-            "PUT /v1/sessions/s/questions/q",
+            "POST /v1/sessions/s/commands",
+            "POST /v1/sessions/s/commands",
+            "POST /v1/sessions/s/commands",
+            "POST /v1/sessions/s/commands",
             "POST /v1/notifications/session%2Fs/act",
             "PATCH /v1/voice",
-            "POST /v1/sessions/s/inputs",
+            "POST /v1/sessions/s/commands",
         ]
     );
-    assert_eq!(requests[2].1, serde_json::json!({"approved":true}));
+    assert_eq!(
+        requests[2].1,
+        serde_json::json!({"type":"decide","approval":"a/1","approved":true})
+    );
     assert_eq!(
         requests[3].1,
-        serde_json::json!({"answers":[{"text":"small"}]})
+        serde_json::json!({"type":"answer","question":"q","answers":[{"text":"small"}]})
     );
     assert_eq!(
         requests[4].1,
@@ -1232,7 +1238,21 @@ fn session_commands_use_their_resource_routes() {
 }
 
 #[test]
-fn goal_changes_map_onto_the_goal_resource() {
+fn a_goal_set_without_an_id_sends_one() {
+    let (client, task) = server(vec!["{}".into()]);
+    let set = ev_protocol::GoalChange {
+        action: "set".into(),
+        objective: "o".into(),
+        ..ev_protocol::GoalChange::default()
+    };
+    client.goal("s", &set).unwrap();
+    let requests = task.join().unwrap();
+    let id = requests[0].1["id"].as_str().unwrap();
+    assert!(ev_protocol::is_lower_hex(id, 32), "{id}");
+}
+
+#[test]
+fn goal_changes_map_onto_goal_commands() {
     let (client, task) = server(vec!["{}".into(); 5]);
     let goal = |action: &str| ev_protocol::GoalChange {
         id: if action == "set" {
@@ -1256,23 +1276,30 @@ fn goal_changes_map_onto_the_goal_resource() {
         .iter()
         .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
         .collect();
-    assert_eq!(
-        heads,
-        [
-            "PUT /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "DELETE /v1/sessions/s/goal",
-        ]
+    assert!(
+        heads
+            .iter()
+            .all(|head| head == "POST /v1/sessions/s/commands")
     );
     // the caller's id goes as it is, so a resent set starts no second goal.
     assert_eq!(
         requests[0].1,
-        serde_json::json!({"id":"g".repeat(32),"objective":"o"})
+        serde_json::json!({"type":"goal.set","id":"g".repeat(32),"objective":"o"})
     );
-    assert_eq!(requests[2].1, serde_json::json!({"paused":true}));
-    assert_eq!(requests[3].1, serde_json::json!({"paused":false}));
+    let kinds: Vec<_> = requests
+        .iter()
+        .map(|(_, body)| body["type"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "goal.set",
+            "goal.edit",
+            "goal.pause",
+            "goal.resume",
+            "goal.clear"
+        ]
+    );
 }
 
 #[test]
@@ -1313,10 +1340,13 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
                 }
                 head.push_str(&line);
             }
-            assert!(head.starts_with("POST /v1/sessions/s/inputs HTTP/1.1\r\n"));
+            assert!(head.starts_with("POST /v1/sessions/s/commands HTTP/1.1\r\n"));
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            assert_eq!(serde_json::from_slice::<Input>(&body).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_slice::<ev_protocol::command::Command>(&body).unwrap(),
+                ev_protocol::command::Command::Input((&expected).into())
+            );
             bodies.push(body);
             if attempt == 1 {
                 let body = r#"{"code":"invalid","error":"unknown field implementation"}"#;
@@ -1404,9 +1434,9 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
     client.claim("s").unwrap();
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 4);
-    assert!(seen[0].0.starts_with("POST /v1/sessions/s/inputs "));
+    assert!(seen[0].0.starts_with("POST /v1/sessions/s/commands "));
     assert_eq!(seen[0].1, seen[1].1, "a retry sends the same input id");
-    assert!(seen[2].0.starts_with("POST /v1/sessions/s/claim "));
+    assert!(seen[2].0.starts_with("POST /v1/sessions/s/commands "));
 }
 
 #[test]

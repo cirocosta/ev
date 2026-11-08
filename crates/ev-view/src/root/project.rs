@@ -262,7 +262,7 @@ mod tests {
         let project_id = "f".repeat(32);
         let (client, requests) = super::super::archive_review::tests::stub(vec![(
             200,
-            serde_json::json!({"request":{"request_id":"a".repeat(32),"expected_revision":0,"project_id":project_id},"revision":1,"current_revision":1,"current_project_id":project_id}),
+            serde_json::json!({"seq":2,"project":{"request":{"request_id":"a".repeat(32),"expected_revision":0,"project_id":project_id},"revision":1,"current_revision":1,"current_project_id":project_id}}),
         )]);
         let (root, cx) = drag_root(cx, Some(client), true);
         let id = format!("{:032x}", 5);
@@ -291,7 +291,7 @@ mod tests {
         let requests = requests.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["project_id"], project_id);
-        assert_eq!(requests[0]["expected_revision"], 0);
+        assert_eq!(requests[0]["expect"]["revision"], 0);
         assert_eq!(requests[0]["request_id"].as_str().unwrap().len(), 32);
     }
 
@@ -314,7 +314,7 @@ mod tests {
         let project_id = "f".repeat(32);
         let (client, requests) = super::super::archive_review::tests::stub(vec![(
             200,
-            serde_json::json!({"request":{"request_id":"a".repeat(32),"expected_revision":0,"project_id":project_id},"revision":1,"current_revision":1,"current_project_id":project_id}),
+            serde_json::json!({"seq":2,"project":{"request":{"request_id":"a".repeat(32),"expected_revision":0,"project_id":project_id},"revision":1,"current_revision":1,"current_project_id":project_id}}),
         )]);
         let (root, cx) = drag_root(cx, Some(client), true);
         open_move_picker(&root, cx);
@@ -333,7 +333,7 @@ mod tests {
         let requests = requests.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["project_id"], project_id);
-        assert_eq!(requests[0]["expected_revision"], 0);
+        assert_eq!(requests[0]["expect"]["revision"], 0);
     }
 
     #[ev_gui::test]
@@ -464,7 +464,11 @@ mod tests {
         let requests = requests.join().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0], requests[1]);
-        assert_eq!(requests[1], serde_json::to_value(request).unwrap());
+        assert_eq!(
+            requests[1],
+            serde_json::to_value(ev_protocol::command::Command::Project((&request).into()))
+                .unwrap()
+        );
     }
 
     #[ev_gui::test]

@@ -282,11 +282,11 @@ mod tests {
         let requests = worker.join().unwrap();
         assert_eq!(requests.len(), 2, "refresh must reset the title to auto");
         assert!(requests[0].starts_with("POST /v1/sessions/test/label HTTP/1.1\r\n"));
-        assert!(requests[1].starts_with("PATCH /v1/sessions/test/meta HTTP/1.1\r\n"));
+        assert!(requests[1].starts_with("POST /v1/sessions/test/commands HTTP/1.1\r\n"));
         let body = requests[1].split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
-            serde_json::json!({"title": "", "if_title": {"text": "test", "client": "viewer", "time": null}})
+            serde_json::json!({"type": "meta", "title": "", "expect": {"title": {"text": "test", "client": "viewer", "time": null}}})
         );
         view.update(&mut cx, |v, cx| {
             assert!(!v.refreshing_label);
@@ -334,7 +334,7 @@ mod tests {
         cx.run_until_parked();
         let requests = worker.join().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].starts_with("PATCH /v1/sessions/test/meta HTTP/1.1\r\n"));
+        assert!(requests[1].starts_with("POST /v1/sessions/test/commands HTTP/1.1\r\n"));
     }
 
     #[test]

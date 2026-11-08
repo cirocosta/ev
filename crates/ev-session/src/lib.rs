@@ -1193,6 +1193,11 @@ impl Session {
             generation: manager.generation.clone(),
         })
     }
+    /// The log's length: commands answer it once accepted, so a follower
+    /// whose cursor reaches it has seen what they appended. It only grows.
+    pub fn last_seq(&self) -> u64 {
+        lock(&self.inner).state.last_seq
+    }
     pub fn cwd(&self) -> String {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
     }

@@ -274,7 +274,7 @@ mod tests {
             expected_revision: 0,
             project_id: "c".repeat(32),
         };
-        let ack = serde_json::json!({"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id});
+        let ack = serde_json::json!({"seq":2,"project":{"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id}});
         let mut moved = original.clone();
         moved["project_id"] = change.project_id.clone().into();
         moved["project_revision"] = 1.into();

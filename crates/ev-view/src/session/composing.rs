@@ -1413,10 +1413,10 @@ mod tests {
             });
             cx.run_until_parked();
             let (request, body) = worker.join().unwrap();
-            assert_eq!(request, "PUT /v1/sessions/session/planning HTTP/1.1\r\n");
+            assert_eq!(request, "POST /v1/sessions/session/commands HTTP/1.1\r\n");
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                json!({"enabled":enabled})
+                json!({"type":"planning","enabled":enabled})
             );
             view.read_with(&cx, |v, _| {
                 assert!(v.notice.as_deref().unwrap().contains(if enabled {

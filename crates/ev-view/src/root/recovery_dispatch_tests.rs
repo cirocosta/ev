@@ -145,7 +145,7 @@ fn recovery_blocks_paste_bound_send_and_explicit_send(cx: &mut TestAppContext) {
         "positive bound Send must reach loopback: {:?}",
         mock.writes()
     );
-    assert!(mock.writes()[0].contains("/inputs "));
+    assert!(mock.writes()[0].contains("/commands "));
 }
 
 #[ev_gui::test]

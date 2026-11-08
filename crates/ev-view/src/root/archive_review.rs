@@ -686,7 +686,7 @@ pub(super) mod tests {
         assert_eq!(
             requests.try_iter().collect::<Vec<_>>(),
             vec![
-                format!("POST /v1/sessions/{}/claim HTTP/1.1", child.1),
+                format!("POST /v1/sessions/{}/commands HTTP/1.1", child.1),
                 format!("POST /v1/sessions/{}/close HTTP/1.1", child.1),
                 format!("POST /v1/sessions/{}/close HTTP/1.1", key(5).1),
             ]

@@ -31,13 +31,16 @@ impl Manager {
         Ok(())
     }
 
-    /// Grouping only: never changes the creation intent or execution resources.
+    /// Moves session `id` to a work project, answering the recorded result
+    /// and the log's length once it was decided, read under the lock of the
+    /// session that decided it. Grouping only: it never changes the creation
+    /// intent or execution resources.
     pub fn associate_project(
         &self,
         id: &str,
         client: &str,
         request: ev_protocol::ProjectAssociation,
-    ) -> Result<ev_protocol::ProjectAssociationAck> {
+    ) -> Result<(ev_protocol::ProjectAssociationAck, u64)> {
         let session = self.get(id)?;
         let mut owner = lock(&session.inner);
         session.action(&owner, client)?;
@@ -66,7 +69,7 @@ impl Manager {
                 AppendClass::Normal,
             )?;
         }
-        Ok(ev_protocol::ProjectAssociationAck {
+        let ack = ev_protocol::ProjectAssociationAck {
             revision: request.expected_revision + 1,
             current_revision: owner.state.view.project_revision,
             current_project_id: owner
@@ -76,7 +79,8 @@ impl Manager {
                 .unwrap_or_default()
                 .into(),
             request,
-        })
+        };
+        Ok((ack, owner.state.last_seq))
     }
 
     pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
@@ -2222,7 +2226,8 @@ mod tests {
         let ack = fixture
             .manager
             .associate_project(&id, "c", request.clone())
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(ack.current_revision, 1);
         assert_eq!(session.info()["project_id"], b.id);
         let fork_before_move = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
@@ -2270,7 +2275,8 @@ mod tests {
         let delayed = fixture
             .manager
             .associate_project(&id, "c", request.clone())
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(delayed.revision, 1);
         assert_eq!(delayed.current_revision, 2);
         assert_eq!(delayed.current_project_id, a.id);
@@ -2330,7 +2336,7 @@ mod tests {
         let loaded = reopened.get(&id).unwrap();
         assert_eq!(loaded.info()["project_id"], a.id);
         assert_eq!(loaded.events()[0], original);
-        let retry = reopened.associate_project(&id, "c", request).unwrap();
+        let (retry, _) = reopened.associate_project(&id, "c", request).unwrap();
         assert_eq!(retry.revision, 1);
         assert_eq!(retry.current_revision, 2);
         assert_eq!(retry.current_project_id, a.id);

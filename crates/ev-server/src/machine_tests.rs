@@ -101,10 +101,10 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
         .unwrap();
     let request = Request::builder()
         .method("POST")
-        .uri(format!("/v1/sessions/{id}/inputs"))
+        .uri(format!("/v1/sessions/{id}/commands"))
         .header("X-Ev-Client", "telemetry-test")
         .body(Body::from(
-            serde_json::json!({"id":ev_session::new_id(),"text":"start the background command","mode":"queue"})
+            serde_json::json!({"type":"input","id":ev_session::new_id(),"text":"start the background command","mode":"queue"})
                 .to_string(),
         ))
         .unwrap();

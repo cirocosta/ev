@@ -458,7 +458,7 @@ mod tests {
                     )
                     .unwrap();
                 } else {
-                    assert!(head.starts_with("POST /v1/sessions/session/inputs "));
+                    assert!(head.starts_with("POST /v1/sessions/session/commands "));
                     posts.push(body);
                     if posts.len() == 4 {
                         let body = r#"{"code":"unavailable","error":"storage outcome unresolved"}"#;

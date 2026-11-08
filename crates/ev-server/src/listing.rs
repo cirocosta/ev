@@ -58,6 +58,24 @@ struct Key {
 
 /// The listing's JSON body and its strong tag.
 pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
+    let kept = current(app)?;
+    let listed = kept.listed.as_ref().expect("a current listing");
+    Ok((listed.body.clone(), listed.tag.clone()))
+}
+/// Session `id`'s row of the listing, and a strong tag of its bytes.
+pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
+    let kept = current(app)?;
+    let entry = kept
+        .entries
+        .get(id)
+        .ok_or_else(|| ServerError::not_found("no such session"))?;
+    Ok((
+        Bytes::copy_from_slice(&entry.bytes),
+        format!("\"{:016x}\"", entry.hash),
+    ))
+}
+/// What the listing keeps, brought up to date.
+fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let decisions = app
         .providers
         .effective()
@@ -77,12 +95,12 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
         .0
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(listed) = kept
+    if kept
         .listed
         .as_ref()
-        .filter(|listed| listed.key == key && Instant::now() < listed.until)
+        .is_some_and(|listed| listed.key == key && Instant::now() < listed.until)
     {
-        return Ok((listed.body.clone(), listed.tag.clone()));
+        return Ok(kept);
     }
     let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();
@@ -141,10 +159,10 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
     kept.listed = Some(Listed {
         key,
         until,
-        body: body.clone(),
-        tag: tag.clone(),
+        body,
+        tag,
     });
-    Ok((body, tag))
+    Ok(kept)
 }
 
 /// The entry of `info` as `sessions` decorates it, encoded.

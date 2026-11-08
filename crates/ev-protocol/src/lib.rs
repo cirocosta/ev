@@ -6,7 +6,7 @@
 
 /// The HTTP API version that every ev server and client speaks: `api` in
 /// `GET /v1/info`. Peers with another version refuse to talk.
-pub const API: u32 = 8;
+pub const API: u32 = 9;
 
 /// Whether `value` is exactly `length` lowercase hexadecimal characters.
 #[inline]
@@ -18,6 +18,7 @@ pub fn is_lower_hex(value: &str, length: usize) -> bool {
 }
 
 pub mod authority;
+pub mod command;
 pub mod coordination;
 pub mod machine;
 pub mod model;

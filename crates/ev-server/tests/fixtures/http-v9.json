@@ -71,17 +71,50 @@
   {
     "name": "claim",
     "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/claim",
-    "body": {},
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
+    "body": {
+      "type": "claim"
+    },
     "client": "owner",
     "status": 200,
-    "response": {}
+    "response": {
+      "seq": 1
+    }
+  },
+  {
+    "name": "show",
+    "method": "GET",
+    "path": "/v1/sessions/22222222222222222222222222222222",
+    "body": null,
+    "client": "owner",
+    "status": 200,
+    "response": {
+      "id": "22222222222222222222222222222222",
+      "cwd": "/tmp",
+      "status": "idle",
+      "controller": "owner"
+    }
+  },
+  {
+    "name": "unknown_command",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
+    "body": {
+      "type": "bogus"
+    },
+    "client": "owner",
+    "status": 400,
+    "response": {
+      "error": "invalid command: unknown variant `bogus`",
+      "code": "invalid"
+    }
   },
   {
     "name": "foreign_settings",
-    "method": "PATCH",
-    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "configure",
       "model": "fixture"
     },
     "client": "foreign",
@@ -94,21 +127,25 @@
   {
     "name": "invalid_input",
     "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/inputs",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "input",
       "id": "44444444444444444444444444444444",
       "mode": "queue",
       "text": ""
     },
     "client": "owner",
     "status": 200,
-    "response": {}
+    "response": {
+      "seq": 1
+    }
   },
   {
     "name": "invalid_permissions",
-    "method": "PATCH",
-    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "configure",
       "permissions": "invalid"
     },
     "client": "owner",
@@ -120,25 +157,31 @@
   },
   {
     "name": "settings",
-    "method": "PATCH",
-    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "configure",
       "effort": "high"
     },
     "client": "owner",
     "status": 200,
-    "response": {}
+    "response": {
+      "seq": 2
+    }
   },
   {
     "name": "meta",
-    "method": "PATCH",
-    "path": "/v1/sessions/22222222222222222222222222222222/meta",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "meta",
       "title": "Fixture title"
     },
     "client": "owner",
     "status": 200,
-    "response": {}
+    "response": {
+      "seq": 3
+    }
   },
   {
     "name": "changes",
@@ -153,9 +196,12 @@
   },
   {
     "name": "discard_missing",
-    "method": "DELETE",
-    "path": "/v1/sessions/22222222222222222222222222222222/inputs/55555555555555555555555555555555",
-    "body": null,
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
+    "body": {
+      "type": "discard",
+      "input": "55555555555555555555555555555555"
+    },
     "client": "owner",
     "status": 400,
     "response": {
@@ -196,8 +242,9 @@
   {
     "name": "closed_input",
     "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/inputs",
+    "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
+      "type": "input",
       "id": "66666666666666666666666666666666",
       "mode": "queue",
       "text": "hello"

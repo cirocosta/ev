@@ -23,14 +23,9 @@ impl Client {
         input: &Input,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(input).map_err(|e| Error::Decode(e.to_string()))?;
-        self.child_json(
-            "POST",
-            &child_path(session, "inputs")?,
-            Some(&body),
-            timeout,
-        )
-        .map(drop)
+        let body = serde_json::to_value(ev_protocol::command::Command::Input(input.into()))
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        self.child_command(session, &body, timeout)
     }
     pub fn child_decide(
         &self,
@@ -38,16 +33,9 @@ impl Client {
         decision: &Decision,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(crate::Approved::from(decision))
+        let body = serde_json::to_value(crate::decide(decision))
             .map_err(|e| Error::Decode(e.to_string()))?;
-        let approval = format!("approvals/{}", crate::escape(&decision.approval));
-        self.child_json(
-            "PUT",
-            &child_path(session, &approval)?,
-            Some(&body),
-            timeout,
-        )
-        .map(drop)
+        self.child_command(session, &body, timeout)
     }
     pub fn child_interrupt(
         &self,
@@ -55,10 +43,20 @@ impl Client {
         turn: &str,
         timeout: Duration,
     ) -> Result<(), Error> {
+        let body = serde_json::to_value(crate::interrupt(turn))
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        self.child_command(session, &body, timeout)
+    }
+    fn child_command(
+        &self,
+        session: &str,
+        command: &Value,
+        timeout: Duration,
+    ) -> Result<(), Error> {
         self.child_json(
             "POST",
-            &child_path(session, "interrupt")?,
-            Some(&serde_json::json!({"turn":turn})),
+            &child_path(session, "commands")?,
+            Some(command),
             timeout,
         )
         .map(drop)

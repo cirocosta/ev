@@ -914,7 +914,7 @@ mod tests {
         let requests = server.join().unwrap();
         assert!(requests[4].0.contains("events?after=6"));
         assert!(requests[5].0.contains("events?after=10"));
-        assert!(requests.iter().all(|(head, _)| !head.contains("/claim ")));
+        assert!(requests.iter().all(|(_, body)| body["type"] != "claim"));
         assert!(
             requests
                 .iter()
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(
             calls
                 .iter()
-                .filter(|(head, _)| head.lines().next().unwrap().contains("/inputs "))
+                .filter(|(head, _)| head.lines().next().unwrap().contains("/commands "))
                 .count(),
             1
         );

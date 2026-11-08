@@ -1,7 +1,9 @@
-//! Session routes: creation, events, control, and workspace and skill files.
+//! Session routes: creation, the session, its events and commands, and
+//! workspace and skill files.
 use std::sync::Arc;
 
-use ev_protocol::{Answer, Change, Decision, Input, MetaChange, Parent, Settings};
+use ev_protocol::command::{Accepted, Command, Configure};
+use ev_protocol::{Change, MetaChange, Parent, Settings};
 use ev_session::Session;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,59 +108,90 @@ pub(crate) fn events(call: Call) -> Pending {
     })
 }
 
-pub(crate) fn claim(call: &Call) -> Reply {
-    session(call)?.claim(&call.client)?;
-    Ok(done())
+/// The session's row of the listing; it never loads the session.
+pub(crate) fn show(call: &Call) -> Reply {
+    let id = call.param(0);
+    if !ev_session::valid_id(id) {
+        return Err(ServerError::invalid(
+            "session ids are 32 lowercase hex characters",
+        ));
+    }
+    let (body, tag) = crate::listing::row(&call.app, id)?;
+    tagged_response(body, &tag, &call.headers)
 }
-pub(crate) fn submit(call: &Call) -> Reply {
+
+/// Runs one command on the session. The session resolves first, so an
+/// unknown one answers 404 before the body is decoded; the answer's `seq`
+/// is read after the command, from the session that ran it, so it is at
+/// or after every record the command appended.
+pub(crate) fn command(call: &Call) -> Reply {
     let session = session(call)?;
-    let input: InputRequest = call.decode(&[
-        "id",
-        "text",
-        "mode",
-        "review",
-        "attachments",
-        "voice",
-        "resume",
-        "implementation",
-    ])?;
-    session.submit(&call.client, input.into())?;
-    Ok(done())
+    let command: Command = serde_json::from_slice(&call.body)
+        .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
+    let client = call.client.as_str();
+    match command {
+        Command::Claim(_) => session.claim(client)?,
+        Command::Input(input) => session.submit(client, input.into())?,
+        Command::Discard(discard) => session.discard(client, &discard.input)?,
+        Command::Interrupt(interrupt) => session.interrupt(client, &interrupt.expect.turn)?,
+        Command::Decide(decision) => session.decide(client, decision.into())?,
+        Command::Answer(answer) => session.answer(client, answer.into())?,
+        Command::Configure(change) => configure(call, &session, change)?,
+        Command::Meta(meta) => {
+            let change = MetaChange {
+                title: meta.title,
+                description: meta.description,
+                client: client.to_owned(),
+            };
+            let expected = meta.expect.as_ref().map(|expect| &expect.title);
+            session.set_meta_if_title(client, change, expected)?;
+        }
+        Command::Planning(planning) => session.planning(client, planning.enabled)?,
+        Command::GoalSet(goal) => {
+            if goal.id.is_empty() {
+                return Err(ServerError::invalid(
+                    "a goal needs the id the client chose, so a repeat starts no second goal",
+                ));
+            }
+            session.goal(client, goal_change("set", &goal)?)?;
+        }
+        Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
+        Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
+        Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,
+        Command::GoalClear(_) => session.goal(client, json!({"action":"clear"}))?,
+        Command::Project(project) => {
+            // the manager decides under the lock of the session it loads,
+            // which an unload in between can make another than `session`.
+            let (ack, seq) =
+                call.app
+                    .sessions
+                    .associate_project(call.param(0), client, project.into())?;
+            return Ok(json_response(json!(Accepted {
+                seq,
+                project: Some(ack),
+            })));
+        }
+        Command::Voice(voice) => session.record_voice(client, encode(&voice)?)?,
+    }
+    Ok(json_response(json!(Accepted {
+        seq: session.last_seq(),
+        project: None,
+    })))
 }
-/// Withdraws a queued input; one already delivered or withdrawn succeeds.
-pub(crate) fn discard(call: &Call) -> Reply {
-    session(call)?.discard(&call.client, call.param(1))?;
-    Ok(done())
+fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {
+    let mut change = encode(fields)?;
+    change["action"] = json!(action);
+    Ok(change)
 }
-pub(crate) fn interrupt(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: Interrupt = call.decode(&["turn"])?;
-    session.interrupt(&call.client, &request.turn)?;
-    Ok(done())
+fn encode(fields: &impl serde::Serialize) -> Result<Value, ServerError> {
+    serde_json::to_value(fields).map_err(|e| ServerError::internal(e.to_string()))
 }
-pub(crate) fn decide(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: Decision = call.decode(&["approved", "reason"])?;
-    let decision = Decision {
-        approval: call.param(1).to_owned(),
-        ..request
+fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), ServerError> {
+    let mut change = Change {
+        provider: change.provider,
+        model: change.model,
+        effort: change.effort,
     };
-    session.decide(&call.client, decision)?;
-    Ok(done())
-}
-pub(crate) fn answer(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: Answer = call.decode(&["answers", "reason"])?;
-    let answer = Answer {
-        question: call.param(1).to_owned(),
-        ..request
-    };
-    session.answer(&call.client, answer)?;
-    Ok(done())
-}
-pub(crate) fn configure(call: &Call) -> Reply {
-    let session = session(call)?;
-    let mut change: Change = call.decode(&["provider", "model", "effort"])?;
     if !change.provider.is_empty() {
         let mut settings = Settings::default();
         select_model(
@@ -170,75 +203,7 @@ pub(crate) fn configure(call: &Call) -> Reply {
         change.model = settings.model;
     }
     session.configure(&call.client, change)?;
-    Ok(done())
-}
-pub(crate) fn meta(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: MetaRequest = call.decode(&["title", "description", "client", "if_title"])?;
-    let change = MetaChange {
-        title: request.title,
-        description: request.description,
-        client: call.client.clone(),
-    };
-    session.set_meta_if_title(&call.client, change, request.if_title.as_ref())?;
-    Ok(done())
-}
-/// Sets the goal. The client's `id` makes a retry start no second goal.
-pub(crate) fn set_goal(call: &Call) -> Reply {
-    let session = session(call)?;
-    let mut request: Value = call.decode(&["id", "objective", "budget"])?;
-    request["action"] = json!("set");
-    session.goal(&call.client, request)?;
-    Ok(done())
-}
-/// Edits the goal's objective or budget, or pauses or resumes it; one
-/// request does one, so it applies whole or not at all.
-pub(crate) fn change_goal(call: &Call) -> Reply {
-    let session = session(call)?;
-    let mut request: Value = call.decode(&["objective", "budget", "paused"])?;
-    let paused = request
-        .as_object_mut()
-        .and_then(|object| object.remove("paused"));
-    let action = match paused {
-        Some(_) if request.as_object().is_some_and(|object| !object.is_empty()) => {
-            return Err(ServerError::invalid(
-                "change the objective or budget, or pause or resume, not both",
-            ));
-        }
-        Some(Value::Bool(true)) => "pause",
-        Some(Value::Bool(false)) => "resume",
-        Some(_) => return Err(ServerError::invalid("paused must be true or false")),
-        None => "edit",
-    };
-    request["action"] = json!(action);
-    session.goal(&call.client, request)?;
-    Ok(done())
-}
-pub(crate) fn clear_goal(call: &Call) -> Reply {
-    session(call)?.goal(&call.client, json!({"action":"clear"}))?;
-    Ok(done())
-}
-pub(crate) fn planning(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: Planning = call.decode(&["enabled"])?;
-    session.planning(&call.client, request.enabled)?;
-    Ok(done())
-}
-pub(crate) fn voice(call: &Call) -> Reply {
-    let session = session(call)?;
-    let value: Value = call.decode(&["action", "role", "text", "by"])?;
-    session.record_voice(&call.client, value)?;
-    Ok(done())
-}
-pub(crate) fn associate_project(call: &Call) -> Reply {
-    session(call)?;
-    let request: ev_protocol::ProjectAssociation =
-        call.decode(&["request_id", "expected_revision", "project_id"])?;
-    Ok(json_response(json!(call.app.sessions.associate_project(
-        call.param(0),
-        &call.client,
-        request
-    )?)))
+    Ok(())
 }
 pub(crate) fn close(call: &Call) -> Reply {
     session(call)?;
@@ -423,45 +388,9 @@ struct Create {
     parent: Option<Parent>,
 }
 #[derive(Deserialize)]
-struct Interrupt {
-    turn: String,
-}
-#[derive(Deserialize)]
 struct Fork {
     id: String,
     seq: u64,
-}
-// persisted viewer inputs use lenient decoding; incoming requests must reject
-// malformed attachments and voice markers before any input is accepted.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct InputRequest {
-    id: String,
-    text: String,
-    mode: String,
-    resume: Option<Box<str>>,
-    implementation: Option<ev_protocol::PlanImplementation>,
-    review: Option<ev_protocol::Review>,
-    attachments: Vec<ev_protocol::Attachment>,
-    voice: Option<ev_protocol::VoiceInput>,
-}
-impl From<InputRequest> for Input {
-    fn from(value: InputRequest) -> Self {
-        Self {
-            id: value.id,
-            text: value.text,
-            mode: value.mode,
-            resume: value.resume,
-            implementation: value.implementation,
-            review: value.review,
-            attachments: value.attachments,
-            voice: value.voice,
-        }
-    }
-}
-#[derive(Deserialize)]
-struct Planning {
-    enabled: bool,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -469,13 +398,6 @@ struct Close {
     keep_workspace: bool,
     force: bool,
     review: Option<Value>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct MetaRequest {
-    title: Option<String>,
-    description: Option<String>,
-    if_title: Option<ev_protocol::Edited>,
 }
 
 fn select_model(

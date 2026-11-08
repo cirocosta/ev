@@ -1,7 +1,9 @@
 //! Host management operations shared by terminal and desktop clients.
 use serde_json::Value;
 
-use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, escape, http};
+use ev_protocol::command::{self, Command};
+
+use crate::{Client, Error, HEAD_TIMEOUT, answer, commands, decode, encode, escape, http};
 
 impl Client {
     /// Records one voice event with a total deadline. An uncertain response is
@@ -12,15 +14,16 @@ impl Client {
         event: &ev_protocol::Voice,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
+        // the server names the client that recorded it.
+        let voice = Command::Voice(command::VoiceEvent {
+            action: event.action.clone(),
+            role: event.role.clone(),
+            text: event.text.clone(),
+        });
         let body =
-            serde_json::to_value(event).map_err(|error| Error::Invalid(error.to_string()))?;
-        self.request_json_with_timeout(
-            "POST",
-            &format!("/v1/sessions/{}/voice-events", escape(session)),
-            Some(&body),
-            timeout,
-        )
-        .map(drop)
+            serde_json::to_value(voice).map_err(|error| Error::Invalid(error.to_string()))?;
+        self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)
+            .map(drop)
     }
 
     /// Submits one stable input identity with a total deadline and no automatic
@@ -31,15 +34,10 @@ impl Client {
         input: &ev_protocol::Input,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
-        let body =
-            serde_json::to_value(input).map_err(|error| Error::Invalid(error.to_string()))?;
-        self.request_json_with_timeout(
-            "POST",
-            &format!("/v1/sessions/{}/inputs", escape(session)),
-            Some(&body),
-            timeout,
-        )
-        .map(drop)
+        let body = serde_json::to_value(Command::Input(input.into()))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)
+            .map(drop)
     }
     /// Stops a server reached through its trusted local socket.
     pub fn shutdown(&self) -> Result<(), Error> {

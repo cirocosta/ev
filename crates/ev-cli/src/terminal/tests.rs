@@ -1572,7 +1572,7 @@ fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
                     r##"{"path":".ev.local/plans/abc.md","content":"# Accepted","version":"v1"}"##,
                 ))
             } else {
-                assert!(head.starts_with("POST /v1/sessions/abc/inputs "));
+                assert!(head.starts_with("POST /v1/sessions/abc/commands "));
                 posts.push(body);
                 // the client retries the 503 twice before the terminal
                 // sees it.

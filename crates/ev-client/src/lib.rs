@@ -47,6 +47,7 @@ use std::fmt;
 use std::io::{BufRead, Read};
 use std::time::Duration;
 
+use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Change, Decision, Input, MetaChange};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -213,13 +214,21 @@ impl Client {
     /// Takes control of a session from whoever has it. Claiming again is
     /// harmless, so a cut request is sent again.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        self.post_again(&format!("/v1/sessions/{session}/claim"), b"")
+        let claim = Command::Claim(command::Claim::default());
+        self.post_again(&commands(session), &encode(&claim)?)
     }
 
     /// Sends input. The server accepts an input id once, so a request
     /// that failed in transit is sent again with the same id.
     pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.post_again(&format!("/v1/sessions/{session}/inputs"), &encode(input)?)
+        let input = Command::Input(input.into());
+        self.post_again(&commands(session), &encode(&input)?)
+    }
+
+    /// Sends `command` to `session` with the default deadline, once, and
+    /// answers the body of its acceptance.
+    fn command(&self, session: &str, command: &Command) -> Result<Vec<u8>, Error> {
+        self.exchange("POST", &commands(session), command)
     }
 
     /// POSTs a request that is safe to repeat, again after a transport error
@@ -242,12 +251,20 @@ impl Client {
     /// Removes accepted input that has not yet been delivered. Already
     /// delivered or discarded input succeeds without changing the session.
     pub fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
-        self.delete(&format!("/v1/sessions/{session}/inputs/{}", escape(input)))
+        let discard = command::Discard {
+            input: input.to_owned(),
+        };
+        self.command(session, &Command::Discard(discard)).map(drop)
     }
 
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
-        self.exchange("PATCH", &format!("/v1/sessions/{session}/settings"), change)
+        let configure = command::Configure {
+            provider: change.provider.clone(),
+            model: change.model.clone(),
+            effort: change.effort.clone(),
+        };
+        self.command(session, &Command::Configure(configure))
             .map(drop)
     }
 
@@ -258,34 +275,37 @@ impl Client {
         session: &str,
         request: &ev_protocol::ProjectAssociation,
     ) -> Result<ev_protocol::ProjectAssociationAck, Error> {
-        let path = format!("/v1/sessions/{}/project", escape(session));
-        decode(&path, &self.exchange("PUT", &path, request)?)
+        let path = commands(session);
+        let accepted: command::Accepted = decode(
+            &path,
+            &self.command(session, &Command::Project(request.into()))?,
+        )?;
+        accepted
+            .project
+            .ok_or_else(|| Error::Decode("a project command answered no result".into()))
     }
 
     /// Sets a session's title or description, which needs no control:
     /// `None` keeps a field and an empty one clears it.
     pub fn set_meta(&self, session: &str, change: &MetaChange) -> Result<(), Error> {
-        self.exchange("PATCH", &format!("/v1/sessions/{session}/meta"), change)
-            .map(drop)
+        let meta = command::Meta {
+            title: change.title.clone(),
+            description: change.description.clone(),
+            expect: None,
+        };
+        self.command(session, &Command::Meta(meta)).map(drop)
     }
 
     /// Returns a custom title to auto only if no newer edit replaced it.
     pub fn reset_title(&self, session: &str, expected: &ev_protocol::Edited) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Reset<'a> {
-            title: &'a str,
-            if_title: &'a ev_protocol::Edited,
-        }
-        let reset = Reset {
-            title: "",
-            if_title: expected,
+        let reset = command::Meta {
+            title: Some(String::new()),
+            description: None,
+            expect: Some(command::ExpectTitle {
+                title: expected.clone(),
+            }),
         };
-        self.exchange(
-            "PATCH",
-            &format!("/v1/sessions/{}/meta", escape(session)),
-            &reset,
-        )
-        .map(drop)
+        self.command(session, &Command::Meta(reset)).map(drop)
     }
 
     /// Regenerates the AI title and summary without changing personal
@@ -386,99 +406,53 @@ impl Client {
 
     /// Stops a turn, if it still runs.
     pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            turn: &'a str,
-        }
-        self.post(&format!("/v1/sessions/{session}/interrupt"), &Body { turn })
+        self.command(session, &interrupt(turn)).map(drop)
     }
 
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        let path = format!(
-            "/v1/sessions/{session}/approvals/{}",
-            escape(&decision.approval)
-        );
-        self.exchange("PUT", &path, &Approved::from(decision))
-            .map(drop)
+        self.command(session, &decide(decision)).map(drop)
     }
 
     /// Sets, edits, pauses, resumes, or clears the session's goal. A set
     /// with an id the caller chose once is safe to send again; without one,
-    /// the server picks it.
+    /// each call picks a new id, so a caller that may resend chooses it.
     pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Set<'a> {
-            #[serde(skip_serializing_if = "str::is_empty")]
-            id: &'a str,
-            objective: &'a str,
-            #[serde(skip_serializing_if = "is_zero")]
-            budget: u32,
-        }
-        #[derive(Serialize)]
-        struct Edit<'a> {
-            #[serde(skip_serializing_if = "str::is_empty")]
-            objective: &'a str,
-            #[serde(skip_serializing_if = "is_zero")]
-            budget: u32,
-        }
-        let path = format!("/v1/sessions/{session}/goal");
-        let (objective, budget) = (change.objective.as_str(), change.budget);
-        match change.action.as_str() {
-            "set" => {
-                let set = Set {
-                    id: &change.id,
-                    objective,
-                    budget,
-                };
-                self.exchange("PUT", &path, &set).map(drop)
-            }
-            "edit" => self
-                .exchange("PATCH", &path, &Edit { objective, budget })
-                .map(drop),
-            action @ ("pause" | "resume") => self
-                .exchange(
-                    "PATCH",
-                    &path,
-                    &serde_json::json!({"paused": action == "pause"}),
-                )
-                .map(drop),
-            "clear" => self.delete(&path),
-            action => Err(Error::Invalid(format!("unknown goal action {action:?}"))),
-        }
+        let (objective, budget) = (change.objective.clone(), change.budget);
+        let command = match change.action.as_str() {
+            "set" => Command::GoalSet(command::GoalSet {
+                id: if change.id.is_empty() {
+                    new_input_id()
+                } else {
+                    change.id.clone()
+                },
+                objective,
+                budget,
+            }),
+            "edit" => Command::GoalEdit(command::GoalEdit { objective, budget }),
+            "pause" => Command::GoalPause(command::Empty {}),
+            "resume" => Command::GoalResume(command::Empty {}),
+            "clear" => Command::GoalClear(command::Empty {}),
+            action => return Err(Error::Invalid(format!("unknown goal action {action:?}"))),
+        };
+        self.command(session, &command).map(drop)
     }
 
     /// Changes planning mode without sending input or creating the document.
     pub fn set_planning(&self, session: &str, enabled: bool) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body {
-            enabled: bool,
-        }
-        self.exchange(
-            "PUT",
-            &format!("/v1/sessions/{session}/planning"),
-            &Body { enabled },
-        )
-        .map(drop)
+        let planning = command::Planning { enabled };
+        self.command(session, &Command::Planning(planning))
+            .map(drop)
     }
 
     /// Answers a question, if it still waits.
     pub fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            answers: &'a [ev_protocol::Reply],
-            #[serde(skip_serializing_if = "str::is_empty")]
-            reason: &'a str,
-        }
-        let path = format!(
-            "/v1/sessions/{session}/questions/{}",
-            escape(&answer.question)
-        );
-        let body = Body {
-            answers: &answer.answers,
-            reason: &answer.reason,
+        let answer = command::AnswerCommand {
+            question: answer.question.clone(),
+            answers: answer.answers.clone(),
+            reason: answer.reason.clone(),
         };
-        self.exchange("PUT", &path, &body).map(drop)
+        self.command(session, &Command::Answer(answer)).map(drop)
     }
 
     /// Uploads an image to a session, for an input to name, and answers
@@ -669,25 +643,23 @@ impl Client {
     }
 }
 
-/// A decision on an approval the route names: whether, and why.
-#[derive(Serialize)]
-pub(crate) struct Approved<'a> {
-    approved: bool,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    reason: &'a str,
+/// The route of `session`'s commands.
+fn commands(session: &str) -> String {
+    format!("/v1/sessions/{}/commands", escape(session))
 }
-impl<'a> From<&'a Decision> for Approved<'a> {
-    fn from(decision: &'a Decision) -> Self {
-        Self {
-            approved: decision.approved,
-            reason: &decision.reason,
-        }
-    }
+fn decide(decision: &Decision) -> Command {
+    Command::Decide(command::Decide {
+        approval: decision.approval.clone(),
+        approved: decision.approved,
+        reason: decision.reason.clone(),
+    })
 }
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes references to skip predicates.
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+fn interrupt(turn: &str) -> Command {
+    Command::Interrupt(command::Interrupt {
+        expect: command::ExpectTurn {
+            turn: turn.to_owned(),
+        },
+    })
 }
 
 /// The body of a response of status 200, else the refusal it carries.
