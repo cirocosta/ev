@@ -21,7 +21,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             let mut input = VolumeInput::parse(spec).map_err(Error::Usage)?;
             if !input.directory.is_empty() {
                 // a relative directory is relative to where ev runs.
-                input.directory = cwd.join(&input.directory).to_string_lossy().into_owned();
+                input.directory = crate::utf8_path(&cwd.join(&input.directory))?;
             }
             Ok(input)
         })
@@ -71,7 +71,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         inputs.push(if local {
             VolumeInput {
                 name: name.clone(),
-                directory: directory.to_string_lossy().into_owned(),
+                directory: crate::utf8_path(&directory)?,
                 ..VolumeInput::default()
             }
         } else {

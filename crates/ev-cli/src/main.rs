@@ -76,6 +76,17 @@ impl Error {
         Self::Message(format!("{what}: {error}"))
     }
 }
+
+/// `path` as the protocol carries it. A name that is not UTF-8 would be sent
+/// as another path, so it is refused by name instead.
+fn utf8_path(path: &std::path::Path) -> Result<String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        Error::Message(format!(
+            "{}: ev needs directory names in UTF-8",
+            path.display()
+        ))
+    })
+}
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
@@ -133,6 +144,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_path_that_is_not_utf8_is_refused_by_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9"));
+        let error = super::utf8_path(path).unwrap_err().to_string();
+        assert!(error.contains("UTF-8"), "{error}");
+        assert!(error.starts_with("/tmp/caf"), "{error}");
+        assert_eq!(
+            super::utf8_path(std::path::Path::new("/tmp/café")).unwrap(),
+            "/tmp/café"
+        );
+    }
     use super::*;
 
     #[test]
