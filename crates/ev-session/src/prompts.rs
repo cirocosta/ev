@@ -98,8 +98,9 @@ fn copies(session: &Value, cwd: &str) -> String {
     let branch = format!("ev/task/{}", text(session, "id"));
     let root = cwd.trim_end_matches('/');
     let mut lines = Vec::with_capacity(inputs.len() + 1);
-    lines
-        .push("Workspace copies: work in these; they are the copies this session owns.".to_owned());
+    lines.push(
+        "Workspace copies: work in these; they are the copies this session owns. Repository branches and commits below describe initial provisioning, not current Git state; inspect Git before relying on them.".to_owned(),
+    );
     for input in inputs {
         let name = text(input, "name");
         let at = if name.is_empty() || name == "." {
@@ -116,7 +117,7 @@ fn copies(session: &Value, cwd: &str) -> String {
             } else {
                 format!("branched from {base} at {commit}")
             };
-            format!("- {at}: {repository} on branch {branch}, {from}")
+            format!("- {at}: {repository} initially created on branch {branch}, {from}")
         } else if !text(input, "directory").is_empty() {
             format!("- {at}: a copy of {}", text(input, "directory"))
         } else {
@@ -327,7 +328,7 @@ mod tests {
         for policy in [compose(&session), compose_claude(&session)] {
             assert!(
                 policy.contains(
-                    "- /w/ev: https://github.com/cirocosta/ev on branch ev/task/abc, \
+                    "- /w/ev: https://github.com/cirocosta/ev initially created on branch ev/task/abc, \
                      branched from main at 1c191bf8e6c3c3e37f67f86f8a38b7fdd0e107bd"
                 ),
                 "{policy}"
@@ -342,6 +343,10 @@ mod tests {
             );
             assert!(
                 policy.contains("they are the copies this session owns"),
+                "{policy}"
+            );
+            assert!(
+                policy.contains("initial provisioning, not current Git state"),
                 "{policy}"
             );
         }
