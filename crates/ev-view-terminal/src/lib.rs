@@ -10,6 +10,7 @@
 pub mod actions;
 pub mod element;
 pub mod keys;
+pub mod palette;
 pub mod pty;
 pub mod screen;
 
@@ -17,17 +18,17 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     path::PathBuf,
+    rc::Rc,
 };
 
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use ev_gui::{
-    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Hsla, Keystroke, Pixels, Task,
-    TextStyle, Window, WrappedLine, px, rgb,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, Keystroke,
+    Pixels, Point, Task, TextStyle, UTF16Selection, Window, WrappedLine, px,
 };
 use ev_view_ui::theme;
 
 use crate::{
-    element::TerminalElement,
+    palette::color,
     pty::{Launch, ShellSession, Signal},
     screen::{Cursor, Proxy, Run, Screen, Size, Snapshot, StyleKey},
 };
@@ -35,14 +36,15 @@ use crate::{
 /// where a terminal runs, which the shell cannot tell you by itself.
 #[derive(Clone, Debug)]
 pub struct Origin {
-    /// the machine whose files this shell can reach.
-    pub machine: String,
+    /// the machine of the session this terminal belongs to, if it has one.
+    pub session_machine: String,
     pub directory: PathBuf,
 }
 
 impl Origin {
-    /// the one line the terminal shows above its first row.
-    pub fn detail(&self) -> String {
+    /// the one line the terminal shows above its first row. it never claims to
+    /// run where the session runs: the session's machine is named as context.
+    fn detail(&self) -> String {
         let directory = self.directory.display().to_string();
         let directory = match std::env::var("HOME") {
             Ok(home) if !home.is_empty() && directory.starts_with(&home) => {
@@ -50,12 +52,14 @@ impl Origin {
             }
             _ => directory,
         };
-        let machine = if self.machine.is_empty() {
-            "this machine"
+        if self.session_machine.is_empty() {
+            format!("viewer-local · {directory}")
         } else {
-            &self.machine
-        };
-        format!("{machine} · viewer-local · {directory}")
+            format!(
+                "viewer-local · {directory} · session on {}",
+                self.session_machine
+            )
+        }
     }
 }
 
@@ -84,15 +88,22 @@ pub enum Ending {
 /// one run of text ready to paint: where it starts, how wide it is, and how.
 pub type Shaped = (usize, usize, WrappedLine, StyleKey);
 
+#[allow(clippy::struct_excessive_bools)] // one flag per independent piece of view state
 pub struct Terminal {
     focus: FocusHandle,
     screen: Screen,
     session: Option<ShellSession>,
     origin: Origin,
+    detail: String,
     size: Size,
     metrics: Metrics,
     snapshot: Snapshot,
+    /// the shape of every run seen recently, by its text and style.
     shaped: HashMap<u64, WrappedLine>,
+    /// the last frame's shaped rows, rebuilt only when something changed.
+    shaped_rows: Rc<Vec<Vec<Shaped>>>,
+    /// whether the grid, or the shapes it needs, is out of date.
+    dirty: bool,
     title: Option<String>,
     failure: Option<String>,
     exit: Option<Ending>,
@@ -132,24 +143,6 @@ impl Terminal {
         terminal
     }
 
-    /// a terminal with no shell, which tests drive by feeding bytes.
-    pub fn headless(cx: &mut Context<Self>, size: Size, metrics: Metrics) -> Self {
-        let (signals, incoming) = async_channel::bounded(8);
-        let screen = Screen::new(size, Proxy { signals });
-        let mut terminal = Self::new(
-            cx,
-            Origin {
-                machine: String::new(),
-                directory: PathBuf::from("/"),
-            },
-            screen,
-            size,
-            metrics,
-        );
-        terminal.listen(cx, incoming);
-        terminal
-    }
-
     fn new(
         cx: &mut Context<Self>,
         origin: Origin,
@@ -157,15 +150,19 @@ impl Terminal {
         size: Size,
         metrics: Metrics,
     ) -> Self {
+        let detail = origin.detail();
         Self {
             focus: cx.focus_handle(),
             screen,
             session: None,
             origin,
+            detail,
             size,
             metrics,
             snapshot: Snapshot::default(),
             shaped: HashMap::new(),
+            shaped_rows: Rc::new(Vec::new()),
+            dirty: true,
             title: None,
             failure: None,
             exit: None,
@@ -179,10 +176,18 @@ impl Terminal {
     fn listen(&mut self, cx: &mut Context<Self>, signals: async_channel::Receiver<Signal>) {
         let task = cx.spawn(async move |this, cx| {
             while let Ok(signal) = signals.recv().await {
-                if this
-                    .update(cx, |terminal, cx| terminal.apply(signal, cx))
-                    .is_err()
-                {
+                // a shell that prints in a burst would otherwise cost one
+                // update per read; the whole burst is one frame.
+                let mut batch = vec![signal];
+                while let Ok(next) = signals.try_recv() {
+                    batch.push(next);
+                }
+                let applied = this.update(cx, |terminal, cx| {
+                    for signal in batch {
+                        terminal.apply(signal, cx);
+                    }
+                });
+                if applied.is_err() {
                     return;
                 }
             }
@@ -193,6 +198,7 @@ impl Terminal {
     fn apply(&mut self, signal: Signal, cx: &mut Context<Self>) {
         match signal {
             Signal::Wakeup => {
+                self.dirty = true;
                 if self.watching {
                     cx.notify();
                 }
@@ -205,22 +211,27 @@ impl Terminal {
                 self.title = None;
                 cx.notify();
             }
-            Signal::Bell => {}
             Signal::PtyWrite(bytes) => self.write(bytes.as_bytes()),
             Signal::ColorRequest(index, format) => {
-                let reply = format(ansi_rgb(index));
+                let (r, g, b) = palette::rgb_of(index);
+                let reply = format(alacritty_terminal::vte::ansi::Rgb { r, g, b });
                 self.write(reply.as_bytes());
             }
             Signal::ChildExit(code) => {
                 self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
+                // the loop has stopped, so a keypress would only fill a queue
+                // nobody reads. a new terminal can start where this one was.
+                self.session = None;
+                self.dirty = true;
                 cx.notify();
             }
             Signal::ClipboardStore(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
     }
 
-    pub fn origin(&self) -> &Origin {
-        &self.origin
+    /// where this terminal runs, as the one line its header shows.
+    pub fn detail(&self) -> &str {
+        &self.detail
     }
 
     /// the tab's name: what the program called itself, or the start directory.
@@ -247,61 +258,33 @@ impl Terminal {
         self.exit
     }
 
-    pub fn size(&self) -> Size {
-        self.size
-    }
-
-    pub fn metrics(&self) -> Metrics {
-        self.metrics
-    }
-
     pub fn watch(&mut self, watching: bool) {
         self.watching = watching;
     }
 
-    pub fn pid(&self) -> Option<i32> {
-        self.session.as_ref().map(ShellSession::pid)
-    }
-
-    pub fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
-    }
-
-    /// take a new snapshot and shape its rows, keeping the shapes that repeat.
+    /// the frame to paint: a fresh one only when the grid changed.
     pub fn paint_state(&mut self, window: &mut Window, bounds: Bounds<Pixels>) -> Painted {
-        if let Some(snapshot) = self.screen.snapshot() {
-            self.snapshot = snapshot;
-        }
-        let base = window.text_style();
-        let font = self.metrics.font;
-        let mut used = HashSet::new();
-        let mut rows = Vec::with_capacity(self.snapshot.rows.len());
-        for row in &self.snapshot.rows {
-            let mut shaped = Vec::with_capacity(row.runs.len());
-            for run in &row.runs {
-                let key = shape_key(run, font);
-                let line = if let Some(line) = self.shaped.get(&key) {
-                    line.clone()
-                } else {
-                    let line = shape(window, &base, run, font);
-                    self.shaped.insert(key, line.clone());
-                    line
-                };
-                used.insert(key);
-                shaped.push((run.x, run.width, line, run.style()));
+        if self.dirty {
+            if let Some(snapshot) = self.screen.snapshot() {
+                self.snapshot = snapshot;
             }
-            rows.push(shaped);
+            let base = window.text_style();
+            let font = self.metrics.font;
+            self.shaped_rows = Rc::new(shape_rows(
+                &mut self.shaped,
+                &self.snapshot,
+                &base,
+                font,
+                window,
+            ));
+            self.dirty = false;
         }
-        self.shaped.retain(|key, _| used.contains(key));
         Painted {
             bounds,
             metrics: self.metrics,
-            rows,
+            rows: self.shaped_rows.clone(),
             cursor: self.snapshot.cursor,
-            display_offset: self.snapshot.display_offset,
             focused: self.focus.is_focused(window),
-            failure: self.failure.clone(),
-            exit: self.exit,
         }
     }
 
@@ -318,6 +301,7 @@ impl Terminal {
             return;
         }
         self.size = size;
+        self.dirty = true;
         self.screen.resize(size);
         // a pty resize fails hard inside the library once the shell is gone, so
         // an exited terminal only resizes the screen it draws.
@@ -335,6 +319,7 @@ impl Terminal {
         }
         self.metrics = metrics;
         self.shaped.clear();
+        self.dirty = true;
         cx.notify();
     }
 
@@ -352,7 +337,7 @@ impl Terminal {
         std::mem::take(&mut self.focus_requested)
     }
 
-    pub fn write(&self, bytes: &[u8]) {
+    fn write(&self, bytes: &[u8]) {
         if let Some(session) = &self.session {
             session.write(bytes);
         }
@@ -390,12 +375,14 @@ impl Terminal {
     pub fn scroll(&mut self, lines: i32, cx: &mut Context<Self>) {
         self.screen.scroll(lines);
         self.screen.clear_selection();
+        self.dirty = true;
         cx.notify();
     }
 
     pub fn drag_start(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
         self.screen.begin_selection(line, column);
         self.dragging = true;
+        self.dirty = true;
         cx.notify();
     }
 
@@ -404,6 +391,7 @@ impl Terminal {
             return;
         }
         self.screen.extend_selection(line, column);
+        self.dirty = true;
         cx.notify();
     }
 
@@ -412,27 +400,8 @@ impl Terminal {
             return;
         }
         self.dragging = false;
+        self.dirty = true;
         cx.notify();
-    }
-
-    pub fn has_selection(&self) -> bool {
-        self.screen.has_selection()
-    }
-
-    pub fn selected_text(&self) -> Option<String> {
-        self.screen.selection_text()
-    }
-
-    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.screen.clear_selection();
-        cx.notify();
-    }
-
-    /// the element that draws this terminal.
-    pub fn element(&self, cx: &Context<Self>) -> TerminalElement {
-        TerminalElement {
-            terminal: cx.entity(),
-        }
     }
 }
 
@@ -442,16 +411,89 @@ impl Focusable for Terminal {
     }
 }
 
+/// Text the platform hands over as text rather than as keys: a composed
+/// character, a dead-key result, or the text a tool injects. Composition is not
+/// drawn before it commits, so a marked range has nothing to show yet.
+impl EntityInputHandler for Terminal {
+    fn text_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        _: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if !text.is_empty() {
+            let bytes = text.as_bytes().to_vec();
+            self.write(&bytes);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        _: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
 /// what the element paints, taken once per frame.
 pub struct Painted {
     pub bounds: Bounds<Pixels>,
     pub metrics: Metrics,
-    pub rows: Vec<Vec<Shaped>>,
+    pub rows: Rc<Vec<Vec<Shaped>>>,
     pub cursor: Option<Cursor>,
-    pub display_offset: usize,
     pub focused: bool,
-    pub failure: Option<String>,
-    pub exit: Option<Ending>,
 }
 
 impl Painted {
@@ -463,10 +505,41 @@ impl Painted {
     }
 }
 
+/// shape every run of a snapshot, reusing the shapes of runs that repeat.
+fn shape_rows(
+    cache: &mut HashMap<u64, WrappedLine>,
+    snapshot: &Snapshot,
+    base: &TextStyle,
+    font: Pixels,
+    window: &mut Window,
+) -> Vec<Vec<Shaped>> {
+    let mut used = HashSet::new();
+    let mut rows = Vec::with_capacity(snapshot.rows.len());
+    for row in &snapshot.rows {
+        let mut shaped = Vec::with_capacity(row.runs.len());
+        for run in &row.runs {
+            let key = shape_key(run, font);
+            let line = if let Some(line) = cache.get(&key) {
+                line.clone()
+            } else {
+                let line = shape(window, base, run, font);
+                cache.insert(key, line.clone());
+                line
+            };
+            used.insert(key);
+            shaped.push((run.x, run.width, line, run.style));
+        }
+        rows.push(shaped);
+    }
+    // a run that scrolled away will not come back at the same key.
+    cache.retain(|key, _| used.contains(key));
+    rows
+}
+
 fn shape_key(run: &Run, font: Pixels) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     run.text.hash(&mut hasher);
-    run.style().hash(&mut hasher);
+    run.style.hash(&mut hasher);
     f32::from(font).to_bits().hash(&mut hasher);
     hasher.finish()
 }
@@ -481,19 +554,26 @@ fn shape(window: &mut Window, base: &TextStyle, run: &Run, font_size: Pixels) ->
     let mut style = base.clone();
     style.font_family = theme::MONO.into();
     style.font_size = font_size.into();
-    style.color = color(run.fg);
+    style.color = color(run.style.fg);
     let mut text_run = style.to_run(run.text.len());
-    text_run.color = color(run.fg);
-    if run.bold() {
+    text_run.color = color(run.style.fg);
+    if run.style.bold {
         text_run.font.weight = ev_gui::FontWeight::BOLD;
     }
-    if run.italic() {
+    if run.style.italic {
         text_run.font.style = ev_gui::FontStyle::Italic;
     }
-    if run.strikethrough() {
+    if run.style.underline {
+        text_run.underline = Some(ev_gui::UnderlineStyle {
+            thickness: px(1.),
+            color: Some(color(run.style.fg)),
+            wavy: false,
+        });
+    }
+    if run.style.strikethrough {
         text_run.strikethrough = Some(ev_gui::StrikethroughStyle {
             thickness: px(1.),
-            color: Some(color(run.fg)),
+            color: Some(color(run.style.fg)),
         });
     }
     window
@@ -509,58 +589,6 @@ fn shape(window: &mut Window, base: &TextStyle, run: &Run, font_size: Pixels) ->
                 .and_then(|lines| lines.into_iter().next())
                 .expect("a space always shapes")
         })
-}
-
-/// the color a cell names, resolved on the viewer's palette.
-pub fn color(color: Color) -> Hsla {
-    match color {
-        Color::Spec(value) => {
-            rgb(u32::from(value.r) << 16 | u32::from(value.g) << 8 | u32::from(value.b)).into()
-        }
-        Color::Indexed(index) => theme::terminal(index).into(),
-        Color::Named(name) => match name {
-            NamedColor::Background => theme::terminal_ground().into(),
-            NamedColor::Foreground | NamedColor::BrightForeground => theme::text().into(),
-            NamedColor::Cursor => theme::terminal_cursor().into(),
-            NamedColor::DimForeground => theme::muted().into(),
-            other => theme::terminal(named_index(other)).into(),
-        },
-    }
-}
-
-fn named_index(name: NamedColor) -> u8 {
-    match name {
-        NamedColor::Black => 0,
-        NamedColor::Red => 1,
-        NamedColor::Green => 2,
-        NamedColor::Yellow => 3,
-        NamedColor::Blue => 4,
-        NamedColor::Magenta => 5,
-        NamedColor::Cyan => 6,
-        NamedColor::BrightBlack => 8,
-        NamedColor::BrightRed => 9,
-        NamedColor::BrightGreen => 10,
-        NamedColor::BrightYellow => 11,
-        NamedColor::BrightBlue => 12,
-        NamedColor::BrightMagenta => 13,
-        NamedColor::BrightCyan => 14,
-        NamedColor::BrightWhite => 15,
-        _ => 7,
-    }
-}
-
-/// the rgb a color query answers with.
-fn ansi_rgb(index: usize) -> Rgb {
-    let color = match u8::try_from(index) {
-        Ok(index) => theme::terminal(index),
-        Err(_) => theme::accent(),
-    };
-    let color = u32::from(color);
-    Rgb {
-        r: (color >> 16) as u8,
-        g: (color >> 8) as u8,
-        b: color as u8,
-    }
 }
 
 /// the default name of the nth terminal this process opened.
