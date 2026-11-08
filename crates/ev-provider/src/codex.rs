@@ -189,9 +189,11 @@ impl Codex {
                     return Err(crate::fault(status,&value,delay));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("Codex did not return an event stream".into()));}
-                sse::read(response,cancel,|data|state.consume(data)).await?;
-                state.response()
+                sse::read(response,cancel,|data|state.consume(data)).await
             }.await;
+            let attempt_usage = state.usage;
+            let observed = state.observed;
+            let result = result.and_then(|()| state.into_response());
             match result {
                 Ok(mut response) => {
                     usage.add(response.usage);
@@ -201,14 +203,13 @@ impl Codex {
                     return Ok(response);
                 }
                 Err(error) => {
-                    usage.add(state.usage);
+                    usage.add(attempt_usage);
                     let error = crate::chat::mask(
                         crate::with_request_id(error, request_id.as_deref()),
                         &credentials.token,
                     );
                     // a context refusal after output must not trigger session compaction.
-                    if state.observed && !compact && matches!(error.cause(), Error::ContextLimit(_))
-                    {
+                    if observed && !compact && matches!(error.cause(), Error::ContextLimit(_)) {
                         return Err(Error::Protocol(format!(
                             "Codex completion failed after output: {error}"
                         ))
@@ -647,9 +648,9 @@ impl<'a> Stream<'a> {
         }
         Ok(())
     }
-    fn compaction_response(&self) -> Result<Response, Error> {
+    fn into_compaction_response(self) -> Result<Response, Error> {
         let mut checkpoint = None;
-        for item in self.items.values() {
+        for item in self.items.into_values() {
             match item.value["type"].as_str() {
                 Some("message" | "reasoning") => {}
                 Some("compaction" | "compaction_summary") => {
@@ -663,7 +664,7 @@ impl<'a> Stream<'a> {
                                 .into(),
                         ));
                     }
-                    checkpoint = Some(item.value.clone());
+                    checkpoint = Some(item.value);
                 }
                 _ => {
                     return Err(Error::Protocol(
@@ -689,18 +690,18 @@ impl<'a> Stream<'a> {
             stats: Stats::default(),
         })
     }
-    fn response(&self) -> Result<Response, Error> {
+    fn into_response(self) -> Result<Response, Error> {
         if !self.complete {
             return Err(Error::Protocol(
                 "Codex stream has no terminal response".into(),
             ));
         }
         if self.compact {
-            return self.compaction_response();
+            return self.into_compaction_response();
         }
         let mut message = Message {
             role: "assistant".into(),
-            text: self.text.clone(),
+            text: self.text,
             ..Message::default()
         };
         let mut text = String::new();
@@ -748,9 +749,9 @@ impl<'a> Stream<'a> {
         }
         full &= completed_message || message.text.is_empty();
         let mut replay = Vec::new();
-        for item in self.items.values() {
+        for item in self.items.into_values() {
             if item.complete && (full || item.value["type"] == "reasoning") {
-                let mut value = item.value.clone();
+                let mut value = item.value;
                 if full && value["type"] == "function_call" {
                     value
                         .as_object_mut()
@@ -912,7 +913,7 @@ mod tests {
         for event in events {
             stream.consume(&serde_json::to_vec(&event)?)?;
         }
-        stream.response()
+        stream.into_response()
     }
     #[test]
     fn function_calls_need_a_unique_id_and_a_name() {
