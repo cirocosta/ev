@@ -2,6 +2,7 @@
 mod background;
 mod blobs;
 pub mod bugs;
+mod canvas;
 mod context;
 mod coordination;
 mod delegation;
