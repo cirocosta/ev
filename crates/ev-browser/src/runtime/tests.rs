@@ -639,3 +639,27 @@ mod navigation_tests {
         assert!(!url_matches("**/done", "https://example.test/done/extra"));
     }
 }
+#[test]
+fn a_vanished_active_tab_is_an_error_for_element_actions() {
+    let (parent, mut peer) = pipes();
+    let fixture = thread::spawn(move || {
+        let targets = json!({"targetInfos":[{"type":"page","targetId":"t2","title":"","url":""}]});
+        assert_eq!(respond(&mut peer, &targets)["method"], "Target.getTargets");
+        // any later request fails the action with a transport error instead.
+    });
+    let mut runtime = runtime(parent);
+    let off = AtomicBool::new(false);
+    runtime.sync_tabs(running(&off)).unwrap();
+    fixture.join().unwrap();
+    assert_eq!(runtime.active, runtime.tabs.len());
+    for result in [
+        runtime.click("#submit", running(&off)).map(drop),
+        runtime
+            .on_node("#a", "function(){}", vec![], running(&off))
+            .map(drop),
+        runtime.backend("@e1", running(&off)).map(drop),
+    ] {
+        let error = result.unwrap_err();
+        assert!(error.message.contains("no tab is active"), "{error}");
+    }
+}
