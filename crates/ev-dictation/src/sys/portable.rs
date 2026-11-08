@@ -54,7 +54,14 @@ pub fn private_source() -> CGEventSourceRef {
 
 pub fn release_source(_source: CGEventSourceRef) {}
 
-pub fn post_key(_source: CGEventSourceRef, _keycode: u16, _text: &[u16], _mark: i64) {}
+pub fn post_key(
+    _source: CGEventSourceRef,
+    _target_pid: i32,
+    _keycode: u16,
+    _text: &[u16],
+    _mark: i64,
+) {
+}
 
 /// Whether keyboard events may be tapped and posted. Always false here.
 pub fn accessibility_trusted(_prompt: bool) -> bool {

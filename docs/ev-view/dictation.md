@@ -62,8 +62,15 @@ Electron apps and terminals. Each transcript update is diffed against the text
 already on screen, so a revised word costs a few backspaces rather than a full
 retype. Line breaks become spaces so a chat box cannot send mid-sentence.
 
-Text only goes to the app that had focus when you pressed the hotkey. If focus
-moves to another app, the dictation stops.
+Text only goes to the app that had focus when you pressed the hotkey. Before
+posting each keystroke, ev checks that app still has focus; unknown or changed
+focus stops the batch. Events are addressed to the starting process so a focus
+change between the check and post cannot redirect them to another app.
+
+The same synthetic keys reach ev-view and every other app. There is no special
+composer transaction or Send guard. Within an app, keys go to the currently
+focused control and caret, so do not move the caret, switch fields, or submit
+until the final transcript arrives.
 
 ## The capsule
 

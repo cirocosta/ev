@@ -66,7 +66,7 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, key: u16, down: bool) -> CGEventRef;
     fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);
-    fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGEventPostToPid(pid: i32, event: CGEventRef);
     fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;
 
     // these return `Boolean` (unsigned char), which is not Rust's `bool`.
@@ -125,7 +125,7 @@ pub fn release_source(source: CGEventSourceRef) {
 }
 
 /// Posts one keystroke carrying `text`, marked so the hotkey tap ignores it.
-pub fn post_key(source: CGEventSourceRef, keycode: u16, text: &[u16], mark: i64) {
+pub fn post_key(source: CGEventSourceRef, target_pid: i32, keycode: u16, text: &[u16], mark: i64) {
     for key_down in [true, false] {
         // SAFETY: the event is created, configured, posted and released here;
         // `text` outlives the call that copies it.
@@ -139,7 +139,9 @@ pub fn post_key(source: CGEventSourceRef, keycode: u16, text: &[u16], mark: i64)
             }
             CGEventSetFlags(event, 0);
             CGEventSetIntegerValueField(event, kCGEventSourceUserData, mark);
-            CGEventPost(kCGHIDEventTap, event);
+            // a focus change between the guard and post must not redirect
+            // this event to a different application.
+            CGEventPostToPid(target_pid, event);
             CFRelease(event.cast_const());
         }
     }

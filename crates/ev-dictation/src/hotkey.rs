@@ -389,6 +389,23 @@ mod tap {
         }
 
         #[test]
+        fn reapplying_true_keeps_the_release_that_finishes_a_hold() {
+            let (tap, enabled, epoch, _inbox) = a_tap();
+            started(&mut tap.detector.borrow_mut());
+            crate::update_enabled(enabled, epoch, true);
+            assert!(tap.sync_enabled());
+            assert_eq!(
+                tap.detector.borrow_mut().on_key(KeyEvent::Up {
+                    keycode: sys::KEY_SPACE,
+                }),
+                Decision {
+                    swallow: true,
+                    gesture: Some(Gesture::Finish)
+                },
+            );
+        }
+
+        #[test]
         fn an_off_and_on_flip_with_no_key_in_between_still_forgets_the_hold() {
             let (tap, _enabled, epoch, _inbox) = a_tap();
             started(&mut tap.detector.borrow_mut());
