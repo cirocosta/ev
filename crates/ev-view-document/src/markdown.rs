@@ -691,8 +691,9 @@ impl Builder {
     }
 
     fn finish_image(&mut self, source: String, alt: String, bounds: ImageBounds) {
-        if self.table.is_some() {
-            // cells store styled text only; keep selectable alt in its original position.
+        if self.table.is_some() || self.heading.is_some() {
+            // cells store styled text only, and splitting a heading would turn
+            // its text into body text; keep selectable alt in its position.
             self.text(&alt);
         } else {
             self.split_image();
@@ -2229,6 +2230,20 @@ mod tests {
                 ("docs", Span::Link)
             ]
         );
+    }
+
+    #[test]
+    fn a_heading_keeps_its_text_around_images() {
+        for (source, text) in [
+            ("# Before ![alt](pic.png) After", "Before alt After"),
+            ("# ev ![b](b.svg) ![c](c.svg)", "ev b c"),
+        ] {
+            let blocks = parse_document(source);
+            assert!(
+                matches!(&blocks[..], [Block::Heading(1, i)] if i.text == text),
+                "{source}: {blocks:?}"
+            );
+        }
     }
 
     #[test]

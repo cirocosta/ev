@@ -44,7 +44,7 @@ browser links by range.
 | Function | Used for | Differences |
 |---|---|---|
 | `parse` | messages | images stay alt text in their line |
-| `parse_document` | file previews | frontmatter and images become blocks |
+| `parse_document` | file previews | frontmatter and images become blocks; in a table or heading an image stays alt text |
 | `inline` | short texts such as facts | one paragraph only, else plain text |
 
 `code_spans` only styles matched backtick spans in a prompt.
