@@ -86,6 +86,31 @@ fn argument<'a>(call: &'a ToolCall, key: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+/// What an edit call replaces and with what; an `edits` list joins its
+/// pairs in order, so a preview shows every one.
+fn replacement(call: &ToolCall) -> (Cow<'_, str>, Cow<'_, str>) {
+    match call
+        .arguments
+        .get("edits")
+        .and_then(serde_json::Value::as_array)
+    {
+        Some(edits) if !edits.is_empty() => {
+            let join = |key: &str| {
+                edits
+                    .iter()
+                    .map(|edit| edit[key].as_str().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (join("old_string").into(), join("new_string").into())
+        }
+        _ => (
+            argument(call, "old_string").into(),
+            argument(call, "new_string").into(),
+        ),
+    }
+}
+
 fn observation(result: &ToolResult) -> Option<Observation> {
     serde_json::from_str::<Observation>(&result.text)
         .ok()
@@ -867,10 +892,10 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
         "codemode" => Body::Program(Rc::new(Program::new(argument(call, "source"), &text))),
         _ if has_diff(call, result) => match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
             Some(facts) => Body::Diff(Rc::new(diff::from_facts(facts))),
-            None => Body::Diff(Rc::new(diff::from_texts(
-                argument(call, "old_string"),
-                argument(call, "new_string"),
-            ))),
+            None => {
+                let (old, new) = replacement(call);
+                Body::Diff(Rc::new(diff::from_texts(&old, &new)))
+            }
         },
         "computer" | "session_send" | "subagent" => {
             Body::Text(format!("{}\n\n{text}", json_preview(&call.arguments)))
@@ -885,7 +910,10 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
 pub fn diff_len(call: &ToolCall, result: Option<&ToolResult>) -> usize {
     match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
         Some(facts) => diff::facts_len(facts),
-        None => diff::texts_len(argument(call, "old_string"), argument(call, "new_string")),
+        None => {
+            let (old, new) = replacement(call);
+            diff::texts_len(&old, &new)
+        }
     }
 }
 
@@ -1156,7 +1184,10 @@ pub fn changes(call: &ToolCall, result: Option<&ToolResult>) -> (u64, u64) {
         return (edit.added, edit.removed);
     }
     match call.name.as_str() {
-        "edit_file" => line_changes(argument(call, "old_string"), argument(call, "new_string")),
+        "edit_file" => {
+            let (old, new) = replacement(call);
+            line_changes(&old, &new)
+        }
         "write_file" => (argument(call, "content").lines().count() as u64, 0),
         _ => (0, 0),
     }
@@ -2149,6 +2180,21 @@ mod tests {
         );
         assert_eq!(changes(&edit, Some(&result("edited a", false))), (2, 1));
         assert_eq!(changes(&edit, Some(&result("not found", true))), (0, 0));
+        let edits = call(
+            "edit_file",
+            json!({"path":"a","edits":[{"old_string":"a","new_string":"A"},{"old_string":"c","new_string":"C\nD"}]}),
+        );
+        assert_eq!(changes(&edits, Some(&result("edited a", false))), (3, 2));
+        assert_eq!(
+            diff_len(&edits, None),
+            diff_len(
+                &call(
+                    "edit_file",
+                    json!({"old_string":"a\nc","new_string":"A\nC\nD"})
+                ),
+                None
+            )
+        );
         let grep = call("grep_files", json!({"query":"x"}));
         let text = "a.go:1: x\na.go:4: x\nb/c.go:2: x\n[limit reached; narrow the search]";
         assert_eq!(

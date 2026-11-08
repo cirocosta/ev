@@ -48,7 +48,7 @@ pub(crate) struct EditArgs {
     new_string: String,
     /// Several replacements, applied in order to one text and written once.
     #[serde(default)]
-    edits: Vec<Replacement>,
+    edits: Option<Vec<Replacement>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,17 +59,20 @@ struct Replacement {
 impl EditArgs {
     /// The replacements in order, from either form but not both.
     pub(crate) fn hunks(&self) -> Result<Vec<(&str, &str)>> {
-        let hunks: Vec<_> = if self.edits.is_empty() {
-            vec![(self.old_string.as_str(), self.new_string.as_str())]
-        } else if self.old_string.is_empty() && self.new_string.is_empty() {
-            self.edits
+        let hunks: Vec<_> = match &self.edits {
+            None => vec![(self.old_string.as_str(), self.new_string.as_str())],
+            Some(edits) if edits.is_empty() => {
+                return Err(ToolError("edits must hold at least one edit".into()));
+            }
+            Some(edits) if self.old_string.is_empty() && self.new_string.is_empty() => edits
                 .iter()
                 .map(|h| (h.old_string.as_str(), h.new_string.as_str()))
-                .collect()
-        } else {
-            return Err(ToolError(
-                "pass old_string and new_string, or edits, not both".into(),
-            ));
+                .collect(),
+            Some(_) => {
+                return Err(ToolError(
+                    "pass old_string and new_string, or edits, not both".into(),
+                ));
+            }
         };
         if hunks.iter().any(|(old, _)| old.is_empty()) {
             return Err(ToolError("old_string must not be empty".into()));
@@ -401,7 +404,7 @@ fn edit_inner(directory: &Path, target: &Path, a: &EditArgs) -> Result<ToolResul
     let mut after = before.clone();
     for (index, (old, new)) in hunks.iter().enumerate() {
         let at = find_once(&after, old).map_err(|ToolError(error)| {
-            ToolError(if a.edits.is_empty() {
+            ToolError(if a.edits.is_none() {
                 error
             } else {
                 format!("edit {}: {error}", index + 1)
@@ -410,7 +413,7 @@ fn edit_inner(directory: &Path, target: &Path, a: &EditArgs) -> Result<ToolResul
         after.replace_range(at..at + old.len(), new);
     }
     atomic_write(target, &after)?;
-    let text = if a.edits.is_empty() {
+    let text = if a.edits.is_none() {
         format!("edited {}", path.display())
     } else {
         format!("edited {} ({} edits)", path.display(), hunks.len())
