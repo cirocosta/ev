@@ -1839,52 +1839,7 @@ impl Editor {
         let entity = cx.entity();
         let image = self.image.clone();
         let (width, height) = (self.width, self.height);
-        let mut layers = Vec::new();
-        let mut paths = Vec::new();
-        for (index, shape) in self.painted().into_iter().enumerate() {
-            if shape.label().is_some() {
-                if !paths.is_empty() {
-                    layers.push(path_layer(
-                        std::mem::take(&mut paths),
-                        false,
-                        entity.clone(),
-                    ));
-                }
-                if let Some(label) = labels.iter().find(|label| label.0 == index)
-                    && let Some(layer) =
-                        text_layer(std::slice::from_ref(label), self.local(), self.width, false)
-                {
-                    layers.push(layer.into_any_element());
-                }
-            } else {
-                paths.push(shape);
-            }
-        }
-        if !paths.is_empty() {
-            layers.push(path_layer(paths, false, entity.clone()));
-        }
-        let mut paths = Vec::new();
-        for (index, shape) in self.preview.iter().enumerate() {
-            if let Some(text) = shape.label() {
-                if !paths.is_empty() {
-                    layers.push(path_layer(std::mem::take(&mut paths), true, entity.clone()));
-                }
-                let label = (
-                    index + self.shapes.len() + 1,
-                    text.clone(),
-                    false,
-                    shape.color,
-                );
-                if let Some(layer) = text_layer(&[label], self.local(), self.width, true) {
-                    layers.push(layer.into_any_element());
-                }
-            } else {
-                paths.push(shape.clone());
-            }
-        }
-        if !paths.is_empty() {
-            layers.push(path_layer(paths, true, entity.clone()));
-        }
+        let layers = self.mark_layers(labels, cx);
         div()
             .id("annotation-image")
             .cursor(self.cursor())
@@ -1954,6 +1909,61 @@ impl Editor {
                     .child(error)
             }))
             .children(self.label_overlay())
+    }
+
+    fn mark_layers(
+        &self,
+        labels: &[(usize, Text, bool, Color)],
+        cx: &Context<Self>,
+    ) -> Vec<ev_gui::AnyElement> {
+        let entity = cx.entity();
+        let mut layers = Vec::new();
+        let mut paths = Vec::new();
+        for (index, shape) in self.painted().into_iter().enumerate() {
+            if shape.label().is_some() {
+                if !paths.is_empty() {
+                    layers.push(path_layer(
+                        std::mem::take(&mut paths),
+                        false,
+                        entity.clone(),
+                    ));
+                }
+                if let Some(label) = labels.iter().find(|label| label.0 == index)
+                    && let Some(layer) =
+                        text_layer(std::slice::from_ref(label), self.local(), self.width, false)
+                {
+                    layers.push(layer.into_any_element());
+                }
+            } else {
+                paths.push(shape);
+            }
+        }
+        if !paths.is_empty() {
+            layers.push(path_layer(paths, false, entity.clone()));
+        }
+        let mut paths = Vec::new();
+        for (index, shape) in self.preview.iter().enumerate() {
+            if let Some(text) = shape.label() {
+                if !paths.is_empty() {
+                    layers.push(path_layer(std::mem::take(&mut paths), true, entity.clone()));
+                }
+                let label = (
+                    index + self.shapes.len() + 1,
+                    text.clone(),
+                    false,
+                    shape.color,
+                );
+                if let Some(layer) = text_layer(&[label], self.local(), self.width, true) {
+                    layers.push(layer.into_any_element());
+                }
+            } else {
+                paths.push(shape.clone());
+            }
+        }
+        if !paths.is_empty() {
+            layers.push(path_layer(paths, true, entity.clone()));
+        }
+        layers
     }
 
     /// the native editor lives in sheet coordinates and clips at the sheet edge.

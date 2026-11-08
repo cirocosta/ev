@@ -1308,7 +1308,7 @@ fn loading_another_scene_clears_the_previous_proposal_preview(cx: &mut TestAppCo
             .preview_additions(vec![arrow((10., 20.), (80., 90.), Color::Green)], cx)
             .unwrap();
         editor.load_scene(vec![], cx).unwrap();
-        assert!(editor.preview.is_empty());
+        assert_eq!(editor.preview, Vec::<Shape>::new());
     });
 }
 
