@@ -259,7 +259,7 @@ fn a_retried_or_refused_line_is_named_once_or_not_at_all() {
     });
     ui.failed(&refused, Failure::Input(Box::new(input)))
         .unwrap();
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed.len(), 0);
 }
 
 #[test]
