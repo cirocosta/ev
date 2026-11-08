@@ -546,6 +546,10 @@ impl Process {
                 {
                     thread::sleep(Duration::from_millis(5));
                 }
+                // a server that exited closes its stdin: say where it said why.
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    return Err(err(STDIO_CLOSED));
+                }
                 Err(_) => return Err(err("MCP stdio write failed")),
             }
         }
