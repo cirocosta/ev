@@ -356,6 +356,37 @@ fn rendered_review_row_routes_to_archives(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
+fn machine_filter_preserves_branch_collapse_and_child_preview(cx: &mut TestAppContext) {
+    let mut sessions = vec![session("parent", "alpha", 2)];
+    sessions.extend((0..6).map(|n| child(&format!("child-{n}"), "alpha", 1, "parent")));
+    let (root, cx) = feed_window(cx, sessions);
+    root.update(cx, |root, cx| {
+        root.session_filter_event(&Event::Machine(Some("mac".into())), cx);
+        assert_eq!(ids(root), ["parent"]);
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let toggle = cx.debug_bounds("kids/mac/parent").unwrap();
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
+    let toggle = cx
+        .debug_bounds("kids/mac/parent")
+        .expect("machine scope keeps fold control");
+    root.update(cx, |root, _| assert_eq!(ids(root).len(), 4));
+    let more = cx.debug_bounds("children-more/mac/parent").unwrap();
+    cx.simulate_click(more.center(), ev_gui::Modifiers::default());
+    root.update(cx, |root, _| assert_eq!(ids(root).len(), 7));
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
+    root.update(cx, |root, _| assert_eq!(ids(root), ["parent"]));
+    assert!(cx.debug_bounds("children-more/mac/parent").is_none());
+    let toggle = cx.debug_bounds("kids/mac/parent").unwrap();
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
+    root.update(cx, |root, cx| {
+        assert_eq!(ids(root).len(), 7);
+        root.session_filter_event(&Event::Machine(None), cx);
+        assert_eq!(ids(root).len(), 7);
+    });
+}
+
+#[ev_gui::test]
 fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestAppContext) {
     let child = child("child", "alpha", 1, "parent");
     let (root, cx) = feed_window(cx, vec![session("parent", "alpha", 2), child]);
@@ -373,6 +404,50 @@ fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestA
     assert!(cx.debug_bounds("mac/child").is_none());
     cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
     assert!(cx.debug_bounds("mac/child").is_some());
+}
+
+#[ev_gui::test]
+fn machine_scope_keeps_search_and_project_matches_auto_expanded(cx: &mut TestAppContext) {
+    let mut sessions = vec![session("parent", "alpha", 2)];
+    sessions.extend((0..6).map(|n| child(&format!("child-{n}"), "alpha", 1, "parent")));
+    let (root, cx) = feed_window(cx, sessions);
+    for filter in [
+        Event::Query("mac".into()),
+        Event::Project(Some("\0project:alpha".into())),
+    ] {
+        root.update(cx, |root, cx| {
+            root.session_filter_event(&Event::Machine(Some("mac".into())), cx);
+            root.session_filter_event(&filter, cx);
+            assert_eq!(ids(root).len(), 7);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("kids/mac/parent").is_none());
+        assert!(cx.debug_bounds("children-more/mac/parent").is_none());
+        root.update(cx, |root, cx| {
+            root.session_filter_event(&Event::Query(String::new()), cx);
+            root.session_filter_event(&Event::Project(None), cx);
+        });
+    }
+}
+
+#[test]
+fn machine_scoped_reveal_expands_overflow_under_a_cross_machine_parent() {
+    let mut cx = TestAppContext::single();
+    let mut parent = child("parent", "alpha", 2, "origin");
+    parent.parent.as_mut().unwrap().machine = "xps".into();
+    let mut sessions = vec![parent];
+    sessions.extend((0..6).map(|n| child(&format!("child-{n}"), "alpha", n + 3, "parent")));
+    let root = root(&mut cx, sessions);
+    root.update(&mut cx, |root, _| {
+        let machines = root.machines.as_mut().unwrap();
+        let mut remote = machines[0].clone();
+        remote.server.machine = "xps".into();
+        *remote.sessions_mut().unwrap() = vec![session("origin", "alpha", 1)];
+        machines.push(remote);
+        root.activity.machine = Some("mac".into());
+        root.reveal("mac", "child-5");
+        assert!(ids(root).contains(&"child-5".into()));
+    });
 }
 
 #[test]

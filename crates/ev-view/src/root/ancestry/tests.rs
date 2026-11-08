@@ -431,6 +431,33 @@ fn folded_branches_carry_their_most_pressing_mark() {
     assert_eq!(open, [("root", Mark::Quiet), ("agent", Mark::Approval),]);
 }
 
+#[test]
+fn active_branch_work_takes_priority_over_a_failed_descendant() {
+    let mut sessions = family();
+    sessions[1].ended = Some(ev_client::Ended {
+        turn: "old".into(),
+        time: fixture::at(10),
+        status: "error".into(),
+        error: "boom".into(),
+    });
+    sessions[2].status = "running".into();
+    let all = on_mac(&sessions);
+    let forest = Forest::new(&all, &seen()).unwrap();
+    forest.walk(0, |n| assert_eq!(n.hidden, Mark::Running));
+
+    sessions[2].status = "idle".into();
+    sessions[0].status = "running".into();
+    let all = on_mac(&sessions);
+    let forest = Forest::new(&all, &seen()).unwrap();
+    forest.walk(0, |n| {
+        assert_eq!(n.hidden, Mark::Failed);
+        assert_eq!(
+            attention::mark("mac", &sessions[0], None).min(n.hidden),
+            Mark::Running
+        );
+    });
+}
+
 fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> ev_gui::Entity<Root> {
     cx.new(|cx| {
         let mut root = crate::root::fixture::root(seen(), cx);
@@ -470,7 +497,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
         for id in ["root", "agent"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
-        assert!(!root.activity.filtering());
+        assert!(!root.activity.auto_expand_branches());
         assert_eq!(
             feed_sessions(root),
             [

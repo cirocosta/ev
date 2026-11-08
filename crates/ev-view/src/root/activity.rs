@@ -56,8 +56,9 @@ impl Activity {
         desired
     }
 
-    pub fn filtering(&self) -> bool {
-        !self.query.trim().is_empty() || self.machine.is_some() || self.project.is_some()
+    /// expose matches for search and project filters; machine scope keeps manual folds.
+    pub fn auto_expand_branches(&self) -> bool {
+        !self.query.trim().is_empty() || self.project.is_some()
     }
 
     /// The caller resolves the project label from its catalog, not from execution paths.

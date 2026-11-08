@@ -218,8 +218,8 @@ impl Root {
         } else {
             s.display_title().to_string()
         };
-        // filtered matches are forced open; do not offer an ignored fold action.
-        let kids = (!self.activity.filtering())
+        // auto-expanded matches must not offer an ignored fold action.
+        let kids = (!self.activity.auto_expand_branches())
             .then(|| Self::branch(entry, fold, cx))
             .flatten();
         let mark = attention::mark(machine.as_str(), s, Some(&self.seen));

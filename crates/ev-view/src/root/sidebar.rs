@@ -66,15 +66,12 @@ impl Root {
             .forest(None, &all, &self.seen, self.listing_changes)
             && let Some(i) = forest.find(entry)
         {
-            if let Some(top) = forest.ancestors(i).last() {
-                let (machine, session) = all[top];
-                self.expanded_children
-                    .insert((machine.to_string(), session.id.clone()));
-            }
             for parent in forest.ancestors(i) {
                 let (machine, session) = all[parent];
-                self.unfolded
-                    .insert((machine.to_string(), session.id.clone()));
+                let key = (machine.to_string(), session.id.clone());
+                // machine scope can promote any ancestor to the preview's root.
+                self.expanded_children.insert(key.clone());
+                self.unfolded.insert(key);
             }
         }
     }
