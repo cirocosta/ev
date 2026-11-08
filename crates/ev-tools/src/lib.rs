@@ -1638,6 +1638,14 @@ mod tests {
             json!({"command":"printf ok","yield_ms":1000,"yield_time_ms":5000}),
         );
         assert!(both.failed, "{}", both.text);
+        assert!(both.text.contains("yield_time_ms"), "{}", both.text);
+        // the alias bounds the wait like yield_ms does.
+        let short = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"sleep 1","yield_time_ms":10}),
+        ));
+        assert_eq!(short["running"], true);
         let long = observation(&run(
             &tools,
             "shell",
