@@ -1227,7 +1227,6 @@ mod tests {
     }
     #[test]
     fn an_unreadable_explicit_root_is_an_error() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
         let blocked = directory.path().join("blocked");
