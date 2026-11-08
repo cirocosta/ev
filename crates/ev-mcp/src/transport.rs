@@ -342,6 +342,41 @@ fn rpc_refusal(value: &Value) -> Option<String> {
         reason.chars().take(1024).collect::<String>()
     ))
 }
+/// The outcome of a request answered with a failure status. A 4xx body that
+/// is a JSON-RPC error for the request is its reply, so a call quotes the
+/// reason as it would from a 200; a 4xx was refused, anything else is unknown.
+async fn refused(
+    status: reqwest::StatusCode,
+    response: &mut reqwest::Response,
+    id: Option<u64>,
+) -> std::result::Result<Option<Value>, Failure> {
+    if status.is_client_error()
+        && let Some(id) = id
+        && let Some(reply) = rpc_error_body(response, id).await
+    {
+        return Ok(Some(reply));
+    }
+    let error = err(format!("MCP HTTP status {}", status.as_u16()));
+    Err(if status.is_client_error() {
+        Failure::Refused(error)
+    } else {
+        Failure::Unknown(error)
+    })
+}
+/// A JSON-RPC error answering request `id`, read from at most 64 KiB of a
+/// refused response's body; anything else gives no reason.
+async fn rpc_error_body(response: &mut reqwest::Response, id: u64) -> Option<Value> {
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > 64 << 10 {
+            return None;
+        }
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    (value.get("id").and_then(Value::as_u64) == Some(id) && rpc_refusal(&value).is_some())
+        .then_some(value)
+}
 fn rpc_result(mut value: Value) -> Result<Value> {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(err("invalid MCP JSON-RPC response"));
@@ -640,12 +675,9 @@ impl Http {
                 })?;
                 let status = response.status();
                 if !status.is_success() {
-                    let error = err(format!("MCP HTTP status {}", status.as_u16()));
-                    return Err(if status.is_client_error() {
-                        Failure::Refused(error)
-                    } else {
-                        Failure::Unknown(error)
-                    });
+                    return refused(status, &mut response, id)
+                        .await
+                        .map(|reply| (reply, None));
                 }
                 let session = response
                     .headers()

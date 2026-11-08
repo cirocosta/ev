@@ -1381,6 +1381,28 @@ done
         assert_eq!(manager.health()[0].status, "connected");
     }
     #[test]
+    fn an_http_4xx_with_a_json_rpc_error_gives_the_server_s_reason() {
+        let (_dir, config) = fixture();
+        let address = scripted_http(|value| {
+            (value["method"] == "tools/call").then(|| {
+                http_reply(
+                    "400 Bad Request",
+                    &json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"text is required"}}).to_string(),
+                )
+            })
+        });
+        let (mut manager, name) = selected_http(address, config);
+        let error = manager
+            .call(&name, &json!({}), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("MCP error -32602: text is required"),
+            "{error}"
+        );
+        assert_eq!(manager.health()[0].status, "connected");
+    }
+    #[test]
     fn http_4xx_keeps_the_connection_and_an_uncertain_status_does_not() {
         for (status, kept) in [("401 Unauthorized", true), ("500 Server Error", false)] {
             let (_dir, config) = fixture();
