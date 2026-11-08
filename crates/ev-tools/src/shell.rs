@@ -62,6 +62,8 @@ pub struct Observation {
     pub truncated: bool,
     #[serde(skip)]
     pub elapsed: Duration,
+    #[serde(skip)]
+    pub(crate) failure_like_output: bool,
     /// The bytes written since the last observation; a character split
     /// across observations counts where it was written.
     #[serde(skip)]
@@ -120,6 +122,55 @@ struct State {
     ended: Option<Instant>,
     drained: bool,
     stop_reader: Option<Instant>,
+    // diagnostic recognition outlives each consumable presentation buffer.
+    failure_output: FailureOutput,
+}
+
+/// a bounded recognizer, not proof of failure: fixtures and expected panics can
+/// match too. keep only a candidate line prefix and progress through one token,
+/// so reads and observations can split a diagnostic without retaining output.
+#[derive(Default)]
+struct FailureOutput {
+    seen: bool,
+    prefix: Vec<u8>,
+    past_prefix: bool,
+    panic_at: usize,
+}
+impl FailureOutput {
+    fn read(&mut self, chunk: &[u8]) {
+        const PREFIXES: &[&[u8]] = &[
+            b"error[E",
+            b"test result: FAILED",
+            b"--- FAIL:",
+            b"Traceback (most recent call last)",
+        ];
+        const PANIC: &[u8] = b"panicked at";
+        for &byte in chunk {
+            if self.seen {
+                return;
+            }
+            self.panic_at = if byte == PANIC[self.panic_at] {
+                self.panic_at + 1
+            } else {
+                usize::from(byte == PANIC[0])
+            };
+            if self.panic_at == PANIC.len() {
+                self.seen = true;
+                return;
+            }
+            if byte == b'\n' {
+                self.prefix.clear();
+                self.past_prefix = false;
+            } else if !self.past_prefix {
+                if self.prefix.is_empty() && byte.is_ascii_whitespace() {
+                    continue;
+                }
+                self.prefix.push(byte);
+                self.seen = PREFIXES.contains(&self.prefix.as_slice());
+                self.past_prefix = !PREFIXES.iter().any(|p| p.starts_with(&self.prefix));
+            }
+        }
+    }
 }
 /// How often an observation checks again for a cancel flag set without
 /// [`Manager::wake`].
@@ -698,6 +749,7 @@ impl Process {
             running: state.ended.is_none(),
             exit_code: state.exit_code,
             output: String::new(),
+            failure_like_output: state.failure_output.seen,
             output_bytes,
             output_lines,
             truncated: std::mem::take(&mut state.truncated),
@@ -795,6 +847,7 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
             Ok(n) => {
                 let mut state = lock(&output_state.0);
                 let chunk = &buffer[..n];
+                state.failure_output.read(chunk);
                 state.written += n as u64;
                 state.newlines += memchr::memchr_iter(b'\n', chunk).count() as u64;
                 state.ends_line = chunk.last() == Some(&b'\n');
@@ -877,6 +930,40 @@ mod construction_tests {
             assert_eq!(backgrounds(command), background, "{command}");
         }
     }
+    #[test]
+    fn failure_output_recognition_is_bounded_and_survives_chunk_boundaries() {
+        for text in [
+            "error[E0308]: mismatch\n",
+            "  test result: FAILED\n",
+            "\t--- FAIL: TestExample\n",
+            "Traceback (most recent call last):\n",
+            "thread 'expected' panicked at fixture.rs:1\n",
+        ] {
+            for split in 0..=text.len() {
+                let mut diagnostic = FailureOutput::default();
+                diagnostic.read(&text.as_bytes()[..split]);
+                diagnostic.read(&text.as_bytes()[split..]);
+                assert!(diagnostic.seen, "{text:?} split at {split}");
+            }
+        }
+        let mut diagnostic = FailureOutput::default();
+        for _ in 0..1000 {
+            diagnostic.read(b" ");
+        }
+        diagnostic.read(b"test result: FAI");
+        assert!(!diagnostic.seen);
+        diagnostic.read(b"LED");
+        assert!(diagnostic.seen);
+        let mut clean = FailureOutput::default();
+        for _ in 0..1000 {
+            clean.read(b"arbitrary text error[E0308]: a quoted example ");
+            assert!(clean.prefix.len() <= 32);
+        }
+        assert!(!clean.seen);
+        clean.read(b"\n--- FAIL: real line prefix");
+        assert!(clean.seen);
+    }
+
     #[test]
     fn only_an_unfinished_character_is_cut() {
         let crab = "🦀".as_bytes();

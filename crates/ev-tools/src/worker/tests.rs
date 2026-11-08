@@ -42,6 +42,35 @@ fn remote() -> (tempfile::TempDir, Arc<Remote>, Arc<AtomicUsize>) {
 }
 
 #[test]
+fn structured_command_yields_are_checked_before_reaching_the_worker() {
+    let (dir, remote, connects) = remote();
+    let local = tempfile::tempdir().unwrap();
+    let tools = ToolSet::new(local.path().to_path_buf(), BTreeMap::new()).with_runner(remote);
+    for name in ["shell", "experiment"] {
+        for waits in [
+            json!({"yield_ms":0}),
+            json!({"yield_ms":99}),
+            json!({"yield_time_ms":0}),
+            json!({"yield_time_ms":99}),
+            json!({"yield_ms":100,"yield_time_ms":0}),
+        ] {
+            let mut arguments = waits;
+            arguments["command"] = json!("printf should-not-run");
+            if name == "experiment" {
+                arguments["hypothesis"] = json!("h");
+                arguments["expected"] = json!("e");
+            }
+            let (result, _) =
+                tools.execute_structured(&call(name, arguments), &AtomicBool::new(false));
+            assert!(result.failed, "{}", result.text);
+            assert_eq!(connects.load(Ordering::Relaxed), 0);
+        }
+    }
+    crate::tests::check_structured_command_yields(&tools, dir.path());
+    assert!(std::fs::read_dir(local.path()).unwrap().next().is_none());
+}
+
+#[test]
 fn core_tools_run_in_the_worker_and_others_stay_local() {
     let (dir, remote, connects) = remote();
     // the session's own directory differs; core tools must not touch it.

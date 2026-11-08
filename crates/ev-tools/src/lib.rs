@@ -440,11 +440,13 @@ impl ToolSet {
         }
         // a step that outlives its wait fails with its effects done, so a
         // wait too short for any command must fail before those effects.
-        if starts_command(call)
-            && call.arguments["yield_ms"]
-                .as_u64()
-                .is_some_and(|ms| ms < MIN_STEP_YIELD_MS)
-        {
+        let command_yield = match command_yield(call) {
+            Ok(wait) => wait,
+            Err(error) => {
+                return (ToolResult::failure(error), codemode::Data::FromText);
+            }
+        };
+        if command_yield.is_some_and(|ms| ms < MIN_STEP_YIELD_MS) {
             return (
                 ToolResult::failure(format!(
                     "the command did not start: a program waits for each command, so yield_ms must be at least {MIN_STEP_YIELD_MS}; omit it, or end the command with & to leave it running"
@@ -629,12 +631,16 @@ impl ToolSet {
         if action == ShellAction::Poll && observation.running && observation.output.is_empty() {
             value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
         }
-        // a success status is the status of the command that ended the list.
         if !observation.running
             && observation.exit_code == Some(0)
-            && let Some(reason) = contradiction(&observation.output)
+            && observation.failure_like_output
         {
-            value["warning"] = json!(reason);
+            value["warning"] = json!(
+                "possible output/status mismatch: the command exited 0 after failure-like text; \
+                 fixtures or expected panics can also produce that text, so verify the outcome. \
+                 For pipelines use `set -o pipefail`; for command lists run commands directly, \
+                 check their statuses, or chain them with `&&`"
+            );
         }
         // a caller that asked to wait longer should know it did not.
         if requested > MAX_YIELD_MS {
@@ -733,30 +739,23 @@ fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
     }
 }
 
-/// A success exit whose output reports a failure: a pipeline or a `;` list
-/// reports only the status of the command that ended it, so the failure above
-/// it is real and the exit code alone misleads.
-fn contradiction(output: &str) -> Option<&'static str> {
-    let failed = output.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("error[E")
-            || line.starts_with("test result: FAILED")
-            || line.starts_with("--- FAIL:")
-            || line.starts_with("Traceback (most recent call last)")
-            || line.contains("panicked at")
-    });
-    failed.then_some(
-        "the command exited 0 but its output reports a failure: a pipeline or a `;` list \
-         reports only the last command's status, so run that command directly, or under \
-         `set -o pipefail`",
-    )
-}
-
-/// Whether this call starts a command, rather than observing one.
-fn starts_command(call: &ToolCall) -> bool {
+/// the effective explicit wait, after validation and alias normalization, for
+/// a call that starts a command. keep the original arguments for runner dispatch
+/// and alias notices; local and runner-backed calls share this admission check.
+fn command_yield(call: &ToolCall) -> Result<Option<u64>> {
     match call.name.as_str() {
-        "shell" => shell_args(&call.arguments).is_ok_and(|a| a.action == "run"),
-        name => name == "experiment",
+        "shell" => {
+            let a = shell_args(&call.arguments)?;
+            Ok((validate_shell(&a)? == ShellAction::Run)
+                .then_some(a.yield_ms)
+                .flatten())
+        }
+        "experiment" => {
+            let mut a: ExperimentArgs = decode(&call.arguments)?;
+            a.validate()?;
+            Ok(a.yield_ms)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1895,7 +1894,109 @@ mod tests {
         assert!(tools.shells.settled());
     }
     #[test]
-    fn a_success_exit_that_hides_a_failure_is_flagged() {
+    fn structured_command_yields_are_checked_before_execution() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        check_structured_command_yields(&tools, directory.path());
+    }
+
+    // shared with the worker test: invalid waits must not even reach a runner.
+    pub(crate) fn check_structured_command_yields(tools: &ToolSet, directory: &Path) {
+        let cancelled = AtomicBool::new(false);
+        let mut violations = Vec::new();
+        for name in ["shell", "experiment"] {
+            for field in ["yield_ms", "yield_time_ms"] {
+                for ms in [0, 99, 100] {
+                    let marker = format!("{name}-{field}-{ms}");
+                    let mut arguments = json!({"command":format!("printf ran > {marker}")});
+                    if name == "experiment" {
+                        arguments["hypothesis"] = json!("h");
+                        arguments["expected"] = json!("e");
+                    }
+                    arguments[field] = json!(ms);
+                    let (result, _) = tools.execute_structured(&call(name, arguments), &cancelled);
+                    let ran = directory.join(&marker).exists();
+                    if ms < 100 {
+                        if !result.failed || !result.text.contains("command did not start") || ran {
+                            violations.push(format!("{marker}: ran={ran}, {}", result.text));
+                        }
+                    } else {
+                        // 100 ms permits a start, but does not promise completion.
+                        if result.failed {
+                            let shell = result.facts.as_ref().unwrap().shell.as_ref().unwrap();
+                            let ended = observation(&run(
+                                tools,
+                                "shell",
+                                json!({"action":"poll", "id":shell.id, "yield_ms":2000}),
+                            ));
+                            assert_eq!(ended["exit_code"], 0);
+                        }
+                        assert!(directory.join(&marker).exists(), "{marker}");
+                    }
+                }
+            }
+            for (canonical, alias) in [(100, 0), (0, 100), (100, 101)] {
+                let mut arguments = json!({"command":"printf ran > disagreement",
+                    "yield_ms":canonical,"yield_time_ms":alias});
+                if name == "experiment" {
+                    arguments["hypothesis"] = json!("h");
+                    arguments["expected"] = json!("e");
+                }
+                let (result, _) = tools.execute_structured(&call(name, arguments), &cancelled);
+                assert!(result.failed, "{}", result.text);
+                if !result.text.contains("disagrees") || directory.join("disagreement").exists() {
+                    violations.push(format!("{name} disagreement: {}", result.text));
+                }
+            }
+        }
+        assert!(violations.is_empty(), "{}", violations.join("\n"));
+        assert_eq!(tools.shells().len(), 4, "only accepted waits start shells");
+    }
+
+    #[test]
+    fn a_failure_advisory_survives_partial_observations() {
+        for (prefix, suffix) in [
+            ("error[E0308]: mismatch\\n", ""),
+            ("test result: FAI", "LED\\n"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let tools = set(directory.path());
+            let command = format!(
+                "printf '{prefix}'; while [ ! -e continue ]; do sleep 0.01; done; printf '{suffix}'; true"
+            );
+            let mut started = observation(&run(
+                &tools,
+                "shell",
+                json!({"command":command, "yield_ms":100}),
+            ));
+            // hold the command at a file gate until the early output was consumed.
+            for _ in 0..10 {
+                if !started["output"].as_str().unwrap().is_empty() {
+                    break;
+                }
+                started = observation(&run(
+                    &tools,
+                    "shell",
+                    json!({"action":"poll", "id":started["id"], "yield_ms":200}),
+                ));
+            }
+            assert_eq!(started["running"], true);
+            assert_eq!(started["output"], prefix.replace("\\n", "\n"));
+            fs::write(directory.path().join("continue"), "").unwrap();
+            let ended = observation(&run(
+                &tools,
+                "shell",
+                json!({"action":"poll", "id":started["id"], "yield_ms":2000}),
+            ));
+            assert_eq!(ended["running"], false);
+            assert_eq!(ended["exit_code"], 0);
+            assert_eq!(ended["output"], suffix.replace("\\n", "\n"));
+            assert!(ended["warning"].is_string(), "{ended}");
+        }
+    }
+
+    #[test]
+    fn a_zero_exit_with_failure_like_output_gets_only_an_advisory() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
         let hidden = observation(&run(
@@ -1906,7 +2007,24 @@ mod tests {
         assert_eq!(hidden["exit_code"], 0);
         let warning = hidden["warning"].as_str().unwrap();
         assert!(warning.contains("exited 0"), "{warning}");
-        assert!(warning.contains("pipefail"), "{warning}");
+        assert!(
+            warning.contains("possible output/status mismatch"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("For pipelines use `set -o pipefail`"),
+            "{warning}"
+        );
+        assert!(warning.contains("command lists"), "{warning}");
+        // a successful fixture or expected panic can match: this proves no failure.
+        let expected_panic = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf \"thread 'expected' panicked at fixture.rs:1\\n\"; true"}),
+        ));
+        assert_eq!(expected_panic["exit_code"], 0);
+        let warning = expected_panic["warning"].as_str().unwrap();
+        assert!(warning.contains("fixtures or expected panics"), "{warning}");
         // output that reports nothing keeps the result plain.
         let clean = observation(&run(
             &tools,
