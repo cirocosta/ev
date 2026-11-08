@@ -28,7 +28,7 @@ whole workspace.
 | `ev-server`, `ev-session` | HTTP service and local daemon lifecycle; durable session ownership, execution and recovery |
 | `ev-protocol`, `ev-client` | Session event types and their fold; a blocking client of the server API |
 | `ev-provider` | Native model transports, machine credentials and the Claude Code adapter |
-| `ev-tools`, `ev-browser`, `ev-computer`, `ev-mcp`, `ev-voice` | Session-owned tools, Chrome control, desktop control, MCP clients, dictation and audio capture |
+| `ev-tools`, `ev-browser`, `ev-computer`, `ev-mcp`, `ev-voice`, `ev-dictation` | Session-owned tools, Chrome control, desktop control, MCP clients, dictation and audio capture, and the viewer's computer-wide dictation |
 | `ev-store`, `ev-remote`, `ev-vm` | Project resources and memory; worker bundles, SSH workers and tailnet discovery; Firecracker lifecycle |
 | `ev-mermaid`, `ev-visuals`, `ev-validate` | Mermaid parsing and layout; bounded SVG preparation; headless validation of chat visuals |
 | `ev-view`, `ev-view-ui`, `ev-view-editor`, `ev-view-document` | The macOS viewer, its shared controls, file editor and document presentation |

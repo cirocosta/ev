@@ -109,6 +109,10 @@ marking children and unreachable machines.
 | `EV_VIEW_THEME` | `light` or `dark` overrides the system appearance |
 | `EV_VIEW_TRACE` | frame tracing; see [components](components.md#perf-instrumentation) |
 | `EV_VIEW_SOUNDS` | `0` turns off notification sounds |
+| `EV_VIEW_DICTATION` | `0` keeps the dictation keyboard tap out of a debug build |
+| `EV_DICTATION_INPUT` | a PCM16 mono 24 kHz WAV replaces the microphone; see [dictation](dictation.md) |
+| `EV_DICTATION_DEBUG` | logs gestures, update kinds, tap delays and delivery delays to `~/Library/Logs/ev-dictation.log` |
+| `EV_DICTATION_PREVIEW_STEADY` | with `dictation-preview`, shows steady synthetic peaks for frame-cadence checks |
 | `EV_VIEW_PERF_HISTORY` | overrides where `ev-view perf` appends its run history |
 | `EV_PERF_QOS` | when set, perf runs skip the user-interactive thread class |
 | `EV_ALLOC_SITES` | `N`: sample every Nth allocation's stack (needs `alloc-sites`) |
