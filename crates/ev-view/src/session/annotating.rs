@@ -38,6 +38,7 @@ impl SessionView {
         !self.canvases.local.is_empty()
             || self.canvas_dirty(cx)
             || self.canvas_review_has_local_work(cx)
+            || self.canvas_history_has_pending()
             || (self.canvases.loading && self.canvases.draft.is_some())
             || self
                 .canvases

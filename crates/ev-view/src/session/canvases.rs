@@ -11,6 +11,9 @@ use ev_gui::{
 };
 use ev_protocol::{CanvasMark, CanvasSave, CanvasScene, CanvasState};
 
+#[path = "canvas_history.rs"]
+mod history;
+
 use super::SessionView;
 
 #[path = "canvas_review.rs"]
@@ -37,6 +40,7 @@ pub(super) struct Library {
     pub(super) scenes: Vec<CanvasScene>,
     review: review::Review,
     pub(super) local: Vec<Transfer>,
+    history: history::History,
     pub(super) draft: Option<Draft>,
     editor: Option<Surface>,
     pub(super) loading: bool,
@@ -61,7 +65,11 @@ struct Surface {
 
 impl Library {
     pub(super) fn new(cx: &mut Context<SessionView>) -> Self {
-        cx.on_release(|view, cx| view.canvases.free(cx)).detach();
+        cx.on_release(|view, cx| {
+            view.canvases.free(cx);
+            view.canvases.history.free(cx);
+        })
+        .detach();
         Self::default()
     }
 
@@ -77,6 +85,7 @@ impl Library {
     /// Keep the complete server history; callers select the latest revision.
     pub(super) fn replace_history(&mut self, state: CanvasState) {
         self.review.replace(&state);
+        self.history.reconcile(&state);
         self.scenes = state.scenes;
     }
 
@@ -330,6 +339,7 @@ impl SessionView {
         let decisions = std::mem::take(&mut state.decisions);
         self.canvases.replace_history(state);
         self.reconcile_canvas_review(&decisions, cx);
+        self.canvas_history_changed(cx);
         self.panes.box_changed();
         cx.notify();
     }
@@ -372,6 +382,7 @@ impl SessionView {
             || self.takes().is_some()
             || self.canvases.loading
             || self.canvases.review.pending()
+            || self.canvas_history_has_pending()
         {
             self.canvas_failed(
                 "Canvas is read-only or another request is in progress".into(),
@@ -472,6 +483,7 @@ impl SessionView {
                     Ok(scene) => {
                         if view.canvases.draft.as_mut().is_some_and(|draft| draft.saved(scene.clone())) {
                             view.canvases.scenes.push(scene.clone());
+                            view.canvas_history_changed(cx);
                             view.canvases.error = None;
                             if let Some(surface) = &view.canvases.editor { surface.editor.update(cx, Editor::finish_saving); }
                             if view.canvases.attach_after_save && !view.canvas_dirty(cx) {
@@ -637,6 +649,36 @@ impl SessionView {
                 }),
             ));
         }
+        if self.initial.is_none()
+            && let Some(saved) = &draft.saved
+        {
+            let id = saved.id.clone();
+            header = header
+                .child(button("canvas-history", "Revision history").on_click(
+                    cx.listener(move |view, _, _, cx| view.open_canvas_history(&id, cx)),
+                ));
+            let latest_revision = self
+                .canvases
+                .latest()
+                .into_iter()
+                .find(|scene| scene.id == saved.id)
+                .map_or(saved.revision, |scene| scene.revision);
+            if latest_revision > saved.revision {
+                let id = saved.id.clone();
+                header = header
+                    .child(format!(
+                        "Open draft based on revision {}; latest saved is {}",
+                        saved.revision, latest_revision
+                    ))
+                    .child(
+                        button("canvas-open-latest", "Open latest alongside draft").on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.open_canvas_history(&id, cx);
+                            }),
+                        ),
+                    );
+            }
+        }
         if self.takes().is_some() && !self.transcript.state.closed {
             header = header.child(
                 button("canvas-take-control", "Take control")
@@ -665,6 +707,19 @@ impl SessionView {
             .child(header);
         if let Some(error) = self.canvases.error.clone() {
             panel = panel.child(div().text_color(crate::theme::danger()).child(error));
+            if self.initial.is_none()
+                && let Some(saved) = &draft.saved
+            {
+                let id = saved.id.clone();
+                panel = panel.child(
+                    button("canvas-conflict-latest", "Open latest alongside draft").on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.open_canvas_history(&id, cx);
+                            view.refresh_canvases(cx);
+                        }),
+                    ),
+                );
+            }
         }
         panel = panel.child(self.canvas_review_panel(cx));
         if self.canvases.confirm_attach {
@@ -731,55 +786,78 @@ impl SessionView {
             for (index, scene) in self.canvases.latest().into_iter().enumerate() {
                 let scene = scene.clone();
                 let label = format!("{} · revision {}", scene.name, scene.revision);
+                let history_id = scene.id.clone();
                 list = list.child(
                     div()
-                        .id(("canvas-scene", index))
-                        .debug_selector(move || format!("canvas-scene-{index}"))
-                        .cursor_pointer()
-                        .child(label)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if !view.finish_canvas_edit(cx) {
-                                return;
-                            }
-                            if view.canvases.loading
-                                || view.canvases.review.blocks_close(cx)
-                                || view
-                                    .canvases
-                                    .draft
-                                    .as_ref()
-                                    .is_some_and(|draft| draft.pending.is_some())
-                            {
-                                view.canvases.error = Some(
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id(("canvas-scene", index))
+                                .debug_selector(move || format!("canvas-scene-{index}").into())
+                                .cursor_pointer()
+                                .child(label)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    if !view.finish_canvas_edit(cx) {
+                                        return;
+                                    }
+                                    if view.canvases.loading
+                                        || view.canvases.review.blocks_close(cx)
+                                        || view.canvas_history_has_pending()
+                                        || view
+                                            .canvases
+                                            .draft
+                                            .as_ref()
+                                            .is_some_and(|draft| draft.pending.is_some())
+                                    {
+                                        view.canvases.error = Some(
                                     "Resolve the pending request before opening another canvas"
                                         .into(),
                                 );
-                                cx.notify();
-                                return;
-                            }
-                            let empty_new =
-                                view.canvases
-                                    .draft
-                                    .as_ref()
-                                    .is_some_and(|draft| draft.saved.is_none())
-                                    && view.canvases.editor.as_ref().is_some_and(|surface| {
-                                        !surface.editor.read(cx).has_marks()
-                                    });
-                            if view.canvas_dirty(cx) && !empty_new {
-                                view.canvases.error = Some(
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let empty_new = view
+                                        .canvases
+                                        .draft
+                                        .as_ref()
+                                        .is_some_and(|draft| draft.saved.is_none())
+                                        && view.canvases.editor.as_ref().is_some_and(|surface| {
+                                            !surface.editor.read(cx).has_marks()
+                                        });
+                                    if view.canvas_dirty(cx) && !empty_new {
+                                        view.canvases.error = Some(
                                     "Save or discard this draft before opening another canvas"
                                         .into(),
                                 );
-                                cx.notify();
-                                return;
-                            }
-                            view.open_canvas_draft(Draft::from_scene(scene.clone()), window, cx);
-                        })),
+                                        cx.notify();
+                                        return;
+                                    }
+                                    view.open_canvas_draft(
+                                        Draft::from_scene(scene.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .when(self.initial.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .id(("canvas-scene-history", index))
+                                    .debug_selector(move || format!("canvas-scene-history-{index}"))
+                                    .cursor_pointer()
+                                    .child("History")
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.open_canvas_history(&history_id, cx);
+                                    })),
+                            )
+                        }),
                 );
             }
             panel = panel.child(list);
         }
-        panel = if let Some(image) = &surface.readonly_image {
-            panel.child(
+        let content = if let Some(image) = &surface.readonly_image {
+            div().flex().flex_1().min_w_0().min_h_0().child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -787,11 +865,16 @@ impl SessionView {
                     .child(ev_gui::img(image.clone()).w_full().h_full()),
             )
         } else if read_only {
-            panel.child(div().flex_1().child(
-                "Session closed. The local draft is retained but cannot be edited or saved.",
-            ))
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(div().flex_1().child(
+                    "Session closed. The local draft is retained but cannot be edited or saved.",
+                ))
         } else {
-            panel.child(
+            div().flex().flex_1().min_w_0().min_h_0().child(
                 div()
                     .debug_selector(|| "canvas-editor-frame".into())
                     .flex_1()
@@ -800,6 +883,7 @@ impl SessionView {
                     .child(surface.editor.clone()),
             )
         };
+        panel = panel.child(content.children(self.canvas_history_panel(cx)));
         let viewport = window.viewport_size();
         Some(
             deferred(

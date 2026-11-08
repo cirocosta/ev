@@ -23,6 +23,36 @@ fn scene(id: &str, revision: u64) -> CanvasScene {
     }
 }
 
+#[ev_gui::test]
+fn saved_canvas_exposes_read_only_history(cx: &mut ev_gui::TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let (tx, rx) = async_channel::unbounded();
+        std::mem::forget(tx);
+        SessionView::with_feed(
+            "local".into(),
+            "canvas-session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
+    let saved = scene(&"a".repeat(32), 1);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.canvases.scenes.push(saved.clone());
+            view.open_canvas_draft(Draft::from_scene(saved), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("canvas-history").is_some(),
+        "saved revisions need an independent read-only history action"
+    );
+}
+
 #[test]
 fn latest_uses_revision_not_wire_order_and_keeps_history() {
     let mut library = Library::default();
