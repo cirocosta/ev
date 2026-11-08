@@ -133,6 +133,23 @@ impl Session {
 fn valid_reference(reference: &str) -> bool {
     ev_protocol::is_lower_hex(reference, 64)
 }
+pub(crate) fn verify_canvas_preview(data: &[u8], preview: &ev_protocol::Attachment) -> Result<()> {
+    let actual = describe(data)?;
+    if actual["mime"] != "image/png"
+        || actual["mime"] != preview.mime
+        || actual["size"] != preview.size
+        || actual["width"] != preview.width
+        || actual["height"] != preview.height
+        || preview.width > 2048
+        || preview.height > 2048
+    {
+        return Err(SessionError::invalid("canvas preview metadata mismatch"));
+    }
+    image::load_from_memory_with_format(data, image::ImageFormat::Png)
+        .map_err(|_| SessionError::invalid("canvas preview is not a valid PNG"))?;
+    Ok(())
+}
+
 fn describe(data: &[u8]) -> Result<Value> {
     let format = image::guess_format(data)
         .map_err(|_| SessionError::invalid("attachments must be PNG, JPEG, or GIF images"))?;

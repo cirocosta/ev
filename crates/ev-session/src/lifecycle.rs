@@ -428,10 +428,20 @@ impl Manager {
     fn copy_branch_blobs(&self, source: &str, stage: &Path, events: &[Value]) -> Result<()> {
         let source_dir = self.config.directory.join(format!("{source}.blobs"));
         let mut references = std::collections::BTreeSet::new();
+        let mut canvas_previews = Vec::new();
         for event in events {
             for field in ["input", "message", "codemode_result"] {
                 for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
                     references.insert(text(attachment, "ref").to_owned());
+                }
+            }
+            for preview in [
+                &event["canvas_save"]["scene"]["preview"],
+                &event["canvas_decision"]["preview"],
+            ] {
+                if !preview.is_null() {
+                    references.insert(text(preview, "ref").to_owned());
+                    canvas_previews.push(preview);
                 }
             }
         }
@@ -460,6 +470,13 @@ impl Manager {
                 .read_to_end(&mut data)?;
             if data.len() > crate::MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
                 return Err(SessionError::invalid("attachment hash mismatch"));
+            }
+            for preview in canvas_previews
+                .iter()
+                .filter(|p| text(p, "ref") == reference)
+            {
+                let preview = serde_json::from_value((*preview).clone())?;
+                crate::blobs::verify_canvas_preview(&data, &preview)?;
             }
             total += data.len();
             if total > 128 << 20 {
@@ -2466,6 +2483,55 @@ mod tests {
         let boundary = lock(&source.inner).state.last_seq;
         let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
         assert_eq!(fork.blob(&reference).unwrap(), bytes);
+    }
+
+    #[test]
+    fn fork_copies_and_checks_canvas_preview_history() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let id = text(&source.info(), "id").to_owned();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(1, 1)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let preview = source.put_blob(&bytes).unwrap();
+        let events = vec![
+            json!({"canvas_save":{"scene":{"preview":preview}}}),
+            json!({"canvas_decision":{"preview":preview}}),
+        ];
+        let stage = fixture.root.join("canvas-stage");
+        fs::create_dir_all(&stage).unwrap();
+        fixture
+            .manager
+            .copy_branch_blobs(&id, &stage, &events)
+            .unwrap();
+        assert_eq!(
+            fs::read(stage.join("blobs").join(text(&preview, "ref"))).unwrap(),
+            bytes
+        );
+
+        let bad_stage = fixture.root.join("canvas-bad-stage");
+        fs::create_dir_all(&bad_stage).unwrap();
+        let mut bad = preview.clone();
+        bad["width"] = json!(2);
+        assert!(
+            fixture
+                .manager
+                .copy_branch_blobs(
+                    &id,
+                    &bad_stage,
+                    &[json!({"canvas_save":{"scene":{"preview":bad}}})]
+                )
+                .is_err()
+        );
+        fs::remove_file(source.blob_directory().join(text(&preview, "ref"))).unwrap();
+        assert!(
+            fixture
+                .manager
+                .copy_branch_blobs(&id, &bad_stage, &events)
+                .is_err()
+        );
     }
 
     #[test]
