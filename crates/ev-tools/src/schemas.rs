@@ -30,9 +30,9 @@ pub(crate) fn core() -> Vec<Tool> {
         ),
         spec(
             "edit_file",
-            "Replace exactly one old_string occurrence. Read the file first and include enough context for uniqueness.",
-            json!({"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}}),
-            &["path", "old_string", "new_string"],
+            "Replace exactly one old_string occurrence. Read the file first and include enough context for uniqueness. For several changes to one file, pass edits instead: they apply in order, each to the text the previous left, and are written together or not at all.",
+            json!({"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"],"additionalProperties":false}}}),
+            &["path"],
         ),
         spec(
             "glob_files",

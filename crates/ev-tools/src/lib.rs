@@ -346,9 +346,7 @@ impl ToolSet {
             }
             "edit_file" => {
                 let a: files::EditArgs = decode(&call.arguments)?;
-                if a.old_string.is_empty() {
-                    return Err(ToolError("old_string must not be empty".into()));
-                }
+                a.hunks()?;
                 let path = self.shown(&a.path);
                 let mut effect = format!("edit {}", path.display());
                 // the server holds the same files, maybe at another path;
@@ -513,7 +511,7 @@ impl ToolSet {
             ),
             "edit_file" => files::edit(
                 &self.directory,
-                decode(&call.arguments)?,
+                &decode(&call.arguments)?,
                 &self.observations,
             ),
             "glob_files" => search::glob(
@@ -1133,6 +1131,52 @@ mod tests {
         let elsewhere = outside.path().canonicalize().unwrap().join("link");
         symlink(server.join("target"), &elsewhere).unwrap();
         assert!(edit(&same, &elsewhere.display().to_string()).contains("a link to"));
+    }
+    #[test]
+    fn edit_applies_an_ordered_list_all_or_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let file = directory.path().join("f");
+        fs::write(&file, "alpha\nbeta\ngamma\n").unwrap();
+        let edit = |edits: Value| run(&tools, "edit_file", json!({"path":"f","edits":edits}));
+        // each edit sees the text the previous one left.
+        let done = edit(json!([
+            {"old_string":"alpha","new_string":"one"},
+            {"old_string":"one\nbeta","new_string":"one\ntwo"},
+            {"old_string":"gamma","new_string":"three"},
+        ]));
+        assert!(!done.failed, "{}", done.text);
+        assert!(done.text.contains("3 edits"), "{}", done.text);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+        let facts = done.facts.unwrap().edit.unwrap();
+        assert_eq!((facts.added, facts.removed), (3, 3));
+        // a missing or repeated anchor names its edit and changes nothing.
+        for (edits, reason) in [
+            (
+                json!([{"old_string":"one","new_string":"1"},{"old_string":"nope","new_string":"x"}]),
+                "edit 2: old_string was not found",
+            ),
+            (
+                json!([{"old_string":"\n","new_string":" "}]),
+                "edit 1: old_string occurs 3 times",
+            ),
+        ] {
+            let failed = edit(edits);
+            assert!(failed.failed);
+            assert!(failed.text.contains(reason), "{}", failed.text);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+        }
+        // one form at a time, and never an empty list or anchor.
+        for arguments in [
+            json!({"path":"f","edits":[]}),
+            json!({"path":"f","old_string":"one","new_string":"1","edits":[{"old_string":"two","new_string":"2"}]}),
+            json!({"path":"f","edits":[{"old_string":"","new_string":"x"}]}),
+        ] {
+            let call = call("edit_file", arguments);
+            assert!(tools.effect(&call).is_err());
+            assert!(tools.execute(&call, &AtomicBool::new(false)).failed);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
     }
     #[test]
     fn edit_rejects_ambiguity_and_preserves_symlink_and_mode() {
