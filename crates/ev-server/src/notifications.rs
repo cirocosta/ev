@@ -35,10 +35,12 @@ impl Queue {
         let _ = self.sender.try_send(());
     }
     fn take(&self) -> Vec<String> {
-        self.dirty
+        let dirty = self
+            .dirty
             .lock()
-            .map(|mut dirty| std::mem::take(&mut *dirty).into_iter().collect())
-            .unwrap_or_default()
+            .map(|mut dirty| std::mem::take(&mut *dirty))
+            .unwrap_or_default();
+        dirty.into_iter().collect()
     }
 }
 /// Whether a session change of `kind`, a record kind or a change the
@@ -562,6 +564,17 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queue_take_is_sorted_and_drains_pending_changes() {
+        let queue = Queue::new();
+        queue.changed("z");
+        queue.changed("a");
+        queue.changed("z");
+        assert_eq!(queue.take(), vec!["a", "z"]);
+        assert_eq!(queue.take(), Vec::<String>::new());
+        queue.changed("b");
+        assert_eq!(queue.take(), vec!["b"]);
+    }
     #[test]
     fn only_summary_changes_wake_a_notification_refresh() {
         for kind in [
