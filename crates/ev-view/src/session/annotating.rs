@@ -156,14 +156,14 @@ impl SessionView {
                     })
                 })
                 .await;
-            let _ = this.update(cx, |view, cx| view.canvas_ready(request, built, cx));
+            let _ = this.update(cx, |view, cx| view.canvas_ready(&request, built, cx));
         })
         .detach();
     }
 
     fn canvas_ready(
         &mut self,
-        request: CanvasRequest,
+        request: &CanvasRequest,
         built: Result<Canvas, String>,
         cx: &mut Context<Self>,
     ) {

@@ -59,6 +59,8 @@ impl Render for Toolbar {
     }
 }
 
+// independent toolbar invalidation inputs, not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(PartialEq)]
 struct Shown {
     tool: Tool,
@@ -1374,8 +1376,7 @@ impl Editor {
             if let Mark::Text(text) = shape.mark {
                 if !strokes.is_empty() {
                     layers.push(
-                        self.stroke_layer(std::mem::take(&mut strokes), cx)
-                            .into_any_element(),
+                        Self::stroke_layer(std::mem::take(&mut strokes), cx).into_any_element(),
                     );
                 }
                 let editing = self.editing == Some(index);
@@ -1393,12 +1394,12 @@ impl Editor {
             }
         }
         if !strokes.is_empty() {
-            layers.push(self.stroke_layer(strokes, cx).into_any_element());
+            layers.push(Self::stroke_layer(strokes, cx).into_any_element());
         }
         layers
     }
 
-    fn stroke_layer(&self, shapes: Vec<Shape>, cx: &Context<Self>) -> impl IntoElement {
+    fn stroke_layer(shapes: Vec<Shape>, cx: &Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         canvas(
             |_, _, _| (),

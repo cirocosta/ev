@@ -1167,7 +1167,7 @@ fn canvas_completion_cannot_append_after_initial_freeze(cx: &mut TestAppContext)
     view.update(cx, |v, cx| {
         let request = v.begin_canvas().unwrap();
         v.prepare_empty(&[], cx);
-        v.canvas_ready(request, Ok(blank_canvas()), cx);
+        v.canvas_ready(&request, Ok(blank_canvas()), cx);
         assert!(
             v.attaching.pending.is_empty(),
             "frozen input must not gain a blank canvas"
@@ -1184,7 +1184,7 @@ fn canvas_completion_cannot_replace_initial_preparation_notice(cx: &mut TestAppC
         let request = v.begin_canvas().unwrap();
         v.prepare_empty(&[], cx);
         let notice = v.notice.clone();
-        v.canvas_ready(request, Err("old build failed".into()), cx);
+        v.canvas_ready(&request, Err("old build failed".into()), cx);
         assert_eq!(
             v.notice, notice,
             "stale errors must not replace the new notice"
@@ -1199,7 +1199,7 @@ fn canvas_completion_cannot_open_over_hidden_composer(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| {
         let request = v.begin_canvas().unwrap();
         v.changing.open = true;
-        v.canvas_ready(request, Ok(blank_canvas()), cx);
+        v.canvas_ready(&request, Ok(blank_canvas()), cx);
         assert!(
             v.attaching.pending.is_empty(),
             "hidden composer must not gain a canvas"
@@ -1268,7 +1268,7 @@ fn canvas_completion_rechecks_origin_preview_intent_and_admission(cx: &mut TestA
                         v.client = ev_client::Client::new(
                             ev_client::Endpoint::Tcp("127.0.0.1:2".into()),
                             "test",
-                        )
+                        );
                     }
                     "preview" => other_preview(v, cx),
                     "closed preview" => {
@@ -1302,7 +1302,7 @@ fn canvas_completion_rechecks_origin_preview_intent_and_admission(cx: &mut TestA
                 } else {
                     Ok(blank_canvas())
                 };
-                v.canvas_ready(request, built, cx);
+                v.canvas_ready(&request, built, cx);
                 assert!(v.attaching.pending.is_empty(), "{state}, error={error}");
                 assert_eq!(
                     v.attaching.preview.as_ref().map(|p| p.id),
@@ -1348,12 +1348,12 @@ fn old_canvas_completion_cannot_cancel_a_new_request(cx: &mut TestAppContext) {
             } else {
                 Ok(blank_canvas())
             };
-            v.canvas_ready(old, built, cx);
+            v.canvas_ready(&old, built, cx);
             assert_eq!(v.attaching.building, Some(new.token));
             assert_eq!(v.notice.as_deref(), Some("new notice"));
             assert!(v.attaching.pending.is_empty());
             assert!(v.attaching.preview.is_none());
-            v.canvas_ready(new, Ok(blank_canvas()), cx);
+            v.canvas_ready(&new, Ok(blank_canvas()), cx);
             assert!(v.attaching.building.is_none());
             assert_eq!(v.attaching.pending.len(), 1);
             assert!(v.attaching.preview.is_some());
@@ -1367,7 +1367,7 @@ fn current_canvas_error_clears_its_request_and_reports_failure(cx: &mut TestAppC
     let (view, cx) = setup(cx, client);
     view.update(cx, |v, cx| {
         let request = v.begin_canvas().unwrap();
-        v.canvas_ready(request, Err("build failed".into()), cx);
+        v.canvas_ready(&request, Err("build failed".into()), cx);
         assert!(v.attaching.building.is_none());
         assert_eq!(
             v.notice.as_deref(),
@@ -1409,7 +1409,7 @@ fn applying_a_local_canvas_retires_its_painted_placeholder(cx: &mut TestAppConte
     let _observe = cx.update(|_, cx| cx.observe(&probe, move |_, _| count.set(count.get() + 1)));
     let (prepared, bytes, attachment) = saved("drawn");
     view.update(cx, |v, cx| {
-        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx))
+        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx));
     });
     cx.run_until_parked();
     assert!(
@@ -1427,7 +1427,7 @@ fn applying_a_local_canvas_retires_its_painted_placeholder(cx: &mut TestAppConte
     let before = notifications.get();
     let (prepared, bytes, attachment) = saved("redrawn");
     view.update(cx, |v, cx| {
-        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx))
+        assert!(v.commit_markup(Some(key), &prepared, bytes, attachment, cx));
     });
     cx.run_until_parked();
     assert_eq!(
