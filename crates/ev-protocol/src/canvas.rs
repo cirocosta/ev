@@ -275,6 +275,12 @@ mod tests {
 }
 
 impl CanvasMark {
+    // dimensions and validated coordinates are bounded to 2048 pixels.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     fn segments(&self, width: u32, height: u32) -> Result<usize, String> {
         let point = |p: CanvasPoint| {
             p.x.is_finite()
