@@ -1223,3 +1223,88 @@ fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContex
         );
     });
 }
+
+#[ev_gui::test]
+fn scene_additions_are_one_undo_step_and_invalid_batches_are_atomic(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let initial = arrow((10., 20.), (80., 90.), Color::Red);
+    let added = vec![
+        rectangle((100., 100.), (150., 150.), Color::Blue),
+        arrow((200., 200.), (250., 250.), Color::Green),
+    ];
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(vec![("original".into(), initial.clone())], cx)
+            .unwrap();
+        editor
+            .append_additions(
+                vec![
+                    ("a".into(), added[0].clone()),
+                    ("b".into(), added[1].clone()),
+                ],
+                cx,
+            )
+            .unwrap();
+        assert_eq!(
+            editor.shapes(),
+            &[initial.clone(), added[0].clone(), added[1].clone()]
+        );
+        editor.undo();
+        assert_eq!(editor.shapes(), &[initial.clone()]);
+        editor.redo();
+        assert_eq!(editor.shapes().len(), 3);
+        let invalid = arrow((-1., 0.), (1., 1.), Color::Red);
+        assert!(
+            editor
+                .append_additions(
+                    vec![("c".into(), added[0].clone()), ("bad".into(), invalid)],
+                    cx
+                )
+                .is_err()
+        );
+        assert_eq!(editor.shapes().len(), 3);
+        editor.undo();
+        assert_eq!(editor.shapes(), &[initial]);
+    });
+}
+
+#[ev_gui::test]
+fn scene_ids_survive_delete_undo_redo_and_reject_duplicates(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    let first = arrow((10., 20.), (80., 90.), Color::Red);
+    let second = rectangle((100., 100.), (150., 150.), Color::Blue);
+    editor.update(cx, |editor, cx| {
+        editor
+            .load_scene(
+                vec![("one".into(), first), ("two".into(), second.clone())],
+                cx,
+            )
+            .unwrap();
+        editor.selected = Some(0);
+        assert_eq!(editor.selected_ids(), vec!["one"]);
+        editor.delete();
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["two"]
+        );
+        editor.undo();
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        editor.redo();
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["two"]
+        );
+        assert!(
+            editor
+                .append_additions(vec![("two".into(), second)], cx)
+                .is_err()
+        );
+        assert_eq!(
+            editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec!["two"]
+        );
+    });
+}

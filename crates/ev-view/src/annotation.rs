@@ -75,11 +75,16 @@ struct Shown {
 /// One change, small enough to revert exactly.
 #[derive(Clone)]
 enum Step {
-    Add(Shape),
+    Add {
+        shape: Shape,
+        id: String,
+    },
     Remove {
         index: usize,
         shape: Shape,
+        id: String,
     },
+    Batch(Vec<Step>),
     Replace {
         index: usize,
         before: Shape,
@@ -204,6 +209,7 @@ pub struct Editor {
     color: Color,
     weight: Weight,
     shapes: Vec<Shape>,
+    ids: Vec<String>,
     /// What undo would revert and redo would replay, newest last.
     history: Vec<Step>,
     undone: Vec<Step>,
@@ -237,6 +243,7 @@ impl Editor {
             color: Color::Red,
             weight: Weight::Medium,
             shapes: Vec::new(),
+            ids: Vec::new(),
             history: Vec::new(),
             undone: Vec::new(),
             live: None,
@@ -248,6 +255,111 @@ impl Editor {
             error: None,
             activation: None,
             focus_loss: None,
+        }
+    }
+
+    /// The current shapes, in paint order.
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+
+    /// The stable identity and shape of each mark, in paint order.
+    pub fn scene(&self) -> impl Iterator<Item = (&str, &Shape)> {
+        self.ids.iter().map(String::as_str).zip(&self.shapes)
+    }
+
+    /// The identities of the selected marks, in paint order.
+    pub fn selected_ids(&self) -> Vec<&str> {
+        self.selected
+            .and_then(|index| self.ids.get(index))
+            .map(|id| vec![id.as_str()])
+            .unwrap_or_default()
+    }
+
+    fn validate_scene(&self, marks: &[(String, Shape)]) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        if marks.len() > MAX_SHAPES
+            || marks
+                .iter()
+                .map(|(_, shape)| shape.segment_count())
+                .sum::<usize>()
+                > MAX_SEGMENTS
+        {
+            return Err("The drawing exceeds its mark or segment limit".into());
+        }
+        for (id, shape) in marks {
+            if id.is_empty()
+                || !ids.insert(id)
+                || !shape.valid()
+                || matches!(&shape.mark, Mark::Freehand(_, points) if points.len() > MAX_POINTS)
+                || shape
+                    .stroke_width()
+                    .is_some_and(|width| width > self.width.max(self.height) as f32 * 2.)
+                || shape.points().iter().any(|p| {
+                    p.x < 0. || p.y < 0. || p.x > self.width as f32 || p.y > self.height as f32
+                })
+            {
+                return Err("Invalid or duplicate scene mark".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the local scene and clears transient selection and undo history.
+    pub fn load_scene(
+        &mut self,
+        marks: Vec<(String, Shape)>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.validate_scene(&marks)?;
+        self.abandon_drag();
+        (self.ids, self.shapes) = marks.into_iter().unzip();
+        self.history.clear();
+        self.undone.clear();
+        self.selected = None;
+        self.editing = None;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Appends validated additions as one undoable transaction.
+    pub fn append_additions(
+        &mut self,
+        additions: Vec<(String, Shape)>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.seed_ids();
+        if self.editing.is_some() || self.drag.is_some() {
+            return Err("Finish the current edit before adding marks".into());
+        }
+        let mut all: Vec<_> = self
+            .ids
+            .iter()
+            .cloned()
+            .zip(self.shapes.iter().cloned())
+            .collect();
+        all.extend(additions.iter().cloned());
+        self.validate_scene(&all)?;
+        if additions.is_empty() {
+            return Ok(());
+        }
+        self.abandon_drag();
+        self.commit_text();
+        let mut steps = Vec::with_capacity(additions.len());
+        for (id, shape) in additions {
+            self.ids.push(id.clone());
+            self.shapes.push(shape.clone());
+            steps.push(Step::Add { shape, id });
+        }
+        self.record(Step::Batch(steps));
+        cx.notify();
+        Ok(())
+    }
+
+    fn seed_ids(&mut self) {
+        self.ids.truncate(self.shapes.len());
+        while self.ids.len() < self.shapes.len() {
+            self.ids.push(ev_client::new_input_id());
         }
     }
 
@@ -457,6 +569,7 @@ impl Editor {
     }
 
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.seed_ids();
         self.focus(window);
         if self.saving || !self.sheet().contains(&event.position) {
             return;
@@ -497,6 +610,7 @@ impl Editor {
         if self.tool == Tool::Text {
             let shape = Shape::text(self.color, at, text_size(self.weight), Arc::from(""), 0.);
             self.shapes.push(shape);
+            self.ids.push(ev_client::new_input_id());
             self.selected = Some(self.shapes.len() - 1);
             self.editing = self.selected;
             self.drag = None;
@@ -661,8 +775,13 @@ impl Editor {
                     let fits =
                         self.segments().saturating_add(shape.segment_count()) <= MAX_SEGMENTS;
                     if shape.valid() && fits {
-                        self.record(Step::Add(shape.clone()));
+                        let id = ev_client::new_input_id();
+                        self.record(Step::Add {
+                            shape: shape.clone(),
+                            id: id.clone(),
+                        });
                         self.shapes.push(shape);
+                        self.ids.push(id);
                         self.error = None;
                     } else if shape.valid() {
                         self.error = Some(
@@ -683,17 +802,7 @@ impl Editor {
         let Some(step) = self.history.pop() else {
             return;
         };
-        match &step {
-            Step::Add(_) => {
-                self.shapes.pop();
-            }
-            Step::Remove { index, shape } => self.shapes.insert(*index, shape.clone()),
-            Step::Replace { index, before, .. } => {
-                if let Some(slot) = self.shapes.get_mut(*index) {
-                    *slot = before.clone();
-                }
-            }
-        }
+        self.apply_step(&step, false);
         self.undone.push(step);
     }
 
@@ -703,24 +812,60 @@ impl Editor {
         let Some(step) = self.undone.pop() else {
             return;
         };
-        match &step {
-            Step::Add(shape) => self.shapes.push(shape.clone()),
-            Step::Remove { index, .. } => {
-                if *index < self.shapes.len() {
-                    self.shapes.remove(*index);
+        self.apply_step(&step, true);
+        self.history.push(step);
+    }
+
+    fn apply_step(&mut self, step: &Step, forward: bool) {
+        match step {
+            Step::Batch(steps) => {
+                if forward {
+                    for step in steps {
+                        self.apply_step(step, true);
+                    }
+                } else {
+                    for step in steps.iter().rev() {
+                        self.apply_step(step, false);
+                    }
                 }
             }
-            Step::Replace { index, after, .. } => {
+            Step::Add { shape, id } => {
+                if forward {
+                    self.shapes.push(shape.clone());
+                    self.ids.push(id.clone());
+                } else {
+                    self.shapes.pop();
+                    self.ids.pop();
+                }
+            }
+            Step::Remove { index, shape, id } => {
+                if forward {
+                    self.shapes.remove(*index);
+                    self.ids.remove(*index);
+                } else {
+                    self.shapes.insert(*index, shape.clone());
+                    self.ids.insert(*index, id.clone());
+                }
+            }
+            Step::Replace {
+                index,
+                before,
+                after,
+            } => {
                 if let Some(slot) = self.shapes.get_mut(*index) {
-                    *slot = after.clone();
+                    *slot = if forward {
+                        after.clone()
+                    } else {
+                        before.clone()
+                    };
                 }
             }
         }
-        self.history.push(step);
     }
 
     /// Removes the selected mark, keeping the place it can return to.
     fn delete(&mut self) {
+        self.seed_ids();
         let Some(index) = self.selected.take() else {
             return;
         };
@@ -728,7 +873,8 @@ impl Editor {
             return;
         }
         let shape = self.shapes.remove(index);
-        self.record(Step::Remove { index, shape });
+        let id = self.ids.remove(index);
+        self.record(Step::Remove { index, shape, id });
         self.drag = None;
         self.live = None;
     }
@@ -1053,6 +1199,7 @@ impl Editor {
         };
         if typed.is_empty() {
             self.shapes.remove(index);
+            self.ids.remove(index);
             if self.selected == Some(index) {
                 self.selected = None;
             }
@@ -1060,7 +1207,8 @@ impl Editor {
         }
         self.set_edited(typed, size);
         if let Some(shape) = self.shapes.get(index).cloned() {
-            self.record(Step::Add(shape));
+            let id = self.ids[index].clone();
+            self.record(Step::Add { shape, id });
         }
     }
 
