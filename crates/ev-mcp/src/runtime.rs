@@ -887,6 +887,34 @@ done
         manager.select("local", "echo", &off).unwrap();
     }
     #[test]
+    fn a_server_that_exits_at_startup_says_where_its_stderr_went() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let seen = dir.path().join("fd2");
+        fs::write(
+            &script,
+            format!(
+                "readlink /proc/self/fd/2 > '{}'\necho 'fatal: API_KEY is not set' >&2\nexit 3\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        config.save("local", server).unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let error = manager
+            .select("local", "echo", &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        // the reason stays with the server's log, out of what the model reads.
+        assert!(error.contains("server.log"), "{error}");
+        assert!(!error.contains("API_KEY"), "{error}");
+        if cfg!(target_os = "linux") {
+            let fd2 = fs::read_to_string(&seen).unwrap();
+            assert_ne!(fd2.trim(), "/dev/null", "stderr was discarded");
+        }
+    }
+    #[test]
     fn selections_keep_their_order_across_turns_while_the_server_is_usable() {
         let (dir, config) = fixture();
         let script = dir.path().join("two.sh");

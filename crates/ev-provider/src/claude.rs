@@ -142,7 +142,9 @@ impl Claude {
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // its reason for an early exit belongs in ev's log, not in a
+            // turn error stored with the session.
+            .stderr(Stdio::inherit());
         let child = command.spawn().map_err(|error| {
             Error::Protocol(
                 if error.kind() == std::io::ErrorKind::ArgumentListTooLong {
@@ -297,7 +299,7 @@ fn read_frames(
             .take((64 << 20) + 1)
             .read_until(b'\n', &mut line);
         let frame = match result {
-            Ok(0) => Err(Error::Transport("Claude stream ended before result".into())),
+            Ok(0) => Err(Error::Transport("Claude stream ended before result; Claude Code's stderr goes to the ev server's stderr (server.log when ev started it)".into())),
             Ok(_) if line.len() > 64 << 20 => {
                 Err(Error::Protocol("Claude frame exceeds byte limit".into()))
             }
