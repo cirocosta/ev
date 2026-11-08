@@ -947,21 +947,16 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
         milestones.push(json!({"id":if m.id.is_empty(){format!("{exchange}:{index}")}else{m.id},"seq":m.seq,"time":source.time,"title":m.title,"detail":m.detail}));
     }
     let owner = lock(&root.inner);
-    let mut label = proposal.label;
-    label.state = grounded_state(
-        label.state,
-        owner.state.question.is_some() || owner.state.approval.is_some(),
-        owner.state.turn.is_some(),
-    );
     let id = text(&owner.state.session, "id");
-    let observation = json!({"companion":ev_protocol::companion_id(id),"exchange":exchange,"base":batch.base,"through":batch.through,"label":label,"milestones":milestones});
+    let observation = json!({"companion":ev_protocol::companion_id(id),"exchange":exchange,"base":batch.base,"through":batch.through,"label":proposal.label,"milestones":milestones});
     let event = json!({"seq":owner.state.last_seq+1,"time":Utc::now().fixed_offset(),"type":"observation","observation":observation});
     owner.state.validate_event(&event)?;
     Ok(observation)
 }
 /// The label's state, with `waiting` decided by the session rather than by
 /// the companion's reading of a batch that may lag it: a session waits only
-/// on an open question or approval.
+/// on an open question or approval. A question asked in prose alone does
+/// not count; the ask tool records the ones that do.
 fn grounded_state(proposed: String, pending: bool, turn: bool) -> String {
     match proposed.as_str() {
         _ if pending => "waiting".into(),
@@ -970,9 +965,17 @@ fn grounded_state(proposed: String, pending: bool, turn: bool) -> String {
         _ => proposed,
     }
 }
-fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
+/// Publishes a proposed or saved observation; its state is grounded here,
+/// under the lock the append takes, so a retry cannot replay a stale one.
+fn publish_observation(root: &Session, mut observation: Value) -> Result<Value> {
     let mut owner = lock(&root.inner);
     observation_eligible(&owner)?;
+    let proposed = text(&observation["label"], "state").to_owned();
+    observation["label"]["state"] = json!(grounded_state(
+        proposed,
+        owner.state.question.is_some() || owner.state.approval.is_some(),
+        owner.state.turn.is_some(),
+    ));
     if owner
         .state
         .view
