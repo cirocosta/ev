@@ -88,6 +88,52 @@ fn stroke(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
 }
 
+/// An editor that is not the window root, the way the preview nests it.
+struct Nested(Entity<Editor>);
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().p(px(53.)).pt(px(127.)).child(self.0.clone())
+    }
+}
+
+#[ev_gui::test]
+fn a_label_lands_under_the_pointer_in_a_nested_editor(cx: &mut TestAppContext) {
+    let (overlay, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| {
+            let image = Arc::new(RenderImage::new(image::RgbaImage::new(1600, 1000)));
+            let editor = Editor::new(image, 1600, 1000, cx);
+            editor.focus(window);
+            editor
+        });
+        Nested(editor)
+    });
+    let editor = overlay.read_with(cx, |overlay, _| overlay.0.clone());
+    cx.run_until_parked();
+    let pressed = at(&editor, cx, 0.4, 0.4);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(pressed, Modifiers::default());
+    cx.simulate_keystrokes("note");
+    cx.simulate_keystrokes("enter");
+    let sheet = editor.read_with(cx, |editor, _| editor.sheet());
+    let drawn = cx.debug_bounds("annotation-text-0").expect("the label");
+    assert!(
+        (f32::from(drawn.origin.x) - f32::from(pressed.x)).abs() < 3.,
+        "{drawn:?} pressed {pressed:?} sheet {sheet:?}"
+    );
+    assert!(
+        (f32::from(drawn.origin.y) - f32::from(pressed.y)).abs() < 3.,
+        "{drawn:?} pressed {pressed:?} sheet {sheet:?}"
+    );
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(pressed, Modifiers::default());
+    let box_of = cx.debug_bounds("annotation-selection").expect("the box");
+    assert!(
+        (f32::from(box_of.origin.x) - f32::from(drawn.origin.x)).abs() < 3.,
+        "{box_of:?} vs {drawn:?}"
+    );
+}
+
 struct Overlay(Entity<Editor>);
 
 impl Render for Overlay {
@@ -664,16 +710,6 @@ fn a_label_lands_where_it_was_typed_and_at_its_weight_size(cx: &mut TestAppConte
     // and the window draws it there, at the fitted scale.
     let scale = f32::from(sheet.size.width) / 1600.;
     let drawn = cx.debug_bounds("annotation-text-0").expect("the label");
-    eprintln!(
-        "DEBUG at=({}, {}) scale={} sheet={:?} labels={:?} image={:?} text={:?}",
-        label.at.x,
-        label.at.y,
-        scale,
-        sheet,
-        cx.debug_bounds("annotation-labels"),
-        cx.debug_bounds("annotation-image"),
-        drawn
-    );
     assert!(
         (f32::from(drawn.origin.x) - f32::from(sheet.origin.x) - label.at.x * scale).abs() < 2.,
         "{drawn:?} {sheet:?}"
@@ -913,4 +949,42 @@ fn many_shapes_draw_in_few_path_batches(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear());
     let batches = cx.update(|window, _| window.path_batches());
     assert!(batches <= 2, "{batches} path batches for 64 shapes");
+}
+
+#[ev_gui::test]
+fn moving_tracks_the_whole_drag_and_escape_restores_it(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.2, 0.2), at(&editor, cx, 0.5, 0.5), cx);
+    let original = editor.read_with(cx, |editor, _| editor.shapes[0].clone());
+    cx.simulate_keystrokes("v");
+    let start = at(&editor, cx, 0.35, 0.2);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for delta in [10., 30.] {
+        cx.simulate_mouse_move(
+            start + point(px(delta), px(delta)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+    }
+    editor.read_with(cx, |editor, _| {
+        let distance = (editor.shapes[0].bounds().0.x - original.bounds().0.x) * editor.scale();
+        assert!((distance - 30.).abs() < 1., "moved {distance} points");
+    });
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes[0], original));
+}
+
+#[ev_gui::test]
+fn selection_handles_center_on_the_selection_corners(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("r");
+    drag_from(at(&editor, cx, 0.2, 0.2), at(&editor, cx, 0.5, 0.5), cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.run_until_parked();
+    let selected = cx.debug_bounds("annotation-selection").unwrap();
+    let handle = cx.debug_bounds("annotation-handle-0").unwrap();
+    assert!((f32::from(handle.center().x - selected.origin.x)).abs() < 2.);
+    assert!((f32::from(handle.center().y - selected.origin.y)).abs() < 2.);
 }
