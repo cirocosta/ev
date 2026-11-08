@@ -287,6 +287,7 @@ pub struct SessionView {
     changing: changing::Changing,
     files: files::Files,
     prompt_inspector: Option<prompts::Inspector>,
+    goal_details: goal_details::Details,
     exploring: exploring::Explorer,
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
@@ -569,6 +570,7 @@ impl SessionView {
             changing: changing::Changing::new(cx),
             files: files::Files::default(),
             prompt_inspector: None,
+            goal_details: goal_details::Details::default(),
             exploring: exploring::Explorer::new(cx),
             attaching: attaching::Attaching::new(cx),
             diagram_preview: None,
@@ -682,6 +684,7 @@ impl SessionView {
 
     fn render_traced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view: Entity<Self> = cx.entity();
+        self.sync_goal_reader(window, cx);
         self.prepare_search(window, cx);
         let conversation = self.conversation_in_front();
         if self.presentation.focus == pane::Focus::Session
@@ -709,12 +712,16 @@ impl SessionView {
                 .unwrap_or_else(|| self.panes.transcript())
         } else if self.changing.open {
             self.render_changes(&view)
+        } else if let Some(reader) = self.render_goal_reader(&view) {
+            reader
         } else {
             self.panes.transcript()
         };
         let composer = ((conversation || self.commenting()) && self.draft.is_none())
             .then(|| self.panes.composer(window, cx, self.surface_size(window)));
-        let goal = conversation.then(|| self.goal_line(&view)).flatten();
+        let goal = conversation
+            .then(|| self.goal_line(&view, window))
+            .flatten();
         let body = div()
             .debug_selector(|| "session-body".into())
             .flex()
@@ -737,7 +744,8 @@ impl SessionView {
             None => body.child(feed).children(composer),
         };
         let preview = self.preview_overlay(window, &view, cx);
-        let surface = Self::session_actions(div().flex().size_full(), cx);
+        let surface = Self::session_actions(div().flex().size_full(), cx)
+            .capture_key_down(cx.listener(Self::goal_reader_key));
         timeline::interactions(surface, cx)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 if !view.composer_hidden() {
@@ -814,6 +822,7 @@ mod following;
 pub(crate) use following::PREFOLD_FROM;
 mod fork_composer;
 mod forking;
+mod goal_details;
 pub(crate) mod initial;
 mod judging;
 pub(crate) mod labelling;

@@ -31,7 +31,11 @@ Select a scenario in the left column, then use the controls above the feed:
 File links, approval decisions, and fork actions are inert. Session links have
 no navigation subscriber. Copy controls write the synthetic text to the
 clipboard. The showcase does not load saved layouts or review drafts and has
-no composer, workbench persistence, or live session discovery.
+no workbench persistence or live session discovery. The **Large goal** and
+**Paused goal** scenarios additionally render the production goal header,
+read-only document reader, and composer. Use those to check the document link,
+Back/Escape, scroll, narrow widths, and long verification reasons. Execution
+actions remain offline; no model or tool is dispatched.
 
 ## Color hypothesis
 

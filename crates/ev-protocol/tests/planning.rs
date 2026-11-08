@@ -252,6 +252,71 @@ fn proposal_requires_correlated_success_and_is_invalidated_conservatively() {
 }
 
 #[test]
+fn accepted_plan_survives_goal_edits_and_replay_but_not_replacement() {
+    let prefix = [
+        event(1, "session", json!({"id":"abc","cwd":"/work"})),
+        event(2, "planning", json!({"enabled":true})),
+        event(
+            3,
+            "input",
+            json!({"id":"accepted","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"goal":true,"version":"v1","content":"# Original\n\nAccepted scope"}}),
+        ),
+        event(
+            4,
+            "goal",
+            json!({"id":"accepted","action":"edit","objective":"# Revised scope"}),
+        ),
+    ];
+    let mut borrowed = Transcript::default();
+    let mut owned = Transcript::default();
+    for e in &prefix {
+        borrowed.push(e);
+        owned.push_owned(Box::new(e.clone()));
+    }
+    assert_eq!(borrowed, owned);
+    assert_eq!(
+        borrowed.state.goal.as_ref().unwrap().objective,
+        "# Revised scope"
+    );
+    let accepted = borrowed.accepted_plan().unwrap();
+    assert_eq!(accepted.version, "v1");
+    assert_eq!(accepted.content, "# Original\n\nAccepted scope");
+    let mut same_id = borrowed.clone();
+    same_id.push(&event(
+        5,
+        "goal",
+        json!({"id":"accepted","action":"set","objective":"Replacement with reused id"}),
+    ));
+    assert!(same_id.accepted_plan().is_none());
+    borrowed.push(&event(5, "goal", json!({"id":"accepted","action":"clear"})));
+    assert!(borrowed.accepted_plan().is_none());
+    owned.push(&event(
+        5,
+        "goal",
+        json!({"id":"different","action":"set","objective":"Plain goal"}),
+    ));
+    assert!(owned.accepted_plan().is_none());
+    assert_eq!(owned.state.goal.as_ref().unwrap().objective, "Plain goal");
+}
+
+#[test]
+fn historical_non_goal_implementation_has_no_accepted_goal_document() {
+    let mut transcript = Transcript::default();
+    for e in [
+        event(1, "session", json!({"id":"abc","cwd":"/work"})),
+        event(2, "planning", json!({"enabled":true})),
+        event(
+            3,
+            "input",
+            json!({"id":"accepted","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"version":"v1","content":"# Legacy handoff"}}),
+        ),
+    ] {
+        transcript.push(&e);
+    }
+    assert!(transcript.accepted_plan().is_none());
+}
+
+#[test]
 fn implementation_shape_is_strict_and_envelope_is_bounded() {
     for bad in [
         json!({"version":"v","content":"p","path":"x"}),

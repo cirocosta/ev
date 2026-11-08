@@ -13,13 +13,36 @@ use crate::commands::Command;
 
 impl SessionView {
     /// The goal line atop the transcript, while there is a goal.
-    pub(super) fn goal_line(&self, view: &Entity<Self>) -> Option<Div> {
+    pub(super) fn goal_line(&self, view: &Entity<Self>, window: &Window) -> Option<Div> {
         let goal = self.transcript.state.goal.as_ref()?;
         if goal.status == GOAL_CLEARED {
             return None;
         }
         let running = self.transcript.state.turn.is_some();
-        Some(crate::goal::line(goal, running, self.jev.goal_open, view))
+        let surface = self.surface_size(window);
+        Some(crate::goal::line(
+            goal,
+            running,
+            surface.width < ev_gui::px(480.) || surface.height < ev_gui::px(440.),
+            self.transcript.accepted_plan(),
+            self.goal_details.menu.is_some(),
+            view,
+        ))
+    }
+
+    pub(super) fn goal_input_height(&self, window: &Window) -> Option<f32> {
+        self.transcript
+            .state
+            .goal
+            .as_ref()
+            .filter(|goal| goal.status != GOAL_CLEARED)?;
+        let surface = self.surface_size(window);
+        let height = f32::from(surface.height);
+        let compact = surface.width < ev_gui::px(480.) || height < 440.;
+        let header = if compact { 100. } else { 118. };
+        let feed = if height < 440. { 96. } else { 144. };
+        // include footer, shell insets, and the bar before growing the editor.
+        Some((height - crate::theme::BAR - header - feed - 100.).clamp(22., 220.))
     }
 
     /// Shows the goal's verdicts under the turns they judged.
@@ -41,6 +64,38 @@ impl SessionView {
     /// Acts on the goal from its line: Edit puts it in the box to change;
     /// the others run as /goal does.
     pub fn goal_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            "menu" => {
+                self.goal_details.menu = if self.goal_details.menu.is_some() {
+                    None
+                } else {
+                    self.transcript
+                        .state
+                        .goal
+                        .as_ref()
+                        .filter(|goal| goal.status != GOAL_CLEARED)
+                        .map(|goal| (goal.id.clone(), goal.since))
+                };
+                cx.notify();
+                return;
+            }
+            "dismiss-menu" => {
+                self.goal_details.menu = None;
+                cx.notify();
+                return;
+            }
+            "draft" => {
+                self.goal_details.menu = None;
+                self.open_plan(cx);
+                cx.notify();
+                return;
+            }
+            "view" | "current" | "history" => {
+                self.open_goal_reader(action, window, cx);
+                return;
+            }
+            _ => self.goal_details.menu = None,
+        }
         if action == GOAL_EDIT {
             if !self.editor.read(cx).text().is_empty() || self.submitting.is_some() {
                 self.notice = Some(
@@ -62,11 +117,6 @@ impl SessionView {
             return;
         }
         self.execute_command(Command::Goal, Some(action.to_string()), None, cx);
-        cx.notify();
-    }
-
-    pub fn toggle_goal_history(&mut self, cx: &mut Context<Self>) {
-        self.jev.goal_open = !self.jev.goal_open;
         cx.notify();
     }
 

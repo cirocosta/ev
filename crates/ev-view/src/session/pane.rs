@@ -187,6 +187,7 @@ fn draw_transcript(
     let wheel = entity.clone();
     div()
         .id("transcript-pane")
+        .debug_selector(|| "transcript-viewport".into())
         .relative()
         .capture_scroll_wheel(move |event, _, cx| {
             let delta = event.delta.pixel_delta(px(20.));
@@ -851,6 +852,62 @@ mod tests {
                     "{selector}: {control:?}"
                 );
                 assert!(control.size.height > px(0.), "{selector}: {control:?}");
+            }
+        }
+    }
+
+    #[ev_gui::test]
+    fn large_goal_keeps_the_conversation_and_composer_visible(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.update(|_, cx| {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        view.update(cx, |view, cx| {
+            let content = format!("# Fix the terminal cursor\n\n{}", "- A detailed requirement with enough words to wrap at a narrow width.\n".repeat(200));
+            for mut value in [
+                serde_json::json!({"type":"planning","planning":{"enabled":true}}),
+                serde_json::json!({"type":"input","input":{"id":"accepted","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"goal":true,"version":"v1","content":content}}}),
+                serde_json::json!({"type":"turn.start","turn_start":{"id":"implementation"}}),
+                serde_json::json!({"type":"message","message":{"role":"user","input":"accepted","text":ev_protocol::IMPLEMENT_PLAN_TEXT}}),
+            ] {
+                value["seq"] = (view.transcript.state.last_seq + 1).into();
+                value["time"] = "2026-10-25T12:00:00Z".into();
+                view.apply(crate::session::batch(vec![serde_json::from_value(value).unwrap()]), cx);
+            }
+            assert!(view.transcript.accepted_plan().is_some());
+            view.editor.update(cx, |editor, cx| {
+                editor.set_text("First line\nSecond line\nThird line\nFourth line", cx);
+            });
+            cx.notify();
+        });
+        for height in [360., 440., 800.] {
+            for width in [360., 480., 740.] {
+                for timeline in [false, true] {
+                    view.update(cx, |view, cx| {
+                        view.strip.open = timeline;
+                        cx.notify();
+                    });
+                    cx.simulate_resize(ev_gui::size(px(width), px(height)));
+                    cx.run_until_parked();
+                    let header = cx.debug_bounds("session-goal-column").unwrap();
+                    let composer = cx.debug_bounds("session-composer").unwrap();
+                    let transcript = cx.debug_bounds("transcript-viewport").unwrap();
+                    assert!(header.size.height <= px(110.), "{header:?}");
+                    assert!(composer.bottom() <= px(height), "{composer:?}");
+                    assert!(
+                        transcript.bottom() <= composer.top(),
+                        "{transcript:?} {composer:?}"
+                    );
+                    let reserve = if height < 440. { 96. } else { 144. };
+                    assert!(
+                        transcript.size.height >= px(reserve),
+                        "{width}x{height}, timeline={timeline}: {transcript:?}, header={header:?}, composer={composer:?}, text={:?}, surface={:?}",
+                        cx.debug_bounds("composer-text"),
+                        view.read_with(cx, |v, _| v.surface.get())
+                    );
+                }
             }
         }
     }

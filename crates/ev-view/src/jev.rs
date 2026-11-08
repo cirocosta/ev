@@ -25,8 +25,6 @@ pub struct Verdicts {
     open: HashSet<String>,
     /// Whether the session's notification offers Continue.
     pub can_continue: bool,
-    /// Whether the goal line lists the goal's verdicts.
-    pub goal_open: bool,
 }
 
 impl Verdicts {

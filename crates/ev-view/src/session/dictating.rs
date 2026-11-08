@@ -126,7 +126,7 @@ impl SessionView {
         trigger: Trigger,
         helper: impl FnOnce() -> (dictation::Helper, async_channel::Receiver<()>),
     ) {
-        if self.dictation.is_some() {
+        if self.showcase.offline() || self.dictation.is_some() {
             return;
         }
         if self.initial.is_some() || self.transcript.state.closed || self.composer_hidden() {
@@ -637,6 +637,20 @@ mod tests {
                     .is_some_and(|a| a.phase == Phase::Recording)
             );
             assert_eq!(view.editor.read(cx).text(), "original spoken");
+        });
+    }
+
+    #[ev_gui::test]
+    fn offline_showcase_never_starts_a_dictation_helper(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.showcase = super::super::showcase::Mode::Showcase { semantic: false };
+                view.start_dictation_with(window, cx, || {
+                    panic!("offline dictation invoked a helper")
+                });
+                assert!(view.dictation.is_none());
+            });
         });
     }
 

@@ -150,12 +150,12 @@ goal support (`GoalSupport`). Local commands consume the text at once;
 is accepted. The footer's model and effort menus (`pickers`, `model_menu`)
 group models by provider; a pick applies from the next message on.
 
-[goal.rs](../../crates/ev-view/src/goal.rs) draws the goal line pinned
-above the feed: the objective, a `Stand` (`Working`, `Auditing` shown as
-"Jev is checking", `Verified`, `Paused`, `Cleared`), "Turn N of M", and
-Pause, Resume, Edit, Clear. Edit writes `/goal edit <objective>` into the
-box, unless it already holds a draft (`goal_action` in
-[session/judging.rs](../../crates/ev-view/src/session/judging.rs)).
+[goal.rs](../../crates/ev-view/src/goal.rs) draws the pinned header: a bounded title,
+status, turn budget when space permits, and Pause/Resume. Overflow holds history,
+the current goal, Edit and Clear. Edit writes `/goal edit <objective>` into the
+box unless it holds a draft (`goal_action` in
+[session/judging.rs](../../crates/ev-view/src/session/judging.rs)). The document
+link opens a [read-only reader](planning.md#read-the-goal-while-it-runs), not a larger header.
 
 ## Attachments and screenshots
 

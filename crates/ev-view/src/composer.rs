@@ -266,6 +266,8 @@ pub struct Composer<'a> {
     /// A recorded conversation attached to this session's input.
     pub context: Option<AnyElement>,
     pub surface_height: f32,
+    /// Space left for the editor after pinned goal controls and a readable feed.
+    pub input_height: Option<f32>,
     pub closed: bool,
     pub send_disabled: bool,
     /// Whether a dictation holds the box: nothing sends until it ends.
@@ -333,7 +335,15 @@ impl Composer<'_> {
         } else {
             pickers(&self.choice)
         };
-        let indicator = destination.or_else(|| mode.footer_indicator());
+        // the pinned header already identifies the goal; avoid a duplicate label
+        // wrapping the controls onto another row in a short goal surface.
+        let indicator = destination.or_else(|| {
+            if self.input_height.is_some() && self.surface_height < 600. {
+                None
+            } else {
+                mode.footer_indicator()
+            }
+        });
         metadata(&self.control, settings, hint, actions, indicator)
     }
 
@@ -387,11 +397,11 @@ impl Composer<'_> {
         let field = input_row(
             self.editor,
             mode,
-            if docked {
+            self.input_height.unwrap_or(if docked {
                 (self.surface_height * 0.22).clamp(66., 160.)
             } else {
                 220.
-            },
+            }),
             cx,
         );
         let column = column.children(waiting);
