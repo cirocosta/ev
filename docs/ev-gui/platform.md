@@ -1,271 +1,300 @@
 # Platform
 
-This page describes the seam between ev-gui and the operating system:
-the `Platform` and `PlatformWindow` traits, the smaller traits around
-them, how a backend is chosen at build and run time, how the macOS
-backend implements each piece on AppKit, and how the test platform
-stands in for it. It ends with what being macOS-only means for building
-and testing on Linux.
+The platform layer connects ev-gui, ev's user interface framework, to the
+operating system. It lets the same application state and rendering logic
+use native macOS windows or in-memory test windows. Read the
+[ev-gui overview](README.md), [App and entities](app-and-entities.md), and
+[Frames](frames.md) first.
 
-Everything above the seam (`App`, `Window`, elements, the scene) is
-platform-neutral; everything below talks to one OS. Because the seam is
-a set of object-safe traits, the same app code runs against real
-windows or against a fake that records what it was asked to do.
+## Mental model
 
-## The seam
+`App` owns application-wide state. `Window` coordinates the elements and
+scene for one window. A scene collects the primitives the renderer draws;
+see [Rendering](rendering.md). The platform boundary separates that work
+from native services: `Platform` provides application services, and
+`PlatformWindow` provides window services. Application code uses `App`
+and `Window` rather than implementing these internal traits.
 
 ```mermaid
 flowchart TD
-    App["App"] --> P["dyn Platform"]
-    Win["Window"] --> PW["dyn PlatformWindow"]
-    P --> MP["MacPlatform"]
-    P --> TP["TestPlatform"]
-    PW --> MW["MacWindow"]
-    PW --> TW["TestWindow"]
-    P --> D["PlatformDispatcher"]
-    P --> T["PlatformTextSystem"]
-    PW --> A["PlatformAtlas"]
-    P --> DS["PlatformDisplay"]
+    App["App"] -->|uses| P["dyn Platform"]
+    Win["Window"] -->|uses| PW["dyn PlatformWindow"]
+    P -->|opens| PW
+    P -->|macOS implementation| MP["MacPlatform"]
+    P -->|test implementation| TP["TestPlatform"]
+    PW -->|macOS implementation| MW["MacWindow"]
+    PW -->|test implementation| TW["TestWindow"]
 ```
 
-All of these are declared in
-[platform.rs](../../crates/ev-gui/src/platform.rs). `Platform`,
-`PlatformWindow`, `PlatformTextSystem` and `PlatformAtlas` are
-`pub(crate)`: you use them through `App` and `Window`, not directly.
+The traits live in [platform.rs](../../crates/ev-gui/src/platform.rs).
+`Platform`, `PlatformWindow`, `PlatformTextSystem`, and `PlatformAtlas`
+are `pub(crate)`, so they are not public extension points.
 
 ## Choosing a backend
 
-The choice is made by `cfg` gates, then by which constructor runs:
+- `mod mac` compiles only on macOS. `mod test` compiles only for tests or
+  with the `test-support` feature.
+- `Application::new()` calls `current_platform()`, which constructs
+  `MacPlatform` on macOS. Elsewhere it panics with
+  `ev-gui runs only on macOS; use the test platform elsewhere`.
+- `TestAppContext::build` constructs `TestPlatform` directly, bypassing
+  `current_platform()`. Tests using `#[ev_gui::test]` can therefore run
+  without a native windowing backend.
 
-- `mod mac` compiles only with `#[cfg(target_os = "macos")]`;
-  `mod test` only with `#[cfg(any(test, feature = "test-support"))]`.
-- `current_platform()` returns `MacPlatform::new()` on
-  macOS. On any other OS it panics with "ev-gui runs only on macOS;
-  use the test platform elsewhere".
-- `Application::new()` in
-  [app.rs](../../crates/ev-gui/src/app.rs) calls `current_platform`.
-- Tests never call `current_platform`. `TestAppContext::build` in
-  [test_context.rs](../../crates/ev-gui/src/app/test_context.rs)
-  constructs `TestPlatform::new(..)` directly, so `#[ev_gui::test]`
-  tests run on any OS.
+The constructors are in [app.rs](../../crates/ev-gui/src/app.rs) and
+[test_context.rs](../../crates/ev-gui/src/app/test_context.rs).
+macOS-only dependencies, including `cocoa`, `metal`, and `core-text`, are
+declared in [Cargo.toml](../../crates/ev-gui/Cargo.toml).
 
-The macOS dependencies (cocoa, metal, core-text, font-kit, ...) are
-under `[target.'cfg(target_os = "macos")'.dependencies]` in
-[Cargo.toml](../../crates/ev-gui/Cargo.toml), and
-[build.rs](../../crates/ev-gui/build.rs) does nothing off macOS. On
-macOS it generates the GCD bindings from
-[dispatch.h](../../crates/ev-gui/src/platform/mac/dispatch.h) with
-bindgen, `scene.h` with cbindgen, and the shaders (see
-[rendering.md](rendering.md)).
+The build script does nothing off macOS. On macOS,
+[build.rs](../../crates/ev-gui/build.rs) generates Grand Central Dispatch
+(GCD) bindings from
+[dispatch.h](../../crates/ev-gui/src/platform/mac/dispatch.h) with `bindgen`
+and a `scene.h` header with `cbindgen`. It also prepares Metal shaders;
+[Rendering](rendering.md) explains the renderer and shader build modes.
 
 ## The `Platform` trait
 
-`Platform` is the application-wide half. A backend implements:
+`Platform` supplies application-wide services:
 
 | Area | Methods |
 | --- | --- |
-| Core services | `background_executor`, `foreground_executor`, `text_system` |
+| Execution and text | `background_executor`, `foreground_executor`, `text_system` |
 | Lifecycle | `run`, `quit`, `activate`, `on_quit`, `on_reopen` |
 | Windows and screens | `open_window`, `active_window`, `displays`, `primary_display` |
 | URLs and files | `open_url`, `prompt_for_paths` |
 | Menus | `set_menus`, `on_app_menu_action`, `on_validate_app_menu_command` |
-| System services | `set_cursor_style`, clipboard read/write |
+| System services | `set_cursor_style`, `write_to_clipboard`, `read_from_clipboard` |
 
-Callbacks are registered once, by the `App`, and
-the platform calls them later from the main thread.
+`App` registers callbacks for menu actions and shutdown. The macOS
+platform invokes them from native application events on the main thread.
 
 ## The `PlatformWindow` trait
 
-`Window::new` in [window.rs](../../crates/ev-gui/src/window.rs) asks
-the platform for a `Box<dyn PlatformWindow>` with `open_window`, then
-registers its callbacks on it. A backend window provides:
+`Window::new` in [window.rs](../../crates/ev-gui/src/window.rs) calls
+`Platform::open_window` to obtain a `Box<dyn PlatformWindow>`, then
+registers callbacks on it. The window contract includes:
 
-- **State queries:** `bounds`, `content_size`,
-  `scale_factor`, `appearance`, `display`, `mouse_position`,
-  `modifiers`, `capslock`, `is_active`.
-- **Commands:** `activate`, `minimize`, `zoom`,
-  `toggle_fullscreen`, `set_opaque_background`, `prompt`.
-- **Text input:** `set_input_handler` / `take_input_handler` (the IME
-  bridge, see [input.md](input.md)).
-- **Event callbacks:** `on_input`, `on_active_status_change`,
-  `on_resize`, `on_moved`,
-  `on_should_close`, `on_close`, `on_appearance_changed`.
-- **Frames:** `on_request_frame`, `frame_requester`, `draw(scene)`,
-  `draw_offscreen`, `completed_frame`, `sprite_atlas`.
+- State queries: `bounds`, `content_size`, `scale_factor`, `appearance`,
+  `display`, `mouse_position`, `modifiers`, `capslock`, and `is_active`.
+- Commands: `activate`, `minimize`, `zoom`, `toggle_fullscreen`,
+  `set_opaque_background`, and `prompt`. The titlebar hooks
+  `titlebar_double_click` and `start_window_move` have empty defaults;
+  implementations can override them.
+- Text input: `set_input_handler` and `take_input_handler` bridge the
+  input method editor (IME). See [Input](input.md).
+- Event callbacks: `on_input`, `on_active_status_change`, `on_resize`,
+  `on_moved`, `on_should_close`, `on_close`, and `on_appearance_changed`.
+- Frames: `on_request_frame`, `frame_requester`, `draw`, `draw_offscreen`,
+  `completed_frame`, and `sprite_atlas`.
 
-The frame contract is the important one. The callback given to
-`on_request_frame` runs when the display is ready for a frame. It
-receives `RequestFrameOptions` (`steady_refresh`, `reduced_power`) and
-returns whether it wants another frame. A backend may stop its clock when the answer is no; the closure returned by
-`frame_requester` starts it again, and the window's invalidator (the
-`WindowInvalidator` that tracks dirty state; see
-[frames.md](frames.md#from-notify-to-a-dirty-window)) calls it when
-something becomes dirty. [frames.md](frames.md) covers the `Window` side.
+The callback registered with `on_request_frame` receives
+`RequestFrameOptions` and returns whether the window wants another frame.
+A backend can stop its clock when the callback returns `false`. The
+closure returned by `frame_requester` restarts it. `WindowInvalidator`,
+the object that tracks dirty state, calls that closure when work needs a
+frame; see
+[From notify to a dirty window](frames.md#from-notify-to-a-dirty-window).
 
 ## Other platform traits
 
-See [async.md](async.md), [text.md](text.md) and
-[rendering.md](rendering.md) for the details of each.
+The platform boundary also covers scheduling, text, texture storage, and
+displays. An atlas stores images and glyphs for rendering.
 
-| Trait | macOS | Test |
+| Trait | macOS implementation | Test implementation |
 | --- | --- | --- |
-| `PlatformDispatcher` | `MacDispatcher`: GCD `dispatch_async_f` on the high-priority global queue or the main queue, `dispatch_after_f` for timers | `TestDispatcher`, a seeded deterministic scheduler |
-| `PlatformTextSystem` | `MacTextSystem` (CoreText, font-kit) | `NoopTextSystem` |
-| `PlatformAtlas` | `MetalAtlas`, shared by all windows | `TestAtlas` |
-| `PlatformDisplay` | `MacDisplay`, a `CGDirectDisplayID` | `TestDisplay`, 1920x1080 |
+| `PlatformDispatcher` | `MacDispatcher`: GCD main and high-priority global queues, with delayed dispatch for timers | `TestDispatcher`: a seeded deterministic scheduler |
+| `PlatformTextSystem` | `MacTextSystem`: CoreText and `font-kit` | `NoopTextSystem` |
+| `PlatformAtlas` | `MetalAtlas` | `TestAtlas` |
+| `PlatformDisplay` | `MacDisplay`: a `CGDirectDisplayID` | `TestDisplay`: 1920 by 1080 px |
+
+Read [Async](async.md), [Text](text.md), and [Rendering](rendering.md).
 
 ## The macOS backend
 
-The code in [platform/mac](../../crates/ev-gui/src/platform/mac) uses
-the `cocoa` and `objc` crates. Objective-C classes are declared at load
-time (`ClassDecl` in `#[ctor]` functions); their methods are
-`extern "C"` functions that find the Rust state through an ivar.
+The native implementation uses the `cocoa` and `objc` crates to call
+AppKit, the macOS application and window framework. It registers
+Objective-C classes at load time with `ClassDecl` in `#[ctor]` functions.
+Their `extern "C"` methods retrieve Rust state through an instance
+variable on the native object.
 
 ### Application
 
 [mac/platform.rs](../../crates/ev-gui/src/platform/mac/platform.rs)
-registers `EvGuiApplication` (an `NSApplication` subclass) and
-`EvGuiApplicationDelegate`, whose methods handle launch, reopen,
-termination, open URLs, menu items and menu validation.
-`MacPlatformState` (behind a `Mutex`) holds
-the executors, text system, pasteboard, callbacks and the renderer
-`Context` shared by every window.
+registers `EvGuiApplication`, an `NSApplication` subclass, and
+`EvGuiApplicationDelegate`. The delegate handles launch, reopen,
+termination, menu actions, and menu validation. It also answers
+`application:openURLs:`, but no callback is registered for incoming URLs,
+so it drops them. This differs from `open_url`, which asks macOS to open
+an outgoing URL.
 
-`run` stores the launch callback, installs the delegate and calls
-`NSApplication::run`. `applicationDidFinishLaunching:` sets the regular
-activation policy, subscribes to keyboard selection changes and calls
-the callback, which is where your `Application::run` closure starts.
-`applicationWillFinishLaunching:` also turns off AppKit's
-`NSAutoFillHeuristicControllerEnabled` default, which the code notes
-causes slowdown and high CPU use.
+`MacPlatformState`, behind a mutex, holds the executors, text system,
+pasteboard, callbacks, and renderer context shared by the windows.
+`run` calls `prepare_shaders`, which starts shader preparation on a
+separate thread. It then stores the launch callback, installs the
+delegate, and calls `NSApplication::run`.
+`applicationDidFinishLaunching:` sets the regular activation policy and
+runs the callback, starting the closure passed to `Application::run`.
 
-Every delegate method follows one discipline: take the callback out of
-the state, drop the lock, call it, put it back. The callback usually
-calls back into the platform, and holding the lock would deadlock.
+`applicationWillFinishLaunching:` sets
+`NSAutoFillHeuristicControllerEnabled` to false because AppKit's autofill
+heuristic controller causes slowdowns and high processor use. It leaves
+an explicit user value in place.
+
+Delegate methods that invoke stored callbacks take them out of the
+state and release the mutex before calling them. This lets a callback
+call back into the platform without deadlocking. Reusable callbacks go
+back into the state afterward; the one-shot launch callback does not.
 
 ### Menus
 
-You describe menus with the types in
-[app_menu.rs](../../crates/ev-gui/src/platform/app_menu.rs) and install
-them with `cx.set_menus(..)`, as the viewer does in
-[main.rs](../../crates/ev-view/src/main.rs):
+Install `Menu` and `MenuItem` values from
+[app_menu.rs](../../crates/ev-gui/src/platform/app_menu.rs) with
+`cx.set_menus(..)`. The viewer, ev's macOS desktop app (see
+[Viewer overview](../ev-view/README.md)), does this in
+[main.rs](../../crates/ev-view/src/main.rs). This illustrative excerpt
+assumes a `Quit` action is defined:
 
 ```rust
-// illustrative
 cx.set_menus(vec![Menu {
     name: "ev".into(),
     items: vec![MenuItem::action("Quit", Quit)],
 }]);
 ```
 
-`MenuItem` is `Separator` or `Action { name, action }`. `MacPlatform::create_menu_item`
-builds an `NSMenuItem` per item and stores the action at the index
-given by the item's tag. For the shortcut it picks one binding: the
-first (earliest) binding for the action whose context predicate matches a
-default context holding `Workspace`, `Pane` and `Editor`, or the first
-binding if none matches. A menu named "Window" becomes the windows menu.
+`MenuItem` is either `Separator` or `Action { name, action }`.
+`MacPlatform::create_menu_item` builds an `NSMenuItem` whose tag indexes
+the stored actions. Its shortcut uses the earliest key binding whose
+context predicate (the condition for where it applies; see
+[Input](input.md)) matches a default context of `Workspace`, `Pane`, and
+`Editor`, or the first binding if none matches. A menu named `"Window"`
+becomes the native windows menu.
 
-`init_app_menus` wires the callbacks: choosing an item dispatches its
-action (`cx.dispatch_action`), and validation asks
-`cx.is_action_available`.
+`init_app_menus` connects menu selection to `cx.dispatch_action` and
+validation to `cx.is_action_available`.
 
 ### Windows
 
 [mac/window.rs](../../crates/ev-gui/src/platform/mac/window.rs)
-registers `EvGuiWindow` (`NSWindow`) and `EvGuiView` (`NSView`). The view receives
-key, mouse, scroll and `NSTextInputClient` messages, and its
-`makeBackingLayer` returns the renderer's `CAMetalLayer`. The state is
-an `Arc<Mutex<MacWindowState>>` stored on both objects.
+registers `EvGuiWindow` (`NSWindow`) and `EvGuiView` (`NSView`). The view
+receives key, mouse, scroll, and `NSTextInputClient` messages. Its
+`makeBackingLayer` returns the renderer's `CAMetalLayer`. Both native
+objects reference the same mutex-protected `MacWindowState`.
 
-AppKit's origin is the bottom left; ev-gui's is the top left.
-`MacWindowState::bounds` and `convert_mouse_position` flip y using the
-screen or content height.
+AppKit's origin is at the bottom left; ev-gui's is at the top left.
+`MacWindowState::bounds` and `convert_mouse_position` flip the y
+coordinate using the screen or content height.
 
 ### The frame clock
 
+A display link schedules work at the display's refresh cadence.
+[display_link.rs](../../crates/ev-gui/src/platform/mac/display_link.rs)
+wraps `CVDisplayLink`. Its CoreVideo-thread callback merges a count into
+a GCD data-add source on the main queue. It coalesces refresh requests,
+so `step`, the view's display-link callback, runs on the main thread.
+
 ```mermaid
 sequenceDiagram
-    participant CV as "CVDisplayLink thread"
-    participant Q as "GCD main queue"
-    participant V as "EvGuiView step"
-    participant W as "Window frame callback"
-    CV->>Q: dispatch_source_merge_data
-    Q->>V: step (coalesced)
-    V->>W: callback(RequestFrameOptions)
-    W-->>V: wants another frame?
-    V->>CV: stop link when no
+    participant CV as CVDisplayLink thread
+    participant Q as GCD main queue
+    participant V as EvGuiView step
+    participant W as Window frame callback
+    CV->>Q: Merge refresh request
+    Q->>V: Run step with coalesced requests
+    V->>W: Call with RequestFrameOptions
+    W-->>V: Return whether more frames are wanted
+    opt No more frames wanted
+        V->>CV: Stop display link
+    end
 ```
 
-[display_link.rs](../../crates/ev-gui/src/platform/mac/display_link.rs)
-wraps a `CVDisplayLink`. Its callback runs on a CoreVideo thread and
-only merges a count into a GCD data-add source on the main queue, so
-the real work, `step`, runs on the main thread and missed refreshes
-coalesce into one call. `step` passes `steady_refresh` (true when the
-screen's shortest and longest refresh intervals match, so not
-ProMotion), and stops the link and marks it paused when the window
-wants no more frames. `frame_requester` starts it again.
+`step` passes two fields in `RequestFrameOptions`:
 
-The link runs only while the window is visible
-(`windowDidChangeOcclusionState:`). Input that arrives while it is
-paused draws a frame at once (`frame_if_idle`) rather than a refresh
-later. `displayLayer:`, AppKit asking for content as on a bounds
-change, draws synchronously with `presents_with_transaction` on.
+- `steady_refresh` reports a fixed-rate display by comparing its shortest
+  and longest refresh intervals. Variable-rate displays such as
+  ProMotion do not report a steady refresh rate.
+- `reduced_power` is true in Low Power Mode or a serious or critical
+  thermal state. The backend caches this system query and reads it at
+  most once per 1 s.
+
+The window uses these fields to decide when to present a scene; that
+policy lives in [Input frames](frames.md#input-frames).
+
+When the callback wants no more frames, `step` stops the link and marks
+it paused. `frame_requester` restarts a link paused for idleness. The
+backend also stops the link when the window is hidden and starts it
+when the window becomes visible, through
+`windowDidChangeOcclusionState:`.
+
+Input arriving while the clock is paused runs `frame_if_idle`, which
+draws immediately rather than waiting for a display-link callback.
+When AppKit asks the view to redraw its layer (`displayLayer:`), the view
+draws synchronously with the renderer's `presents_with_transaction` flag
+set. This presents the new frame in the same Core Animation transaction
+as a window change, such as resized bounds.
 
 ### Events and keyboard
 
 `PlatformInput::from_native` in
-[events.rs](../../crates/ev-gui/src/platform/mac/events.rs) converts an
-`NSEvent` into key, modifier, mouse, scroll and navigation events
-(mouse buttons 3 and 4, and swipes from some mice, become
-`MouseButton::Navigate` back and forward). The window
-turns control-click into a right click. Key events have a careful path
-in `dispatch_key_event`: macOS sends a key equivalent and then the same
-key down, so the second is dropped; while IME text is being composed
-the key goes to the input context first. See [input.md](input.md).
+[events.rs](../../crates/ev-gui/src/platform/mac/events.rs) converts
+`NSEvent` values into key, modifier, mouse, scroll, and navigation events.
+Mouse buttons 3 and 4, and swipes from some mice, become
+`MouseButton::Navigate` back and forward events. The window converts a
+Ctrl-click into a right click.
+
+Certain keystrokes arrive first as a key equivalent, AppKit's
+`performKeyEquivalent:` shortcut message, then again as a key-down event
+if unhandled. ev-gui converts both into `KeyDown`, so `dispatch_key_event`
+remembers the key equivalent and drops a matching key down to avoid
+processing it twice. During IME composition it sends keys to the input
+context first. See [Input](input.md) for framework dispatch and text input.
 
 ### Displays and appearance
 
-[display.rs](../../crates/ev-gui/src/platform/mac/display.rs) lists
-screens with `CGGetActiveDisplayList`; the primary display is the first
-`NSScreen`, the one with the menu bar. `WindowAppearance::from_native`
-([window_appearance.rs](../../crates/ev-gui/src/platform/mac/window_appearance.rs))
-maps `NSAppearance` names to `Light`, `Dark`, `VibrantLight` or
-`VibrantDark`, defaulting to `Light`.
+`MacDisplay` in [display.rs](../../crates/ev-gui/src/platform/mac/display.rs)
+lists screens with `CGGetActiveDisplayList`. It takes the primary display,
+the one with the menu bar, from the first `NSScreen`.
+`WindowAppearance::from_native` in
+[window_appearance.rs](../../crates/ev-gui/src/platform/mac/window_appearance.rs)
+maps native appearance names to `Light`, `Dark`, `VibrantLight`, or
+`VibrantDark`, defaulting to `Light` for an unknown name.
 
 ## The test platform
 
-[platform/test](../../crates/ev-gui/src/platform/test) implements the
-same traits in memory; [testing.md](testing.md) shows how to use it
-through `TestAppContext` and `VisualTestContext`.
+Use the in-memory test platform through `TestAppContext` and
+`VisualTestContext`; [Testing](testing.md) shows how.
 
-- `TestPlatform` holds the executors, a `NoopTextSystem`, one
-  `TestDisplay`, an in-memory clipboard and cursor, and queues of
-  prompts that a test answers with `simulate_prompt_answer`. `open_url` records the URL.
-  Several methods (`run`, `prompt_for_paths`, ...) are
-  `unimplemented!()` and panic if app code reaches them in a test.
-- `TestWindow` reports scale factor 2.0 and a light appearance, `draw`
-  does nothing, and its atlas only hands out ids. Tests drive it with
-  `simulate_resize`, `simulate_input` and `simulate_vsync`, which models
-  the macOS display link: it runs the frame callback while the clock
-  runs and stops it when the callback wants no more frames;
-  `frame_requester` restarts it and `frame_clock_starts` counts that.
+`TestPlatform` in
+[test/platform.rs](../../crates/ev-gui/src/platform/test/platform.rs)
+holds the executors, a `NoopTextSystem`, one `TestDisplay`, an in-memory
+clipboard and cursor, and a queue of prompts. Tests answer those prompts
+with `simulate_prompt_answer`; `open_url` records the requested URL.
+Its `quit` and `on_quit` methods do nothing, so `App::quit()` neither exits
+nor invokes quit callbacks. `TestAppContext::quit` ends a test by running
+its own cleanup hooks and calling `App::shutdown`.
 
-## Living with macOS only
+`TestWindow` in
+[test/window.rs](../../crates/ev-gui/src/platform/test/window.rs)
+reports scale factor 2.0 and a light appearance. Its `draw` does nothing;
+`TestAtlas` assigns tile and texture IDs without storing pixel data.
+Drive it with `simulate_resize`, `simulate_input`, and `simulate_vsync`.
+The clock stops when the frame callback wants no more frames.
+`frame_requester` restarts it; `frame_clock_starts` counts restarts.
 
-Upstream gpui also has Linux and Windows backends; ev-gui keeps only
-macOS and the test platform. Traces remain: the "Linux specific"
-methods, `cfg_attr(target_os = "linux", ..)` attributes, and Windows
-and GNOME fonts in the fallback stack. In practice:
+## Pitfalls and invariants
 
-- The viewer runs only on macOS. The [Makefile](../../Makefile) says
-  "the viewer runs on macOS only; Linux is the server" and installs the
-  viewer only on Darwin.
-- ev-gui and the viewer crates still compile on Linux, and
-  `cargo test --workspace` (`make test`) runs their tests there on the
-  test platform. `make test-short` excludes the viewer crates.
-- On Linux, anything that reaches `current_platform`, including
-  `Application::new()`, panics. Opening an `ev-view` window there fails the same way.
-- Text in tests is measured by `NoopTextSystem`, on every OS, so tests
-  cannot catch font-specific layout. `TestWindow::draw` does nothing, so
-  tests check the `Scene` but not the Metal renderer; `ev-view perf`
-  measures that on a Mac.
+- ev-gui has only macOS and test platforms. The fallback font stack in
+  [text_system.rs](../../crates/ev-gui/src/text_system.rs) names Windows,
+  GNOME, and KDE fonts, but those names do not imply windowing support.
+- The viewer runs only on macOS. The [Makefile](../../Makefile) enables
+  its default installation only on Darwin. Linux can build the crates
+  and run headless tests with `make test`; `make test-short` excludes the
+  viewer crates. Calling `Application::new()` on Linux panics.
+- The test platform is not a complete operating-system simulation.
+  `TestPlatform::run`, `prompt_for_paths`, and `on_reopen` panic, as do
+  `TestWindow::minimize`, `zoom`, and `start_window_move`.
+- Read [What headless
+  tests prove](testing.md#what-headless-tests-prove-and-what-they-do-not)
+  for the limits of test-platform checks and the macOS-native exceptions.
+- On macOS, `make view-perf` includes off-screen `render.*` cases that
+  report graphics processing unit (GPU) time; see [Performance](performance.md).

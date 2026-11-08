@@ -1,153 +1,173 @@
 # ev-gui
 
-ev-gui is the UI framework the ev desktop viewer draws with. This page
-tells you where it came from, which crates make it up, how to think
-about it before you read any code, and in what order to read the rest
-of these documents. It ends with the smallest program that opens a
-window.
+The ev-gui user interface (UI) framework gives the desktop viewer its
+windows, layout, input, and rendering. Use its guides to understand the
+framework before changing a view or writing an element. Read the
+[Viewer overview](../ev-view/README.md) first for the application that uses
+it.
 
 ## What it is
 
-[`crates/ev-gui`](../../crates/ev-gui) started as Zed's gpui 0.2.2
-(Apache-2.0, see [LICENSE-APACHE](../../crates/ev-gui/LICENSE-APACHE)) and is
-now ev's own code. Its interfaces and internals change for the viewer's needs,
-with the goal stated in
-[crates/ev-gui/README.md](../../crates/ev-gui/README.md): the fastest
-renderer for very large sessions, many sessions and many windows.
+The framework derives from gpui 0.2.2, the UI framework of the Zed code
+editor, and keeps its Apache-2.0 license; see
+[LICENSE-APACHE](../../crates/ev-gui/LICENSE-APACHE). Its goal is the fastest
+renderer ev can have for very large sessions, many sessions at once, and
+many windows. A session is one unit of agent work; the viewer presents
+sessions, while ev-gui supplies the UI mechanisms.
 
-Code writes `use ev_gui::...`. The workspace
-[Cargo.toml](../../Cargo.toml) turns on the `runtime_shaders` feature,
-which makes
-[build.rs](../../crates/ev-gui/build.rs) stitch the Metal shader source
-for compilation at run time instead of building a `.metallib`.
+Import the crate as `ev_gui`, usually with `use ev_gui::prelude::*;`.
+[lib.rs](../../crates/ev-gui/src/lib.rs) exports its public types and traits.
+This is a viewer-specific framework, not a general-purpose library; its
+interfaces change with the viewer's needs.
 
-### Supported platforms
+## Platforms and helper crates
+
+On macOS, ev-gui uses Apple's frameworks: AppKit for windows and events,
+Metal (Apple's programming interface for the graphics processing unit, or
+GPU) for rendering, CoreText for font shaping, and Grand Central Dispatch
+(GCD) for scheduling.
 
 | Platform | Backend | Use |
 | --- | --- | --- |
-| macOS | AppKit windows, Metal rendering, CoreText text, GCD dispatch | the real viewer |
-| any OS | `TestPlatform` in [platform/test](../../crates/ev-gui/src/platform/test) | headless tests |
+| macOS | AppKit windows, Metal rendering, CoreText text, GCD scheduling | Native viewer windows |
+| Headless test platform | `TestPlatform`, enabled by `test-support` | UI tests without native windows |
 
-On any other OS, `current_platform` in
-[platform.rs](../../crates/ev-gui/src/platform.rs) panics: only tests
-run there.
+Outside macOS, `Application::new()` reaches `current_platform` in
+[platform.rs](../../crates/ev-gui/src/platform.rs) and panics. Use the test
+platform there; see [Testing](testing.md) for setup and what a headless pass
+proves.
 
-### Helper crates
+The workspace [Cargo.toml](../../Cargo.toml) enables ev-gui's
+`runtime_shaders` feature. On macOS,
+[build.rs](../../crates/ev-gui/build.rs) stitches the Metal shader source
+with its generated header for compilation at run time instead of building
+a `.metallib`, a compiled Metal shader library.
 
 | Crate | What it provides |
 | --- | --- |
 | `ev-gui-macros` | `IntoElement` and `Refineable` derives, and `#[ev_gui::test]` |
-| `ev-gui-layout` | the flexbox, block and leaf layout engine; see [layout-engine.md](layout-engine.md) |
+| `ev-gui-layout` | The flexbox, block, and leaf layout engine; see [Layout engine](layout-engine.md) |
 
-## The mental model
+The framework declares both helper dependencies in
+[ev-gui/Cargo.toml](../../crates/ev-gui/Cargo.toml).
 
-Hold on to five ideas; every other document elaborates one of them.
+## Mental model
 
-1. **One `App` owns all state.** `App` in
-   [app.rs](../../crates/ev-gui/src/app.rs) holds every entity, every
-   window, every global, every subscription and the effect queue. It
-   lives in an `Rc<RefCell<..>>` on the main thread. There is no
-   shared-memory concurrency in UI state at all.
-2. **Entities are handles, not pointers.** `cx.new(|cx| State { .. })`
-   moves `State` into the app and gives you an `Entity<State>`: a
-   reference-counted id plus a type. You reach the state only through
-   a context: `entity.read(cx)` or `entity.update(cx, |state, cx| ..)`.
-3. **Change is announced, then flushed.** Mutating an entity does
-   nothing by itself. You call `cx.notify()` or `cx.emit(event)`, which
-   queue effects. The app runs observers and subscribers after the
-   outermost update returns, when every entity is back in its slot.
-4. **Windows draw from views.** A view is an entity whose type
-   implements `Render`. A window has one root view. When something the
-   window read changes, the window is marked dirty and redraws on the
-   next display frame.
-5. **A frame is a pipeline.** `render` builds a fresh element tree;
-   elements request layout (computed by `ev-gui-layout`, a flexbox
-   layout crate), prepaint (positions, hitboxes), and paint primitives into a
-   `Scene`; the Metal renderer draws the `Scene`.
+Five ideas connect the framework's state, rendering, and execution:
+
+- **One `App` owns UI state.** `App` in
+  [app.rs](../../crates/ev-gui/src/app.rs) holds entities and windows. An
+  entity is an app-managed state object. The app also holds globals
+  (app-wide values keyed by type), subscriptions (callback registrations
+  for notifications and events), and an effect queue (pending
+  notifications, events, and deferred work). On macOS, the app lives on the
+  main thread, behind a reference-counted `AppCell` that checks borrows at
+  run time.
+- **Entities have typed handles.** `cx.new(|cx| State { .. })` moves
+  `State` into the app and returns an `Entity<State>`, a reference-counted
+  identifier with a type. Read or update it through a context, the `cx`
+  argument that grants access to the app: `entity.read(cx)` or
+  `entity.update(cx, |state, cx| ..)`.
+- **Updates announce changes through effects.** Mutation inside
+  `entity.update` does not notify automatically; `entity.write` and
+  dropping an `entity.as_mut` guard do. Effects flush after the outermost
+  update closure finishes, before that update call returns. Read
+  [App and entities](app-and-entities.md) for notification, events, and
+  effect timing.
+- **Windows draw from views.** A view is an entity whose type implements
+  `Render`. Each window has a root view. Notifications from entities the
+  window reads can mark it dirty, meaning it needs another draw; see
+  [Frames](frames.md).
+- **A frame is a pipeline with caches.** `render` returns an element tree.
+  An element is a short-lived description of one piece of UI, such as a
+  `div` with its style, children, and listeners. Each call to `render`
+  builds these descriptions again. The drawing pipeline has three phases.
+  In layout, elements request bounds from `ev-gui-layout`. In prepaint,
+  they record their final positions and hitboxes, the regions used for
+  pointer hit testing. In paint, they emit drawing primitives into a
+  `Scene`, which the Metal renderer draws. A view wrapped with
+  `AnyView::cached` can skip `render` and reuse prepaint and paint when its
+  cache remains valid; see [View caching](frames.md#view-caching).
+
+The drawing path produces a scene for the renderer:
 
 ```mermaid
 flowchart LR
-    R["Render::render"] --> T["element tree"]
-    T --> L["request_layout (ev-gui-layout)"]
-    L --> P["prepaint: bounds, hitboxes"]
-    P --> Q["paint: primitives"]
-    Q --> S["Scene"]
-    S --> M["Metal renderer"]
+    R["Render::render"] -->|builds| T["Element tree"]
+    T -->|requests bounds| L["Layout: ev-gui-layout"]
+    L -->|positions elements| P["Prepaint: hitboxes"]
+    P -->|prepares| Q["Paint: drawing primitives"]
+    Q -->|records| S["Scene"]
+    S -->|submitted to| M["Metal renderer"]
 ```
 
-Async work follows the same rule as everything else: futures that touch
-UI state run on the main thread through the `ForegroundExecutor`;
-`Send` work runs on the `BackgroundExecutor` and hands results back.
+On macOS, futures that touch UI state run on the main thread through the
+`ForegroundExecutor`. Work that implements Rust's `Send` trait can run on
+other threads through the `BackgroundExecutor` and hand results back; see
+[Async](async.md) and [executor.rs](../../crates/ev-gui/src/executor.rs).
+Headless tests use the test dispatcher's simulated foreground context
+rather than requiring the operating system's main thread; see
+[Testing](testing.md).
 
 ## Subsystems
 
-The diagram groups the main modules of
-[crates/ev-gui/src](../../crates/ev-gui/src) by what they own. Arrows
-read as "uses".
+The app coordinates windows and executors. Windows build element trees,
+which use layout and text services and paint scenes. Platform
+implementations provide native drawing and task dispatch, or headless
+substitutes for tests.
 
 ```mermaid
 flowchart TB
-    subgraph core["App core"]
-        app["app.rs, app/*: App, entities, effects, globals"]
-        exec["executor.rs: tasks, executors"]
-    end
-    subgraph win["Window"]
-        window["window.rs: frames, invalidation, focus"]
-        dispatch["key_dispatch.rs, keymap, action.rs: input"]
-    end
-    subgraph ui["Elements"]
-        element["element.rs, view.rs: Element, views"]
-        elements["elements/: div, text, list, img, svg"]
-        styling["style.rs, styled.rs, layout_engine.rs: style, layout"]
-    end
-    text["text_system/: shaping, wrapping, caches"]
-    scene["scene.rs: primitives, chunks"]
-    subgraph plat["Platform"]
-        mac["platform/mac: AppKit, Metal, CoreText, GCD"]
-        test["platform/test: headless"]
-    end
-    app --> window
-    app --> exec
-    exec --> plat
-    window --> element
-    window --> dispatch
-    element --> elements
-    elements --> styling
-    elements --> text
-    window --> scene
-    scene --> mac
-    text --> mac
+    app["App: entities, effects, globals"] -->|owns| win["Windows: frames, focus, input"]
+    app -->|schedules through| exec["Executors: foreground and background"]
+    win -->|build| elements["Elements and views"]
+    elements -->|request bounds from| layout["Style and layout"]
+    elements -->|shape text with| text["Text system"]
+    elements -->|paint into| scene["Scenes: drawing primitives"]
+    scene -->|drawn by| platform["Platform: macOS or headless tests"]
+    exec -->|dispatch through| platform
 ```
+
+Start with [app.rs](../../crates/ev-gui/src/app.rs) for ownership,
+[window.rs](../../crates/ev-gui/src/window.rs) for frames and input, and
+[element.rs](../../crates/ev-gui/src/element.rs) for the element contract.
+[platform.rs](../../crates/ev-gui/src/platform.rs) defines the platform
+interfaces.
 
 ## Reading order
 
-Read top to bottom the first time. Each page stands alone after that.
+Read top to bottom for a first pass, then use the individual guides as
+references. In the Input guide, IME means input method editor, the system
+that lets people compose text before inserting it.
 
-| Document | What you learn |
+| Guide | What it covers |
 | --- | --- |
-| [app-and-entities.md](app-and-entities.md) | `App`, `Entity`, `Context`, leases, notify/observe/subscribe, the effect queue, globals |
-| [async.md](async.md) | executors, `Task`, `cx.spawn`, `AsyncApp`, the GCD and test dispatchers, timers |
-| [elements.md](elements.md) | `Render`, `RenderOnce`, `IntoElement`, the `Element` phases, element state, `div` |
-| [custom-elements.md](custom-elements.md) | writing your own `Element`: a leaf, a wrapper, and an interactive one |
-| [layout-and-style.md](layout-and-style.md) | `Style`, the `Styled` fluent API, refinement, layout, units |
-| [frames.md](frames.md) | a window's frame: invalidation, scheduling, cached views, hitboxes |
-| [input.md](input.md) | mouse and key dispatch, focus, actions, keymap contexts, tab stops |
-| [text.md](text.md) | fonts, shaping, line layout, wrapping, text caches |
-| [rendering.md](rendering.md) | `Scene` primitives, batching, the Metal renderer, the atlas, shaders |
-| [platform.md](platform.md) | the platform traits, the macOS backend, the test platform |
-| [lists-and-animation.md](lists-and-animation.md) | `list`, `uniform_list`, `sum_tree`, scrolling, anchored and deferred, animation |
-| [testing.md](testing.md) | `TestAppContext`, `VisualTestContext`, determinism |
-| [performance.md](performance.md) | what keeps frames cheap and how ev measures it |
-
-The viewer that uses all of this is described in
-[../ev-view/README.md](../ev-view/README.md).
+| [App and entities](app-and-entities.md) | Who owns UI state, and how updates, notify, and effects work. |
+| [Async](async.md) | Executors, tasks, cancellation, and timers. |
+| [Elements](elements.md) | Views, components, element phases, `div`, and element state. |
+| [Custom elements](custom-elements.md) | Writing your own `Element`, phase by phase. |
+| [Layout and style](layout-and-style.md) | How style methods become a `Style` and laid-out bounds. |
+| [Layout engine](layout-engine.md) | The `ev-gui-layout` crate: flex, block, and leaf layout and its cache. |
+| [Frames](frames.md) | Invalidation, the frame clock, view caching, and hit testing. |
+| [Input](input.md) | Mouse and key dispatch, focus, actions, keymaps, IME, and drag and drop. |
+| [Text](text.md) | Fonts, shaping, line layout, wrapping, and glyph sprites. |
+| [Rendering](rendering.md) | Scenes, draw order, batches, the Metal renderer, and the atlas. |
+| [Platform](platform.md) | The platform seam, the macOS backend, and the test platform. |
+| [Lists and animation](lists-and-animation.md) | Scrolling, `uniform_list`, `list`, overlays, and animation. |
+| [Testing](testing.md) | Headless UI tests and what a pass proves. |
+| [Performance](performance.md) | What keeps frames cheap, current costs, and rules for your views. |
 
 ## Hello window
 
-This program opens one window with a counter that counts clicks. It
-follows the shape of `open_window` in
-[ev-view's main.rs](../../crates/ev-view/src/main.rs); the `Counter`
-view is illustrative.
+On macOS, install the
+[build prerequisites](../../README.md#build-and-install) first. Add a
+binary crate under `crates/` in the ev workspace and declare
+`ev-gui = { workspace = true }` under its `[dependencies]` in `Cargo.toml`.
+This also enables `runtime_shaders`. Put this illustrative program in its
+`src/main.rs`. It opens a window with a counter that increments when you
+click it. The setup follows
+`open_window`, `handle_launch`, and `open_main_window` in
+[main.rs](../../crates/ev-view/src/main.rs).
 
 ```rust
 use ev_gui::{
@@ -172,7 +192,7 @@ impl Render for Counter {
             .child(format!("clicked {} times", self.clicks))
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.clicks += 1;
-                cx.notify(); // the window read `Counter`, so it redraws
+                cx.notify(); // announce the change so the window redraws
             }))
     }
 }
@@ -193,22 +213,25 @@ fn main() {
 }
 ```
 
-What happens, in order:
+The startup sequence is:
 
-- `Application::new()` builds the `App` on the main thread (it asserts
-  so) with the macOS platform.
-- `run` hands control to `NSApplication`; your closure runs once the
-  app has finished launching.
-- `open_window` creates the platform window, calls your closure to
-  build the root view, and draws once before it returns.
-- `.id("counter")` makes the `div` stateful, which `on_click` needs.
-  `cx.listener` turns a method-like closure over `&mut Counter` into
-  the `Fn(&ClickEvent, &mut Window, &mut App)` the element wants.
+1. `Application::new()` builds the app with the macOS platform and requires
+   the main thread.
+2. `run` hands control to AppKit's `NSApplication`. Your closure runs once
+   the app finishes launching.
+3. `open_window` creates the platform window, calls your closure to build
+   its root view, and draws once before returning.
 
-The same view runs headless in a test. `add_window_view` opens a
-`TestPlatform` window and returns the view and a `VisualTestContext`
-(illustrative test; it uses the same calls as
-[native_regressions.rs](../../crates/ev-view-editor/src/file_editor/native_regressions.rs)):
+The `.id("counter")` call makes the `div` stateful, which `on_click` needs.
+The `cx.listener` call adapts a closure over `&mut Counter` to the
+`Fn(&ClickEvent, &mut Window, &mut App)` callback the element accepts.
+
+The same view can run headless. Enable ev-gui's `test-support` feature as a
+dev-dependency before adding this illustrative test; see
+[Turning it on](testing.md#turning-it-on). The `add_window_view` helper in
+[test_context.rs](../../crates/ev-gui/src/app/test_context.rs) returns the
+view and a `VisualTestContext`, which gives the test access to its window
+and app. This test checks a state update, not mouse dispatch.
 
 ```rust
 #[ev_gui::test]
@@ -222,3 +245,12 @@ fn counts(cx: &mut ev_gui::TestAppContext) {
     assert_eq!(counter.read_with(cx, |counter, _| counter.clicks), 1);
 }
 ```
+
+## Pitfalls and invariants
+
+- Keep entity access in the foreground context. Native macOS UI work stays
+  on the main thread; see [Async](async.md) for returning background results.
+- Announce changes made inside `entity.update`; see
+  [App and entities](app-and-entities.md) for the effect rules.
+- Treat a headless pass as evidence about the test platform, not native
+  rendering or delivery to the display; see [Testing](testing.md).

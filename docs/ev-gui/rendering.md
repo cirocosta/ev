@@ -1,267 +1,300 @@
 # Rendering
 
-This page follows a frame from the moment an element paints to the
-moment Metal presents it. You will learn what the `Scene` records, how
-draw order is assigned without a z-index, how primitives are grouped
-into batches, how cached views reuse their paint whole, and what the
-Metal renderer does with each batch: instance buffers, pipelines, the
-sprite atlas, and the shaders. It closes with SVGs and images.
+Rendering in ev-gui, the user interface framework behind ev's macOS
+viewer, turns element geometry into draw calls, commands for the graphics
+processing unit (GPU). Draw order determines visible pixels and affects
+frame cost. Metal, Apple's graphics programming interface, executes the
+calls on macOS; the test platform builds scenes but draws nothing. Read
+[Elements](elements.md) and [Frames](frames.md) first.
 
-Rendering is split in two so each half stays simple. Painting is
-retained-mode bookkeeping on the CPU: elements call `Window::paint_*`
-and the scene records plain `#[repr(C)]` structs. The renderer is a
-plain loop over batches that copies those structs to the GPU and draws
-each batch with one instanced call.
+## Mental model
 
-## From paint to pixels
+Painting records geometry on the central processing unit (CPU). Calls to
+`Window::paint_*` add primitives to a `Scene`: rectangles called quads,
+shadows, paths, lines, and textured rectangles called sprites. A cached
+view can reuse a recorded chunk instead of repainting its primitives;
+read [Scene chunks](#scene-chunks-reusing-a-cached-view). The renderer
+groups same-kind primitives into batches to draw together.
+
+All primitive kinds except `Path` use `#[repr(C)]` structs that the
+renderer copies into a GPU buffer. A path owns a vertex vector and needs
+an intermediate rasterization pass before it can draw as sprites.
 
 ```mermaid
 flowchart TD
-    A["Element::paint calls Window::paint_quad and others"] --> B["Scene::insert_primitive: clip, draw order"]
-    B --> C["per-kind vectors: quads, sprites, paths, ..."]
-    C --> D["Scene::finish: flatten chunks, sort by order"]
-    D --> E["Scene::batches: runs of one kind and one texture"]
-    E --> F["MetalRenderer::draw: copy each batch into the instance buffer"]
-    F --> G["one instanced draw per batch, per-kind pipeline"]
-    G --> H["present the CAMetalLayer drawable"]
+    A["Element::paint"] -->|"Window::paint_*"| B["Scene: clip and assign draw order"]
+    B -->|"record by kind"| C["Primitives and cached-view chunks"]
+    C -->|"Scene::finish"| D["Flatten, sort, and hide covered quads"]
+    D -->|"Scene::batches"| E["Batches by kind, constrained by order and texture"]
+    E -->|"non-path batch"| F["Copy structs, then draw the batch"]
+    E -->|"path batch"| G["Rasterize to intermediate texture, then draw sprites"]
+    F -->|"complete frame"| H["Present Metal layer drawable"]
+    G -->|"complete frame"| H
 ```
 
-The scene lives in [scene.rs](../../crates/ev-gui/src/scene.rs); the
-renderer in
-[metal_renderer.rs](../../crates/ev-gui/src/platform/mac/metal_renderer.rs),
-[metal_atlas.rs](../../crates/ev-gui/src/platform/mac/metal_atlas.rs)
-and [shaders.metal](../../crates/ev-gui/src/platform/mac/shaders.metal).
-When and how often a frame is drawn is covered in [frames.md](frames.md).
+Implementation: [scene.rs](../../crates/ev-gui/src/scene.rs) and
+[metal_renderer.rs](../../crates/ev-gui/src/platform/mac/metal_renderer.rs).
+The test platform's empty `draw`:
+[test/window.rs](../../crates/ev-gui/src/platform/test/window.rs).
 
 ## Primitives
 
-Every primitive carries a draw `order`, `bounds` and a `content_mask`
-(the clip rectangle) in `ScaledPixels`, that is device pixels. The
-`Window` method scales from logical pixels and applies the current
-element opacity before inserting.
+Every primitive carries a draw `order`, `bounds`, and a `content_mask`
+(the clip rectangle) in `ScaledPixels`, which are device pixels. The
+`Window` painting methods scale logical pixels and apply element opacity.
+A texture atlas packs many small images into regions called tiles.
 
 | Kind | Painted by | What it is |
 | --- | --- | --- |
-| `Shadow` | `paint_shadows` | a blurred rounded rectangle |
-| `Quad` | `paint_quad` | background (color or gradient), border widths and color, corner radii, solid or dashed `BorderStyle` |
-| `Path` | `paint_path` | a triangle list with a fill `Background` |
-| `Underline` | `paint_underline`, `paint_strikethrough` | a straight or wavy line |
-| `MonochromeSprite` | `paint_glyph_born`, `paint_svg` | an alpha-only atlas tile tinted with a color, with a `TransformationMatrix`, always the unit |
-| `PolychromeSprite` | `paint_emoji`, `paint_image` | a BGRA atlas tile with opacity and corner radii |
+| `Shadow` | `paint_shadows` | A blurred rounded rectangle. |
+| `Quad` | `paint_quad` | A background color or gradient, border widths and color, corner radii, and solid or dashed `BorderStyle`. |
+| `Path` | `paint_path` | A triangle list with a fill `Background`. |
+| `Underline` | `paint_underline`, `paint_strikethrough` | A straight or wavy line. |
+| `MonochromeSprite` | `paint_glyph_born` (crate-internal, called by text painting), `paint_svg` | An alpha-only atlas tile tinted with a color. Both methods set the identity transform, adding no rotation or scaling. |
+| `PolychromeSprite` | `paint_emoji`, `paint_image` | A color atlas tile with opacity and corner radii. |
 
-The Rust structs and the shader structs must agree byte for byte.
-[build.rs](../../crates/ev-gui/build.rs) runs cbindgen over
-`scene.rs`, `geometry.rs`, `color.rs`, `window.rs`, `platform.rs` and the
-renderer to generate `scene.h`, which the shaders include. The `pad`
-fields you see in `Underline` and `PolychromeSprite` exist for that
-alignment.
+The C header generator `cbindgen` produces the shaders' `scene.h` from
+Rust types in [build.rs](../../crates/ev-gui/build.rs). These structs must
+match byte for byte; `Underline` and `PolychromeSprite` pad for alignment.
 
 ## Draw order without z-indices
 
-`Scene::insert_primitive` first intersects the primitive's bounds with
-its content mask and drops it if nothing is left. Then it asks the
-`BoundsTree` ([bounds_tree.rs](../../crates/ev-gui/src/bounds_tree.rs))
-for an order: one more than the highest order of any earlier primitive
-whose bounds intersect. Two consequences follow:
+`Scene::insert_primitive` clips a primitive's bounds to its content mask
+and drops it if nothing remains. Unless a [layer](#layers) (a group sharing
+one order) is open, it asks the scene's `BoundsTree`, a spatial index of
+inserted primitives, for an order: one more than the highest order among
+earlier primitives whose clipped bounds intersect. Lower orders draw
+first. This gives two properties:
 
 - Overlapping primitives draw in paint order, so a child painted after
   its parent's background lands on top.
-- Primitives that do not overlap often share an order, even when they
-  are of different elements, and can be drawn in the same batch.
+- Primitives that do not overlap can share an order, even across
+  elements, and batch together when their kinds and textures permit.
 
-The tree is an R-tree-like hierarchy of bounding boxes with a max order
-per node. Insertion descends to the child whose union grows least
-(half-perimeter), and prunes subtrees whose max order cannot win. It
-also checks the leaf inserted last first, because a primitive usually
-overlaps the one painted just before it.
+The tree in [bounds_tree.rs](../../crates/ev-gui/src/bounds_tree.rs) stores
+each node's highest order in a bounding-volume hierarchy, a binary tree
+whose parent rectangles enclose their children's. To choose an insertion
+child, it minimizes width plus height (half-perimeter) of a rectangle
+enclosing that child and the new primitive. Searches prune subtrees whose
+orders cannot win and check the last inserted leaf first. Insertion paths
+at least 64 levels deep trigger a subtree rebuild.
 
 ### Layers
 
-`Window::paint_layer(bounds, f)` calls `Scene::push_layer`, which
-inserts `bounds` once and gives every primitive painted inside `f` that
-one order. Use it for a group whose parts do not overlap each other,
-such as a line of text: `paint_line` in
-[line.rs](../../crates/ev-gui/src/text_system/line.rs) wraps each line
-in a layer, so all its glyphs form one batch.
+`Window::paint_layer(bounds, f)` inserts the bounds into the tree once
+and gives primitives painted inside `f` that order, except inside nested
+layers. Use a layer for parts that do not overlap each other.
+`paint_line` in [line.rs](../../crates/ev-gui/src/text_system/line.rs)
+wraps a text line in a layer. Its glyphs share an order but still split
+into batches if they mix emoji with text or span atlas textures.
 
-Inside one order, kinds draw in `PrimitiveKind` order: shadows, quads,
-paths, underlines, monochrome sprites, polychrome sprites.
-That is why a text underline sits under its glyphs. It is also the
-pitfall of layers: a quad painted after a glyph in the same layer still
-draws below it. The test
-`overlapping_primitives_draw_in_paint_order_across_layers` in
-[scene/tests.rs](../../crates/ev-gui/src/scene/tests.rs) checks the
-paint-order guarantee for layer-free scenes for this reason.
+A layer does not clip primitives to its bounds. The tree sees only the
+layer bounds, so pass bounds that cover everything the closure paints.
+If the bounds miss the content mask, the closure still runs, but no layer
+is pushed. Without an enclosing layer, each primitive then gets its own
+order. A nested layer takes a new order above what its bounds overlap.
+
+Within one order, `PrimitiveKind` determines draw order: shadows, quads,
+paths, underlines, monochrome sprites, and polychrome sprites. A quad
+painted after a glyph in the same layer still draws below it. Outside a
+layer, a later overlapping primitive draws on top regardless of kind;
+see [tests.rs](../../crates/ev-gui/src/scene/tests.rs).
 
 ## Scene chunks: reusing a cached view
 
-When a cached view paints fresh, the window wraps its paint in
-`paint_chunk`, which calls `Scene::begin_chunk` and `end_chunk`.
-Primitives go to a separate `Recorder` with its own bounds tree, so
-their orders are local to the view (1 to `max_order`). `end_chunk`
-sorts them and seals them into an `Rc<SceneChunk>` that also remembers
-the chunks of nested cached views.
+A scene chunk is the sealed, sorted paint output of a cached view, which
+a later frame can reuse whole instead of repainting. Read
+[View caching](frames.md#view-caching) for reuse conditions. When a cached
+view repaints, `Window::paint_chunk` wraps painting in `Scene::begin_chunk`
+and `end_chunk`. A separate recorder with its own bounds tree assigns
+local orders from 1 to `max_order`. `end_chunk` sorts primitives into an
+`Rc<SceneChunk>`, a reference-counted chunk retaining nested chunks.
 
-Inserting a chunk is one `BoundsTree::insert_spanning` call: the chunk
-takes `max_order` consecutive orders above everything it overlaps, and
-its primitives keep their relative order. Next frame, if the view is
-still clean, `Window::reuse_paint` calls `Scene::replay`, which copies
-the recorded `PaintOperation`s of that range from the previous scene;
-a `PaintOperation::Chunk` is one `Rc` clone and one tree insert,
-however many primitives it holds.
+Outside a layer, a nonempty chunk takes `max_order` consecutive orders
+above everything its bounds overlap, in one `BoundsTree::insert_spanning`
+call, preserving its primitives' relative order.
 
-Inside an open layer every primitive must take the layer's order, so
-`begin_chunk` declines there and the view paints into the layer, and
-an inserted chunk is flattened at the layer's order. `Scene::clear`
-gives the buffers of chunks no frame holds anymore back for reuse.
+The scene records top-level `PaintOperation`s (primitives, layer starts
+and ends, and whole chunks) so later frames can replay them. On the next
+frame, a clean view's `Window::reuse_paint` calls `Scene::replay` to
+re-insert that view's operations from the previous frame's scene. A reused
+nonempty chunk outside a layer needs one reference-counted clone and one
+tree insertion.
+
+Inside an open layer, `begin_chunk` declines to start a chunk, so the view
+paints into that layer. A reused chunk inserted there is flattened at the
+layer's order. `Scene::clear` recycles chunks' buffers when no frame
+retains them. See [window.rs](../../crates/ev-gui/src/window.rs).
 
 ## Finishing and batching
 
-`Scene::finish` builds the per-kind vectors the renderer reads: the
-top level's primitives, then each chunk's raised by its base order,
-sorted by order. Sprites sort by `(order, texture)`; above 2048 sprites
-the sort works on compact keys and moves each sprite (about 112 bytes)
-once (`sort_sprites`). Paths get their `PathId` here.
+`Scene::finish` builds the per-kind vectors the renderer reads: the top
+level's primitives and each chunk's primitives raised by its base order,
+sorted by order. Sprites sort by `(order, texture)`. For an unsorted set
+of more than 2048 sprites, `sort_sprites` sorts compact keys and moves
+each sprite once. Paths receive their `PathId` during finishing.
 
-`Scene::batches` returns a `BatchIterator`. Each step peeks the next
-order of every kind, picks the smallest `(order, kind)`, and extends
-the batch while the next item of that kind sorts before the runner-up.
-Sprite batches also stop where the atlas texture changes, since a draw
-call binds one texture. The result, `PrimitiveBatch`, is a slice into
-the scene's vectors, so batching copies nothing.
+`hide_covered_quads` hides quads fully covered by later opaque, flat
+quads, such as a window background under panes that tile it. It considers
+up to 8 of the largest occluders with visible area at least `128 * 128`
+device pixels. Only solid, opaque quads with no rounding or border widths
+can hide others. Several occluders can cover a quad together. The pass
+empties the hidden quad's content mask rather than removing it, keeping
+order and vector positions. It leaves a quad visible if coverage testing
+produces more than 16 uncovered pieces.
+
+`Scene::batches` returns a `BatchIterator` that picks the smallest next
+`(order, kind)` and extends that kind's batch while its items sort before
+the next competing kind. Batches can span orders; sprite batches also
+stop at texture changes because a draw call binds one texture. Each
+`PrimitiveBatch` borrows a scene-vector slice, so batching copies nothing.
 
 ## The Metal renderer
 
 ### Shared GPU state
 
-The `Gpu` struct holds the device, command queue, the shader library,
-one `RenderPipelineState` per primitive kind (plus one for path
-rasterization), a unit-quad vertex buffer and the sprite atlas. `MacPlatform`
-owns a renderer `Context`, and the first window to open creates the `Gpu`
-through a `OnceLock`; every later window shares it. A new window therefore compiles no shaders,
-and a glyph rasterized for one window is in the atlas for all.
+`MacPlatform`, the macOS backend described in [Platform](platform.md),
+owns a renderer `Context`; its first window creates the shared `Gpu`.
+A `OnceLock` shares the device, buffer storage options, command queue,
+pipelines, unit-quad vertex buffer, and atlas, including cached glyphs.
 
-`Gpu::new` sorts `metal::Device::all()` ascending by `(is_removable,
-is_low_power)` and takes the last, so it prefers a removable eGPU, then a
-low-power GPU. The code comment states only the second intent: prefer the
-integrated GPU on Intel Macs (Apple Silicon has one GPU).
+`shaders()` selects the GPU and initializes its shader library once per
+process in a `OnceLock`. It sorts devices by `(is_removable, is_low_power)`
+and takes the last: removable external GPUs take precedence, followed by
+low-power integrated GPUs over discrete ones. Apple Silicon has one GPU.
 
 ### Per-window state
 
-Each `MetalRenderer` owns a `CAMetalLayer` (BGRA8, at most three
-drawables) and, created only on the first frame that draws a path, two
-window-sized textures for path rasterization. When AppKit asks the view
-to display its layer, as on a bounds change, the window draws from
-`displayLayer:` with `presents_with_transaction` on, so the frame
-presents in step with the layer change (see [platform.md](platform.md)).
+Each `MetalRenderer` owns a `CAMetalLayer`, a Core Animation layer that
+Metal draws a window's pixels into. It uses `BGRA8Unorm` pixels and at
+most three drawables, the surfaces Metal presents to the screen. The
+first frame that contains a path creates window-sized targets: a 4x
+multisample antialiasing (MSAA) target with four samples per pixel, and a
+resolve texture receiving one averaged color per pixel. On Apple-family
+GPUs, `Memoryless` MSAA samples stay in GPU on-chip memory for the pass,
+without reaching main memory.
+
+Hidden windows (minimized, fully covered, or on another Space, a macOS
+virtual desktop) release path and offscreen targets through
+`release_hidden_textures`; a later frame recreates them as needed.
+When AppKit, the macOS windowing framework, requests a layer display,
+`displayLayer:` enables `presents_with_transaction` so presentation
+follows the layer change. These callbacks live in
+[mac/window.rs](../../crates/ev-gui/src/platform/mac/window.rs).
 
 ### A frame
 
-`MetalRenderer::draw(scene)`:
+`MetalRenderer::draw(scene)` draws one frame in this sequence. Path
+batches change step 3, as described after the list.
 
-1. Takes the next drawable and an instance buffer from a shared pool
-   (2 MiB by default, `StorageModeManaged`).
-2. Opens one render pass that clears the target, transparent unless
-   the layer is opaque.
-3. For each batch, copies the primitive structs into the instance
-   buffer at the next 256-byte-aligned offset, binds the kind's
-   pipeline and the six unit vertices, and issues one
-   `draw_primitives_instanced` of 6 vertices times N instances. The
-   vertex shader reads the instance by `instance_id`, places the quad,
-   and computes clip distances against the content mask, which cut the
-   pixels outside it (monochrome sprites test them in the fragment
-   shader).
-4. Commits, presents, and returns the buffer to the pool from the
-   command buffer's completed handler.
+1. Take the next drawable and an instance buffer, GPU memory for primitive
+   data, from the shared pool.
+   The default buffer size is 2 MiB, using `StorageModeShared` on unified
+   memory and `StorageModeManaged` otherwise.
+2. Open a render pass that clears the target to transparent black, or
+   opaque black if the layer is opaque.
+3. Copy each batch's structs to the next 256-byte-aligned buffer offset.
+   Bind its pipeline and six unit-quad vertices, then issue one
+   `draw_primitives_instanced` call. This instanced draw repeats the six
+   vertices once per primitive; each repetition is an instance.
+4. Flush managed buffer bytes with `did_modify_range`, schedule
+   presentation, and commit. For transaction presentation, commit first,
+   wait until scheduled, then present. Return the buffer on completion.
 
-If a scene does not fit, `draw_primitives` fails, the pool doubles its
-buffer size and the frame is encoded again, repeating until it fits or the
-buffer reaches 256 MiB.
+A path batch ends the current pass, rasterizes triangles into the MSAA
+target, resolves them, and starts a pass copying them back as sprites.
+Blending a partly transparent pixel twice can change the result, so each
+pixel is copied once. When paths share an order, the renderer assumes disjoint
+bounds and copies each path's clipped bounds separately. For mixed
+orders, it copies one union rectangle. Curves use Loop-Blinn rendering:
+per-vertex `st` coordinates define a quadratic curve inside a triangle.
+`Path::push_triangle` stores them; the fragment shader uses `s^2 - t` and
+its gradient to antialias the edge.
 
-Paths are the exception to one-call-per-batch. A path batch ends the
-render pass, rasterizes all paths' triangles into the intermediate
-texture with 4x MSAA, resolves, and starts a new pass that copies them
-back as sprites. Each pixel must be copied once, for transparent paths: if
-every path in the batch has one draw order their bounds are disjoint and
-each path's bounds is copied; with mixed orders one union rectangle is.
-Curves use the Loop-Blinn `st` coordinates `Path::push_triangle` stores: the
-fragment shader computes `s^2 - t` and its gradient to antialias the
-curve edge.
+The vertex shader reads each instance by `instance_id`, places the quad,
+and computes clip distances against its content mask. Monochrome sprites
+apply that clip test in the fragment shader instead.
 
-`draw_offscreen` encodes the same scene into a private texture, waits,
-and returns the GPU time; `ev-view perf` uses it for hidden windows.
+If encoding fails, the pool doubles its buffer size and the renderer
+encodes the frame again. The ceiling is 256 MiB: a failure at that size
+logs `instance buffer size grew too large` and drops the frame without
+presenting it. The retry path also handles a missing path target, so
+`retrying with larger instance buffer size` in the log alone does not
+prove buffer exhaustion.
+
+`draw_offscreen` draws into a private texture, waits for the GPU, and
+returns its execution time, or `None` for a zero-sized target or encoding
+failure at the buffer ceiling. The viewer uses it for hidden-window
+performance runs; read [Performance](performance.md) for measurement limits.
 
 ### Shaders and the `runtime_shaders` feature
 
-| Build | What `build.rs` does | How `Gpu::new` loads it |
+| Build | What `build.rs` does on macOS | How `shaders()` loads it |
 | --- | --- | --- |
-| default | `xcrun metal` and `metallib` compile `shaders.metal` with `scene.h` | `new_library_with_data` on the embedded `shaders.metallib` |
-| `runtime_shaders` | writes `scene.h` + `shaders.metal` into one `stitched_shaders.metal` | `new_library_with_source`, compiled when the first window opens |
+| Without `runtime_shaders` | Runs `xcrun metal` and `metallib` on `shaders.metal` with `scene.h`. | Calls `new_library_with_data` on the embedded `shaders.metallib`. |
+| With `runtime_shaders` | Joins `scene.h` and `shaders.metal` into `stitched_shaders.metal`. | Calls `new_library_with_source` to compile the source. |
 
-The workspace [Cargo.toml](../../Cargo.toml) enables `runtime_shaders`,
-so ev builds never run the Metal compiler.
+[Cargo.toml](../../Cargo.toml) enables `runtime_shaders` for ev-gui's
+consumers, so shaders compile at run time instead of during the build.
+Because compilation takes time, `MacPlatform::run` in
+[mac/platform.rs](../../crates/ev-gui/src/platform/mac/platform.rs) starts it
+on a `shaders` thread at launch; the first window waits only for what remains.
 
-A few shader details worth knowing: `quad_fragment` is a signed
-distance field with fast paths for unrounded, borderless quads;
-`monochrome_sprite_vertex` fades a glyph in when its `born` time is
-recent, using the clock the renderer passes per batch; colors arrive
-as `Hsla` and convert in the shader.
+In [shaders.metal](../../crates/ev-gui/src/platform/mac/shaders.metal),
+`quad_fragment` uses signed distance fields for edges and fast paths for
+unrounded, borderless quads. `monochrome_sprite_vertex` fades in recent
+glyphs using `born`, their appearance time; 0 disables fading.
+`StyledText::reveal` uses this for streamed text; read [Text](text.md).
+Primitives carry `Hsla` (hue, saturation, lightness, and alpha) colors.
+`hsla_to_rgba` converts them to red, green, blue, and alpha (RGBA).
 
 ## The sprite atlas
 
-Glyphs, SVGs and images all become tiles in a texture atlas, so a
-batch of sprites binds one texture. The interface is `PlatformAtlas`
-in [platform.rs](../../crates/ev-gui/src/platform.rs):
+Glyphs, Scalable Vector Graphics (SVG) assets, and images become atlas
+tiles, so a sprite batch can bind one texture for many draws. `PlatformAtlas` in
+[platform.rs](../../crates/ev-gui/src/platform.rs) looks up an `AtlasKey`:
+`Glyph(RenderGlyphParams)`, `Svg(RenderSvgParams)`, or
+`Image(RenderImageParams)`. On a miss, `get_or_insert_with` calls its
+builder for a size and pixel bytes. Glyphs and SVGs use alpha-only
+`A8Unorm` textures; emoji and images use `BGRA8Unorm`, with blue, green,
+red, and alpha channels.
 
-```rust
-// from platform.rs (pub(crate))
-fn get_or_insert_with<'a>(
-    &self,
-    key: &AtlasKey,
-    build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
-) -> Result<Option<AtlasTile>>;
-```
+`MetalAtlas` uses `etagere`, a Rust rectangle-packing crate, with one
+`BucketedAtlasAllocator` per texture. It tries textures newest first, then
+creates one with each dimension between 1024 and 16384 device pixels.
+`replace_region` uploads the pixels. Implementation:
+[metal_atlas.rs](../../crates/ev-gui/src/platform/mac/metal_atlas.rs).
 
-An `AtlasKey` is `Glyph(RenderGlyphParams)`, `Svg(RenderSvgParams)` or
-`Image(RenderImageParams)`. Glyphs and SVGs go to monochrome textures
-(`A8Unorm`), emoji and images to polychrome ones (`BGRA8Unorm`).
-
-`MetalAtlas` keeps a list of textures per kind, each with an etagere
-`BucketedAtlasAllocator`. On a miss it calls `build` (rasterize or
-decode), tries to allocate in the existing textures, newest first, and
-otherwise creates a texture of at least 1024x1024 and at most
-16384x16384. The bytes are uploaded with `replace_region`.
-
-`remove` is coarse: each texture counts its live keys, and a texture
-slot is freed only when its count reaches zero. Tiles are not returned
-to etagere one by one. Glyph and SVG tiles are never removed; image
-tiles are, by `Window::drop_image`. The test platform's `TestAtlas`
-hands out ids without any textures.
+`remove` unmaps each key once, even across windows sharing an atlas. With
+no frame in flight, it returns the tile to `etagere` immediately.
+Otherwise it retires the tile: frames still on the GPU may sample it, so
+it stays reserved until every frame started before removal completes.
+`draw_primitives` holds an `AtlasFrame` guard until command-buffer
+completion. Freeing a texture's last tile frees the texture and makes its
+slot reusable. A sprite batch with an empty texture slot draws nothing.
+Glyph and SVG tiles stay in the atlas; `App::drop_image` removes images.
 
 ## SVGs and images
 
-`Window::paint_svg(bounds, path, transformation, color, cx)` asks for
-a tile keyed by asset path and device size times
-`SMOOTH_SVG_SCALE_FACTOR` (2). On a miss, `SvgRenderer::render`
-([svg_renderer.rs](../../crates/ev-gui/src/svg_renderer.rs)) loads the
-bytes from the app's `AssetSource`, parses them with usvg, renders with
-resvg into a pixmap and keeps only the alpha channel. The sprite is
-drawn at half the tile size, centered in `bounds`, tinted with `color`.
-Text inside SVGs resolves against a system font database loaded once.
+`Window::paint_svg(bounds, path, color, cx)` keys tiles by asset path and
+device size times `SMOOTH_SVG_SCALE_FACTOR` (2). On a miss,
+`SvgRenderer::render` in
+[svg_renderer.rs](../../crates/ev-gui/src/svg_renderer.rs) loads assets through
+`AssetSource`, parses with `usvg`, rasterizes with `resvg`, and keeps
+only alpha. The sprite draws centered in `bounds` at half the tile size,
+tinted with `color`. SVG text loads a system font database once on demand.
 
-Images go through the `img` element
-([elements/img.rs](../../crates/ev-gui/src/elements/img.rs)). The caller
-decodes in the background and hands it an `Arc<RenderImage>` of BGRA pixels.
-`paint_image` keys the tile by image id and inserts a `PolychromeSprite`. `App::drop_image` removes an image's tiles.
+The `img` element in [img.rs](../../crates/ev-gui/src/elements/img.rs)
+accepts an already decoded `Arc<RenderImage>` of BGRA pixels; it does not
+decode images itself. `Window::paint_image` keys the tile by image ID and
+inserts a `PolychromeSprite`. `App::drop_image` in
+[app.rs](../../crates/ev-gui/src/app.rs) defers removal to the end of the
+current [effect cycle](app-and-entities.md#the-effect-queue), after the
+frame when called during paint. It removes the image's tile from every
+window's atlas and notifies the views that painted it so they draw again.
 
 ## Pitfalls and invariants
 
-- Call `paint_*` only in the paint phase; each starts with
-  `debug_assert_paint`.
-- A primitive entirely outside its content mask is dropped at insert;
-  partly clipped ones are clipped per pixel in the shaders.
-- Do not rely on paint order inside `paint_layer`; kind order wins.
-- A window that draws any path pays for two window-sized textures and
-  an extra render pass per path batch.
-- "retrying with larger instance buffer size" in the log means a frame
-  outgrew the pool and was encoded at least twice.
+- Call painting methods only in the paint phase; they assert that phase
+  with `debug_assert_paint`.
+- Do not rely on paint order within a layer, or paint outside its bounds.

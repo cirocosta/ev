@@ -1,194 +1,253 @@
-# Performance work in ev-gui
+# Performance
 
-You will learn what keeps the viewer cheap to run, how ev measures performance,
-and how to keep your own views cheap. For the frame model these mechanisms act
-on, read [frames.md](frames.md) and [rendering.md](rendering.md) first.
-
-## Goal and evidence
-
-The [ev-gui README](../../crates/ev-gui/README.md) states the goal: "the
-fastest renderer we can make for very large sessions, many sessions at
-once, and many windows".
-
-| Source | What it holds |
-| --- | --- |
-| [perf-log.md](perf-log.md) | measured gains per change, and ideas tried and dropped |
-| `ev-view perf` ([bench.rs](../../crates/ev-view/src/bench.rs)) | the regression gate, against [perf-baseline.json](../../perf-baseline.json) |
-| `EV_VIEW_TRACE` ([perf.rs](../../crates/ev-view-ui/src/perf.rs)) | per-frame phase timings, signposts, Chrome traces |
-
-The perf log and commit messages are the record of what landed. The log's
-header says its entries compare `ev-view perf` runs on one Apple M2 (Mac14,2,
-macOS 15.6.1); a few entries name other conditions.
+The ev-gui user interface framework powers the viewer, ev's macOS app.
+A session is one unit of agent work, and its feed is the viewer surface
+that shows it. The framework keeps idle windows idle and reuses cached
+work, so long feeds do not rebuild every view on every frame. The viewer's
+`ev-view perf` command checks for regressions. Read the
+[ev-gui overview](README.md), [Frames](frames.md), and
+[Rendering](rendering.md) first for the frame model these mechanisms act on.
 
 ## How ev measures
 
-`make view-perf` builds `ev-view` in release with the `perf` feature and
-runs `ev-view perf`. Its cases (124 have baseline entries today) draw real
-views through the macOS platform in a hidden window, with CoreText shaping
-text but no GPU; the `render.stream`, `render.scroll` and
-`render.represent` cases also render the scene off screen and report GPU
-time. Scroll cases start at the end of their transcript and fail when a frame
-does not move. For each case the run records
-p50, p95, p99 and max time, allocations per sample (a counting global
-allocator), and instructions retired per sample on the drawing thread.
+A benchmark case measures a frame or another unit of work, such as decoding
+events. Drawing cases build real views through the macOS platform in a hidden
+window: render, layout, prepaint, and paint produce a scene, the drawing
+commands for a frame. CoreText, the macOS text engine, shapes the text, and
+most drawing cases stop there, without submitting the scene to the graphics
+processing unit (GPU).
 
-How the gate decides, from the constants in `bench.rs`:
+The `render.*` and `output.*` cases also submit the scene to the GPU off
+screen and report GPU execution time separately. `render.represent` submits
+the last scene again without building a new one.
 
-- Timing fails when p95 grows more than the case's tolerance (30% unless
-  the case sets its own) and more than 50 us over the baseline, when max
-  more than doubles (by over 1 ms, with 20 or more samples), or when p95
-  exceeds the case's absolute budget.
-- Only cases with an allocation tolerance gate their counts: allocations
-  fail beyond that tolerance (and 4 per sample), instructions beyond the
-  larger of it and 10% (and 50,000 per sample). These counts barely move
-  with machine load, so they gate even on a busy machine and against
-  provisional entries.
-- Above a 1-minute load of 3.0, timing regressions only warn, and the
-  report prints an `UNVERIFIED` block naming the cases to rerun quietly.
-  Against a provisional baseline entry, timing regressions also only warn;
-  the absolute budget still fails.
-- A lock directory, `/tmp/ev-perf.lock`, keeps two runs on one machine
-  apart.
+Most feed scroll cases, including `transcript.scroll` and `render.scroll`,
+start at the end of the feed and fail when a frame's scroll position does
+not change. A list clamped at either end redraws the same scene, so without
+this check a case could time a static redraw instead of a scroll.
+`sidebar.scroll` has no such check. The runner lives in
+[bench.rs](../../crates/ev-view/src/bench.rs), and the feed cases live in
+[session/perf.rs](../../crates/ev-view/src/session/perf.rs).
 
-Flags: `--write-baseline` (what `make view-perf-baseline` runs),
-`--provisional`, `--write-counts`, `--rounds=N` to keep a case running under
-a profiler, `--history` to print past runs on this machine, and case-name
-prefixes to run a subset. Build steps are in
-[development.md](../ev-view/development.md).
+The `ev-view perf` command gates instructions, allocations, and timings
+against [perf-baseline.json](../../perf-baseline.json); see
+[Performance runs](../ev-view/development.md#performance-runs) for build
+commands, gate rules, and baseline updates. For live tracing with
+`EV_VIEW_TRACE`, read
+[Perf instrumentation](../ev-view/components.md#perf-instrumentation).
 
-For live behavior, `EV_VIEW_TRACE=1` prints a line a second summing frames
-and their layout, prepaint and paint phases; `json`, `signpost` and
-`chrome:PATH` select other outputs, and the `trace` feature adds ev-gui's
-own `gui draw`, `gui present` and `gui event` spans.
+## Recorded costs and frame budgets
 
-## What keeps frames cheap
+The following values come from the gated
+[perf-baseline.json](../../perf-baseline.json), whose hardware note names an
+Apple M2 (Mac14,2) running macOS 15.6.1. The file records per-case conditions
+and marks high-load entries as provisional; none of these selected entries
+is provisional. These are recorded reference values, not measurements of
+your machine.
 
-Measured gains are in [perf-log.md](perf-log.md); `git log -- crates/ev-gui`
-has the commits.
+Here, p50 is the median sample duration, and p95 is the 95th percentile.
+Allocation and instruction counts are medians per sample on the thread that
+times the work. The duration columns use milliseconds. Each case also has
+a p95 budget, an absolute limit: on a quiet machine, `ev-view perf` fails a
+case whose p95 exceeds its budget. The budget is the second argument of
+the case's `Case::new` call, in microseconds. The three cases in the table
+are defined in [session/perf.rs](../../crates/ev-view/src/session/perf.rs).
+
+| Case | Work timed | p50 | p95 | p95 budget | Allocations | Instructions |
+| --- | --- | --- | --- | --- | --- | --- |
+| `transcript.scroll` | Draw a moving feed frame without GPU submission | 0.329 ms | 0.511 ms | 8.333 ms | 1,119 | 3,816,334 |
+| `render.scroll` | Draw the same workload, then submit it to the GPU off screen and wait for it to finish | 1.101 ms | 1.373 ms | 8.333 ms | 1,120 | 3,947,433 |
+| `session.first_frame` | Open a hidden session window and draw until ready | 16.347 ms | 16.561 ms | 50 ms | 10,584 | 139,945,307 |
+
+The first-frame case includes window opening, not just drawing. The runner
+also counts samples that take longer than one frame at 120 Hz (8.333 ms)
+and at 60 Hz (16.667 ms), as defined in
+[bench.rs](../../crates/ev-view/src/bench.rs). For cases that time frames,
+these counts flag work that can miss a display refresh. The counts expose
+slow samples that p95 can hide and are separate from each case's budget.
+
+The `render.scroll` duration includes waiting for the GPU to finish. Neither
+that duration nor the separate GPU execution time shows whether a visible
+window gets a new frame on every display refresh;
+[Measuring a change](#measuring-a-change) explains how to check that.
+
+## How ev-gui keeps frames cheap
 
 ### Idle windows stay idle
 
-The frame callback says whether it wants another frame; the display link stops
-when it does not, and anything needing a frame restarts it. After input,
-unchanged frames are presented again only on variable-rate (ProMotion)
-displays. The clock keeps running for a second after input, also in unfocused
-windows and without presenting unchanged scenes, because restarting it between
-wheel events missed refresh slots. It also keeps running 250 ms after a drawn
-change. Input that arrives with the clock stopped draws that frame at once. The
-test window models the display link, so tests can see it stop and restart; see
-[testing.md](testing.md#visualtestcontext).
+A frame callback returns whether it needs another refresh. When it does not,
+the platform stops the display link, the clock that requests frames. Work
+that needs a frame wakes it again. The clock stays running for 1 s after
+input, including in unfocused windows, and for 250 ms after a drawn change;
+these grace periods avoid restarting it between updates. The implementation
+is in [window.rs](../../crates/ev-gui/src/window.rs) and
+[input_frames.rs](../../crates/ev-gui/src/window/input_frames.rs).
 
-The rule behind all of these is in
-[window.rs](../../crates/ev-gui/src/window.rs) and
-[input_frames.rs](../../crates/ev-gui/src/window/input_frames.rs): draw when
-dirty; present an unchanged scene only when the platform requires it, a
-variable-rate display needs it after input, or a glyph fade runs; and keep
-the clock only while changes, next-frame callbacks, recent input, recent
-draws or fades need it.
+A window or view is dirty when it is marked as needing another draw.
+Calling `notify` reports that an entity, an app-managed state object,
+changed. This can mark windows that read the entity dirty; see
+[From notify to a dirty window](frames.md#from-notify-to-a-dirty-window).
+During a frame callback, a window draws a new scene only when it is dirty.
+It can also present the existing scene, sending it to the display without
+rebuilding it; [Input frames](frames.md#input-frames) explains when.
+
+The test platform models the display link so that tests can check whether
+it stops and restarts; see [VisualTestContext](testing.md#visualtestcontext).
 
 ### Reusing cached views
 
-- A cached view paints into a sealed chunk with its own bounds tree; reuse
-  inserts the chunk with one leaf, which may span several draw orders.
-- A press, click or tooltip marks only its view and ancestors dirty instead of
-  calling `window.refresh()`, which disables every cache in the window.
-- Each cached render captures the entities it reads and restores their union on
-  reuse, so window invalidation still sees them.
-- Randomized draw-order oracle tests guard this, because the renderer has no
-  depth buffer and batch order is what the window shows.
+A view opts into caching with `AnyView::cached(style)` in
+[view.rs](../../crates/ev-gui/src/view.rs). A cached view can reuse its
+prepaint and paint work when its bounds, content mask, and text style match
+and it is not dirty. The content mask is the region that clips its drawing.
+A cached render records the entities it reads; reuse restores those
+dependencies so that changes can still invalidate the view. See
+[View caching](frames.md#view-caching).
+
+Cached paint becomes a sealed scene chunk, a recorded group of drawing
+primitives that ev-gui can reuse as one unit instead of inserting each
+primitive again. [Rendering](rendering.md) explains chunk reuse and draw
+order, which determines which overlapping shape paints on top. The
+implementation is in [scene.rs](../../crates/ev-gui/src/scene.rs) and
+[bounds_tree.rs](../../crates/ev-gui/src/bounds_tree.rs).
+
+Input state such as a press or tooltip can repaint its view and ancestors
+without invalidating every cached view. In contrast, `window.refresh()`
+bypasses view caching for the whole window; see
+[window.rs](../../crates/ev-gui/src/window.rs).
 
 ### Smaller per-element state
 
-- Element ids are a `Copy` 64-bit path hash (splitmix64's finalizer per push).
-- Listeners and drag, hover and tooltip state sit behind one box made on first
-  use.
-- A shaped line holds four decoration runs inline.
+- An element's identity, `GlobalElementId`, is a `Copy` 64-bit hash of its
+  ID path: the identifiers of the element and its ancestors that have one.
+  Pushing an ID mixes it with its parent's hash, using splitmix64's
+  finalizer. See
+  [Identity and element state](elements.md#identity-and-element-state) and
+  [element.rs](../../crates/ev-gui/src/element.rs).
+- Input listeners and drag, hover, and tooltip handlers live in a box
+  allocated on first use. Elements with no handlers do not allocate that
+  box. See [div.rs](../../crates/ev-gui/src/elements/div.rs).
+- A shaped line stores up to four decoration runs inline, avoiding a heap
+  allocation for those runs when they fit. A decoration run assigns color,
+  background, underline, or strikethrough to a range of text. See
+  [line.rs](../../crates/ev-gui/src/text_system/line.rs).
 
-### Text
+### Text and shared resources
 
-- The app-wide `TextSystem` holds one line layout cache, swept every 64 frames.
-- Cache hits do not allocate or copy text, a window's text scratch sits behind
-  one lock, plain text builds no run vector, and text styles share one default
-  `FontFeatures`.
-- Wrap points are kept per cached line, so wrapping at a new width is a binary
-  search; a macOS test checks it against real CoreText glyphs.
-- A text element shapes its lines once per frame, however many widths layout
-  measures it at.
-- One per-window map goes from glyph parameters to raster bounds and atlas tile.
-- Lines with no background run skip the background layer and its bounds-tree
-  search.
+One app-wide line layout cache holds shaped and wrapped lines for all
+windows. Its sweep evicts layouts unused for more than 1800 frames, or more
+than 64 frames when the estimated retained size exceeds 16 MiB. Each window's
+finished frames advance that clock, so this is not an elapsed-time limit.
+The 16 MiB value is a pressure threshold, not a hard memory cap. Wrap points
+cached with a line let wrapping at a new width use binary searches; see
+[Text](text.md) and
+[line_layout.rs](../../crates/ev-gui/src/text_system/line_layout.rs).
 
-### Scene assembly and the GPU
+A glyph is a shape used to draw text. Each window keeps a map from a
+glyph's render parameters (`RenderGlyphParams`) to its raster bounds and
+its atlas tile, the region of a texture that holds the glyph's pixels. This
+avoids repeated raster-bound and atlas lookups for glyphs the window draws
+again. See
+[window.rs](../../crates/ev-gui/src/window.rs).
 
-- Sprites sort by atlas texture, with compact keys above 2048 sprites. The sorted
-  runs that chunks produce are merged, and the sort buffers persist across frames.
-- Each draw-order search is seeded with the last leaf, since paint is local, and
-  glyph sprites insert without copies.
-- All windows share one GPU context.
-- Flat solid quads skip reading the quad in the fragment shader.
-- Opaque windows get opaque Metal layers, so the system need not composite them
-  over what lies behind.
-- Streaming text fades in on the GPU from per-glyph times, so a fade frame
-  presents without rendering anew (see
-  [lists-and-animation.md](lists-and-animation.md#animation)).
+All windows share one GPU context: the device, shader pipelines, command
+queue, and sprite atlas, which stores glyph and image pixels in textures.
+The renderer allocates window-sized textures for vector paths, drawing
+primitives that describe shapes, only when a frame draws them. It converts
+the paths to pixels in these textures before drawing. See
+[metal_renderer.rs](../../crates/ev-gui/src/platform/mac/metal_renderer.rs)
+and [metal_atlas.rs](../../crates/ev-gui/src/platform/mac/metal_atlas.rs).
 
-## Tried and dropped, or not built
+The sharing boundary is app-wide, while each window keeps its own glyph
+lookup map:
 
-The perf log keeps a "Tried and dropped" list so nobody repeats it: a
-counting sort for scene primitives, sorting key-index pairs, computing diff
-line counts in the background prefold (the session view folding its first
-replay into a transcript off the drawing thread), moving replay events into
-the prefold, dropping invisible quads in `paint_quad`, and computing each div's
-style once into the frame arena ("every case 1% to 3% slower").
+```mermaid
+flowchart LR
+    A["Window A (own glyph lookup map)"] -->|uses| T["App-wide line layout cache"]
+    B["Window B (own glyph lookup map)"] -->|uses| T
+    A -->|uses| G["Shared GPU context and sprite atlas"]
+    B -->|uses| G
+```
 
-Not built: `list` keeps heights in a `SumTree` rather than a Fenwick tree, and
-has no retained rows or `row_key`.
+### Scene assembly and GPU work
 
-## Keeping frames cheap
+- Scene primitives sort by draw order. Within each order, sprites
+  (textured rectangles that draw glyphs and images from the atlas) are
+  grouped by atlas texture. The sort reuses buffers across frames and
+  takes advantage of sorted runs from cached chunks. See
+  [scene.rs](../../crates/ev-gui/src/scene.rs).
+- Quads, the rectangular drawing primitives, receive an empty content mask
+  when later large opaque flat quads cover them entirely, avoiding shading
+  hidden pixels. See [Rendering](rendering.md) for the culling rules.
+- An opaque window marks the layer it draws into with Metal, Apple's GPU
+  interface, as opaque, so macOS does not blend the window with the content
+  behind it. See
+  [metal_renderer.rs](../../crates/ev-gui/src/platform/mac/metal_renderer.rs).
+- Glyphs of text that is still streaming in, such as a model reply, carry
+  the time they appeared, so the GPU advances their fade-in without
+  rebuilding the scene. In Low Power Mode, or when macOS reports a serious
+  or critical thermal state, the window presents fade-only frames every
+  other refresh. See [Animation](lists-and-animation.md#animation),
+  [mac/window.rs](../../crates/ev-gui/src/platform/mac/window.rs), and
+  [input_frames.rs](../../crates/ev-gui/src/window/input_frames.rs).
 
-The first three rules come from the contributing guide's performance
-section; the last three are ev-gui practice that follows from the mechanisms
-above.
+### Lists and long sessions
 
-- **Keep idle clients idle.** An idle window must draw nothing. Every
-  `cx.notify()` re-renders a view and its ancestors; a timer that notifies
-  for nothing redraws the window on every tick. Animate only through
-  `ev_view_ui::perf::animate`, so the idle check in
-  [idle.rs](../../crates/ev-view/src/root/idle.rs) counts the frames. Its
-  `animations_are_counted` test scans only `crates/ev-view/src` for direct
-  animation calls; other viewer crates are not checked.
-- **No blocking I/O in render.** `render`, `prepaint` and `paint` run on the
-  main thread inside the frame. Read files, decode images and run
-  processes on the background executor, then `notify` with the result
-  ([async.md](async.md)).
-- **No full-history scans in rendering paths.** Keep derived data (row
-  lists, counts, layout keys) next to the view and update it when the data
-  changes, as `SessionView` keeps `(Row, u64)` rows and splices the
-  `ListState` instead of resetting it. Caches are derived data, never an
-  independent authority.
-- **Notify the narrowest view.** Avoid `window.refresh()`; it turns off view
-  caching for the whole window. Put fast-changing parts (a clock, a spinner,
-  a streaming tail) in their own small, cached view.
-- **Use the list elements** for anything long, and splice rather than reset
-  when only some rows change.
-- **Keep elements few.** Each wrapper `div` is one more element to lay out,
-  prepaint and paint every frame; the baseline's note records several
-  rounds of removing wrapper divs from rows.
+The `list` element keeps item heights in a `SumTree`, a tree that summarizes
+item counts and heights so it can locate rows by scroll position. It builds
+row elements near the visible region and does not reuse those elements
+across frames. Use [Lists and animation](lists-and-animation.md) for list
+selection and scrolling behavior; the implementation is in
+[list.rs](../../crates/ev-gui/src/elements/list.rs).
+
+The ev server, the process `ev serve` runs, owns each session. To follow a
+session is to stream its events. The initial replay contains the events so
+far; folding applies those events to build state. The viewer folds its first
+replay on the follow's background thread and moves the needed event payloads
+into the feed's `Transcript` state rather than copying them. The view takes
+the completed fold instead of repeating it on the drawing thread. This keeps
+long session replay work out of rendering; see
+[Feed](../ev-view/feed.md) and
+[following.rs](../../crates/ev-view/src/session/following.rs).
+
+## Rules for your views
+
+- **Keep idle windows idle.** Do not notify from a timer when nothing changes.
+  Route viewer animations through `ev_view_ui::perf::animate` in
+  [ev-view-ui/src/perf.rs](../../crates/ev-view-ui/src/perf.rs); see the
+  [idle check](testing.md#a-real-example-the-idle-check).
+- **Keep blocking work out of rendering.** Render, prepaint, and paint run
+  on the main thread. Read files, decode images, and run processes on the
+  background executor, then notify with the result. Read [Async](async.md)
+  for executor and task lifetimes.
+- **Avoid full-session scans in rendering paths.** Keep derived row lists,
+  counts, and layout keys next to the view and update them when their inputs
+  change. Caches are derived data, never an independent authority.
+- **Notify the narrowest view.** Put fast-changing content in a small cached
+  view rather than calling `window.refresh()` for the whole window.
+- **Use list elements for long content.** Splice changed ranges rather than
+  resetting the entire list; see [Lists and animation](lists-and-animation.md).
+- **Keep the element tree small.** Each wrapper `div` adds layout, prepaint,
+  and paint work. Keep wrappers that express a needed layout or interaction,
+  and measure before adding complexity to remove others.
 
 ## Measuring a change
 
-1. Run `make view-perf` before and after on the same Mac, same build
-   profile, with a quiet machine. Compare instructions and allocations
-   first; they hold under load.
-2. Do not infer a speedup from fewer lines or one noisy run. Keep the
-   evidence for any complexity added for speed.
-3. For scrolling or streaming complaints, frame execution time is not
-   enough: capture consecutive frame start times during continuous input
-   in a visible window and check missed refresh slots.
-4. Include the table and any `UNVERIFIED` result in the PR. Change
-   `perf-baseline.json` with `make view-perf-baseline` only for an
-   intentional, explained change; do not raise budgets to hide a
-   regression.
+Compare the same workload before and after on the same machine and build
+profile, with the machine quiet. Use
+[Performance runs](../ev-view/development.md#performance-runs) to run the
+benchmarks and interpret their gates. Keep evidence for complexity introduced
+to optimize a measured hot path; fewer lines or one noisy run do not prove a
+speedup.
 
-Linux headless tests do not establish real font or frame performance; see
-[testing.md](testing.md#what-headless-tests-prove-and-what-they-do-not).
+For scrolling complaints, capture consecutive frame start times during
+continuous wheel input in a visible window. Compare the same input rate,
+display, window geometry, and feed position, and check missed refresh slots
+even when individual frames execute quickly. These measurement rules come
+from the [Performance section of
+CONTRIBUTING.md](../../CONTRIBUTING.md#performance).
+
+Linux headless tests do not establish real font or frame performance. Read
+[What headless tests prove, and what
+they do not](testing.md#what-headless-tests-prove-and-what-they-do-not)
+before using a headless result as performance evidence.

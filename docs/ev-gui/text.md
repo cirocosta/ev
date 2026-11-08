@@ -1,297 +1,300 @@
 # Text
 
-This page explains how ev-gui turns a string into pixels: how a `Font`
-becomes a `FontId`, how CoreText shapes a line, how lines are cached
-across frames and windows and wrapped, how each glyph becomes a sprite
-in the shared GPU atlas, and how elements such as `StyledText` drive it.
+The ev viewer uses ev-gui, a user-interface framework whose text system
+turns strings into painted text. For styling, measuring, and custom painting,
+start with [Using text from elements](#using-text-from-elements); earlier
+sections explain the machinery. First read the [ev-gui overview](README.md),
+[Elements](elements.md), and [Rendering](rendering.md).
 
-A session transcript is mostly text, laid out every frame at whatever
-width the window has. The design goal throughout: shape a line once,
-wrap it cheaply at any width, rasterize a glyph once, and make reusing
-all of it cost a lookup.
+## Mental model
 
-## The pipeline
+Shaping chooses and positions glyphs, the font-specific shapes that
+represent text. Text arrives as a string plus `TextRun`s, styled byte ranges.
+The window text system converts them to `FontRun`s to select fonts per range.
+An app-wide cache reuses matching shaped lines across frames and windows
+until eviction drops unused ones. Wrapping breaks lines without reshaping.
+Painting turns visible glyphs into sprites, textured rectangles in a scene,
+using tiles in the atlas, texture storage shared by all windows.
 
 ```mermaid
-flowchart LR
-    A["string + TextRun list"] --> B["FontRun list: font ids, merged runs"]
-    B --> C{"LineLayoutCache hit?"}
-    C -- no --> D["MacTextSystem::layout_line (CoreText)"]
-    D --> E["LineEntry: Arc LineLayout"]
-    C -- yes --> E
-    E --> G["ShapedLine"]
-    E --> F["WrappedEntry: wrap boundaries at a width"]
-    F --> W["WrappedLine"]
-    G --> H["paint_line: one layer per line"]
-    W --> H
-    H --> I["paint_glyph_born: RenderGlyphParams"]
-    I --> J["atlas tile, rasterized once"]
-    J --> K["MonochromeSprite in the Scene"]
+flowchart TD
+    A["String and TextRun list"] -->|resolve fonts| B["FontRun list"]
+    B -->|look up| C{"LineLayoutCache hit?"}
+    C -->|no| D["CoreText shaping"]
+    D -->|cache result| E["Shared LineLayout"]
+    C -->|yes| E
+    E -->|unwrapped| F["ShapedLine"]
+    E -->|add wrap boundaries| G["WrappedLine"]
+    F -->|paint| H["paint_line"]
+    G -->|paint| H
+    H -->|non-emoji glyph| I["MonochromeSprite with atlas tile"]
+    H -->|emoji glyph| J["PolychromeSprite with atlas tile"]
 ```
 
-The code lives in [text_system.rs](../../crates/ev-gui/src/text_system.rs)
-and [text_system/](../../crates/ev-gui/src/text_system). The platform
-part is `PlatformTextSystem` in
-[platform.rs](../../crates/ev-gui/src/platform.rs), implemented by
-[`MacTextSystem`](../../crates/ev-gui/src/platform/mac/text_system.rs)
-and by `NoopTextSystem` for tests.
+`TextSystem` in [text_system.rs](../../crates/ev-gui/src/text_system.rs)
+shares fonts and line layouts across the app. Each window's
+`WindowTextSystem` tracks recent fonts and the cached layouts used this
+frame. The platform interface is `PlatformTextSystem` in
+[platform.rs](../../crates/ev-gui/src/platform.rs). On macOS, `MacTextSystem`
+uses CoreText, the native text shaping API, in
+[mac/text_system.rs](../../crates/ev-gui/src/platform/mac/text_system.rs).
 
 ## Fonts
 
-A `Font` is a description, not a loaded font: `family`, `features`
-(`FontFeatures`, OpenType tag/value pairs), `weight` and `style`. Build one with `font("Lilex")`, then `.bold()` or
-`.italic()`. `FontWeight` is an `f32` from 100 to 900 (`NORMAL` is 400,
-`BOLD` is 700). Font features live in
+A `Font` describes a family, weight, style, and OpenType features, not a
+loaded face. A face is a font design at a given weight and style. OpenType
+features are optional behaviors such as ligatures, which join letters like
+"fi" into one glyph.
+`FontFeatures` stores OpenType tag and value pairs; see
 [font_features.rs](../../crates/ev-gui/src/text_system/font_features.rs).
-
-A `FontId` is an index into the platform's list of loaded font faces.
-Resolution goes through these caches:
-
-1. `WindowScratch`, in each window's `WindowTextSystem`, remembers the
-   last four fonts it resolved, most recent first; comparing a `Font` is
-   cheaper than hashing it.
-2. `TextSystem::font_id` (per app) caches `Font -> Result<FontId>`,
-   errors included, so a missing family is looked up once.
-3. `MacTextSystem::font_id` checks its `font_selections` map; on a miss
-   it loads the family's faces from fonts added with `add_fonts` or, only
-   if the family is not there, from the system, and picks the best weight
-   and style with font-kit's `find_best_match`.
-
-`TextSystem::resolve_font` falls back through a fixed stack (`.EvMono`,
-`.EvSans`, `Helvetica`, ..., `Arial`) when a family fails to load, and
-panics only if none resolves. The names `.EvSans`, `.EvMono` and
-`.SystemUIFont` are aliases for IBM Plex Sans, Lilex and the system UI
-font (`font_name_with_fallbacks`). The viewer registers its bundled
-fonts once at startup with `cx.text_system().add_fonts(..)`
-([main.rs](../../crates/ev-view/src/main.rs)); adding fonts clears the
-line layout cache, since a new face can change fallback.
-
 On macOS, [open_type.rs](../../crates/ev-gui/src/platform/mac/open_type.rs)
-applies features by copying the CoreText font with
-`kCTFontFeatureSettingsAttribute`.
+copies the CoreText font with `kCTFontFeatureSettingsAttribute` to apply them.
+Build a description with `font("Lilex")`. Its `.bold()` method sets weight
+to 700; select italic by setting its `style` field to `FontStyle::Italic`.
+`FontWeight` holds an `f32`: 100 to 900, with `NORMAL` at 400 and `BOLD` at 700.
+
+Resolving `Font` to `FontId` (an index into loaded faces) checks three caches:
+
+- Each window's `WindowScratch` keeps its four most recently resolved fonts.
+- `TextSystem::font_id` caches `Font -> Result<FontId>`, including errors.
+- `MacTextSystem::font_id` checks `font_selections`. On a miss, it loads
+  faces from registered fonts, or from the system if the family is absent,
+  then uses `font-kit`'s `find_best_match` to select weight and style.
+
+If a family fails, `TextSystem::resolve_font` tries `.EvMono`, `.EvSans`,
+`Helvetica`, and other fallbacks through `Arial`, then panics if none resolves.
+`font_name_with_fallbacks` maps `.EvSans` to IBM Plex Sans, `.EvMono` to
+Lilex, and `.SystemUIFont` to the system user-interface font.
+
+Register fonts before the first lookup. `add_fonts` clears line layouts
+but not font resolutions, cached errors, or each window's recent fonts, so
+a family resolved earlier keeps its cached result. The viewer registers
+bundled fonts with `cx.text_system().add_fonts(..)` at startup in
+[main.rs](../../crates/ev-view/src/main.rs).
 
 ## Runs
 
-You style text with `TextRun`s. Each run has a `len` in UTF-8 bytes,
-a `font`, a `color`, and optional `background_color`, `underline` and
-`strikethrough`. The runs must cover the text exactly;
-`StyledText::with_runs` asserts this.
+A `TextRun` styles a consecutive range. Its `len` counts UTF-8 bytes;
+other fields are `font`, `color`, and optional `background_color`,
+`underline`, and `strikethrough`. Runs must cover the text exactly and end
+on character boundaries, as `StyledText::with_runs` asserts in
+[text.rs](../../crates/ev-gui/src/elements/text.rs).
 
-Shaping only cares about fonts, so the window text system splits runs
-in two (see `shape_lines` and `layout_line_text` in
-[text_system.rs](../../crates/ev-gui/src/text_system.rs)):
+The window text system separates shaping from decoration in `shape_line`
+and `shape_lines`:
 
 - `FontRun { len, font_id }` goes to the shaper and into the cache key.
-- `DecorationRun` keeps color, background, underline and strikethrough
+- `DecorationRun` keeps color, background, underline, and strikethrough
   for painting.
 
-Adjacent runs merge when font and decoration both match; a decoration
-change still starts a new font run, which matters for the next section.
-`shape_text` counts background color as decoration; `shape_line` does
-not, as a background never changes glyphs. As written, `shape_line`'s
-merge compares the last font run's font with itself, not with the next
-run's, so a font change under the same decoration is lost; likely a bug.
+`shape_text` merges adjacent font runs only when font and decoration match.
+`shape_line` calls `layout_line_text`, which ignores background color when
+checking decoration changes because it does not affect glyphs. The helper
+compares the last font run's font with itself, not the next run's font.
+Under unchanged decoration, a font change therefore merges into the
+earlier run and uses its font. This is a bug.
 
 ## Shaping with CoreText
 
-`MacTextSystem::layout_line` builds a `CFMutableAttributedString`,
-converting each run's UTF-8 range into UTF-16 offsets with
-`StringIndexConverter`, and sets `kCTFontAttributeName` to the font at
-this size. Sized fonts are kept in `sized_fonts` so CoreText keeps its
-per-font caches instead of rebuilding them for every line. Two details
-are worth knowing:
+`MacTextSystem::layout_line` builds a `CFMutableAttributedString`, converts
+UTF-8 ranges to UTF-16 with `StringIndexConverter`, and sets each run's font
+and size. `sized_fonts` retains fonts so CoreText can reuse per-font caches.
 
-- **ZWNJ after same-font runs.** A zero-width non-joiner is meant to sit
-  between two consecutive runs with the same font (they differ only in
-  decoration), so CoreText cannot form a ligature whose glyph would
-  belong to two colors. As written, it is appended after the second
-  run, so runs A and B become `A B ZWNJ` and the A|B boundary is
-  unprotected; likely an upstream bug. Inserted glyphs are skipped when
-  reading results back, and string indices are corrected for them.
-- **Fallback fonts become new font ids.** CoreText may shape some
-  characters with a font you did not ask for (an emoji, a CJK glyph).
-  `id_for_native_font` registers that face by PostScript name and
-  returns its `FontId`, so the layout names the font each glyph
-  actually uses. A glyph is marked `is_emoji` when its face is
-  `AppleColorEmoji` (or `.AppleColorEmojiUI`).
+- A zero-width non-joiner (ZWNJ) is intended to separate consecutive
+  same-font runs so CoreText cannot form a ligature across a decoration
+  boundary. The code appends it after the second run instead: runs A and B
+  become `A B ZWNJ`, leaving the boundary between A and B unprotected. This
+  is a bug. The result reader skips inserted glyphs and corrects their
+  effect on string indices.
+- CoreText can use fallback faces for characters such as emoji or Chinese,
+  Japanese, and Korean characters. `id_for_native_font` registers those
+  faces by PostScript name so every glyph records its actual font.
+  `AppleColorEmoji` and `.AppleColorEmojiUI` faces set `is_emoji`.
 
-The result is a `LineLayout`
-([line_layout.rs](../../crates/ev-gui/src/text_system/line_layout.rs)):
-`font_size`, `width` (CoreText's typographic width), the largest
-`ascent`/`descent` of the runs' fonts, `len`, and `runs` of
-`ShapedRun { font_id, glyphs }`. A `ShapedGlyph` has its `id`,
-`position`, source UTF-8 byte `index`, and `is_emoji`. `x_for_index`
-and `index_for_x` map between bytes and pixels.
+[line_layout.rs](../../crates/ev-gui/src/text_system/line_layout.rs) defines
+`LineLayout` with `font_size`, typographic `width`, maximum font `ascent`
+and `descent`, UTF-8 byte `len`, and `ShapedRun { font_id, glyphs }` runs.
+Each `ShapedGlyph` has `id`, `position`, source byte `index`, and `is_emoji`;
+byte and pixel positions map through `x_for_index` and `index_for_x`.
 
 ## Shaped lines and wrapped lines
 
-| | `ShapedLine` | `WrappedLine` |
+| Property | `ShapedLine` | `WrappedLine` |
 | --- | --- | --- |
-| Made by | `WindowTextSystem::shape_line` | `shape_text` |
-| Input | one line, no `\n` (debug-asserted) | any text, split on `\n` |
+| Made by | `WindowTextSystem::shape_line` | `WindowTextSystem::shape_text` |
+| Input | One line without `\n`, debug-asserted | Text split on `\n` |
 | Layout | `Arc<LineLayout>` | `Arc<WrappedLineLayout>` |
-| Wrapping | never | at `wrap_width`, up to `line_clamp` lines |
-| Paint | `paint(origin, line_height, ..)` | `paint(origin, line_height, align, bounds, ..)` |
+| Wrapping | None | At `wrap_width`, subject to `line_clamp` |
 
-`WrappedLineLayout` holds the unwrapped `LineLayout` plus a list of
-`WrapBoundary { run_ix, glyph_ix }`: the glyphs that start a new
-visual line. Wrapping never reshapes; it only chooses glyphs to break
-before. `shape_line` also takes `force_width`, which snaps glyph x
-positions to a fixed grid when they drift more than a pixel from it.
-Both types `Deref` to their layout, so `line.width` works directly.
+`Arc` is a reference-counted shared pointer. `WrappedLineLayout` shares an
+unwrapped `LineLayout` and adds `WrapBoundary { run_ix, glyph_ix }` entries
+identifying glyphs that start new visual lines. `shape_text` counts hard
+line breaks and wrapped rows toward `line_clamp`, passing the remaining
+row count to each input line as its line limit, `max_lines`.
+
+`shape_line`'s optional `force_width` places glyph `n`, counted from zero,
+at `n * force_width` if its shaped x position differs by more than 1 px.
+
+`ShapedLine` and `WrappedLine` dereference to layouts: `shaped.width` is a
+field; `wrapped.width()` returns unwrapped width capped by `wrap_width` if
+set, not the widest visual row.
 
 ## The line layout cache
 
-`LineLayoutCache` is app-wide: the `App` owns one `TextSystem`
-([app.rs](../../crates/ev-gui/src/app.rs)), and each window wraps it in
-a `WindowTextSystem` ([window.rs](../../crates/ev-gui/src/window.rs)).
-A line shown in two windows, or scrolled away and back, is shaped once.
+`TextSystem` owns one app-wide `LineLayoutCache` in
+[line_layout.rs](../../crates/ev-gui/src/text_system/line_layout.rs).
+`App` creates the text system in [app.rs](../../crates/ev-gui/src/app.rs).
 
-The cache has two tables, both `HashTable`s keyed by an `FxHasher` hash;
-a key equality check confirms a hit among entries that share a hash:
+`LineLayoutCache` groups entries into four shards by line hash, allowing
+eviction to sweep one shard at a time; see [Eviction and reuse across
+frames](#eviction-and-reuse-across-frames). Each shard holds two tables:
 
-- `lines`: `LineEntry`, keyed by text, font size, font runs and
-  `force_width`. It owns the `Arc<LineLayout>` and, built lazily on the
-  first wrap, its `WrapPoints`.
-- `wrapped`: `WrappedEntry`, keyed by the line plus `wrap_width` and
-  the line limit. It holds an `Arc` of its `LineEntry`, so a new width
-  wraps the existing shape instead of shaping again.
+- `lines` holds `LineEntry`, keyed by text, font size, font runs, and
+  `force_width`. It owns the `Arc<LineLayout>` and lazily builds `WrapPoints`
+  (break candidates; see [Wrapping](#wrapping)) on its first wrap.
+- `wrapped` holds `WrappedEntry`, keyed by the line, `wrap_width`, and the
+  line limit (`max_lines`). It shares its `LineEntry` to reuse the shape.
 
-When the line is the caller's whole `SharedString`, a miss keeps it
-instead of copying the text (`LineText`); a line inside multi-line text
-is copied. The lock is released while CoreText shapes; a racing
-insert of the same key keeps the existing entry.
+`SharedString` is cheaply cloned immutable text backed by `&'static str` or
+`Arc<str>`; see [shared_string.rs](../../crates/ev-gui/src/shared_string.rs).
+On a miss, the cache keeps the caller's string if it is exactly the
+requested line; otherwise, it copies the line. The cache unlocks during
+shaping; racing inserts keep the existing entry.
 
 ### Eviction and reuse across frames
 
-Entries are not dropped at the end of a frame. Each entry records the
-frame it was `last_used`; the frame clock advances once per window
-frame (`finish_frame`). Every 64 frames a sweep drops entries unused
-for more than 1800 frames, about half a minute at 60 fps, or, when the
-estimated size is over 16 MiB, entries unused since the previous sweep
-(`LineLayoutEviction`). A wrapped entry touches its line entry, so a
-kept wrap keeps its shape. `line_layout_cache_stats` reports usage.
+Entries record their `last_used` frame. `finish_frame` advances the shared
+clock once per window frame. With the default `LineLayoutEviction`, a
+sweep visits the next shard every 16 frames, reaching each shard every 64
+frames. It drops entries unused for more than 1800 frames, about 30 s at
+60 fps with one window advancing the clock.
 
-Each window also keeps a `LayoutUses` with a `current` and `previous`
-list of the layouts it used. This is how cached views keep their text
-alive without looking it up:
+Each visit checks the whole cache's estimated size. Above 16 MiB, the visit
+instead drops entries unused for more than 64 frames, the interval between
+visits to that shard. This budget is an eviction trigger, not a hard memory
+ceiling. A wrapped entry lives in its line's shard and touches that line's
+usage timestamp, so keeping a wrap keeps its shape.
+`line_layout_cache_stats` reports usage and estimated bytes.
 
-- Every lookup or insert during the frame is pushed to `current`.
-- When a cached view is reused, `Window::reuse_prepaint` and
-  `reuse_paint` each call `reuse_layouts(range)`: it touches the entries
-  the view used last frame (the `previous` range) and copies them into
-  `current`.
-- When a prepaint is discarded, `truncate_layouts` drops its tail.
-- At the end of the frame, `finish_frame` swaps the lists.
+Each window's `LayoutUses` keeps `current` and `previous` lists:
 
-Tests in [line_layout.rs](../../crates/ev-gui/src/text_system/line_layout.rs)
-pin each of these behaviors.
+- Lookups and inserts record layouts in `current`.
+- A cached view reuses its previous output; see
+  [View caching](frames.md#view-caching). `reuse_prepaint` and `reuse_paint`
+  call `reuse_layouts(range)`, which touches those entries and copies them
+  into `current` without looking them up again.
+- `Window::transact` makes prepaint retryable; see
+  [Lists and animation](lists-and-animation.md). If its closure returns `Err`,
+  it discards that work and calls `truncate_layouts` to drop its layouts.
+- `finish_frame` swaps the lists and clears `current`.
 
 ## Wrapping
 
-All wrapping shares one break rule (`LineWrapper::is_word_char` in
-[line_wrapper.rs](../../crates/ev-gui/src/text_system/line_wrapper.rs)):
-a line may break before a word that follows a space, or before any
-non-space character that is not a word character (so CJK text breaks
-between characters). Word characters include ASCII alphanumerics,
-Latin and Cyrillic letters, and `-_.'$%@#^~,=:`. A line never breaks
-before its first non-space character. If a line overflows with no
-candidate since the last break, it breaks at the overflowing glyph.
-For shaped lines with a line limit of `n`, at most `n - 1` boundaries
-are produced.
+`LineWrapper::is_word_char` in
+[line_wrapper.rs](../../crates/ev-gui/src/text_system/line_wrapper.rs)
+defines break candidates. A line can break before a word following a space,
+or before a non-space character outside the word-character set. That set
+includes ASCII alphanumerics, Latin and Cyrillic ranges, the punctuation
+`-_.'$%@#^~,=:`, and U+22EF. Chinese, Japanese, and Korean text can break
+between characters. A candidate never precedes the first non-space
+character. If no candidate fits, wrapping breaks at the overflowing glyph.
+With a positive `max_lines` of `n`, wrapping produces at most
+`n - 1` boundaries, or `n` visual lines per input line.
 
-Three implementations apply that rule:
+Shaped lines use `WrapPoints` or a per-glyph walk when it cannot help;
+`LineWrapper` handles unshaped text.
 
-- `WrapPoints`
-  ([wrap_points.rs](../../crates/ev-gui/src/text_system/wrap_points.rs)):
-  built once per shaped line, it stores where each glyph ends and the
-  last break candidate at or before it. Wrapping at any width is then
-  one `partition_point` binary search per visual line. It refuses lines
-  containing a newline glyph or with glyph ends out of order.
-- `LineLayout::compute_wrap_boundaries`: a walk over every glyph, used
-  when `WrapPoints::new` returns `None`.
-- `LineWrapper`: wraps or truncates unshaped text with per-character
-  advances, pooled per font and size (`TextSystem::line_wrapper`; the
-  handle returns it on drop). Its `wrap_line` also handles inline
-  elements, carries the first line's indent (up to `MAX_INDENT`) onto
-  later lines, and has no line limit. Elements use its `truncate_line`
-  for `TextOverflow::Truncate`.
+- `WrapPoints` in
+  [wrap_points.rs](../../crates/ev-gui/src/text_system/wrap_points.rs)
+  records glyph ends and break candidates once per shape. Each wrap uses
+  a `partition_point` binary search per visual line.
+- `LineLayout::compute_wrap_boundaries` walks every glyph when
+  `WrapPoints::new` returns `None`, as for newline glyphs or out-of-order
+  glyph ends.
+- `LineWrapper` wraps or truncates unshaped text using cached
+  per-character advances. `TextSystem::line_wrapper` pools it by font and
+  size; dropping the handle returns it. `wrap_line` supports inline
+  elements, carries the first line's indent up to `MAX_INDENT` onto later
+  lines, and has no line limit. Text elements use `truncate_line` for
+  `TextOverflow::Truncate`.
 
 ## From glyphs to sprites
 
-`paint_line` in [line.rs](../../crates/ev-gui/src/text_system/line.rs)
-wraps a whole line in `Window::paint_layer`, so every glyph, underline
-and strikethrough of the line shares one draw order and batches
-together (see [rendering.md](rendering.md)). It walks glyphs, moves to
-the next visual line at each wrap boundary, applies alignment, opens
-and closes underlines and strikethroughs as decoration runs change, and
-skips glyphs whose box misses the content mask.
+`paint_line` in [line.rs](../../crates/ev-gui/src/text_system/line.rs) uses
+one `Window::paint_layer` for glyphs, underlines, and strikethroughs to
+share draw order. It aligns rows and follows wrap and decoration boundaries,
+clipping glyphs with the content mask (the current clipping bounds).
 
-Each visible glyph goes to `Window::paint_glyph_born`
-([window.rs](../../crates/ev-gui/src/window.rs)):
+Each visible non-emoji glyph goes to `Window::paint_glyph_born` in
+[window.rs](../../crates/ev-gui/src/window.rs):
 
-1. The origin is scaled to device pixels; its fraction picks one of
-   4 x 4 subpixel variants. `RenderGlyphParams { font_id, glyph_id,
-   font_size, subpixel_variant, scale_factor, is_emoji }` is the key.
-2. The window's `glyph_tiles` map answers repeat glyphs with one lookup,
-   without taking the text system's or the atlas's lock.
-3. On a miss, `TextSystem::raster_bounds` (cached) sizes the glyph, and
-   the atlas's `get_or_insert_with` calls `rasterize_glyph` only if no
-   window has rasterized it yet. CoreText draws it into an 8-bit alpha
-   bitmap, with one extra pixel of room when the variant is non-zero.
-4. A `MonochromeSprite` with the color, tile and `born` time goes into
-   the scene; `born` lets the shader fade streamed glyphs in
-   (`StyledText::reveal`, [reveal.rs](../../crates/ev-gui/src/reveal.rs)).
+1. Scale the origin to device pixels. Fractional offsets change a glyph's
+   rasterization. Each axis selects one of four positions, giving 4 x 4
+   bitmap variants. `RenderGlyphParams` keys them by font, glyph, size,
+   subpixel variant, scale factor, and emoji flag.
+2. A hit in the window's `glyph_tiles` map avoids text-system and atlas locks.
+3. On a miss, get cached `raster_bounds`, then ask the atlas's
+   `get_or_insert_with` for a tile. Only a missing tile calls
+   `rasterize_glyph`. CoreText draws an 8-bit alpha bitmap with an extra
+   pixel in each dimension whose subpixel variant is nonzero.
+4. Insert a `MonochromeSprite` with color, tile, and `born` time into the
+   scene. `StyledText::reveal` uses `born` to fade streamed glyphs in; see
+   [reveal.rs](../../crates/ev-gui/src/reveal.rs).
 
-Emoji take `paint_emoji`: no subpixel variants, a BGRA bitmap, and a
-`PolychromeSprite`.
+Emoji take `paint_emoji`: no subpixel variants, a bitmap in blue, green,
+red, and alpha (BGRA) order, and a `PolychromeSprite` without `born` time.
+The reveal fade does not apply to emoji.
 
 ## Using text from elements
 
-A `&'static str`, `String` or `SharedString` child is a text element;
-`StyledText` adds runs. Both use `TextLayout`
-([elements/text.rs](../../crates/ev-gui/src/elements/text.rs)), which
-splits the work across the element phases:
+A `&'static str`, `String`, or `SharedString` child becomes a text element;
+`StyledText` adds runs. Both use `TextLayout` in
+[text.rs](../../crates/ev-gui/src/elements/text.rs):
 
-- **Layout.** `request_measured_layout` registers a measure function.
-  On its first call it shapes the text unwrapped with `measure_text`
-  and keeps each line's cache entry. Layout may then ask for several
-  widths; each costs one wrapped-entry lookup per line
-  (`measured_size`), with no text hashed, except that text with
-  `TextOverflow::Truncate` is truncated and reshaped on every measure.
-- **Prepaint.** Once the width is final, `wrap_measured` swaps in the
-  wraps for that width.
-- **Paint.** `paint_revealed` paints each line's background, then its
-  glyphs, top to bottom.
+- **Layout:** `request_measured_layout` registers a measure function that
+  the layout engine calls with candidate widths; see
+  [Measured leaves](layout-and-style.md#measured-leaves). Its first call
+  uses `measure_text` for unwrapped shapes and retains their cache entries.
+  Further widths use `measured_size`: one wrapped-entry lookup per line,
+  without text hashing. With `TextOverflow::Truncate`, a different known
+  wrap width truncates and shapes again, because truncation depends on width.
+- **Prepaint:** `wrap_measured` installs wraps for the final width.
+- **Paint:** `paint_revealed` paints each line's background, then its glyphs.
+
+`with_highlights` turns byte ranges and `HighlightStyle` overrides into
+`TextRun`s during layout. The window text style supplies unhighlighted text
+and the base for overrides. This illustrative excerpt bolds the duration:
 
 ```rust
-// illustrative: highlight a range inside a paragraph
-let text: SharedString = "build passed in 3.2s".into();
+use ev_gui::{FontWeight, HighlightStyle, SharedString, StyledText};
+
+let text: SharedString = "build passed in 3.2 s".into();
 let bold = HighlightStyle {
     font_weight: Some(FontWeight::BOLD),
     ..Default::default()
 };
-StyledText::new(text).with_highlights([(16..20, bold)])
+StyledText::new(text).with_highlights([(16..21, bold)])
 ```
 
-`TextLayout` (from `StyledText::layout()`) maps positions afterwards:
-`index_for_position`, `position_for_index`, `line_layout_for_index`.
-For custom painting, shape and paint directly in a paint callback, as
-the file editor footer does
-([footer.rs](../../crates/ev-view-editor/src/file_editor/footer.rs)):
-`window.text_system().shape_line(text, size, &runs, None)`, then
-`line.paint(origin, line_height, window, cx)`.
+`StyledText::layout()` exposes `index_for_position`, `position_for_index`,
+and `line_layout_for_index` after prepaint. For custom painting, call
+`window.text_system().shape_line(..)` then `line.paint(..)` in paint, as in
+[footer.rs](../../crates/ev-view-editor/src/file_editor/footer.rs).
+
+Outside a frame, call `cx.text_system().line_width(text, &font, size)`.
+For a worker, clone `cx.text_system()` on the main thread and move that
+`Arc<TextSystem>` to the worker. Call `line_width` on it there to shape
+through the platform directly, bypassing the line layout cache.
 
 ## Pitfalls and invariants
 
-- Run lengths are UTF-8 bytes on char boundaries; `shape_line` text
-  must not contain `\n` (use `shape_text`).
-- Shape during layout or paint of the frame that draws the text. A
-  layout you hold across frames stays valid (it is an `Arc`), but the
-  cache only counts it as used when a frame looks it up or reuses it.
-- Glyph tiles never leave the atlas; `glyph_tiles` assumes this.
-- The test platform's `NoopTextSystem` gives every BMP character one
-  advance, makes characters outside it double-width "emoji" and
-  rasterizes nothing, so measurements are deterministic, not real (see
-  [platform.md](platform.md), [testing.md](testing.md)). Some macOS unit
-  tests, such as those in `wrap_points.rs`, use the real `MacTextSystem`.
+- Run lengths count UTF-8 bytes on character boundaries. `shape_line`
+  requires text without `\n`; use `shape_text` for multiple lines.
+- A retained layout stays valid through its `Arc`, but the cache counts it
+  as used only when a frame looks it up or reuses it.
+- The app removes only image tiles from the atlas. Never remove glyph
+  keys: each window's `glyph_tiles` map relies on their tiles staying valid.
+- The test platform's `NoopTextSystem` gives characters in the Basic
+  Multilingual Plane (one UTF-16 code unit) fixed advances, makes others
+  double-width "emoji", and rasterizes nothing; see [What headless tests
+  prove](testing.md#what-headless-tests-prove-and-what-they-do-not).

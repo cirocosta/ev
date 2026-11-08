@@ -1,162 +1,215 @@
-# Testing with ev-gui
+# Testing
 
-You will learn how ev-gui runs UI code headlessly and deterministically: the
-`test-support` feature, the test platform and its seeded dispatcher, the
-`#[ev_gui::test]` macro, `TestAppContext` and `VisualTestContext`, simulated
-input and frames. The last sections show a real ev-view
-test and spell out what a headless pass does and does not prove. The
-executor model this builds on is in [async.md](async.md); the platform
-traits are in [platform.md](platform.md).
+The ev-gui user interface (UI) framework powers the viewer, ev's macOS
+desktop app. Its headless tests need no Mac or window, so you can check
+state changes, input dispatch, and redraws on Linux. A numeric seed controls
+the random choice of which task runs next. Reusing it can help reproduce
+task-ordering failures. Timers use simulated time; other time sources stay
+real. Read the [ev-gui overview](README.md),
+[Viewer overview](../ev-view/README.md), [Async](async.md), and
+[Platform](platform.md) first.
 
 ## The pieces
 
-| Piece | Where | Role |
+| Piece | Source | Role |
 | --- | --- | --- |
-| `test-support` feature | [Cargo.toml](../../crates/ev-gui/Cargo.toml) | compiles the test-only API |
-| `TestPlatform`, `TestWindow` | [platform/test](../../crates/ev-gui/src/platform/test/platform.rs) | a platform with no OS behind it |
-| `TestDispatcher` | [dispatcher.rs](../../crates/ev-gui/src/platform/test/dispatcher.rs) | one thread, seeded task order, fake clock |
-| `#[ev_gui::test]` | [test.rs](../../crates/ev-gui-macros/src/test.rs) | builds contexts, runs seeds, tears down |
-| `TestAppContext` | [test_context.rs](../../crates/ev-gui/src/app/test_context.rs) | an `App` you drive from the test |
-| `VisualTestContext` | same file | one window: draw, input, vsync |
+| `test-support` feature | [ev-gui/Cargo.toml](../../crates/ev-gui/Cargo.toml) | Compiles the test API |
+| `TestPlatform`, `TestWindow` | [test/platform.rs](../../crates/ev-gui/src/platform/test/platform.rs), [test/window.rs](../../crates/ev-gui/src/platform/test/window.rs) | Replace the operating-system platform and window |
+| `TestDispatcher` | [dispatcher.rs](../../crates/ev-gui/src/platform/test/dispatcher.rs) | Runs tasks on one thread, with seeded task choices and a fake clock |
+| `#[ev_gui::test]` | [ev-gui-macros/src/test.rs](../../crates/ev-gui-macros/src/test.rs) | Builds contexts, runs seeds, and tears down |
+| `TestAppContext` | [test_context.rs](../../crates/ev-gui/src/app/test_context.rs) | Provides an `App` you drive from the test |
+| `VisualTestContext` | [test_context.rs](../../crates/ev-gui/src/app/test_context.rs) | Binds a test context to one window for drawing, input, and frames |
 
 ## Turning it on
 
-Viewer crates enable the feature only for their tests:
+The viewer enables the feature in its
+[ev-view/Cargo.toml](../../crates/ev-view/Cargo.toml) dev-dependencies:
 
 ```toml
-# from crates/ev-view/Cargo.toml
 [dev-dependencies]
-# a headless window for the idle checks
 ev-gui = { workspace = true, features = ["test-support"] }
 ```
 
-`test-support` turns on `rand`. Code gated on `#[cfg(any(test, feature =
-"test-support"))]` includes `TestAppContext`, `BackgroundExecutor::block_test`
-and the clock controls, `debug_selector` bounds, and one behavior change: at
-the end of every effect flush, the app draws each window whose invalidator
-is dirty ([app.rs](../../crates/ev-gui/src/app.rs)). That is why a test sees
-the result of `cx.notify()` as soon as its update returns.
+`test-support` enables `rand` and code gated on
+`#[cfg(any(test, feature = "test-support"))]`: test contexts, clock controls,
+`BackgroundExecutor::block_test`, and `debug_selector` bounds.
+
+After the outermost update closure finishes, ev-gui flushes queued work
+(effects), such as notifications and deferred closures. With `test-support`,
+that flush also draws dirty windows (windows marked for redraw) before the
+update returns. See [App and entities](app-and-entities.md) for effect timing,
+[From notify to a dirty window](frames.md#from-notify-to-a-dirty-window)
+for how `cx.notify()` schedules redraws, and
+[app.rs](../../crates/ev-gui/src/app.rs) for the test-only draw.
+
+Run commands from the repository root after installing the
+[build prerequisites](../../README.md#build-and-install). For example:
+
+```sh
+cargo test -p ev-gui -- --nocapture
+cargo test -p ev-view the_idle_check_sees_animations_and_timers -- --nocapture
+```
 
 ## The #[ev_gui::test] macro
 
-The macro wraps your function in a plain `#[test]` that calls
-`ev_gui::run_test` ([test.rs](../../crates/ev-gui/src/test.rs)). For each
-seed it builds a `TestDispatcher` from `StdRng::seed_from_u64(seed)`, makes
-the contexts your parameters ask for, runs the body, then tears down: run
-until parked, `quit()`, run until parked again.
+The macro takes no arguments. It wraps your function in a plain `#[test]`
+that calls `run_test` in
+[ev-gui/src/test.rs](../../crates/ev-gui/src/test.rs). For each seed, it builds
+a `TestDispatcher` from `StdRng::seed_from_u64(seed)` and the requested
+contexts. After the body returns, it runs until parked (no runnable tasks),
+calls each context's `quit()`, and runs until parked again.
 
-Parameters it understands:
+Use `&mut TestAppContext` for every parameter, synchronous or async. Each
+gets its own context over the shared dispatcher. Other parameter types
+fail to compile with "invalid function signature". An `async fn` test runs
+through `executor.block_test(...)`.
 
-| Parameter | Sync test | Async test |
-| --- | --- | --- |
-| `&mut TestAppContext` (one per parameter, sharing one dispatcher) | yes | yes |
+By default, a test runs once with seed 0. `SEED=5 ITERATIONS=100` runs seeds
+5 through 104. When `ITERATIONS` exceeds 1, the runner prints `seed = N`
+before each iteration and `failing seed: N` on a panic. Replay one seed
+with `SEED=N`, replacing `N` with the reported number:
 
-An `async fn` test runs through `executor.block_test(...)`. The macro takes no
-arguments. The `SEED` and `ITERATIONS` environment variables pick the seeds, and
-a run of several seeds prints `failing seed: N` so you can replay one exactly.
-Several `TestAppContext` parameters model several clients; ev-view uses one.
+```sh
+SEED=5 ITERATIONS=100 cargo test -p ev-gui -- --nocapture
+```
 
 ## The deterministic dispatcher
 
-`TestDispatcher` implements `PlatformDispatcher` without threads. Spawned
-foreground and background tasks go into queues; `tick()` picks one at random
-from the seeded RNG and runs it on the test thread. Timers from
-`dispatch_after` wait in a list sorted by due time on a fake clock that
-starts at zero, and `now()` returns start time plus fake time.
+`TestDispatcher` implements `PlatformDispatcher`, the interface executors
+use to schedule tasks and timers ([Async](async.md)), without worker
+threads.
+Foreground and background tasks enter queues. Each `tick()` uses the seeded
+random-number generator to select a runnable task and runs it on the test
+thread. Timers wait in due-time order on a fake clock that starts at zero;
+`now()` returns the dispatcher's start instant plus fake elapsed time.
 
 ```mermaid
 flowchart TD
-    A["tick"] --> B["move timers due at fake time into the background queue"]
-    B --> C{"any runnable?"}
-    C -->|no| D["return false: parked"]
-    C -->|yes| E["seeded choice: a foreground or a background task"]
-    E --> F["run it on the test thread"]
+    A["tick"] -->|check fake time| B["Move due timers into the background queue"]
+    B -->|inspect queues| C{"Any runnable tasks?"}
+    C -->|no| D["Return false: parked"]
+    C -->|yes| E["Seeded choice of foreground or background task"]
+    E -->|dispatch| F["Run on the test thread"]
 ```
 
-The controls you use, on `cx.executor()` or the contexts:
+Use these controls on `cx.executor()`; `run_until_parked()` also exists on
+both test contexts:
 
-- `run_until_parked()` ticks until nothing is runnable. It does not move the
-  clock, so pending timers stay pending.
-- `advance_clock(duration)` runs until parked, fires every timer due within
-  `duration` in order (running until parked after each), and leaves the
-  clock at the target time.
-- `tick()` runs one task.
-- While an async test waits on a future and nothing can run, the executor
-  jumps the clock to the next timer. With no timer left it panics with
-  "parked with nothing left to run", plus the `set_waiting_hint` text.
+- `run_until_parked()` ticks until nothing is runnable. It does not advance
+  time, so future timers stay pending.
+- `advance_clock(duration)` runs until parked, visits every timer deadline
+  within the duration, runs until parked at each, and leaves the clock at
+  the target time.
+- `tick()` runs one task, or returns `false` when nothing is runnable.
 
-Because one RNG orders every task, an interleaving bug that a seed exposes
-recurs on every run of that seed.
+Blocking calls behave differently under `TestDispatcher`.
+`block_with_timeout` uses a random budget of 0 to 1000 ticks for a nonzero
+timeout, not a wall-clock deadline. It ticks only background tasks and
+returns `Err` if the future remains pending when the budget runs out.
+A zero timeout or a dispatcher other than `TestDispatcher` returns `Err`
+without polling; see [executor.rs](../../crates/ev-gui/src/executor.rs).
+
+When a pending future has no eligible task or wakeup, `block_test` and
+`block_with_timeout` advance to the next timer unless the tick budget has
+run out. With no timer, they panic with "parked with nothing left to run",
+plus any `set_waiting_hint` text.
+
+A seed replays dispatcher choices when the same tasks become runnable in
+the same order. Real time, external work, and other nondeterministic inputs
+can still change the outcome.
 
 ## TestAppContext
 
-`TestAppContext::build(dispatcher)` wires a `TestPlatform` and a
-`TextSystem` over `NoopTextSystem`.
-You mostly get it from the macro. It implements `AppContext`, so
-`cx.new(...)`, `entity.update(cx, ...)` and `read_with` work as in app code.
+`TestAppContext::build(dispatcher)` wires `TestPlatform` to `NoopTextSystem`,
+the fake text backend. The macro normally builds it for you.
+`TestAppContext::single()` creates a seed-0 context for a plain `#[test]`:
+it runs once, ignores `SEED` and `ITERATIONS`, and gets no macro teardown.
 
-- `update(|cx: &mut App| ...)` and `read(...)` give the `App`; globals have
-  `set_global`.
-- `add_window_view(|window, cx| view)` opens a window the size of the test
-  display and returns `(Entity<V>, &mut VisualTestContext)`; shadow `cx`
-  with the second value. `add_window` returns a `WindowHandle<V>`;
-  `add_empty_window()` returns a context over an empty root.
-- `run_until_parked()`, `executor()`.
-- Platform fakes: `write_to_clipboard`, `read_from_clipboard`,
-  `simulate_prompt_answer`, `has_pending_prompt`, `opened_url`,
-  `simulate_window_resize`.
+The context implements `AppContext`, so you can create entities with
+`cx.new(...)`, update them with `entity.update(cx, ...)`, and read them with
+`read_with`. Its test-specific helpers include:
+
+- `update(|cx: &mut App| ...)` and `read(...)` provide the app; `set_global`
+  installs a global value.
+- `add_window_view(|window, cx| view)` opens a 1920 x 1080 px window at
+  origin (0, 0), matching the test display in
+  [display.rs](../../crates/ev-gui/src/platform/test/display.rs). It returns
+  `(Entity<V>, &mut VisualTestContext)`; shadow `cx` with the second value.
+  `add_window` returns a `WindowHandle<V>`, and `add_empty_window()` returns
+  a context over an empty root.
+- `write_to_clipboard`, `read_from_clipboard`, `simulate_prompt_answer`,
+  `has_pending_prompt`, `opened_url`, and `simulate_window_resize` drive
+  platform fakes.
 
 ## VisualTestContext
 
-A `VisualTestContext` is a `TestAppContext` (through `Deref`) bound to one
-window. `cx.update(|window, cx| ...)` gives you `&mut Window` and
-`&mut App`.
+A `VisualTestContext` dereferences to a `TestAppContext` and binds it to one
+window. `cx.update(|window, cx| ...)` provides `&mut Window` and `&mut App`.
 
-- Input: `simulate_keystrokes("cmd-c escape")` (space-separated keystrokes
-  through the keymap), `simulate_input("text")`, `simulate_click(point,
-  modifiers)`, `simulate_mouse_move`, `simulate_mouse_down`,
-  `simulate_mouse_up`, `simulate_modifiers_change`, and
-  `simulate_event(event)` for any `InputEvent`, such as a
-  `ScrollWheelEvent`. `dispatch_action(action)` sends an action to the
-  focused node. Each runs until parked afterwards.
-- Window: `simulate_resize`, `deactivate_window`.
-- Drawing: `cx.update(|window, cx| window.draw(cx).clear())` draws one
-  frame now. `draw(origin, space, |window, cx| element)` lays out, prepaints
-  and paints a single element outside any view, then refreshes the window.
-- Geometry: `debug_bounds("name")` returns the last frame's bounds of the
-  element tagged `.debug_selector(|| "name".into())`, which ev-view uses to
-  find rows and buttons to click.
-- Frame clock: `TestWindow` models the macOS display link with a
-  `FrameClock` that stops when the frame callback wants no more frames and
-  starts when the window asks again. `simulate_vsync()` runs one frame if
-  the clock runs and returns whether it did; `frame_clock_starts()` counts
-  restarts, each a risk of a missed refresh slot
-  ([tooltip_tests.rs](../../crates/ev-gui/src/window/tooltip_tests.rs) uses
-  both).
-- Reuse: `cx.view_renders(entity_id)` counts how many times a view rendered,
-  so a test can tell which views a change draws again. It exists only in
-  test builds.
+- Input: `simulate_keystrokes("cmd-c escape")` sends space-separated
+  keystrokes through the keymap; `simulate_input("text")` types text.
+  Mouse helpers include `simulate_click(point, modifiers)`,
+  `simulate_mouse_move`, `simulate_mouse_down`, and `simulate_mouse_up`.
+  Use `simulate_modifiers_change` for modifiers and `simulate_event(event)`
+  for any `InputEvent`, such as `ScrollWheelEvent`.
+  `dispatch_action(action)` targets the focused node. Each helper runs until
+  parked afterward.
+- Window: `simulate_resize` changes the size; `deactivate_window` removes
+  active status.
+- Drawing: `cx.update(|window, cx| window.draw(cx).clear())` draws a frame.
+  `draw(origin, space, closure)` lays out, prepaints, and paints a single
+  element outside a view (the element phases in [Elements](elements.md)),
+  then refreshes the window.
+- Geometry: `debug_bounds("name")` returns the last frame's bounds for an
+  element tagged `.debug_selector(|| "name".into())`. The viewer uses these
+  bounds to locate rows and buttons.
+- View reuse: `cx.update(|_, cx| cx.view_renders(entity_id))` counts view
+  renders. `App::view_renders` exists under `cfg(test)` or `test-support`.
 
-Mouse events need a drawn frame first, because hit testing uses the last
-frame's hitboxes. `simulate_event` and the mouse and modifier helpers enter
-through the window's platform input callback (`TestWindow::simulate_input`).
-Keystrokes skip it: `simulate_keystrokes` and `simulate_input` call
-`Window::dispatch_keystroke`, which sends a `KeyDown` straight to
-`Window::dispatch_event`; an unhandled keystroke with a character goes to
-the focused input handler, standing in for the IME. Focus, key contexts
-and dispatch phases from [input.md](input.md) all apply.
+`cx.redraw()` refreshes the window and draws every view again, including
+cached views ([View caching](frames.md#view-caching)). Debug bounds survive
+caching: `Window::reuse_paint` in
+[src/window.rs](../../crates/ev-gui/src/window.rs) copies the view's recorded
+bounds into the next frame, so `debug_bounds` needs no redraw first.
+
+`TestWindow` models a display link, the operating-system callback that
+requests frames ([The frame clock](frames.md#the-frame-clock)). Its
+`FrameClock` stops when the frame callback wants no more frames and
+restarts when the window asks again. `simulate_vsync()` simulates vertical
+synchronization: it runs one frame callback if the clock runs and returns
+whether it did. `frame_clock_starts()` counts how many times the clock
+restarted after it stopped for lack of work. These model clock behavior,
+not actual refresh timing;
+[input_frames.rs](../../crates/ev-gui/src/window/input_frames.rs) uses both.
+
+Draw a frame before mouse input: hit testing uses the last drawn frame's
+hitboxes ([Hitboxes and hit testing](frames.md#hitboxes-and-hit-testing)).
+`simulate_event` and the mouse and modifier helpers enter through
+`TestWindow::simulate_input`, the platform input callback.
+
+`simulate_events(events)` skips that callback and dispatches a burst of
+`PlatformInput` values directly to `Window::dispatch_event` in one update,
+before deferred effects or repaint. Use it to model macOS delivering
+several scroll-wheel events before the next repaint. `simulate_events_with`
+also calls a closure after each event so you can inspect state between them.
+
+Keystrokes take a separate path. `simulate_keystrokes` and `simulate_input`
+call `Window::dispatch_keystroke`, which sends `KeyDown` directly to
+`Window::dispatch_event`. An unhandled keystroke with a character goes to
+the focused input handler, standing in for the input method editor (IME).
+Focus, key contexts, and dispatch phases from [Input](input.md) still apply.
 
 ## A real example: the idle check
 
+The viewer's idle check in
 [idle.rs](../../crates/ev-view/src/root/idle.rs) asserts that a window with
-nothing running draws no frames. Its helper advances simulated time and
-reads ev-view's frame counters from
+nothing running draws no frames and requests no animation. Unnecessary
+timer notifications or animations would keep redrawing and drain the battery.
+The helper excerpt uses frame and animation counters from
 [perf.rs](../../crates/ev-view-ui/src/perf.rs):
 
 ```rust
-// from crates/ev-view/src/root/idle.rs
 fn idle(cx: &mut VisualTestContext) -> Counters {
-    // a frame of its own: an animation that runs always counts here.
     let before = perf::counters();
     cx.update(|window, cx| window.draw(cx).clear());
     let animated = perf::counters().animated - before.animated;
@@ -175,11 +228,17 @@ fn idle(cx: &mut VisualTestContext) -> Counters {
 }
 ```
 
-`IDLE_FRAMES` is 180, three seconds at 16 ms. The test of the check itself
-proves it can fail, once for an animation and once for a timer:
+`IDLE_FRAMES` is 180 (`3 * 60`), about 3 s of 60 Hz frames; the loop
+advances fake time 16 ms per frame, 2.88 s in all. The initial draw catches
+animation requests; the loop catches timer-driven redraws. Each iteration
+also sends a modifiers-changed key event, which draws a dirty window
+before dispatch so its frame is counted, as a display link would.
+
+The test `the_idle_check_sees_animations_and_timers` verifies the check
+itself. Its `Busy` view either repeats an animation or holds a task that
+notifies every 100 ms. The excerpt shows its opening and a later assertion:
 
 ```rust
-// from crates/ev-view/src/root/idle.rs
 #[ev_gui::test]
 fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Busy {
@@ -187,19 +246,7 @@ fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
         _timer: None,
     });
     assert!(idle(cx).animated > 0, "an animation that runs always");
-    let (_, cx) = cx.add_window_view(|_, cx| Busy {
-        animate: false,
-        _timer: Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        })),
-    });
+    // ...
     let frames = idle(cx).frames;
     assert!(
         (25..=35).contains(&frames),
@@ -208,46 +255,46 @@ fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
 }
 ```
 
-The timer fires on the fake clock that `advance_clock` moves, and each
-`notify` makes the window dirty, so the effect-flush draw counts a frame.
-Nothing sleeps; the test is deterministic for a given seed. ev-gui's own
-tests use the lower-level `draw` plus `simulate_event`, as in
-`test_reset_after_paint_before_scroll` in
-[list.rs](../../crates/ev-gui/src/elements/list.rs), which draws a
-`ListState`, resets it, and checks that a `ScrollWheelEvent` arriving before
-the next paint leaves the scroll top at row 0.
-
-The viewer crates hold hundreds of `#[ev_gui::test]` functions; most follow
-the pattern above: `add_window_view`, update entities, draw, simulate input,
-assert on entity state, the clipboard, or `debug_bounds`.
+The timer fires on the fake clock that `advance_clock` moves. Each
+`notify` makes the window dirty, so the test-only effect-flush draw counts
+a frame. This check detects unwanted redraws; it does not measure their
+cost. Viewer animations go through `perf::animate` so the animation counter
+can see them, and `animations_are_counted` enforces that routing.
 
 ## What headless tests prove, and what they do not
 
-The test platform is a model, not macOS.
+A headless pass establishes only the behavior its assertions cover.
 
-| Area | In tests | Consequence |
+| Area | Test-platform behavior | Limit |
 | --- | --- | --- |
-| Text | `NoopTextSystem`: every glyph 0.6 em wide (1.2 for UTF-16 pairs), no font files, no rasterized glyphs | wrapping and widths are fake; never assert pixel widths of real text |
-| GPU | `TestWindow::draw` ignores the scene; `TestAtlas` stores tile sizes only | no proof of rendering, shaders, or batching |
-| Frames | drawn at effect flush, or by `simulate_vsync` | no real display link, refresh rate, or frame timing |
-| Time | fake clock for timers; `Instant::now()` stays real | `with_animation` progress does not follow `advance_clock` |
-| OS | fake clipboard, prompts and save-path picker; `prompt_for_paths` is `unimplemented!()` | no AppKit menus, IME, or permissions |
+| Text | `NoopTextSystem` measures each character at 0.6 em, or 1.2 em for a UTF-16 surrogate pair, without font files or rasterized glyphs | Wrapping and widths use fake metrics, not real font layout |
+| Graphics processing unit (GPU) | `TestWindow::draw` ignores the scene; `TestAtlas`, the stand-in for the texture atlas that caches glyph and image tiles ([Rendering](rendering.md)), stores tile metadata, not pixel data | No proof that Metal (Apple's GPU application programming interface) renders the scene correctly |
+| Frames | Draws at effect flush or through `simulate_vsync` | No real display link, refresh rate, or frame timing |
+| Time | Timers use fake time; `Instant::now()` stays real | `with_animation` progress does not follow `advance_clock` |
+| Operating system | Fake clipboard, prompts, and `open_url`; `prompt_for_paths` is `unimplemented!()` | No native menus, IME, or permission checks |
 
-So a headless pass shows that state transitions, dispatch, focus, layout
-arithmetic on fake text, invalidation and frame counts behave as written.
-It does not show real font metrics, frame cost, or anything a user sees on
-screen. That is why `ev-view perf` draws through the macOS platform with
-CoreText instead; [bench.rs](../../crates/ev-view/src/bench.rs) says the
-test platform "shapes no text, so it would hide the cost of text". The
-contributing guide states the rule: Linux headless tests do not establish
-real font or frame performance (see [performance.md](performance.md)).
+The fake text metrics come from `NoopTextSystem` in
+[src/platform.rs](../../crates/ev-gui/src/platform.rs); animation time comes
+from [animation.rs](../../crates/ev-gui/src/elements/animation.rs). Headless
+tests can check state transitions, dispatch, focus, layout arithmetic on fake
+text, invalidation, and frame counts. They do not establish real font
+metrics, frame cost, or what a user sees on screen.
 
-## Pitfalls
+On a Mac, `cargo test -p ev-gui` also runs unit tests in `platform/mac` and
+`text_system` against CoreText, the macOS text engine, and Metal
+(`MacTextSystem`, `MetalAtlas`).
+Linux skips these tests. Examples live in
+[text_system.rs](../../crates/ev-gui/src/platform/mac/text_system.rs),
+[wrap_points.rs](../../crates/ev-gui/src/text_system/wrap_points.rs), and
+[metal_atlas.rs](../../crates/ev-gui/src/platform/mac/metal_atlas.rs). The
+atlas tests return early if no Metal device is available. Use
+[Performance](performance.md) for real font and rendering measurements.
 
-- A test that awaits something only real time can deliver panics with
-  "parked with nothing left to run". Model the time with executor timers.
-- `run_until_parked()` alone never fires a timer; use `advance_clock`.
-- Simulate mouse input only after a frame is drawn, or no hitbox matches.
-- Contexts returned by `add_window_view` live until the test ends
-  (`VisualTestContext::into_mut` frees them at quit), so a test that opens
-  many windows keeps them all.
+## Pitfalls and invariants
+
+- `run_until_parked()` alone never advances time; use `advance_clock`.
+- `App::quit()` does nothing on the test platform. The harness uses
+  `TestAppContext::quit()`, which runs its cleanup hooks and `App::shutdown`;
+  teardown does not prove that an application quit action works.
+- Contexts returned by `add_window_view` stay allocated until
+  `TestAppContext::quit()` frees them.
