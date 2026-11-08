@@ -70,9 +70,14 @@ pub struct Proxy {
 
 impl EventListener for Proxy {
     fn send_event(&self, event: alacritty_terminal::event::Event) {
-        // a dropped signal only costs a frame, or a title; the grid is read
-        // under the lock and is never stale.
-        let _ = self.signals.try_send(Signal::from(event));
+        // a redraw can be dropped and a title can wait a frame; an answer a
+        // program is blocked on cannot, so that one waits for room.
+        if let Err(async_channel::TrySendError::Full(signal)) =
+            self.signals.try_send(Signal::from(event))
+            && signal.must_arrive()
+        {
+            let _ = self.signals.send_blocking(signal);
+        }
     }
 }
 
@@ -84,53 +89,12 @@ pub struct Run {
     /// width in cells, so a wide glyph still claims two.
     pub width: usize,
     pub text: String,
-    pub fg: Color,
-    pub bg: Color,
-    pub flags: Flags,
-    pub selected: bool,
+    pub style: StyleKey,
 }
 
-impl Run {
-    pub fn bold(&self) -> bool {
-        self.flags.intersects(Flags::BOLD | Flags::DIM_BOLD)
-    }
-
-    pub fn italic(&self) -> bool {
-        self.flags.intersects(Flags::ITALIC | Flags::BOLD_ITALIC)
-    }
-
-    pub fn underline(&self) -> bool {
-        self.flags.intersects(Flags::ALL_UNDERLINES)
-    }
-
-    pub fn strikethrough(&self) -> bool {
-        self.flags.contains(Flags::STRIKEOUT)
-    }
-
-    pub fn hidden(&self) -> bool {
-        self.flags.contains(Flags::HIDDEN)
-    }
-
-    pub fn dim(&self) -> bool {
-        self.flags.intersects(Flags::DIM | Flags::DIM_BOLD)
-    }
-
-    /// the style a run is drawn in, which is also its shaping cache key.
-    pub fn style(&self) -> StyleKey {
-        StyleKey {
-            fg: self.fg,
-            bg: self.bg,
-            bold: self.bold(),
-            italic: self.italic(),
-            underline: self.underline(),
-            strikethrough: self.strikethrough(),
-            selected: self.selected,
-        }
-    }
-}
-
-/// everything that changes how a run looks.
-#[allow(clippy::struct_excessive_bools)] // one bool per attribute bit the parser sets
+/// everything that changes how a run looks, with the parser's attributes
+/// already reduced to what a glyph and a quad can show.
+#[allow(clippy::struct_excessive_bools)] // one bool per attribute a cell can carry
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StyleKey {
     pub fg: Color,
@@ -139,7 +103,27 @@ pub struct StyleKey {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
-    pub selected: bool,
+}
+
+impl StyleKey {
+    /// a cell's style, with a selection and inverse resolved the way a
+    /// terminal shows them: the two colors trade places.
+    fn of(cell: &Cell, selected: bool) -> Self {
+        let inverted = selected ^ cell.flags.contains(Flags::INVERSE);
+        let (fg, bg) = if inverted {
+            (cell.bg, cell.fg)
+        } else {
+            (cell.fg, cell.bg)
+        };
+        Self {
+            fg,
+            bg,
+            bold: cell.flags.intersects(Flags::BOLD | Flags::DIM_BOLD),
+            italic: cell.flags.intersects(Flags::ITALIC | Flags::BOLD_ITALIC),
+            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+            strikethrough: cell.flags.contains(Flags::STRIKEOUT),
+        }
+    }
 }
 
 // alacritty's colors are not hashable, so the cache key packs them itself.
@@ -151,7 +135,6 @@ impl std::hash::Hash for StyleKey {
         self.italic.hash(state);
         self.underline.hash(state);
         self.strikethrough.hash(state);
-        self.selected.hash(state);
     }
 }
 
@@ -169,8 +152,6 @@ fn packed(color: Color) -> u32 {
 #[derive(Clone, Debug, Default)]
 pub struct Row {
     pub runs: Vec<Run>,
-    /// the row continues on the next one, so a copy joins them.
-    pub wrapped: bool,
 }
 
 /// a copy of what the screen shows, taken under the lock and then free.
@@ -256,7 +237,7 @@ impl Screen {
     pub fn paste(&self, text: &str) -> Vec<u8> {
         // an escape in pasted text could otherwise end the bracket and send
         // keys of its own, so it never survives the paste.
-        let text = text.replace('\x1b', "");
+        let text = text.replace(['\x1b', '\u{9b}'], "");
         if self.mode().contains(TermMode::BRACKETED_PASTE) {
             format!("\x1b[200~{text}\x1b[201~").into_bytes()
         } else {
@@ -304,10 +285,6 @@ impl Screen {
         self.term.lock().selection = None;
     }
 
-    pub fn has_selection(&self) -> bool {
-        self.term.lock().selection.is_some()
-    }
-
     pub fn selection_text(&self) -> Option<String> {
         let term = self.term.lock();
         term.selection_to_string()
@@ -342,22 +319,10 @@ impl Screen {
                 None => {}
             }
             line = Some(at);
-            if cell.flags.contains(Flags::WRAPLINE) {
-                current.wrapped = true;
-            }
             let selected = content.selection.is_some_and(|range| {
                 contains(range, Point::new(indexed.point.line, indexed.point.column))
             });
-            // the cursor is drawn on top; a selection inverts like the terminal does.
-            let style = StyleKey {
-                fg: cell.fg,
-                bg: cell.bg,
-                bold: cell.flags.intersects(Flags::BOLD | Flags::DIM_BOLD),
-                italic: cell.flags.intersects(Flags::ITALIC | Flags::BOLD_ITALIC),
-                underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
-                strikethrough: cell.flags.contains(Flags::STRIKEOUT),
-                selected,
-            };
+            let style = StyleKey::of(cell, selected);
             let width = if cell.flags.contains(Flags::WIDE_CHAR) {
                 2
             } else {
@@ -365,9 +330,7 @@ impl Screen {
             };
             let text = text_of(cell);
             match current.runs.last_mut() {
-                Some(run)
-                    if run.style() == style && run.x + run.width == indexed.point.column.0 =>
-                {
+                Some(run) if run.style == style && run.x + run.width == indexed.point.column.0 => {
                     run.text.push_str(&text);
                     run.width += width;
                 }
@@ -375,10 +338,7 @@ impl Screen {
                     x: indexed.point.column.0,
                     width,
                     text,
-                    fg: cell.fg,
-                    bg: cell.bg,
-                    flags: cell.flags,
-                    selected,
+                    style,
                 }),
             }
         }
@@ -472,14 +432,14 @@ mod tests {
         let runs: Vec<_> = snapshot.rows[0]
             .runs
             .iter()
-            .filter(|run| !run.text.trim().is_empty() || run.selected)
+            .filter(|run| !run.text.trim().is_empty())
             .collect();
         assert_eq!(runs.len(), 3, "{runs:#?}");
         assert_eq!(runs[0].text, "red", "{runs:#?}");
-        assert_eq!(runs[0].fg, Color::Named(NamedColor::Red));
+        assert_eq!(runs[0].style.fg, Color::Named(NamedColor::Red));
         assert_eq!(runs[1].text, " plain", "{runs:#?}");
-        assert_eq!(runs[1].fg, Color::Named(NamedColor::Foreground));
-        assert!(runs[2].bold());
+        assert_eq!(runs[1].style.fg, Color::Named(NamedColor::Foreground));
+        assert!(runs[2].style.bold);
     }
 
     #[test]

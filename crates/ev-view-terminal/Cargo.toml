@@ -17,10 +17,8 @@ nix = { version = "0.31", features = ["signal", "process"] }
 [dev-dependencies]
 ev-gui = { workspace = true, features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
-tempfile = "3"
 
 [features]
-test-support = []
 perf = ["ev-view-ui/perf"]
 
 [lints]
