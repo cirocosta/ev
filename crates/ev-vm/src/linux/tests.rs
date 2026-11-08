@@ -499,3 +499,18 @@ fn cancellation_stops_and_reaps_a_running_child() {
         assert_eq!(run.join().unwrap().phase, Phase::Exited);
     });
 }
+
+#[test]
+fn a_state_directory_under_a_missing_parent_is_named() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("missing/vm");
+    let error = Manager::open(&root).err().expect("parent is missing");
+    assert!(
+        error.to_string().contains(&*root.to_string_lossy()),
+        "{error}"
+    );
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::NotFound
+    );
+}

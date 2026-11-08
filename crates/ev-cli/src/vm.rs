@@ -96,9 +96,7 @@ pub fn run(input: &[String]) -> Result<()> {
                 if args.get("config").is_empty() {
                     return Err(Error::Usage("vm run requires --config FILE".into()));
                 }
-                let file = std::fs::File::open(args.get("config"))
-                    .map_err(|error| Error::at(args.get("config"), error))?;
-                Some(serde_json::from_reader(file)?)
+                Some(read_config(args.get("config"))?)
             } else {
                 None
             };
@@ -126,6 +124,13 @@ pub fn run(input: &[String]) -> Result<()> {
         ));
     }
     Ok(printed?)
+}
+
+/// A VM configuration file; both a missing file and malformed JSON name it.
+#[cfg(target_os = "linux")]
+fn read_config<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
+    let file = std::fs::File::open(path).map_err(|error| Error::at(path, error))?;
+    serde_json::from_reader(file).map_err(|error| Error::at(path, error))
 }
 
 #[cfg(target_os = "linux")]

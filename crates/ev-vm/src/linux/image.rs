@@ -6,7 +6,7 @@ use super::{
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -128,7 +128,8 @@ fn fetch(
         }
         return Ok(path);
     }
-    eprintln!("ev vm: downloading {name}");
+    // a closed stderr must not panic a download.
+    let _ = writeln!(io::stderr(), "ev vm: downloading {name}");
     let pending = tempfile::NamedTempFile::new_in(cache)?;
     command(
         Command::new(tool("curl")?)
@@ -319,7 +320,7 @@ fn build_image(
     let config = if image_dir.try_exists()? {
         serde_json::from_reader(File::open(image_dir.join("config.json"))?)?
     } else {
-        eprintln!("ev vm: preparing guest image");
+        let _ = writeln!(io::stderr(), "ev vm: preparing guest image");
         let stage = tempfile::Builder::new()
             .prefix("image-pending-")
             .tempdir_in(cache)?;
