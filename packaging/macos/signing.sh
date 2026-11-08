@@ -1,7 +1,6 @@
 #!/bin/bash
 # reuse one local identity; never silently replace a key or fall back to ad-hoc.
 set -euo pipefail
-set +x
 
 name='ev Local Code Signing'
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -16,10 +15,8 @@ identity() {
 }
 
 if [[ ${1:-} == check ]]; then
-    if [[ ${2:-} == - ]]; then
-        echo 'warning: ad-hoc signing can invalidate privacy grants after a rebuild.' >&2
-        exit 0
-    fi
+    # callers handle an empty or `-` identity themselves, so the warning for
+    # ad-hoc signing lives there.
     # print the certificate hash, so a name shared by two certificates cannot
     # pick one silently.
     if ! hash=$(identity "${2:-$name}"); then

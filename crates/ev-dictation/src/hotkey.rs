@@ -149,10 +149,14 @@ mod tap {
         cell::{Cell, RefCell},
         ffi::c_void,
         sync::{
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU64, Ordering},
             mpsc::Sender,
         },
     };
+
+    /// Delay samples per debug line: a write per keystroke would perturb the
+    /// very latency it measures, and every app waits on this thread.
+    const SAMPLES: usize = 500;
 
     /// State the C callback reaches through its `info` pointer.
     struct Tap {
@@ -161,7 +165,12 @@ mod tap {
         outbox: Sender<Msg>,
         /// While dictation is off every event passes through untouched.
         enabled: &'static AtomicBool,
-        was_enabled: Cell<bool>,
+        /// Bumped on every setting change, so an off/on flip is caught even
+        /// when no key event arrives while it is off.
+        epoch: &'static AtomicU64,
+        seen_epoch: Cell<u64>,
+        /// Callback-to-now delays, reported per window under `EV_DICTATION_DEBUG`.
+        delays: RefCell<Vec<u64>>,
     }
 
     impl Tap {
@@ -175,12 +184,28 @@ mod tap {
         /// Forgets key state when the setting flips: a hold the user
         /// cancelled must not finish into a new dictation.
         fn sync_enabled(&self) -> bool {
-            let enabled = self.enabled.load(Ordering::Relaxed);
-            if enabled != self.was_enabled.get() {
-                self.was_enabled.set(enabled);
+            let epoch = self.epoch.load(Ordering::Relaxed);
+            if epoch != self.seen_epoch.get() {
+                self.seen_epoch.set(epoch);
                 self.detector.borrow_mut().reset();
             }
-            enabled
+            self.enabled.load(Ordering::Relaxed)
+        }
+
+        fn sample_delay(&self, waited: u64) {
+            if !log::debug_enabled() {
+                return;
+            }
+            let mut delays = self.delays.borrow_mut();
+            delays.push(waited);
+            if delays.len() < SAMPLES {
+                return;
+            }
+            delays.sort_unstable();
+            let p99 = delays[delays.len() * 99 / 100];
+            let max = *delays.last().expect("a full window");
+            log::write(&format!("tap delay n={SAMPLES} p99={p99}ns max={max}ns"));
+            delays.clear();
         }
     }
 
@@ -244,8 +269,7 @@ mod tap {
             return event;
         }
         if log::debug_enabled() {
-            let waited = sys::uptime_nanos().saturating_sub(sys::event_timestamp(event));
-            log::write(&format!("tap delay {waited}ns"));
+            tap.sample_delay(sys::uptime_nanos().saturating_sub(sys::event_timestamp(event)));
         }
         // SAFETY: CoreGraphics hands the callback a valid event of `kind`.
         let Some(key_event) = (unsafe { read_key_event(kind, event) }) else {
@@ -264,13 +288,19 @@ mod tap {
 
     /// Installs the tap on *this* thread's run loop, which must then run it.
     /// Fails without Accessibility access.
-    pub fn install(outbox: Sender<Msg>, enabled: &'static AtomicBool) -> Result<(), &'static str> {
+    pub fn install(
+        outbox: Sender<Msg>,
+        enabled: &'static AtomicBool,
+        epoch: &'static AtomicU64,
+    ) -> Result<(), &'static str> {
         let tap = Box::into_raw(Box::new(Tap {
             port: Cell::new(std::ptr::null_mut()),
             detector: RefCell::new(HoldDetector::default()),
             outbox,
-            was_enabled: Cell::new(enabled.load(Ordering::Relaxed)),
             enabled,
+            epoch,
+            seen_epoch: Cell::new(epoch.load(Ordering::Relaxed)),
+            delays: RefCell::new(Vec::with_capacity(SAMPLES)),
         }));
         let event_mask = (1 << sys::kCGEventKeyDown)
             | (1 << sys::kCGEventKeyUp)
@@ -314,30 +344,78 @@ mod tap {
         use super::*;
         use crate::hotkey::tests::started;
 
+        fn a_tap() -> (
+            Tap,
+            &'static AtomicBool,
+            &'static AtomicU64,
+            std::sync::mpsc::Receiver<Msg>,
+        ) {
+            let enabled: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(true)));
+            let epoch: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
+            let (outbox, inbox) = std::sync::mpsc::channel();
+            (
+                Tap {
+                    port: Cell::new(std::ptr::null_mut()),
+                    detector: RefCell::new(HoldDetector::default()),
+                    outbox,
+                    enabled,
+                    epoch,
+                    seen_epoch: Cell::new(0),
+                    delays: RefCell::new(Vec::new()),
+                },
+                enabled,
+                epoch,
+                inbox,
+            )
+        }
+
         #[test]
         fn a_disabled_tap_forgets_the_hold_and_passes_every_event() {
-            let enabled: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(true)));
-            let (outbox, inbox) = std::sync::mpsc::channel();
-            let tap = Tap {
-                port: Cell::new(std::ptr::null_mut()),
-                detector: RefCell::new(HoldDetector::default()),
-                outbox,
-                was_enabled: Cell::new(true),
-                enabled,
-            };
+            let (tap, enabled, epoch, inbox) = a_tap();
             assert!(tap.sync_enabled());
             started(&mut tap.detector.borrow_mut());
             enabled.store(false, Ordering::Relaxed);
+            epoch.fetch_add(1, Ordering::Relaxed);
             assert!(!tap.sync_enabled(), "a disabled tap passes events");
             assert_eq!(
                 tap.detector.borrow_mut().reset(),
                 None,
                 "the cancelled hold is dropped, not finished"
             );
-            assert!(!tap.sync_enabled(), "a settled flag is not a change");
+            assert!(!tap.sync_enabled(), "a settled epoch is not a change");
             assert!(inbox.try_recv().is_err(), "disabling sends no gesture");
             enabled.store(true, Ordering::Relaxed);
             assert!(tap.sync_enabled());
+        }
+
+        #[test]
+        fn an_off_and_on_flip_with_no_key_in_between_still_forgets_the_hold() {
+            let (tap, _enabled, epoch, _inbox) = a_tap();
+            started(&mut tap.detector.borrow_mut());
+            // the setting went off and back on between two keystrokes, so the
+            // flag reads true again; only the epoch tells the callback.
+            epoch.fetch_add(1, Ordering::Relaxed);
+            epoch.fetch_add(1, Ordering::Relaxed);
+            assert!(tap.sync_enabled());
+            assert_eq!(
+                tap.detector.borrow_mut().on_key(KeyEvent::Up {
+                    keycode: sys::KEY_SPACE
+                }),
+                Decision::PASS,
+                "no swallowed key is left behind"
+            );
+        }
+
+        #[test]
+        fn tap_delays_are_reported_per_window_not_per_keystroke() {
+            let (tap, _enabled, _epoch, _inbox) = a_tap();
+            for delay in 0..SAMPLES as u64 {
+                tap.sample_delay(delay);
+            }
+            assert!(
+                tap.delays.borrow().is_empty(),
+                "a full window reports once and clears"
+            );
         }
     }
 }
