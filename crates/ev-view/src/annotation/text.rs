@@ -48,16 +48,9 @@ pub struct Label<'a> {
 /// The text layer for `labels` on a `width` by `height` sheet, or `None`
 /// when there is nothing to draw. The pixmap is premultiplied, like every
 /// tiny-skia pixmap, and is sized exactly `width` by `height`.
+#[cfg(test)]
 pub fn raster(labels: &[Label<'_>], width: u32, height: u32) -> Option<tiny_skia::Pixmap> {
-    let texts: String = labels.iter().filter_map(mark).collect();
-    if texts.is_empty() {
-        return None;
-    }
-    // one document, so the marks cover each other in the order they are drawn.
-    let svg = format!(
-        "<svg xmlns=\"{SVG_NS}\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{texts}</svg>"
-    );
-    let tree = usvg::Tree::from_str(&svg, &options()).ok()?;
+    let tree = tree(labels, width, height)?;
     // the sheet is the clip: a mark off the sheet paints outside the pixmap.
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
     resvg::render(
@@ -66,6 +59,44 @@ pub fn raster(labels: &[Label<'_>], width: u32, height: u32) -> Option<tiny_skia
         &mut pixmap.as_mut(),
     );
     Some(pixmap)
+}
+
+/// One label's ink, clipped to the sheet, with its on-sheet pixel origin.
+pub fn raster_cropped(
+    label: Label<'_>,
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, tiny_skia::Pixmap)> {
+    let tree = tree(&[label], width, height)?;
+    // advances describe selection, not ink: accents can overhang that box.
+    // retain the rasterizer's one-pixel antialias fringe beyond vector bounds.
+    let bounds = tree
+        .root()
+        .abs_layer_bounding_box()
+        .to_rect()
+        .outset(1., 1.)?
+        .round_out()?
+        .intersect(&tiny_skia::IntRect::from_xywh(0, 0, width, height)?)?;
+    let mut pixmap = tiny_skia::Pixmap::new(bounds.width(), bounds.height())?;
+    let rect = bounds.to_rect();
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_translate(-rect.left(), -rect.top()),
+        &mut pixmap.as_mut(),
+    );
+    Some((bounds.x(), bounds.y(), pixmap))
+}
+
+fn tree(labels: &[Label<'_>], width: u32, height: u32) -> Option<usvg::Tree> {
+    let texts: String = labels.iter().filter_map(mark).collect();
+    if texts.is_empty() {
+        return None;
+    }
+    // one document, so the marks cover each other in the order they are drawn.
+    let svg = format!(
+        "<svg xmlns=\"{SVG_NS}\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{texts}</svg>"
+    );
+    usvg::Tree::from_str(&svg, &options()).ok()
 }
 
 /// One `<text>` element for a label worth drawing, and `None` for one that
@@ -200,13 +231,13 @@ mod tests {
         let spaced = raster(&[label("  A  B", 8., 8., 40.)], 400, 100).unwrap();
         let plain = ink(&plain).unwrap();
         let spaced = ink(&spaced).unwrap();
-        let space = width(" ", 40.);
+        let space = f64::from(width(" ", 40.));
         assert!(
-            spaced.0 as f32 >= plain.0 as f32 + 2. * space - 1.,
+            f64::from(spaced.0) >= f64::from(plain.0) + 2. * space - 1.,
             "{plain:?} vs {spaced:?}"
         );
         assert!(
-            spaced.2 as f32 >= plain.2 as f32 + 3. * space - 1.,
+            f64::from(spaced.2) >= f64::from(plain.2) + 3. * space - 1.,
             "{plain:?} vs {spaced:?}"
         );
     }
