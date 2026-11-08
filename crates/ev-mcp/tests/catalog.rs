@@ -193,6 +193,7 @@ fn a_malformed_tool_still_counts_toward_ambiguity_and_limits() {
         health[0]["skipped"].as_object().map(serde_json::Map::len),
         Some(16)
     );
+    assert_eq!(health[0]["skipped_total"], 100, "{health}");
 }
 #[test]
 fn repeated_catalog_cursors_fail_without_unbounded_polling() {
