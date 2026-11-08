@@ -22,7 +22,7 @@ impl Session {
         }
         if matches!(action.as_str(), "set" | "resume") && !self.goals_available() {
             return Err(SessionError::unavailable(
-                "goals need a completion auditor; enable decisions in Settings > Defaults",
+                "goals need a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md",
             ));
         }
         if matches!(action.as_str(), "set" | "edit") {

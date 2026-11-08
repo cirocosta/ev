@@ -216,7 +216,7 @@ impl Session {
             };
             if input.implementation.as_ref().unwrap().goal && !self.goals_available() {
                 return Err(SessionError::conflict(
-                    "plan implementation needs a completion auditor; configure decisions in Settings > Defaults",
+                    "plan implementation needs a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md",
                 ));
             }
             self.with_plan_file(&cwd, &path, |file| {
