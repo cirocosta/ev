@@ -1103,6 +1103,36 @@ async fn closing_a_canvas_keeps_the_drawing(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
+async fn reopening_a_saved_canvas_and_closing_keeps_the_attachment(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    click(cx, "composer-draw");
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    click(cx, "annotation-Rectangle");
+    stroke(cx);
+    click(cx, "annotation-Apply");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let key = view.read_with(cx, |v, _| v.attaching.pending[0].key);
+    // the saved chip is an attachment now: opening it again and closing the
+    // sheet must not take it out of the message.
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    cx.run_until_parked();
+    let scrim = cx.debug_bounds("preview").unwrap();
+    cx.simulate_click(
+        scrim.origin + point(px(4.), px(4.)),
+        ev_gui::Modifiers::default(),
+    );
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.attaching.pending.len(), 1, "the drawing stays attached");
+        assert!(v.attaching.pending[0].applied);
+        assert!(v.attaching.ready().is_ok(), "and the message can go");
+    });
+}
+
+#[ev_gui::test]
 fn a_blank_canvas_never_leaves_as_an_attachment(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));

@@ -100,7 +100,8 @@ impl SessionView {
     /// Opens an empty sheet to draw on. Its chip exists from the start, so
     /// Apply replaces it in place and Cancel leaves nothing behind.
     pub(super) fn start_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer_hidden()
+        if self.attaching.building
+            || self.composer_hidden()
             || self.attaching.preview.is_some()
             || self.attaching.markup.is_some()
             || self.submitting.is_some()
@@ -108,6 +109,7 @@ impl SessionView {
         {
             return;
         }
+        self.attaching.building = true;
         let (width, height) = canvas_size(window.viewport_size());
         cx.spawn(async move |this, cx| {
             let built = cx
@@ -139,11 +141,13 @@ impl SessionView {
         } = match built {
             Ok(canvas) => canvas,
             Err(error) => {
+                self.attaching.building = false;
                 self.notice = Some(format!("Could not start a canvas: {error}"));
                 cx.notify();
                 return;
             }
         };
+        self.attaching.building = false;
         if self.attaching.preview.is_some() || self.submitting.is_some() {
             return;
         }

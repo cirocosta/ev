@@ -30,6 +30,9 @@ pub struct Attaching {
     pasted: usize,
     /// Counts drawings, which are named `Canvas N`.
     pub(super) canvases: usize,
+    /// Whether a canvas is being prepared, so a second pencil click starts
+    /// nothing.
+    pub(super) building: bool,
     next_key: u64,
     /// Thumbnails of the images of the session, by ref.
     thumbs: HashMap<String, Loaded>,
@@ -54,6 +57,7 @@ impl Attaching {
             pending: Vec::new(),
             pasted: 0,
             canvases: 0,
+            building: false,
             next_key: 0,
             thumbs: HashMap::new(),
             wanted: Vec::new(),
@@ -131,9 +135,15 @@ impl Attaching {
         key
     }
 
-    /// Drops a canvas chip that Apply never replaced, with its textures.
+    /// Drops a canvas chip that Apply never replaced, with its textures. A
+    /// chip Apply saved is an attachment like any other, and closing its
+    /// preview keeps it.
     fn drop_canvas(&mut self, key: u64, cx: &mut ev_gui::App) {
-        let Some(at) = self.pending.iter().position(|p| p.key == key && p.canvas) else {
+        let Some(at) = self
+            .pending
+            .iter()
+            .position(|p| p.key == key && p.canvas && !p.applied)
+        else {
             return;
         };
         let removed = self.pending.remove(at);
@@ -933,8 +943,15 @@ impl SessionView {
             }
             let editor = markup.editor.clone();
             if editor.read(cx).has_marks() {
+                // done() finishes a label being typed; an empty one leaves
+                // nothing to save, and then the close goes on.
                 editor.update(cx, crate::annotation::Editor::done);
-                return;
+                let left = self.attaching.markup.as_ref().is_some_and(|markup| {
+                    markup.saving.is_some() || markup.editor.read(cx).has_marks()
+                });
+                if left {
+                    return;
+                }
             }
         }
         self.attaching.free_preview(cx);

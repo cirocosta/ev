@@ -112,7 +112,8 @@ holds may no longer name the marks it started on.
 Pick the text tool and press the sheet. A label starts empty at that corner,
 with a caret, and the next keys type into it.
 
-- `Enter` or `Esc` finishes it, and so does a press anywhere else.
+- `Enter` or `Esc` finishes it, and so does a press on the sheet elsewhere;
+  a press in the letterbox around the sheet starts and finishes nothing.
 - `Backspace` takes the last character.
 - A key with control, option, command, or function held stays a shortcut, so
   shift alone types a capital. Keys arrive as typed characters: there is no
@@ -138,7 +139,7 @@ there a stroke drawn after a label covers it.
 | Limit | Value | What happens past it |
 |---|---|---|
 | marks on one sheet | 256 | a press starts nothing |
-| drawn segments | 24,000 | "This drawing is full. Remove a mark before adding another." |
+| drawn segments | 24,000 | the stroke is dropped with "This drawing is full. Remove a mark before adding another." |
 | points in one freehand stroke | 1,024 | later points are not kept |
 | bytes in one label | 512 | later characters are not typed |
 | side of a new canvas | 640 to 2048 pixels | the sheet is clamped |
@@ -201,8 +202,9 @@ markup sits on, in `close_preview` and `free_preview` of
   sheet that holds marks and drops one that does not.
 - An image is still there after the markup closes, so closing or canceling its
   markup discards the marks.
-- Cancel always discards, drawn marks included. On a canvas it drops the chip
-  with its textures, so a canceled sheet leaves nothing behind.
+- Cancel always discards, drawn marks included, and so does `Esc` on the
+  sheet, which is the same request. On a canvas it drops the chip with its
+  textures, so a canceled sheet leaves nothing behind.
 
 ## Testing it
 
