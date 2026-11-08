@@ -43,6 +43,13 @@ impl From<&Surface> for Surface {
     }
 }
 
+/// Which side of a column a split lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
 /// Which way a tab, column, or history step moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Direction {
@@ -231,16 +238,55 @@ impl Workbench {
     }
 
     fn add_column(&mut self) {
+        self.insert_column(self.columns.len(), 560.);
+    }
+
+    /// A column of its own for `key`, at `at`, with the width a split deserves.
+    fn insert_column(&mut self, at: usize, width: f32) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         while self.columns.iter().any(|column| column.id == self.next_id) {
             self.next_id = self.next_id.wrapping_add(1).max(1);
         }
-        self.columns.push(Column {
-            id: self.next_id,
-            tabs: Vec::new(),
-            active: None,
-            width: 560.,
-        });
+        let id = self.next_id;
+        self.columns.insert(
+            at.min(self.columns.len()),
+            Column {
+                id,
+                tabs: Vec::new(),
+                active: None,
+                width,
+            },
+        );
+        id
+    }
+
+    /// Give a surface a column of its own beside `target`, which is what
+    /// dropping a tab outside a pane's middle third asks for.
+    pub fn split_with(&mut self, key: &Surface, target: u64, side: Side) -> Option<u64> {
+        let index = self.columns.iter().position(|column| column.id == target)?;
+        if !self.contains(key) {
+            return None;
+        }
+        let width = (self.columns[index].width / 2.).clamp(400., 1600.);
+        self.detach(key, None);
+        // a column left with no tabs is not a column: the tab was its own.
+        self.columns.retain(|column| !column.tabs.is_empty());
+        let at = match self.columns.iter().position(|column| column.id == target) {
+            Some(at) => match side {
+                Side::Left => at,
+                Side::Right => at + 1,
+            },
+            // the target went away with the tab, so the new column takes its
+            // place rather than landing at the end.
+            None => index.min(self.columns.len()),
+        };
+        let id = self.insert_column(at, width);
+        let column = self.columns.iter_mut().find(|column| column.id == id)?;
+        column.tabs.push(key.clone());
+        column.active = Some(key.clone());
+        self.focused = Some(key.clone());
+        self.next_id = self.columns.iter().map(|c| c.id).max().unwrap_or(0);
+        Some(id)
     }
 
     pub fn focus(&mut self, key: impl Into<Surface>) {

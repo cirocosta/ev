@@ -1141,9 +1141,14 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
             let sample = start.stop();
             window
                 .update(cx, |root, _, _| {
+                    // the fixture's points sit in the target's left third, which
+                    // is a split beside it; the crossings still clear the hint.
                     assert_eq!(
                         root.tab_destination,
-                        (i % count < 2).then_some(target_column)
+                        (i % count < 2).then_some(super::TabDestination::Split {
+                            column: target_column,
+                            side: super::workbench::Side::Left,
+                        })
                     );
                 })
                 .unwrap();

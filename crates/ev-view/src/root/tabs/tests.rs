@@ -521,3 +521,88 @@ fn dragging_session_and_file_with_same_owner_keeps_surface_identity(cx: &mut Tes
         cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
     }
 }
+
+/// A drop in a pane's outer third gives the tab its own column; the middle
+/// third keeps moving it into that column.
+#[ev_gui::test]
+fn dropping_a_tab_outside_the_middle_splits_the_column(cx: &mut TestAppContext) {
+    let key: Key = ("mac".into(), format!("{:032x}", 5));
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root.select_tab(&key, cx);
+        root.session.as_ref().unwrap().update(cx, |view, cx| {
+            view.show_file("CONTRIBUTING.md", "contribution guide".into(), cx);
+        });
+        root
+    });
+    cx.run_until_parked();
+    root.update(cx, |root, _| {
+        root.workbench.open_file(&key);
+        assert_eq!(root.workbench.columns.len(), 1);
+    });
+    let modifiers = ev_gui::Modifiers::default();
+    let drag = |cx: &mut ev_gui::VisualTestContext, to: ev_gui::Point<ev_gui::Pixels>| {
+        cx.redraw();
+        let from = cx
+            .debug_bounds("file-tab-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(from, None, modifiers);
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            ev_gui::point(from.x + px(20.), from.y),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+    };
+
+    // the middle of the pane means "into this column", which a tab already in
+    // it does not need, so nothing is offered there.
+    let column = root.read_with(cx, |root, _| root.workbench.columns[0].id);
+    // the fixture opens one column, whose id is the first the workbench hands out.
+    let bounds = cx.debug_bounds("peer-column-1").unwrap();
+    drag(cx, bounds.center());
+    root.read_with(cx, |root, _| assert_eq!(root.tab_destination, None));
+    cx.simulate_mouse_up(bounds.center(), ev_gui::MouseButton::Left, modifiers);
+    root.read_with(cx, |root, _| assert_eq!(root.workbench.columns.len(), 1));
+
+    // its outer third splits: the file gets a column of its own on that side.
+    drag(
+        cx,
+        ev_gui::point(bounds.right() - px(24.), bounds.center().y),
+    );
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.tab_destination,
+            Some(super::super::TabDestination::Split {
+                column,
+                side: super::super::workbench::Side::Right,
+            })
+        );
+    });
+    assert!(
+        cx.debug_bounds("split-overlay").is_some(),
+        "the half a drop would take is shown while dragging",
+    );
+    cx.simulate_mouse_up(
+        ev_gui::point(bounds.right() - px(24.), bounds.center().y),
+        ev_gui::MouseButton::Left,
+        modifiers,
+    );
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.workbench.columns.len(), 2);
+        assert_eq!(
+            root.workbench.columns[1].active,
+            Some(Surface::File { owner: key.clone() })
+        );
+        assert_eq!(
+            root.workbench.columns[0].tabs,
+            [Surface::Session(key.clone())],
+            "the session keeps its column",
+        );
+    });
+}

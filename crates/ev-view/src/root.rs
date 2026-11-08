@@ -49,6 +49,7 @@ mod persistence;
 mod recovery_dispatch_tests;
 #[cfg(test)]
 mod recovery_tests;
+mod split;
 mod starting;
 mod tabs;
 mod terminal;
@@ -75,6 +76,26 @@ pub use open::OpenTarget;
 use open::{Page, Wanted};
 
 use crate::SessionKey as Key;
+
+/// Where a tab being dragged would land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum TabDestination {
+    /// Into this column, after its tabs.
+    Column(u64),
+    /// A column of its own, beside this one.
+    Split { column: u64, side: workbench::Side },
+}
+
+impl TabDestination {
+    /// The column this destination is about, however the tab lands in it.
+    /// The drag tests ask this; nothing else needs to look past the variant.
+    #[cfg(test)]
+    pub(super) fn column(self) -> u64 {
+        match self {
+            Self::Column(column) | Self::Split { column, .. } => column,
+        }
+    }
+}
 
 actions!(
     ev_view,
@@ -164,7 +185,7 @@ pub struct Root {
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
-    tab_destination: Option<u64>,
+    tab_destination: Option<TabDestination>,
     /// reveal after the mounted strip has established its viewport.
     tab_reveal: Option<workbench::Surface>,
     /// Open conversations, the one used last at the end.
