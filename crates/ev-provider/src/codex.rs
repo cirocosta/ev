@@ -476,6 +476,9 @@ struct Stream<'a> {
     start: Instant,
     first: Option<Duration>,
     compact: bool,
+    /// The stream's total bytes and events, bounded as Chat bounds them.
+    bytes: usize,
+    events: usize,
 }
 impl<'a> Stream<'a> {
     fn new(
@@ -496,6 +499,8 @@ impl<'a> Stream<'a> {
             start,
             first: None,
             compact,
+            bytes: 0,
+            events: 0,
         }
     }
     fn thinking(&mut self) {
@@ -528,6 +533,11 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
+        self.bytes += data.len();
+        self.events += 1;
+        if self.bytes > 64 << 20 || self.events > 100_000 {
+            return Err(Error::Protocol("Codex stream exceeds limit".into()));
+        }
         let mut value = sse::event(data)?;
         let kind = value["type"]
             .as_str()
@@ -713,9 +723,20 @@ impl<'a> Stream<'a> {
                     let arguments = serde_json::from_str(&item.arguments).map_err(|_| {
                         Error::Protocol("Codex function arguments are invalid JSON".into())
                     })?;
+                    let id = item.value["call_id"].as_str().unwrap_or_default();
+                    let name = item.value["name"].as_str().unwrap_or_default();
+                    // replay finds a call's arguments by its id.
+                    if id.is_empty()
+                        || name.is_empty()
+                        || message.tool_calls.iter().any(|call| call.id == id)
+                    {
+                        return Err(Error::Protocol(
+                            "Codex tool calls require unique IDs and nonempty names".into(),
+                        ));
+                    }
                     message.tool_calls.push(ToolCall {
-                        id: item.value["call_id"].as_str().unwrap_or_default().into(),
-                        name: item.value["name"].as_str().unwrap_or_default().into(),
+                        id: id.into(),
+                        name: name.into(),
                         arguments,
                     });
                 }
@@ -892,6 +913,41 @@ mod tests {
             stream.consume(&serde_json::to_vec(&event)?)?;
         }
         stream.response()
+    }
+    #[test]
+    fn function_calls_need_a_unique_id_and_a_name() {
+        let call = |id: &str, name: &str| json!({"type":"function_call","call_id":id,"name":name,"arguments":"{}"});
+        for output in [
+            json!([{"type":"function_call","name":"read_file","arguments":"{}"}]),
+            json!([call("c", "")]),
+            json!([call("dup", "read_file"), call("dup", "shell")]),
+        ] {
+            let response = run(
+                vec![json!({"type":"response.completed","response":{"output":output}})],
+                false,
+            );
+            assert!(matches!(response, Err(Error::Protocol(_))), "{output}");
+        }
+        let response = run(
+            vec![json!({"type":"response.completed","response":{"output":[call("a", "read_file"), call("b", "shell")]}})],
+            false,
+        )
+        .unwrap();
+        assert_eq!(response.message.tool_calls.len(), 2);
+    }
+    #[test]
+    fn a_stream_past_its_total_budget_is_refused() {
+        let mut progress = |_| {};
+        let mut stream = Stream::new("test-model", &mut progress, Instant::now(), false);
+        let delta = serde_json::to_vec(
+            &json!({"type":"response.output_text.delta","delta":"x".repeat(1 << 20)}),
+        )
+        .unwrap();
+        let error = (0..65)
+            .map(|_| stream.consume(&delta))
+            .find_map(Result::err)
+            .expect("the budget ends the stream");
+        assert!(error.to_string().contains("exceeds limit"), "{error}");
     }
     #[test]
     fn readable_reasoning_deltas_exclude_opaque_and_terminal_replay() {
