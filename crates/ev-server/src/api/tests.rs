@@ -2403,3 +2403,115 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
     }
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
+
+#[tokio::test]
+async fn canvas_routes_enforce_client_and_decode_before_mutation() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let path = format!("/v1/sessions/{id}/canvases");
+    let missing_client = Request::builder().uri(&path).body(Body::empty()).unwrap();
+    assert_eq!(
+        crate::router(app.clone())
+            .oneshot(missing_client)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"general":true}).to_string()
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let state = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(state.status(), StatusCode::OK);
+    assert_eq!(value(state).await, json!({"scenes":[],"proposals":[]}));
+    for route in [
+        format!("{path}/revisions"),
+        format!("/v1/sessions/{id}/canvas-proposals/decisions"),
+    ] {
+        let response = request(app.clone(), "POST", &route, r#"{"unexpected":true}"#).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            value(response).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown request field")
+        );
+    }
+    let unknown = format!("/v1/sessions/{}/canvases/revisions", "b".repeat(32));
+    assert_eq!(
+        request(app.clone(), "POST", &unknown, "not json")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn canvas_save_http_roundtrips_real_owner_and_retry() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"general":true}).to_string()
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 255, 255, 63,
+        0, 5, 254, 2, 254, 13, 239, 70, 184, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let upload = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/sessions/{id}/blobs"))
+        .header("X-Ev-Client", "test")
+        .body(Body::from(png))
+        .unwrap();
+    let response = crate::router(app.clone()).oneshot(upload).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let preview = value(response).await;
+    let scene = json!({"schema":1,"id":"b".repeat(32),"name":"drawing","width":1,"height":1,"revision":1,"marks":[],"preview":preview});
+    let save = json!({"operation":"c".repeat(32),"expected_revision":0,"scene":scene});
+    let path = format!("/v1/sessions/{id}/canvases/revisions");
+    let saved = request(app.clone(), "POST", &path, &save.to_string()).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = value(saved).await;
+    assert_eq!(saved["id"], "b".repeat(32));
+    assert_eq!(saved["revision"], 1);
+    let retry = request(app.clone(), "POST", &path, &save.to_string()).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(value(retry).await, saved);
+    let state = value(
+        request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/canvases"),
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(state["scenes"], json!([saved]));
+    assert_eq!(state["proposals"], json!([]));
+    app.sessions.shutdown().unwrap();
+}

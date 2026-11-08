@@ -106,6 +106,30 @@ pub(crate) fn events(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn canvas_state(call: &Call) -> Reply {
+    Ok(json_response(json!(session(call)?.canvas_state())))
+}
+pub(crate) fn canvas_save(call: &Call) -> Reply {
+    let session = session(call)?;
+    let request = call.decode(&["operation", "expected_revision", "scene"])?;
+    Ok(json_response(json!(
+        session.canvas_save(&call.client, request)?
+    )))
+}
+pub(crate) fn canvas_decide(call: &Call) -> Reply {
+    let session = session(call)?;
+    let request = call.decode(&[
+        "operation",
+        "proposal",
+        "expected_revision",
+        "decision",
+        "preview",
+    ])?;
+    Ok(json_response(json!(
+        session.canvas_decide(&call.client, request)?
+    )))
+}
+
 pub(crate) fn claim(call: &Call) -> Reply {
     session(call)?.claim(&call.client)?;
     Ok(done())
