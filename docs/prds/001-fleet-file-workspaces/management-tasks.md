@@ -1,174 +1,300 @@
-# File management, scale and delivery tasks
+# Fleet file workspaces: management tasks
 
-These tasks extend the core API and file surfaces. Every capability is enabled
-only after its own contract, fault tests and UI state handling pass. Unsupported
-operations remain explicit rather than being emulated by a shell command.
+These proposed, unshipped tasks extend the [Core tasks](core-tasks.md) of the
+[Fleet file workspaces](../001-fleet-file-workspaces.md) product requirements
+document (PRD) with file management, scale, and verification work. They specify
+how to create, rename, move, copy, delete, and transfer files across machines
+without losing unsaved text or running an operation twice after a lost result.
+Read the Core tasks and [Filesystem contract](filesystem.md) first.
+
+This page uses these terms:
+
+| Term | Meaning |
+| --- | --- |
+| File origin | The machine and filesystem namespace responsible for a file. |
+| Machine | A reachable host running the ev server. |
+| Session | A unit of agent work that the server owns and that outlives its clients. |
+| Client | A caller of the server's application programming interface (API), such as the command-line interface (CLI) or the viewer. |
+| Viewer | The macOS app. |
+| Explorer | The viewer's directory browser. |
+| Workbench | The viewer's columns and tabs. |
+| Dirty buffer | A buffer containing unsaved text. |
+| File surface | A proposed editor or preview that the workbench shows independently of any session. |
+| Draft recovery | Proposed private storage of unsaved file drafts so you can restore them after a viewer restart; defined by [T-103](core-tasks.md). |
+
+Enable each proposed capability only after its contract, fault tests, and
+user interface (UI) state handling pass. Report unsupported operations
+explicitly; do not emulate them with shell commands. The
+[Requirements](requests.md) define the scope, and
+[Verification](verification.md) defines the evidence needed for completion.
+
+## Dependency flow
+
+Core filesystem contracts precede management primitives and explorer actions.
+The transaction engine proposed in [T-104](core-tasks.md) is server code that
+publishes file changes and records their evidence independently of any
+session.
+
+Transfers, scale, and metadata work then flow into the final compatibility
+matrix. The [Feed tasks](feed-tasks.md) change how the feed, the viewer surface
+that shows one session, renders. They have their own lane and do not wait for
+filesystem work.
+
+An arrow means the target task requires the source task. A candidate is the
+revision proposed as complete for a task. T-207 checks
+each candidate and the final combined result.
+
+```mermaid
+flowchart TD
+  Core["Core tasks: T-102 to T-108"] -->|"contracts, engine, and APIs"| Ops["T-201: primitives"]
+  Core -->|file surfaces| Explorer["T-202: explorer"]
+  Ops -->|operations| Explorer
+  Explorer -->|progress UI| Transfer["T-203: transfers"]
+  Ops -->|status| Transfer
+  Ops -->|mutations| Scale["T-204: scale"]
+  Core -->|origins| Scale
+  Ops -->|operation rules| Metadata["T-205: metadata"]
+  Core -->|guarantees and engine| Metadata
+  Ops -->|operation checks| Compat["T-206: compatibility"]
+  Explorer -->|UI checks| Compat
+  Transfer -->|transfer checks| Compat
+  Scale -->|scale checks| Compat
+  Metadata -->|metadata checks| Compat
+  Compat -->|combined matrix| Verify["T-207: verification"]
+  Feed["Feed tasks: T-109 to T-111"] -->|independent lane| Verify
+```
 
 ## T-201: Implement management primitives with precise effects
 
-**Depends on:** T-102/T-104/T-105 contracts and transaction engine.
+**Dependencies:** [T-102](core-tasks.md), [T-104](core-tasks.md), and
+[T-105](core-tasks.md): contracts, transaction engine, and machine file APIs.
 
-**Parallel group:** Management F, serial writer.
+**Scope:** Add directory creation, rename, same-origin move and copy, and
+permanent deletion to the server, client, and protocol. Include tests and
+operation records: durable server records of each operation ID, whether
+effects started, and their outcome. Apply the Filesystem contract's path,
+identity, version, and durable-outcome rules.
 
-**Write scope:** Server/client/protocol mkdir, rename, same-origin move/copy and permanent-delete operations; operation evidence and tests.
+**Context:** Permanent deletion requires confirmation; there is no trash
+service. A same-root rename does not establish cross-filesystem or
+cross-machine move semantics.
 
-**Read scope:** Filesystem contract, path/identity/version rules, OS rename/link semantics and durable outcomes.
+**Acceptance criteria:**
 
-**Handoff context:** User chose permanent deletion with confirmation, not trash. Same-root rename is not equivalent to cross-filesystem or cross-machine move.
+- Default to create-only operations that do not overwrite an existing target.
+  Validate overwrite intent and recursive scope as separate request facts.
+- Check source and destination preconditions for replaced names, stale
+  versions, case collisions, and unsupported target types.
+- Bind each operation to an ID and a request digest, a hash of the request
+  payload, so the server rejects a changed payload under the same ID. Resolve
+  known results by status lookup after a lost response without repeating
+  effects.
+- Report bounded progress and partial results for recursive copy and delete.
+  Do not follow symbolic links that point outside the selected directory
+  tree.
+- Define publication as the step that makes a change visible in the
+  filesystem. Test cancellation both before publication and after effects
+  occur. Do not label partial effects as rolled back.
+- Update the [HTTP API](../../http-api.md) documentation and advertised
+  capabilities only for implemented operations.
 
-**Acceptance Criteria:**
+## T-202: Expose file management in the explorer
 
-- Create-only/no-clobber is the default. Overwrite and recursive scope are explicit, separately validated request facts.
-- Source and destination preconditions detect replaced names, stale versions, case collisions and unsupported target types.
-- Bind each operation to an ID/request digest; status lookup resolves known results after lost responses without repeating effects.
-- Recursive copy/delete report bounded progress and partial results; traversal does not follow links outside the selected semantic scope.
-- Define and test cancellation at pre-publication and post-effect boundaries. Do not label partial effects "rolled back."
-- Update actual API documentation and capability facts only for delivered operations.
+**Dependencies:** [T-106](core-tasks.md), [T-107](core-tasks.md), and
+T-201.
 
-## T-202: Expose create/rename/move/copy/delete in the explorer
+**Scope:** Add explorer actions, context menus, typed dialogs, progress and
+error UI, selection handling, and open-buffer reconciliation. Apply file
+identity, recovery, keyboard-routing, and per-operation capability rules.
 
-**Depends on:** T-106/T-107 and T-201.
+**Acceptance criteria:**
 
-**Parallel group:** Management F, serial writer.
+- Target the visible explorer origin for new files and directories, rename,
+  move, copy, and delete. Do not retarget when session focus changes.
+- Validate names and show the responsible machine and full target path before
+  mutation. Disable unsupported actions with the actual reason.
+- State that permanent deletion cannot be undone. Name recursive and batch
+  scope, and invalidate confirmation if the target is replaced.
+- Reconcile dirty buffers before rename, delete, or overwrite. Retain exact
+  text and offer keep, cancel, and conflict actions. Never auto-save a
+  restored buffer.
+- Update file tabs, explorer selection, preview, and recovery identity after
+  a successful rename without creating duplicates.
+- Keep keyboard focus and selection stable on refresh. Retain the inventory
+  and actionable results after errors or partial completion.
 
-**Write scope:** Explorer actions/context menus, typed dialogs, progress/error UI, selection and open-buffer reconciliation.
+## T-203: Add binary and cross-origin transfers
 
-**Read scope:** File surface identities/recovery, keyboard routing and per-operation capabilities.
+**Dependencies:** T-201 and stable operation status; T-202 progress UI.
 
-**Handoff context:** Existing explorer is a lazy browser with explicit refresh, not a manager. It can show a skill/foreign origin that differs from the focused session.
+**Scope:** Add streaming and range content APIs, upload and download jobs,
+client cancellation, cross-origin copy and move UI, and drag-and-drop transfer
+destinations. Apply request bounds, authentication, version and content
+identity, and operation-record rules.
 
-**Acceptance Criteria:**
+**Context:** Keep attachment drops in the composer, the viewer's message
+input, distinct from file transfers. Require explicit destination intent for
+an explorer transfer.
 
-- New file/folder, rename, move, copy and delete target the visible explorer origin, never whichever session becomes focused later.
-- Validate names and show owning machine/full target before mutation. Disable unsupported actions with the actual reason.
-- Permanent-delete confirmation says it cannot be undone, names recursive/batch scope and is invalidated by a replaced target.
-- Reconcile dirty open buffers before rename/delete/overwrite. Retain exact text and offer keep/cancel/conflict actions; never auto-save a restored buffer.
-- Successful rename updates file tabs, explorer selection, preview and recovery identity without duplication.
-- Keep keyboard focus and selection stable on refresh. Errors/partial completion retain the inventory and actionable results.
+**Acceptance criteria:**
 
-## T-203: Add binary and cross-origin transfer workflows
+- Transfer binary and large content in bounded chunks with bounded memory.
+  Provide progress, checksums or equivalent content identity, cancellation,
+  and status reconciliation.
+- Resume only when the source version or content identity and destination
+  operation still match. Distinguish canceled, partial, failed, and unknown
+  outcomes.
+- Authenticate source and destination separately for cross-machine copy, and
+  display both machine identities.
+- Implement cross-machine move as copy and verification followed by separately
+  confirmed source deletion. Never lose the sole known source on failure.
+- Offer supported preview, metadata, or download actions when binary editing
+  is unsupported, rather than opening a broken text editor.
+- Define explicit detach and cancel behavior. Do not silently cancel or repeat
+  a server operation when its progress pane closes.
 
-**Depends on:** T-201 and stable operation status; T-202 basic progress UI.
+## T-204: Bound enumeration, search, and invalidation
 
-**Parallel group:** Transfer G, serial writer.
+**Dependencies:** T-105 read, stat, and list operations; T-106 origins; T-201
+mutations.
 
-**Write scope:** Streaming/range content APIs, upload/download jobs, typed client cancellation, cross-origin copy/move UI and drag/drop transfer targets.
+**Scope:** Add directory pagination, filename and content search, a change
+stream (a filesystem watch that reports changes under a directory), client
+invalidation, explorer and command palette integration, and performance
+tests. The palette is the viewer's searchable command and file
+launcher; read [Commands](../../ev-view/commands.md). Make hidden-file,
+ignored-file, and reconnect behavior explicit.
 
-**Read scope:** Request/body bounds, authenticated authorities, version/content identity and operation evidence.
+**Context:** `list` in
+[files.rs](../../../crates/ev-server/src/files.rs) caps one directory listing
+at 2,000 entries. `all` caps the file list behind the palette's file search
+at 50,000 paths; neither ceiling is configurable. In Git repositories, `all`
+uses `git ls-files` to list tracked and nonignored untracked paths, minus
+tracked paths deleted from the worktree. It includes tracked symbolic links.
+Hidden directories and `node_modules` are included unless their contents are
+untracked and ignored. Unsafe paths, including `.git` components, are omitted.
 
-**Handoff context:** Session attachment blobs are not a general filesystem transfer API. Composer drop remains attachment; an explorer transfer requires explicit destination intent.
+If `git ls-files` fails, for example outside a repository, `all` walks the
+tree instead, skipping hidden directories and `node_modules`. Both this walk
+and `list` omit symbolic links, special files, and `.git` entries
+(case-insensitive). The walk marks results incomplete and stops a branch
+when its depth exceeds 64, counting the root as depth 0. If either listing
+path encounters a name not encoded in 8-bit Unicode Transformation Format
+(UTF-8), the whole request fails instead of skipping that entry. This also
+applies to palette file search. This is not complete filesystem enumeration.
 
-**Acceptance Criteria:**
+**Acceptance criteria:**
 
-- Binary and large content transfer with bounded chunks/memory, progress, checksums or equivalent content identity, cancel and status reconciliation.
-- Resume only when source version/content identity and destination operation still match. Distinguish cancelled, partial, failed and unknown.
-- Cross-machine copy retains separate source/destination authentication and visible machine identities.
-- Cross-machine move is copy/verify plus a separately confirmed source delete; failure never loses the sole known source.
-- Unsupported binary editing offers truthful preview/metadata/download, not a broken text editor.
-- Closing a progress pane does not silently cancel or repeat a server operation; define explicit detach/cancel behavior.
+- Paginate stably, or invalidate the cursor explicitly when mutation changes
+  the inventory. Never silently omit entries or accumulate duplicates.
+- Expose hidden-file, ignored-file, and link filters explicitly. Represent
+  unsupported file types and names that are not valid UTF-8 without treating
+  them as text files or altering the name.
+- Give search an explicit origin and scope, continuation, byte and result
+  limits, a time limit, cancellation, and partial-result facts.
+- Bound watch subscriptions to the change stream. Trigger a rescan or mark
+  the UI stale after reconnect or overflow instead of falsely reporting it
+  as up to date.
+- Use watch events to invalidate caches, not overwrite dirty buffers or
+  replace save preconditions. Coalesce invalidation; avoid render-time I/O
+  and whole-tree scans for each event.
+- Make palette file search work without a selected session in a standalone
+  file surface.
 
-## T-204: Make enumeration, search and invalidation complete and bounded
+## T-205: Complete link, permission, and metadata behavior
 
-**Depends on:** T-105 read/stat/list, T-106 origins and T-201 mutations.
+**Dependencies:** T-102 guarantees, T-104 engine, and T-201 operation rules.
 
-**Parallel group:** Scale H, serial writer.
+**Scope:** Add stat, link inspection, and link, mode, and timestamp operations
+that the client and server agree on through capability negotiation (T-206).
+Include metadata-preserving writes and UI facts. Account for operating
+system (OS) permissions, access control lists (ACLs), extended attributes,
+ownership, hard links, symbolic-link traversal, and atomic replacement.
 
-**Write scope:** Directory pagination, filename/content search, change stream, client invalidation, explorer/palette integration and performance tests.
+**Context:** File access runs with the OS authority of the account that runs
+the server; read the [Filesystem contract](filesystem.md). It does not
+authorize permission escalation or promise to preserve every kind of
+metadata.
 
-**Read scope:** Existing 2,000-entry/50,000-path picker limits, Git fallback walk, ignored/hidden semantics and reconnect behavior.
+**Acceptance criteria:**
 
-**Handoff context:** Picker inventory silently omits categories that a general file manager must represent. Do not rename the picker endpoint and claim complete enumeration.
+- Show a symbolic link separately from its target. Distinguish following or
+  opening it from renaming or deleting the link. Test parent and target swaps.
+- Constrain ordinary permission changes to OS authority and explicit target
+  confirmation. Refuse unsupported privileged changes with a precise reason.
+- Preserve promised executable modes, timestamps, ownership, ACLs, and extended
+  attributes, or refuse unsupported save modes before mutation.
+- Detect hard links and state replacement semantics. Do not promise sibling
+  hard-link preservation when publishing by rename replacement.
+- Support a negotiated lossless path representation end to end. Make clients
+  that support only UTF-8 refuse unsupported names without lossy substitution.
+- Keep special files out of blocking content reads and ordinary editable
+  buffers.
 
-**Acceptance Criteria:**
+## T-206: Harden compatibility and lifecycle boundaries
 
-- Stable pagination or explicit cursor invalidation under mutation; no silent missing entries or duplicate accumulation.
-- Hidden/ignored/link filters are explicit. Show unsupported types and lossless names without treating them as text files.
-- Search has an explicit origin/scope, continuation, byte/result/time limits, cancellation and partial-result facts.
-- Watch subscriptions are bounded; reconnect/overflow triggers rescan or stale UI, not a false "up to date."
-- Watch events never overwrite dirty buffers or replace save preconditions. Coalesce invalidation and avoid render-time I/O or whole-tree scans per event.
-- Palette file search works with a standalone file workspace, not only a selected session.
+**Dependencies:** T-201 through T-205 for the final
+matrix. Apply these checks as gates for each earlier capability too.
 
-## T-205: Complete link, permission and metadata behavior
+**Scope:** Add capability negotiation, compatibility layers, authentication,
+revocation, and lifecycle tests, documentation, and UI fallback. Include
+transport admission: how the server accepts a connection on each listener
+(read [Reach the server](../../http-api.md#reach-the-server)). Include origin
+refresh: reconnecting to a machine replaces the transport, never a dirty
+buffer's origin (read the [Filesystem contract](filesystem.md)).
 
-**Depends on:** T-102 guarantees, T-104 engine and T-201 operation rules.
+**Acceptance criteria:**
 
-**Parallel group:** Metadata I, serial writer.
+- Expose exactly the operations each combination of old and new clients and
+  servers supports. Retain existing session and skill workflows, where a
+  skill is a directory containing instructions in `SKILL.md`.
+- Reject unauthenticated, revoked, or misrouted access to another origin.
+  Keep secret file bodies and tokens out of diagnostics. Do not treat the
+  `X-Ev-Client` header, which only names a client, or a local connection as
+  mutation authorization.
+- Preserve readiness and removal rules for managed workspaces, the Git
+  checkouts ev provisions from Git inputs. Preserve pod isolation, where a
+  pod is an isolated place for a session's core tools to run. Document these
+  namespace rules separately from machine access under the server account's
+  OS authority. A managed workspace is not a security boundary.
+- Retain dirty buffers after machine removal, endpoint replacement, or
+  session archive. Reject stale responses rather than rebinding saves.
+- Keep model-tool permissions unchanged by human file APIs. State explicitly
+  that UI conventions do not sandbox code running under the same OS account.
+- Document hazards of editing administrative files or live server state and
+  unsupported metadata semantics. Do not promise arbitrary safe concurrent
+  edits.
 
-**Write scope:** Stat/lstat/readlink and negotiated link/mode/timestamp operations; metadata-preserving writes and UI facts.
+## T-207: Verify each capability and the complete scope
 
-**Read scope:** OS permissions, ACL/xattr/ownership/hard-link behavior, symlink traversal and atomic replacement.
+**Dependencies:** Each task for its local checks. The final matrix
+covers [T-102 through T-108](core-tasks.md), [T-109](feed-tasks.md),
+[T-110](feed-tasks.md), [T-111](feed-tasks.md), and
+T-201 through T-206.
 
-**Handoff context:** "Any file" means OS-user authority, not permission escalation or a claim that current atomic replacement preserves all metadata.
+**Scope:** Add regression, fault, and performance fixtures, native evidence
+(screenshots of the macOS viewer itself, not headless renders), and
+documentation. Reconcile the Requirements against Verification using the
+exact candidate revision and binary provenance, a record of the build that
+produced each tested binary.
 
-**Acceptance Criteria:**
+**Acceptance criteria:**
 
-- Show link versus target and distinguish follow/open from rename/delete-link behavior. Test parent/target link swaps.
-- Ordinary permission changes are constrained by OS authority and explicit confirmation/target facts; privileged unsupported changes fail clearly.
-- Preserve promised executable modes, timestamps, ownership, ACLs and xattrs, or refuse unsupported save modes before mutation with a precise reason.
-- Detect hard links and state replacement semantics; never silently promise sibling-link preservation when using rename replacement.
-- Support negotiated lossless path representation end-to-end; older UTF-8-only clients refuse unsupported names without lossy substitution.
-- Special files do not cause blocking content reads or enter an ordinary editable-buffer path.
-
-## T-206: Harden mixed-version, lifecycle and administrative boundaries
-
-**Depends on:** T-201 through T-205 for final matrix; checks also gate each earlier release.
-
-**Parallel group:** Compatibility J, serial writer and read-only security review.
-
-**Write scope:** Capability negotiation, legacy adapters, auth/revocation/lifecycle tests, documentation and UI fallback.
-
-**Read scope:** Existing transport admission, managed workspace/pod ownership, session closure and file-origin refresh.
-
-**Handoff context:** Neither a successful connection nor a client-ID prefix proves a particular mutation is authorized. Local transport is not permission to bypass server validation.
-
-**Acceptance Criteria:**
-
-- Old/new client-server combinations expose exactly supported operations and retain existing session/skill workflows.
-- Unauthenticated, revoked or misrouted operations cannot read/write another origin. Diagnostics reveal no secret file bodies or tokens.
-- Preserve managed namespace readiness/removal and pod isolation while machine namespace follows approved OS-account authority; document their distinct semantics.
-- Machine removal, endpoint replacement and session archive/close retain dirty documents and reject stale responses rather than rebinding saves.
-- New APIs do not silently broaden model-tool permissions. State explicitly that OS-account code is not sandboxed by UI conventions.
-- Document administrative/live-server-state hazards and unsupported metadata semantics rather than promising arbitrary safe concurrent edits.
-
-## T-207: Run final proof and deliver small verified batches
-
-**Depends on:** Each candidate task locally; final matrix includes T-101 through T-111 and T-201 through T-206.
-
-**Parallel group:** Verification K; one build owner and independent read-only reviewers.
-
-**Write scope:** Regression/fault/performance fixtures, native evidence, current-behavior docs, PR evidence and scoped commits.
-
-**Read scope:** [Verification matrix](verification.md), request ledger, exact candidate revision and binary provenance.
-
-**Handoff context:** Prior native proof has only three matched light pairs; strict Clippy previously stopped with ENOSPC. These do not satisfy this task's full gates.
-
-**Acceptance Criteria:**
-
-- Every request ledger row has a checked behavior, supported capability, explicitly bounded failure or named unresolved finding.
-- Run per-test output with preserved exit codes. Local loopback origins simulate fleet routing; no remote tests or live user-file mutations.
-- Run formatting, crate-boundary, strict lint and relevant package checks; expand to the workspace gate before final delivery as capacity permits. Record skips/blockers honestly.
-- Perform native wide/narrow, light/dark, focused/background, split, dirty/recovery and failure-state checks using private synthetic fixtures.
-- Pin before/after source, fixture overlay, binary hash, theme, dimensions, scale, folds, scroll anchor and focus; separate intermediate rejected images.
-- Measure large-trace/cache, directory/search/transfer work and idle behavior. No performance claim from compilation or a single screenshot.
-- Obtain fresh independent implementation review for API, persistence, file/workbench ownership and feed/cache changes; resolve findings before delivery.
-- Fetch `origin/main` before each bounded batch and delivery. Inspect incoming scope, fast-forward when safe, preserve dirty work, and obtain an explicit history policy if non-fast-forward integration is needed. Never auto-stash/reset/switch branches.
-- Invalidate and rerun affected review/test evidence after integration. Use small signed/sign-off `git ci` commits; confirm push scope and verify remote state. GitHub publication remains separate.
-
-## Recommended execution waves
-
-| Wave               | Tasks                               | Exit condition                                                                                        |
-| ------------------ | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 0                  | T-101                               | Truthful Plan state with regression proof and independent review                                      |
-| 1                  | T-102, then T-103/T-104, then T-105 | Versioned identity/recovery contract first; durable drafts and immediate saves without session claims |
-| 2                  | T-106, T-107, T-108                 | Standalone and split file surfaces; exact CLI cwd propagation                                         |
-| 3                  | T-201, T-202                        | Core permanent-confirmed explorer management with conflict/uncertainty handling                       |
-| 4                  | T-203, T-204                        | Bounded transfer, complete enumeration/search and reconnect-safe invalidation                         |
-| 5                  | T-205, T-206                        | Explicit link/metadata/path-codec support and mixed-version/security coverage                         |
-| Feed lane          | T-109, T-110, T-111 after T-101     | Thinking/hierarchy/sidebar complete; question gap fixed only if reproduced                            |
-| Every wave + final | T-207                               | Candidate-specific tests/review/evidence; final request ledger reconciliation                         |
-
-Read-only contract work can run during wave 0. The feed lane is not blocked on
-finishing all filesystem features: schedule a bounded feed commit between
-waves, or provision a genuinely independent checkout for concurrent writing.
-Do not let either lane disappear behind the larger roadmap. Do not invent
-calendar estimates before the contract and extraction spikes establish size.
+- Give every Requirements row a checked behavior, supported capability,
+  explicitly bounded failure, or named unresolved finding.
+- Run tests with per-test output and preserve exit codes. Simulate fleet
+  routing with local loopback origins. Do not run remote tests or mutate live
+  user files; use private synthetic fixtures on a macOS development machine.
+- Run `make fmt`, `make check`, and `make view-test` for viewer changes, and
+  `make docs-check` for documentation changes. Run `make test` as the final
+  workspace gate. Record skipped checks and blockers, and do not claim a
+  complete gate while any required check is unverified.
+- Check native wide and narrow layouts, light and dark themes, focused and
+  background states, splits, dirty buffers, recovery, and failure states.
+- Capture native screenshots under the [V-NATIVE](verification.md) protocol
+  in Verification, which pins the build, fixtures, and window state of each
+  capture and keeps rejected captures apart from accepted evidence.
+- Measure large-feed cache behavior, directory enumeration, search, transfers,
+  and idle behavior. Do not infer performance from compilation or a single
+  screenshot.
+- Rerun the affected checks whenever the candidate revision changes.
