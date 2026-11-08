@@ -2154,3 +2154,51 @@ fn vm_run_names_a_malformed_config_file() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(&*config.to_string_lossy()), "{stderr}");
 }
+
+#[test]
+fn sessions_delete_needs_a_closed_session_and_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    fs::create_dir(root.join("work")).unwrap();
+    checked(run(root, &["sessions"]));
+    let client = Client::new(Endpoint::Socket(root.join("state/ev.sock")), "inspector");
+    let _guard = ServerGuard(client.clone());
+    let session = client
+        .create(&ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd: root.join("work").to_str().unwrap().into(),
+            ..ev_client::Create::default()
+        })
+        .unwrap();
+    let delete = |extra: &[&str]| {
+        let mut args = vec!["sessions", "delete", session.id.as_str()];
+        args.extend_from_slice(extra);
+        run(root, &args)
+    };
+    let stderr = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    // an open session is refused, naming what to do.
+    let open = delete(&["--yes"]);
+    assert!(!open.status.success());
+    assert!(stderr(&open).contains("ev close"), "{}", stderr(&open));
+    checked(run(root, &["close", &session.id]));
+    // without a terminal, consent must be explicit.
+    let unconfirmed = delete(&[]);
+    assert!(!unconfirmed.status.success());
+    assert!(
+        stderr(&unconfirmed).contains("--yes"),
+        "{}",
+        stderr(&unconfirmed)
+    );
+    assert!(client.list().unwrap().iter().any(|s| s.id == session.id));
+    let deleted = checked(delete(&["--yes"]));
+    assert!(
+        stderr(&deleted).contains(&format!("deleted {}", session.id)),
+        "{}",
+        stderr(&deleted)
+    );
+    assert!(!client.list().unwrap().iter().any(|s| s.id == session.id));
+    // last is refused: a destructive verb names its session.
+    let last = run(root, &["sessions", "delete", "last", "--yes"]);
+    assert!(!last.status.success());
+}

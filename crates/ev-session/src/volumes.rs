@@ -528,7 +528,7 @@ impl Manager {
             && self.path(owner).exists()
         {
             return Err(SessionError::conflict(format!(
-                "session {owner} owns this volume, which goes when the viewer deletes that session"
+                "session {owner} owns this volume, which goes when that session is deleted with ev sessions delete or the viewer"
             )));
         }
         if let Some(other) = self.working_in(&volume.path)? {
