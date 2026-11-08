@@ -1056,6 +1056,7 @@ impl SessionView {
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
                     div()
+                        .occlude()
                         .w(viewport.width)
                         .h(viewport.height)
                         .flex()

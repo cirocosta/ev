@@ -370,6 +370,64 @@ fn select_original(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
 }
 
 #[ev_gui::test]
+fn canvas_modal_blocks_background_clicks(cx: &mut TestAppContext) {
+    use ev_gui::prelude::*;
+    struct Host {
+        view: Entity<SessionView>,
+        clicks: usize,
+    }
+    impl ev_gui::Render for Host {
+        fn render(
+            &mut self,
+            _: &mut ev_gui::Window,
+            cx: &mut ev_gui::Context<Self>,
+        ) -> impl ev_gui::IntoElement {
+            ev_gui::div()
+                .size_full()
+                .child(
+                    ev_gui::div()
+                        .id("background-session-row")
+                        .absolute()
+                        .size_full()
+                        .on_click(cx.listener(|host, _, _, _| host.clicks += 1)),
+                )
+                .child(self.view.clone())
+        }
+    }
+    let owner = Owner::new();
+    let client = owner.client.clone();
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        let view = cx.new(|cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            SessionView::with_feed(
+                "local".into(),
+                "canvas-session".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        Host { view, clicks: 0 }
+    });
+    let view = host.read_with(cx, |host, _| host.view.clone());
+    cx.simulate_resize(ev_gui::size(px(1200.), px(1000.)));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.update_canvas_state(state(), cx);
+            view.open_canvas_draft(super::super::Draft::from_scene(scene()), window, cx);
+        });
+    });
+    click(cx, "canvas-library");
+    assert_eq!(
+        host.read_with(cx, |host, _| host.clicks),
+        0,
+        "modal clicks must not reach a session row behind the canvas"
+    );
+}
+
+#[ev_gui::test]
 fn canvas_ask_keeps_input_when_session_focus_is_restored(cx: &mut TestAppContext) {
     let owner = Owner::new();
     let (view, cx) = setup(&owner, cx);
