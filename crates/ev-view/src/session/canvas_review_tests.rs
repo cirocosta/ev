@@ -323,7 +323,7 @@ fn select_original(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
 }
 
 #[ev_gui::test]
-async fn canvas_ask_keeps_input_when_session_focus_is_restored(cx: &mut TestAppContext) {
+fn canvas_ask_keeps_input_when_session_focus_is_restored(cx: &mut TestAppContext) {
     let owner = Owner::new();
     let (view, cx) = setup(&owner, cx);
     select_original(&view, cx);
@@ -342,7 +342,7 @@ async fn canvas_ask_keeps_input_when_session_focus_is_restored(cx: &mut TestAppC
                 .text(),
             "Add a publishing step"
         );
-        assert!(view.editor.read(cx).text().is_empty());
+        assert_eq!(view.editor.read(cx).text(), "");
         assert!(view.composer_hidden());
     });
 }
@@ -486,6 +486,10 @@ async fn accept_uploads_exact_combined_png_retries_and_undoes_once(cx: &mut Test
         assert_eq!(view.canvases.draft.as_ref().unwrap().expected_revision(), 2);
         assert!(!view.canvas_dirty(cx));
     });
+    assert!(
+        cx.debug_bounds("annotation-error").is_none(),
+        "accepted decisions must clear the saving state, not show an empty error"
+    );
     {
         let wire = owner.wire.lock().unwrap();
         assert_eq!(wire.decisions.len(), 2);

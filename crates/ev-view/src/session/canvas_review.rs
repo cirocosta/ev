@@ -614,7 +614,7 @@ impl SessionView {
         if let Some(surface) = &self.canvases.editor {
             surface
                 .editor
-                .update(cx, |editor, cx| editor.fail(String::new(), cx));
+                .update(cx, crate::annotation::Editor::finish_saving);
         }
         cx.notify();
     }
