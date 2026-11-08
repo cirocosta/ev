@@ -169,7 +169,7 @@ impl Render for Showcase {
                             .child(*name).on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                     }))
                     .child(div().mt_4().text_xs().text_color(theme::muted()).child("Experiment: neutral actions, primary targets, uniform path color. Status, links and diffs keep their colors."))
-                    .child(div().mt_3().text_xs().text_color(theme::muted()).child("Coverage: curated feed families, not every protocol event. No media, child replay, live streaming or answer composer.")))
+                    .child(div().mt_3().text_xs().text_color(theme::muted()).child("Coverage: curated feed families, not every protocol event. No media, child replay or live streaming. Goal scenarios include an offline composer.")))
                 .child(div().flex_1().min_w_0().min_h_0().flex().justify_center().px_2()
                     .child(div().w(px(f32::from(self.width))).max_w_full().min_w_0().h_full().flex().flex_col()
                         .debug_selector(|| "showcase-feed".into())

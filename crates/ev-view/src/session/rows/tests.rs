@@ -173,6 +173,57 @@ fn merged_shell_poll_singleton_uses_visible_count_and_search_originals() {
 }
 
 #[test]
+fn mode_notes_stay_visible_between_collapsed_activity_and_in_child_feeds() {
+    let note = ev_protocol::Note::ModeTransition {
+        time: ev_protocol::Time::default(),
+        transition: ev_protocol::ModeTransition::GoalPaused,
+    };
+    let mut transcript = foreground_shells(4);
+    let Entry::Turn(turn) = &mut transcript.entries[0] else {
+        panic!("turn");
+    };
+    turn.items.insert(2, Item::Note(note.clone()));
+    assert_eq!(activity_ranges(turn), [(0, 2), (3, 5)]);
+    transcript.entries.push(Entry::Note(note));
+    let mut folds = Folds::default();
+    folds.open.insert(0);
+    folds.activities.extend([Key::top(0, 0), Key::top(0, 3)]);
+    for originals in [false, true] {
+        let rows: Vec<_> = shaped_rows(
+            &transcript,
+            &folds,
+            &HashMap::new(),
+            &ToolCache::default(),
+            0,
+            originals,
+        )
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+        for expected in [
+            Row::Activity(0, 0),
+            Row::Item(0, 2),
+            Row::Activity(0, 3),
+            Row::Note(1),
+        ] {
+            assert!(rows.contains(&expected), "{rows:?}");
+        }
+        let suffix = project_rows(
+            &transcript,
+            &folds,
+            &HashMap::new(),
+            &ToolCache::default(),
+            1,
+            originals,
+        );
+        assert_eq!(suffix, [Row::Note(1)]);
+        let child = child_steps(&transcript, &folds, (4, 0), originals);
+        assert!(child.contains(&Step::Item(0, 2)));
+        assert!(child.contains(&Step::Note(1)));
+    }
+}
+
+#[test]
 fn fork_receipts_follow_their_message() {
     let mut t = separated_tool_group();
     let Entry::Turn(turn) = &mut t.entries[0] else {

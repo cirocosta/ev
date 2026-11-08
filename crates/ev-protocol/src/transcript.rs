@@ -9,6 +9,8 @@ use crate::event::{
 };
 use crate::state::{FoldError, Moved, State};
 
+mod modes;
+
 /// What the viewer draws: the log grouped into turns, with each tool call
 /// next to its result. It is built one event at a time, so a live session
 /// only appends.
@@ -294,8 +296,26 @@ pub struct Child {
     pub machine: String,
 }
 
+/// A durable mode or goal lifecycle boundary, derived from accepted events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeTransition {
+    PlanEntered,
+    PlanExited,
+    PlanImplemented { goal: bool },
+    GoalStarted,
+    GoalReplaced,
+    GoalPaused,
+    GoalResumed,
+    GoalVerified,
+    GoalCleared,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    ModeTransition {
+        time: Time,
+        transition: ModeTransition,
+    },
     PeerMail {
         time: Time,
         mail: Box<crate::peer::Mail>,
@@ -530,6 +550,7 @@ impl Transcript {
             let input = self.state.queue().iter().find(|i| i.id == d.input)?;
             Some(input.text.clone())
         });
+        let mode = modes::Before::capture(&self.state, e);
         if let Err(err) = self.state.apply_with(e, moved) {
             // step over an event that the fold refused, so the rest still
             // shows.
@@ -538,6 +559,12 @@ impl Transcript {
             return Rest::Nothing;
         }
         self.forget_replaced_plan();
+        if let Some(transition) = mode.and_then(|before| before.transition(&self.state, e)) {
+            self.note(Note::ModeTransition {
+                time: e.time,
+                transition,
+            });
+        }
         match e.kind.as_str() {
             crate::TYPE_MAIL => self.mail_receipt(e),
             crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),

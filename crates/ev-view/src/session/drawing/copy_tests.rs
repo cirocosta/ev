@@ -30,6 +30,11 @@ fn copy_buttons_read_the_message_on_click(cx: &mut TestAppContext) {
             panic!("user")
         };
         *text = "\n  Run `git ci`;\n".into();
+        turn.items
+            .push(Item::Note(ev_protocol::Note::ModeTransition {
+                time: ev_protocol::Time::default(),
+                transition: ev_protocol::ModeTransition::GoalVerified,
+            }));
         session.folds.open.extend(session.turn_entries());
         session.relayout(true);
         session

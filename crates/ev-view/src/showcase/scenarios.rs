@@ -13,6 +13,7 @@ pub(super) const NAMES: &[&str] = &[
     "Tests & compaction",
     "Large goal",
     "Paused goal",
+    "Mode transitions",
 ];
 
 struct History(Vec<Value>);
@@ -206,6 +207,29 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 }
                 h.push(json!({"type":"goal","goal":{"id":"accepted","action":"pause","reason":"Native verification is pending. ".repeat(20)}}));
             }
+        }
+        9 => {
+            h.say("Mode separators come from recorded transitions, not draft commands.");
+            h.push(json!({"type":"planning","planning":{"enabled":true}}));
+            h.say("The plan is ready to implement.");
+            h.push(json!({"type":"input","input":{"id":"mode-goal","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"goal":true,"version":"synthetic-v1","content":"# Add mode separators"}}}));
+            h.push(json!({"type":"message","message":{"role":"user","input":"mode-goal","text":ev_protocol::IMPLEMENT_PLAN_TEXT}}));
+            h.say("Implementation started with the accepted scope.");
+            h.call(
+                "read_file",
+                json!({"path":"/synthetic/project/modes.rs"}),
+                Some(json!({"text":"Synthetic transition projection"})),
+            );
+            h.call(
+                "shell",
+                json!({"command":"cargo test mode_transitions"}),
+                Some(json!({"text":"Synthetic regression output"})),
+            );
+            h.push(json!({"type":"goal","goal":{"id":"mode-goal","action":"pause"}}));
+            h.say("The goal is paused while waiting for evidence.");
+            h.push(json!({"type":"goal","goal":{"id":"mode-goal","action":"resume"}}));
+            h.say("The work resumed and verification passed.");
+            h.push(json!({"type":"goal","goal":{"id":"mode-goal","action":"audit","verdict":{"verdict":"verified","reason":"Synthetic checks passed."}}}));
         }
         _ => unreachable!(),
     }

@@ -46,12 +46,28 @@ impl SessionView {
     }
 
     /// Shows the goal's verdicts under the turns they judged.
-    pub(super) fn sync_goal_verdicts(&mut self) {
+    pub(super) fn sync_goal_verdicts(&mut self) -> Option<usize> {
+        let mut first = None;
         if let Some(goal) = &self.transcript.state.goal {
             for v in &goal.audits {
-                self.jev.put(v);
+                if self.jev.put(v)
+                    && let Some(entry) =
+                        self.transcript.entries.iter().position(
+                            |entry| matches!(entry, Entry::Turn(turn) if turn.id == v.turn),
+                        )
+                {
+                    first = Some(first.map_or(entry, |old: usize| old.min(entry)));
+                }
             }
         }
+        first
+    }
+
+    pub(super) fn latest_turn_entry(&self) -> Option<usize> {
+        self.transcript
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::Turn(_)))
     }
 
     /// How the goal stands for the box's suggestions.
@@ -223,7 +239,7 @@ impl SessionView {
         match self.transcript.entries.get(entry) {
             Some(Entry::Turn(turn)) => {
                 self.jev
-                    .shape(&turn.id, entry + 1 == self.transcript.entries.len())
+                    .shape(&turn.id, self.latest_turn_entry() == Some(entry))
                     ^ self.compaction_failure_shape(turn)
             }
             _ => 0,
@@ -248,7 +264,7 @@ impl SessionView {
         let Some(v) = self.jev.get(&turn.id) else {
             return end;
         };
-        let last = entry + 1 == self.transcript.entries.len();
+        let last = self.latest_turn_entry() == Some(entry);
         let continues = last && self.jev.can_continue && v.verdict != VERDICT_VERIFIED;
         div()
             .flex()

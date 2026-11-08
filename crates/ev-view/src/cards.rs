@@ -2388,6 +2388,12 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
+        Note::ModeTransition { transition, .. } => {
+            return rule_note(mode_transition_label(*transition))
+                .line_height(px(16.))
+                .debug_selector(|| "mode-transition-separator".into())
+                .into_any_element();
+        }
         // `note_card` draws these itself and never gets here.
         Note::PeerMail { .. }
         | Note::PeerMailHistory { .. }
@@ -2466,6 +2472,25 @@ fn diagram_repair(repair: &ev_protocol::DiagramRepair, status: &str) -> AnyEleme
                 ),
         )
         .into_any_element()
+}
+
+pub(crate) fn mode_transition_label(transition: ev_protocol::ModeTransition) -> &'static str {
+    use ev_protocol::ModeTransition::{
+        GoalCleared, GoalPaused, GoalReplaced, GoalResumed, GoalStarted, GoalVerified, PlanEntered,
+        PlanExited, PlanImplemented,
+    };
+    match transition {
+        PlanEntered => "Entered Plan mode",
+        PlanExited => "Left Plan mode",
+        PlanImplemented { goal: true } => "Plan accepted - Goal started",
+        PlanImplemented { goal: false } => "Plan accepted for implementation",
+        GoalStarted => "Goal started",
+        GoalReplaced => "Goal replaced",
+        GoalPaused => "Goal paused",
+        GoalResumed => "Goal resumed",
+        GoalVerified => "Goal verified",
+        GoalCleared => "Goal cleared",
+    }
 }
 
 /// Quiet text set into a thin rule across the column.

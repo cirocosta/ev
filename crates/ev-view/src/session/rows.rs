@@ -214,7 +214,9 @@ fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: b
         if matches!(
             e,
             Entry::Note(
-                ev_protocol::Note::PeerMail { .. } | ev_protocol::Note::PeerMailHistory { .. }
+                ev_protocol::Note::PeerMail { .. }
+                    | ev_protocol::Note::PeerMailHistory { .. }
+                    | ev_protocol::Note::ModeTransition { .. }
             )
         ) {
             all.push(Step::Note(entry));

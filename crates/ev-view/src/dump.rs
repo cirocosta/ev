@@ -256,6 +256,9 @@ fn visible_note(note: &Note, full: bool) -> String {
 
 fn note_line(note: &Note) -> String {
     match note {
+        Note::ModeTransition { transition, .. } => {
+            crate::cards::mode_transition_label(*transition).into()
+        }
         Note::PeerMail {
             mail, delivered, ..
         } => format!(

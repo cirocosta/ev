@@ -67,7 +67,7 @@ impl Spot {
 /// The ids of turns and calls, so that anchors find their items.
 #[derive(Default)]
 pub struct Index {
-    turns: HashMap<String, usize>,
+    turns: HashMap<String, (usize, Vec<usize>)>,
     calls: HashMap<String, (usize, usize)>,
 }
 
@@ -76,15 +76,24 @@ impl Index {
         let mut index = Self::default();
         for (entry, e) in t.entries.iter().enumerate() {
             let Entry::Turn(turn) = e else { continue };
-            index.turns.insert(turn.id.clone(), entry);
+            let mut ordinals = Vec::new();
             for (item, i) in turn.items.iter().enumerate() {
+                if review_item(i) {
+                    ordinals.push(item);
+                }
                 if let Item::Tool(tool) = i {
                     index.calls.insert(tool.call.id.clone(), (entry, item));
                 }
             }
+            index.turns.insert(turn.id.clone(), (entry, ordinals));
         }
         index
     }
+}
+
+// new presentation notes must not renumber persisted review targets.
+fn review_item(item: &Item) -> bool {
+    !matches!(item, Item::Note(ev_protocol::Note::ModeTransition { .. }))
 }
 
 fn number(text: &str) -> Option<usize> {
@@ -142,7 +151,10 @@ pub fn resolve(index: &Index, anchor: &str) -> Option<(Spot, Option<usize>)> {
     let id = parts.next()?;
     let rest: Vec<&str> = parts.collect();
     let call = || index.calls.get(id).copied();
-    let turn = || index.turns.get(id).copied();
+    let turn = |ordinal: &str| {
+        let (entry, items) = index.turns.get(id)?;
+        Some((*entry, *items.get(number(ordinal)?)?))
+    };
     let spot = |(entry, item), part| Spot { entry, item, part };
     match (kind, rest.as_slice()) {
         ("diff", [range]) => {
@@ -156,18 +168,10 @@ pub fn resolve(index: &Index, anchor: &str) -> Option<(Spot, Option<usize>)> {
         }
         ("text", [item, block]) => {
             let (block, list) = sub(block)?;
-            Some((
-                spot((turn()?, number(item)?), Part::Block(block, list)),
-                None,
-            ))
+            Some((spot(turn(item)?, Part::Block(block, list)), None))
         }
-        ("prompt" | "question", [item]) => {
-            Some((spot((turn()?, number(item)?), Part::Whole), None))
-        }
-        ("plan", [item, step]) => Some((
-            spot((turn()?, number(item)?), Part::Step(number(step)?)),
-            None,
-        )),
+        ("prompt" | "question", [item]) => Some((spot(turn(item)?, Part::Whole), None)),
+        ("plan", [item, step]) => Some((spot(turn(item)?, Part::Step(number(step)?)), None)),
         _ => None,
     }
 }
@@ -182,15 +186,26 @@ pub fn locator(t: &Transcript, spot: Spot, from: Option<usize>) -> Option<String
         _ => None,
     };
     let at = |list: Option<usize>| list.map_or(String::new(), |l| format!(".{l}"));
+    let ordinal = || {
+        if !review_item(turn.items.get(spot.item)?) {
+            return None;
+        }
+        Some(
+            turn.items[..spot.item]
+                .iter()
+                .filter(|item| review_item(item))
+                .count(),
+        )
+    };
     Some(match spot.part {
         Part::Line(end) => format!("diff:{}:{}-{end}", call()?, from.unwrap_or(end)),
         Part::Test(file, case) => format!("test:{}:{file}{}", call()?, at(case)),
-        Part::Block(block, list) => format!("text:{}:{}:{block}{}", turn.id, spot.item, at(list)),
-        Part::Step(step) => format!("plan:{}:{}:{step}", turn.id, spot.item),
+        Part::Block(block, list) => format!("text:{}:{}:{block}{}", turn.id, ordinal()?, at(list)),
+        Part::Step(step) => format!("plan:{}:{}:{step}", turn.id, ordinal()?),
         Part::Whole => match turn.items.get(spot.item)? {
             Item::Tool(tool) => format!("tool:{}", tool.call.id),
-            Item::User { .. } => format!("prompt:{}:{}", turn.id, spot.item),
-            Item::Question { .. } => format!("question:{}:{}", turn.id, spot.item),
+            Item::User { .. } => format!("prompt:{}:{}", turn.id, ordinal()?),
+            Item::Question { .. } => format!("question:{}:{}", turn.id, ordinal()?),
             _ => return None,
         },
     })
@@ -386,6 +401,64 @@ mod tests {
     }
 
     #[test]
+    fn mode_separators_preserve_pre_upgrade_review_anchors() {
+        use serde_json::json;
+        let events: Vec<ev_protocol::Event> = [
+            json!({"type":"session","session":{"id":"s","cwd":"/synthetic"}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"Answer A"}}),
+            json!({"type":"goal","goal":{"action":"set","id":"g","objective":"Scope"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"Answer B"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"Answer C"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut value)| {
+            value["seq"] = serde_json::json!(i + 1);
+            value["time"] = serde_json::json!("2026-11-08T12:00:00Z");
+            serde_json::from_value(value).unwrap()
+        })
+        .collect();
+        let transcript = Transcript::from_events(&events);
+        let index = Index::new(&transcript);
+        let (spot, _) = resolve(&index, "text:t:2:0").unwrap();
+        assert!(
+            matches!(transcript.item(spot.entry, spot.item), Some(Item::Assistant { text, .. }) if text == "Answer C")
+        );
+        assert_eq!(
+            locator(&transcript, spot, None).as_deref(),
+            Some("text:t:2:0")
+        );
+        for (anchor, part) in [
+            ("prompt:t:2", Part::Whole),
+            ("question:t:2", Part::Whole),
+            ("plan:t:2:4", Part::Step(4)),
+        ] {
+            assert_eq!(resolve(&index, anchor), Some((Spot { part, ..spot }, None)));
+        }
+        let drafts = [Comment {
+            kind: COMMENT_TEXT.into(),
+            anchor: "text:t:2:0".into(),
+            quote: "Answer C".into(),
+            comment: "Keep C's context".into(),
+            ..Default::default()
+        }];
+        let placement = Placement::new(&transcript, &drafts);
+        assert_eq!(placement.at[&spot][0].comment.comment, "Keep C's context");
+        let mut sent = transcript.clone();
+        sent.reviews.push((
+            "sent".into(),
+            ev_protocol::Review {
+                comments: drafts.to_vec(),
+                ..Default::default()
+            },
+        ));
+        let placement = Placement::new(&sent, &[]);
+        assert_eq!(placement.at[&spot][0].comment, drafts[0]);
+        assert_eq!(placement.at[&spot][0].state, State::Sent("sent".into()));
+    }
+
+    #[test]
     fn locators_find_their_spots_again() {
         let t = transcript();
         let index = Index::new(&t);
@@ -407,66 +480,43 @@ mod tests {
             .iter()
             .position(|i| matches!(i, Item::Assistant { .. }))
             .unwrap();
-        for (spot, from) in [
-            (
-                Spot {
-                    entry,
-                    item: call,
-                    part: Part::Line(7),
-                },
-                Some(3),
-            ),
-            (
-                Spot {
-                    entry,
-                    item: call,
-                    part: Part::Whole,
-                },
-                None,
-            ),
-            (
-                Spot {
-                    entry,
-                    item: call,
-                    part: Part::Test(1, Some(2)),
-                },
-                None,
-            ),
-            (
-                Spot {
-                    entry,
-                    item: answer,
-                    part: Part::Block(2, Some(1)),
-                },
-                None,
-            ),
-            (
-                Spot {
-                    entry,
-                    item: answer,
-                    part: Part::Block(0, None),
-                },
-                None,
-            ),
-            (
-                Spot {
-                    entry,
-                    item: 0,
-                    part: Part::Whole,
-                },
-                None,
-            ),
-            (
-                Spot {
-                    entry,
-                    item: answer,
-                    part: Part::Step(4),
-                },
-                None,
-            ),
+        let mut shifted = t.clone();
+        let Entry::Turn(shifted_turn) = &mut shifted.entries[entry] else {
+            panic!("turn");
+        };
+        shifted_turn.items.insert(
+            0,
+            Item::Note(ev_protocol::Note::ModeTransition {
+                time: ev_protocol::Time::default(),
+                transition: ev_protocol::ModeTransition::GoalStarted,
+            }),
+        );
+        let shifted_index = Index::new(&shifted);
+        for (item, part, from) in [
+            (call, Part::Line(7), Some(3)),
+            (call, Part::Whole, None),
+            (call, Part::Test(1, Some(2)), None),
+            (answer, Part::Block(2, Some(1)), None),
+            (answer, Part::Block(0, None), None),
+            (0, Part::Whole, None),
+            (answer, Part::Step(4), None),
         ] {
+            let spot = Spot { entry, item, part };
             let anchor = locator(&t, spot, from).unwrap();
             assert_eq!(resolve(&index, &anchor), Some((spot, from)), "{anchor}");
+            let shifted_spot = Spot {
+                item: spot.item + 1,
+                ..spot
+            };
+            assert_eq!(
+                resolve(&shifted_index, &anchor),
+                Some((shifted_spot, from)),
+                "{anchor}"
+            );
+            assert_eq!(
+                locator(&shifted, shifted_spot, from).as_deref(),
+                Some(anchor.as_str())
+            );
         }
         assert_eq!(resolve(&index, "diff:missing:1-2"), None);
         let net = resolve(&index, "net:/w/a:b.rs:2-4").unwrap();

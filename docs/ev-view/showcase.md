@@ -100,11 +100,12 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 | **Tests & compaction** | A `cargo test` run with passing, failing, and skipped cases; a compaction note |
 | **Large goal** | A long accepted plan running as a goal |
 | **Paused goal** | The same goal after four audits, paused with long reasons |
+| **Mode transitions** | Plan mode turned on, a plan accepted as a goal, and that goal paused, resumed, and verified, with the separator each draws |
 
 The turn stays open in **Lifecycle**, **Approvals**, and **Large goal**;
 the others end their turn.
 
-The two goal scenarios draw the whole session view in its column
+The three goal scenarios draw the whole session view in its column
 presentation, because the goal line sits above the transcript pane. The
 other scenarios draw only the transcript pane.
 
@@ -147,7 +148,7 @@ you add or reorder:
 
 - [showcase.rs](../../crates/ev-view/src/showcase.rs) treats every index
   of 7 or more as a goal scenario and draws the whole session view. A new
-  non-goal scenario appended after **Paused goal** gets that treatment
+  non-goal scenario appended after **Mode transitions** gets that treatment
   too. Insert it before index 7 and renumber, or change the two `>= 7`
   checks.
 - The `7 | 8` arm and the `matches!(index, 1 | 4 | 7)` in `events`.

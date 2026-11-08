@@ -199,6 +199,25 @@ starts one directly, with the same judge, budget, and header.
 [Goals](../goals.md) covers goals on their own: what the judge sees, the
 turn budget, and every way a goal pauses.
 
+## Mode changes in the feed
+
+The [feed](feed.md) marks each change of mode with a thin horizontal
+separator: Plan mode turned on or off, a plan accepted for
+implementation, and a goal started, replaced, paused, resumed, verified,
+or cleared.
+
+- A separator comes from a recorded event, so it is still there after a
+  reconnect or a replay of the session.
+- Accepting a plan draws one separator, not one for leaving Plan mode
+  and another for starting the goal.
+- A goal edit, a state set again to what it already was, and a judge
+  verdict that queues another turn draw none.
+- A separator is not a button and not a message from the model. It stays
+  visible beside folded tool calls and is left out of copied answer text.
+- Review comments made before separators existed keep their targets.
+- A fork does not copy the source session's planning and goal events, so
+  it shows no separators for them.
+
 ## For contributors
 
 - [planning.rs](../../crates/ev-session/src/planning.rs) (ev-session):

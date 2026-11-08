@@ -279,7 +279,10 @@ impl SessionView {
         let was_replayed = self.replayed;
         // ordinary rows change only at the current end of history.
         let mut terminal_entries = rustc_hash::FxHashSet::default();
-        let last = self.transcript.entries.len().saturating_sub(1);
+        // trailing separators do not stop the latest turn's verdict changing.
+        let last = self
+            .latest_turn_entry()
+            .unwrap_or_else(|| self.transcript.entries.len().saturating_sub(1));
         // a child's lifecycle can change any earlier spawn card; without
         // children, approvals stay as cheap as before.
         let children = !self.transcript.state.delegations.is_empty();
@@ -475,7 +478,9 @@ impl SessionView {
         self.sync_compaction_clock(cx);
         self.steering.settle(&self.transcript.state);
         self.sync_question(cx);
-        self.sync_goal_verdicts();
+        let from = self
+            .sync_goal_verdicts()
+            .map_or(from, |entry| from.min(entry));
         // a child followed or dropped changes the rows of its call.
         let from = if self.sync_children(cx) { 0 } else { from };
         self.relayout_after_events(reset, from);
@@ -499,7 +504,7 @@ impl SessionView {
     /// here, and a child the reader's last action left can still go.
     fn refresh_after_status(&mut self, last: usize, cx: &mut Context<Self>) {
         let verdict = self.verdict_shape(Row::TurnEnd(last));
-        self.sync_goal_verdicts();
+        let changed = self.sync_goal_verdicts();
         self.summarize();
         if self.sync_children(cx) {
             self.relayout_after_events(false, 0);
@@ -507,8 +512,8 @@ impl SessionView {
             cx.notify();
             return;
         }
-        if verdict != self.verdict_shape(Row::TurnEnd(last)) {
-            self.relayout_after_events(false, last);
+        if changed.is_some() || verdict != self.verdict_shape(Row::TurnEnd(last)) {
+            self.relayout_after_events(false, changed.map_or(last, |entry| last.min(entry)));
             self.panes.redraw_transcript(cx);
         }
         self.panes.redraw_chrome(cx);
