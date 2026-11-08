@@ -1114,15 +1114,19 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
     );
     bench::draw(cx, window);
     // pair within-target reuse with source/target crossings on the same fixture.
+    // every point sits in a column's middle third, where a drop moves the tab
+    // and never splits: the case times one destination, not a mix of zones.
+    // source and target are 60 px into 560 px columns, so +150..+250 is the
+    // middle third of each.
     let within = [
-        point(target.x + px(40.), target.y + px(120.)),
-        point(target.x + px(200.), target.y + px(160.)),
+        point(target.x + px(150.), target.y + px(120.)),
+        point(target.x + px(250.), target.y + px(160.)),
     ];
     let positions = [
         within[0],
         within[1],
-        point(source.x + px(40.), source.y + px(120.)),
-        point(source.x + px(200.), source.y + px(160.)),
+        point(source.x + px(150.), source.y + px(120.)),
+        point(source.x + px(250.), source.y + px(160.)),
     ];
     let count = if crossing { 4 } else { 2 };
     for i in 0..10 {
@@ -1141,14 +1145,9 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
             let sample = start.stop();
             window
                 .update(cx, |root, _, _| {
-                    // the fixture's points sit in the target's left third, which
-                    // is a split beside it; the crossings still clear the hint.
                     assert_eq!(
                         root.tab_destination,
-                        (i % count < 2).then_some(super::TabDestination::Split {
-                            column: target_column,
-                            side: super::workbench::Side::Left,
-                        })
+                        (i % count < 2).then_some(super::TabDestination::Column(target_column))
                     );
                 })
                 .unwrap();
@@ -1665,6 +1664,18 @@ mod tests {
             assert!(!super::peer_scroll(cx, 3).is_empty());
             assert!(!super::companion_scroll(cx).is_empty());
             assert!(!super::huge_scroll(cx).is_empty());
+        });
+    }
+
+    /// The drag cases assert where each timed frame's pointer lands; run
+    /// them once so a change to the drop zones fails here, not in a perf run.
+    #[ev_gui::test]
+    fn tab_drag_cases_land_where_they_say(cx: &mut ev_gui::TestAppContext) {
+        cx.update(|cx| {
+            for (refresh, crossing) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                assert!(!super::tab_drag(cx, refresh, crossing).is_empty());
+            }
         });
     }
 }
