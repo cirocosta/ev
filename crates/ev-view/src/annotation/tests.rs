@@ -1178,3 +1178,48 @@ fn zoomed_labels_stay_clipped_to_the_drawing_viewport(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[ev_gui::test]
+fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor.inline = true;
+        let line = |color| {
+            Shape::stroke(
+                Tool::Line,
+                color,
+                Stroke {
+                    start: Position { x: 100., y: 250. },
+                    end: Position { x: 800., y: 250. },
+                    width: 8.,
+                },
+            )
+            .unwrap()
+        };
+        editor.shapes = vec![
+            line(Color::Red),
+            Shape::text(
+                Color::Black,
+                Position { x: 300., y: 200. },
+                64.,
+                "I".into(),
+                text::width("I", 64.),
+            ),
+            line(Color::Blue),
+        ];
+        // the caret paints in its label layer even with headless empty glyph rasters.
+        editor.editing = Some(1);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, _| {
+        let strokes = window.path_draw_orders();
+        let labels = window.quad_paints();
+        assert_eq!(strokes.len(), 2);
+        assert_eq!(labels.len(), 1);
+        assert!(
+            strokes[0] < labels[0].0 && labels[0].0 < strokes[1],
+            "stroke orders {strokes:?}, label layer {labels:?}"
+        );
+    });
+}

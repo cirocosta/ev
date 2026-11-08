@@ -1261,17 +1261,6 @@ fn paint(shape: &Shape, origin: Point<Pixels>, scale: f32, window: &mut Window) 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(window, cx);
-        let labels: Vec<_> = self
-            .shapes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, shape)| {
-                let text = shape.label()?;
-                let editing = self.editing == Some(index);
-                (!text.body.is_empty() || editing)
-                    .then(|| (index, text.clone(), editing, shape.color))
-            })
-            .collect();
         let selection = self.selected.and_then(|index| {
             let (low, high) = self.shapes.get(index)?.bounds();
             let scale = self.scale();
@@ -1293,7 +1282,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
-            .child(self.drawing(cx, selection, &labels))
+            .child(self.drawing(cx, selection))
     }
 }
 
@@ -1303,12 +1292,10 @@ impl Editor {
         &self,
         cx: &mut Context<Self>,
         selection: Option<(Point<Pixels>, Point<Pixels>)>,
-        labels: &[(usize, Text, bool, Color)],
     ) -> impl IntoElement {
         let entity = cx.entity();
         let image = self.image.clone();
         let (width, height) = (self.width, self.height);
-        let shapes = self.painted();
         div()
             .id("annotation-image")
             .cursor(self.cursor())
@@ -1343,17 +1330,12 @@ impl Editor {
                         // leaves one behind the other.
                         let sheet = entity.read(cx).sheet();
                         let area = entity.read(cx).area;
-                        let scale = entity.read(cx).scale();
-                        let origin = entity.read(cx).origin();
                         let mask = visible(area, sheet);
                         if f32::from(mask.size.width) <= 0. || f32::from(mask.size.height) <= 0. {
                             return;
                         }
                         window.with_content_mask(Some(ev_gui::ContentMask { bounds: mask }), |w| {
                             let _ = w.paint_image(sheet, ev_gui::Corners::default(), image.clone());
-                            for shape in &shapes {
-                                paint(shape, origin, scale, w);
-                            }
                         });
                     },
                 )
@@ -1362,8 +1344,8 @@ impl Editor {
                 .left_0()
                 .size_full(),
             )
+            .children(self.mark_layers(cx))
             .children(selection.map(|(low, high)| selection_layer(low, high)))
-            .children(text_layer(labels, self.local(), self.width))
             // feedback must not resize the viewport and cancel an active drag.
             .children(self.error.clone().map(|error| {
                 div()
@@ -1384,6 +1366,62 @@ impl Editor {
             }))
     }
 
+    /// consecutive strokes still batch, but labels keep their creation order.
+    fn mark_layers(&self, cx: &Context<Self>) -> Vec<ev_gui::AnyElement> {
+        let mut layers = Vec::new();
+        let mut strokes = Vec::new();
+        for (index, shape) in self.painted().into_iter().enumerate() {
+            if let Mark::Text(text) = shape.mark {
+                if !strokes.is_empty() {
+                    layers.push(
+                        self.stroke_layer(std::mem::take(&mut strokes), cx)
+                            .into_any_element(),
+                    );
+                }
+                let editing = self.editing == Some(index);
+                if (!text.body.is_empty() || editing)
+                    && let Some(layer) = text_layer(
+                        &[(index, text, editing, shape.color)],
+                        self.local(),
+                        self.width,
+                    )
+                {
+                    layers.push(layer.into_any_element());
+                }
+            } else {
+                strokes.push(shape);
+            }
+        }
+        if !strokes.is_empty() {
+            layers.push(self.stroke_layer(strokes, cx).into_any_element());
+        }
+        layers
+    }
+
+    fn stroke_layer(&self, shapes: Vec<Shape>, cx: &Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let editor = entity.read(cx);
+                let mask = visible(editor.area, editor.sheet());
+                if mask.size.width <= px(0.) || mask.size.height <= px(0.) {
+                    return;
+                }
+                let (origin, scale) = (editor.origin(), editor.scale());
+                window.with_content_mask(Some(ev_gui::ContentMask { bounds: mask }), |window| {
+                    for shape in &shapes {
+                        paint(shape, origin, scale, window);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     /// The marks a frame paints, the one being drawn last.
     fn painted(&self) -> Vec<Shape> {
         self.shapes
@@ -1394,9 +1432,7 @@ impl Editor {
     }
 }
 
-/// The labels of the sheet, clipped to it and sized with the fitted scale.
-/// They sit over the painted strokes rather than inside the paint pass, so
-/// the window sets them with the same shaper as the rest of the window.
+/// labels use the window shaper, clipped to the sheet and fitted to its scale.
 fn text_layer(
     labels: &[(usize, Text, bool, Color)],
     fitted: Bounds<Pixels>,
@@ -1412,7 +1448,7 @@ fn text_layer(
     };
     Some(
         div()
-            .id("annotation-labels")
+            .id(("annotation-labels", labels[0].0))
             .debug_selector(|| "annotation-labels".into())
             .absolute()
             .left(px(f32::from(fitted.origin.x)))
@@ -1432,6 +1468,7 @@ fn text_layer(
                     .items_start()
                     .text_size(px(size))
                     .line_height(px(size * geometry::LABEL_LINE))
+                    .whitespace_nowrap()
                     .text_color(rgb(color.rgb()))
                     .child(text.body.to_string())
                     .children(

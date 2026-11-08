@@ -462,3 +462,33 @@ fn decode_normalizes_once_and_keeps_straight_rgba() {
     let pixels = RgbaImage::from_pixel(4, 3, Rgba([200, 100, 50, 128]));
     assert_eq!(Source::decode(&png(&pixels)).unwrap().pixels, pixels);
 }
+
+#[test]
+fn labels_and_strokes_export_in_creation_order() {
+    let source = Source::blank(160, 128);
+    let label = Shape::text(
+        Color::Black,
+        Position { x: 50., y: 20. },
+        64.,
+        "I".into(),
+        crate::annotation::text::width("I", 64.),
+    );
+    let line = Shape::stroke(
+        Tool::Line,
+        Color::Blue,
+        Stroke {
+            start: Position { x: 30., y: 60. },
+            end: Position { x: 100., y: 60. },
+            width: 16.,
+        },
+    )
+    .unwrap();
+    let text_on_top = exported(&source, &[line.clone(), label.clone()]);
+    let stroke_on_top = exported(&source, &[label, line]);
+    let [_, red, green, blue] = Color::Black.rgb().to_be_bytes();
+    let x = (30..100)
+        .find(|&x| text_on_top.get_pixel(x, 60).0 == [red, green, blue, 255])
+        .unwrap();
+    let [_, red, green, blue] = Color::Blue.rgb().to_be_bytes();
+    assert_eq!(stroke_on_top.get_pixel(x, 60).0, [red, green, blue, 255]);
+}
