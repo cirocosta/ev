@@ -690,7 +690,9 @@ impl Process {
         // a job can outlive the command only when it was put in the
         // background, or when something still holds the output; only then
         // is the group scanned.
-        let left = last && (!state.drained || backgrounds(&self.command));
+        // a stop has signalled the group already, or is doing so now.
+        let stopping = self.stopped.try_lock().map_or(true, |stopped| *stopped);
+        let left = last && !stopping && (!state.drained || backgrounds(&self.command));
         let mut observation = Observation {
             id: self.id.clone(),
             running: state.ended.is_none(),
@@ -710,7 +712,7 @@ impl Process {
         if left && let Some(count) = live_members(self.pid).filter(|&n| n > 0) {
             let noun = if count == 1 { "process" } else { "processes" };
             observation.background = format!(
-                "{count} {noun} it started still run; they end when {} is stopped or evicted, or the session unloads. Run a long command without & to keep its handle",
+                "{count} {noun} it started still running; they end when {} is stopped or evicted, or the session unloads. Run a long command without & to keep its handle",
                 self.id
             );
         }
