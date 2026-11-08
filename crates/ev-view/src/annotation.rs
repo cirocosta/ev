@@ -691,65 +691,7 @@ impl Editor {
             return;
         }
         if self.tool == Tool::Select {
-            let hit = self.mark_at(at);
-            if event.click_count == 2
-                && let Some(index) = hit
-                && self.shapes[index].label().is_some()
-            {
-                self.start_label(index, true, window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            if event.modifiers.shift {
-                let mut selection = self.selection();
-                if let Some(index) = hit {
-                    if selection.contains(&index) {
-                        selection.retain(|item| *item != index);
-                    } else {
-                        selection.push(index);
-                    }
-                    self.set_selection(selection);
-                    self.drag = None;
-                } else {
-                    self.drag = Some(Drag::Marquee {
-                        from: at,
-                        current: at,
-                        base: selection,
-                    });
-                }
-            } else if let Some((index, corner)) = self.handle_at(at) {
-                self.drag = Some(Drag::Resize {
-                    index,
-                    corner,
-                    origin: self.shapes[index].clone(),
-                });
-            } else if let Some(index) = hit {
-                let mut selection = self.selection();
-                if !selection.contains(&index) {
-                    selection = vec![index];
-                    self.set_selection(selection.clone());
-                }
-                if selection.len() == 1 {
-                    self.drag = Some(Drag::Move {
-                        index,
-                        from: at,
-                        origin: self.shapes[index].clone(),
-                    });
-                } else {
-                    let origins = selection
-                        .into_iter()
-                        .map(|index| (index, self.shapes[index].clone()))
-                        .collect();
-                    self.drag = Some(Drag::GroupMove { from: at, origins });
-                }
-            } else {
-                self.set_selection(Vec::new());
-                self.drag = Some(Drag::Marquee {
-                    from: at,
-                    current: at,
-                    base: Vec::new(),
-                });
-            }
+            self.begin_selection(event, at, window, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -794,6 +736,74 @@ impl Editor {
         cx.notify();
     }
 
+    fn begin_selection(
+        &mut self,
+        event: &MouseDownEvent,
+        at: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hit = self.mark_at(at);
+        if event.click_count == 2
+            && let Some(index) = hit
+            && self.shapes[index].label().is_some()
+        {
+            self.start_label(index, true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if event.modifiers.shift {
+            let mut selection = self.selection();
+            if let Some(index) = hit {
+                if selection.contains(&index) {
+                    selection.retain(|item| *item != index);
+                } else {
+                    selection.push(index);
+                }
+                self.set_selection(selection);
+                self.drag = None;
+            } else {
+                self.drag = Some(Drag::Marquee {
+                    from: at,
+                    current: at,
+                    base: selection,
+                });
+            }
+        } else if let Some((index, corner)) = self.handle_at(at) {
+            self.drag = Some(Drag::Resize {
+                index,
+                corner,
+                origin: self.shapes[index].clone(),
+            });
+        } else if let Some(index) = hit {
+            let mut selection = self.selection();
+            if !selection.contains(&index) {
+                selection = vec![index];
+                self.set_selection(selection.clone());
+            }
+            if selection.len() == 1 {
+                self.drag = Some(Drag::Move {
+                    index,
+                    from: at,
+                    origin: self.shapes[index].clone(),
+                });
+            } else {
+                let origins = selection
+                    .into_iter()
+                    .map(|index| (index, self.shapes[index].clone()))
+                    .collect();
+                self.drag = Some(Drag::GroupMove { from: at, origins });
+            }
+        } else {
+            self.set_selection(Vec::new());
+            self.drag = Some(Drag::Marquee {
+                from: at,
+                current: at,
+                base: Vec::new(),
+            });
+        }
+    }
+
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.position(event.position);
         match self.drag.clone() {
@@ -833,55 +843,11 @@ impl Editor {
                 cx.notify();
             }
             Some(Drag::GroupMove { from, origins }) => {
-                let mut low = Position {
-                    x: f32::INFINITY,
-                    y: f32::INFINITY,
-                };
-                let mut high = Position {
-                    x: f32::NEG_INFINITY,
-                    y: f32::NEG_INFINITY,
-                };
-                for (_, shape) in &origins {
-                    let (a, b) = shape.bounds();
-                    low.x = low.x.min(a.x);
-                    low.y = low.y.min(a.y);
-                    high.x = high.x.max(b.x);
-                    high.y = high.y.max(b.y);
-                }
-                let room = |delta: f32, low: f32, high: f32, extent: f32| {
-                    if -low <= extent - high {
-                        delta.clamp(-low, extent - high)
-                    } else {
-                        0.
-                    }
-                };
-                let dx = room(at.x - from.x, low.x, high.x, self.width as f32);
-                let dy = room(at.y - from.y, low.y, high.y, self.height as f32);
-                for (index, origin) in &origins {
-                    if let Some(shape) = self.shapes.get_mut(*index) {
-                        *shape = origin.clone();
-                        shape.translate(dx, dy);
-                    }
-                }
+                self.move_group(at, from, &origins);
                 cx.notify();
             }
             Some(Drag::Marquee { from, base, .. }) => {
-                let low = Position {
-                    x: from.x.min(at.x),
-                    y: from.y.min(at.y),
-                };
-                let high = Position {
-                    x: from.x.max(at.x),
-                    y: from.y.max(at.y),
-                };
-                let mut selected = base.clone();
-                for (index, shape) in self.shapes.iter().enumerate() {
-                    let (a, b) = shape.bounds();
-                    if a.x >= low.x && a.y >= low.y && b.x <= high.x && b.y <= high.y {
-                        selected.push(index);
-                    }
-                }
-                self.set_selection(selected);
+                self.select_marquee(from, at, &base);
                 self.drag = Some(Drag::Marquee {
                     from,
                     current: at,
@@ -937,6 +903,58 @@ impl Editor {
                     }
                     cx.notify();
                 }
+            }
+        }
+    }
+
+    fn select_marquee(&mut self, from: Position, at: Position, base: &[usize]) {
+        let low = Position {
+            x: from.x.min(at.x),
+            y: from.y.min(at.y),
+        };
+        let high = Position {
+            x: from.x.max(at.x),
+            y: from.y.max(at.y),
+        };
+        let mut selected = base.to_vec();
+        for (index, shape) in self.shapes.iter().enumerate() {
+            let (a, b) = shape.bounds();
+            if a.x >= low.x && a.y >= low.y && b.x <= high.x && b.y <= high.y {
+                selected.push(index);
+            }
+        }
+        self.set_selection(selected);
+    }
+
+    fn move_group(&mut self, at: Position, from: Position, origins: &[(usize, Shape)]) {
+        let mut low = Position {
+            x: f32::INFINITY,
+            y: f32::INFINITY,
+        };
+        let mut high = Position {
+            x: f32::NEG_INFINITY,
+            y: f32::NEG_INFINITY,
+        };
+        for (_, shape) in origins {
+            let (a, b) = shape.bounds();
+            low.x = low.x.min(a.x);
+            low.y = low.y.min(a.y);
+            high.x = high.x.max(b.x);
+            high.y = high.y.max(b.y);
+        }
+        let room = |delta: f32, low: f32, high: f32, extent: f32| {
+            if -low <= extent - high {
+                delta.clamp(-low, extent - high)
+            } else {
+                0.
+            }
+        };
+        let dx = room(at.x - from.x, low.x, high.x, self.width as f32);
+        let dy = room(at.y - from.y, low.y, high.y, self.height as f32);
+        for (index, origin) in origins {
+            if let Some(shape) = self.shapes.get_mut(*index) {
+                *shape = origin.clone();
+                shape.translate(dx, dy);
             }
         }
     }

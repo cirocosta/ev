@@ -1291,7 +1291,7 @@ fn preview_does_not_change_scene_selection_export_or_history(cx: &mut TestAppCon
 fn scene_additions_are_one_undo_step_and_invalid_batches_are_atomic(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let initial = arrow((10., 20.), (80., 90.), Color::Red);
-    let added = vec![
+    let added = [
         rectangle((100., 100.), (150., 150.), Color::Blue),
         arrow((200., 200.), (250., 250.), Color::Green),
     ];
@@ -1313,7 +1313,7 @@ fn scene_additions_are_one_undo_step_and_invalid_batches_are_atomic(cx: &mut Tes
             &[initial.clone(), added[0].clone(), added[1].clone()]
         );
         editor.undo();
-        assert_eq!(editor.shapes(), &[initial.clone()]);
+        assert_eq!(editor.shapes(), std::slice::from_ref(&initial));
         editor.redo();
         assert_eq!(editor.shapes().len(), 3);
         let invalid = arrow((-1., 0.), (1., 1.), Color::Red);
@@ -1402,7 +1402,7 @@ fn shift_selects_multiple_marks_and_delete_undo_is_atomic(cx: &mut TestAppContex
         },
     );
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.selected_ids(), vec!["one", "two"])
+        assert_eq!(editor.selected_ids(), vec!["one", "two"]);
     });
     cx.simulate_keystrokes("backspace");
     editor.read_with(cx, |editor, _| assert_eq!(editor.shapes().len(), 0));
@@ -1411,7 +1411,7 @@ fn shift_selects_multiple_marks_and_delete_undo_is_atomic(cx: &mut TestAppContex
         assert_eq!(
             editor.scene().map(|(id, _)| id).collect::<Vec<_>>(),
             vec!["one", "two"]
-        )
+        );
     });
 }
 
@@ -1434,7 +1434,7 @@ fn marquee_group_move_style_and_duplicate_are_atomic(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("v");
     drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.selected_ids(), vec!["one", "two"])
+        assert_eq!(editor.selected_ids(), vec!["one", "two"]);
     });
     let start = at(&editor, cx, 0.3, 0.2);
     let end = at(&editor, cx, 0.35, 0.25);
@@ -1445,18 +1445,18 @@ fn marquee_group_move_style_and_duplicate_are_atomic(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("cmd-z");
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes(), &[first.clone(), second.clone()])
+        assert_eq!(editor.shapes(), &[first.clone(), second.clone()]);
     });
     drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
     editor.update(cx, |editor, _| {
-        editor.restyle(|shape| shape.color = Color::Green)
+        editor.restyle(|shape| shape.color = Color::Green);
     });
     editor.read_with(cx, |editor, _| {
-        assert!(editor.shapes().iter().all(|s| s.color == Color::Green))
+        assert!(editor.shapes().iter().all(|s| s.color == Color::Green));
     });
     cx.simulate_keystrokes("cmd-z");
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes(), &[first.clone(), second.clone()])
+        assert_eq!(editor.shapes(), &[first.clone(), second.clone()]);
     });
     drag_from(at(&editor, cx, 0.1, 0.1), at(&editor, cx, 0.9, 0.9), cx);
     cx.simulate_keystrokes("cmd-d");
@@ -1472,7 +1472,7 @@ fn marquee_group_move_style_and_duplicate_are_atomic(cx: &mut TestAppContext) {
     assert_eq!(ids[3].len(), 32);
     cx.simulate_keystrokes("cmd-z");
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes(), &[first, second])
+        assert_eq!(editor.shapes(), &[first, second]);
     });
     cx.simulate_keystrokes("cmd-shift-z");
     editor.read_with(cx, |editor, _| {
@@ -1508,7 +1508,7 @@ fn escape_restores_all_group_origins_during_drag(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_ne!(editor.shapes()[0], first));
     cx.simulate_keystrokes("escape");
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.shapes(), &[first, second])
+        assert_eq!(editor.shapes(), &[first, second]);
     });
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
 }
