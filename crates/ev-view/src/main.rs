@@ -12,6 +12,8 @@ mod archives;
 mod attention;
 #[cfg(feature = "perf")]
 mod bench;
+#[cfg(test)]
+mod canvas_adapter;
 mod cards;
 mod changes;
 mod cli;
