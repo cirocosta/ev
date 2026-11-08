@@ -109,12 +109,8 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
-        matches!(
-            self.tab_destination,
-            Some(super::TabDestination::Column(id) | super::TabDestination::Split { column: id, .. })
-                if id == column.id
-        )
-        .hash(&mut hash);
+        // what the strip draws: its append cue shows for a move, not a split.
+        (self.tab_destination == Some(super::TabDestination::Column(column.id))).hash(&mut hash);
         // explicit navigation must prepaint even when this column stays active.
         self.tab_reveal
             .as_ref()
@@ -174,20 +170,13 @@ impl Root {
     /// What a surface's tab says: a terminal names itself, a file names its
     /// path, and everything else borrows the session's title.
     pub(super) fn surface_title(&self, surface: &Surface, cx: &App) -> String {
-        if let Surface::Terminal { id, .. } = surface
-            && let Some(terminal) = self.terminals.get(id)
-        {
-            return terminal.read(cx).title();
+        if let Some(title) = self.terminal_title(surface, cx) {
+            return title;
         }
         if let Surface::File { owner } = surface
             && let Some(file) = self.file_tabs.get(owner)
         {
-            return file
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&file.path)
-                .to_owned();
+            return file_name(&file.path).to_owned();
         }
         self.tab_title(surface.owner()).to_owned()
     }
@@ -935,6 +924,11 @@ fn tab_hint(title: &str, key: &Key, file: Option<&crate::session::FileTab>) -> S
     )
 }
 
+/// The last part of a path, which is what a file's tab is called.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Div {
     if let Some(file) = file {
         div()
@@ -951,13 +945,7 @@ fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Di
                     .min_w_0()
                     .truncate()
                     .text_color(theme::text())
-                    .child(
-                        file.path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&file.path)
-                            .to_owned(),
-                    ),
+                    .child(file_name(&file.path).to_owned()),
             )
             .when(file.dirty, |row| {
                 row.child(

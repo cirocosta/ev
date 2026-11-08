@@ -584,9 +584,16 @@ fn dropping_a_tab_outside_the_middle_splits_the_column(cx: &mut TestAppContext) 
             })
         );
     });
+    // where it sits, not only that it laid out: the right half, below the
+    // bar and the strip that keep meaning "into this column".
+    let overlay = cx
+        .debug_bounds("split-overlay")
+        .expect("the split is shown");
     assert!(
-        cx.debug_bounds("split-overlay").is_some(),
-        "the half a drop would take is shown while dragging",
+        (overlay.left() - bounds.center().x).abs() < px(1.)
+            && overlay.right() == bounds.right()
+            && overlay.top() == bounds.top() + px(theme::BAR + theme::TABS),
+        "the overlay covers the right half under the strip: {overlay:?} of {bounds:?}",
     );
     cx.simulate_mouse_up(
         ev_gui::point(bounds.right() - px(24.), bounds.center().y),
@@ -604,5 +611,183 @@ fn dropping_a_tab_outside_the_middle_splits_the_column(cx: &mut TestAppContext) 
             [Surface::Session(key.clone())],
             "the session keeps its column",
         );
+    });
+}
+
+/// The layout a new window opens in: one column, a session showing, a second
+/// session tab beside it. Dragging that tab to the pane's right third is the
+/// gesture this feature exists for, and it must split there too.
+#[ev_gui::test]
+fn two_sessions_in_one_column_split_into_two_panes(cx: &mut TestAppContext) {
+    let session = |i: usize| -> Key { ("mac".into(), format!("{i:032x}")) };
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+        root.select_tab(&("mac".into(), format!("{:032x}", 6)), cx);
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+        root
+    });
+    cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
+    cx.run_until_parked();
+    cx.redraw();
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.workbench.columns.len(), 1);
+        assert_eq!(root.workbench.columns[0].tabs.len(), 2);
+    });
+    let modifiers = ev_gui::Modifiers::default();
+    let from = cx.debug_bounds("conversation-tab-1").unwrap().center();
+    cx.simulate_mouse_move(from, None, modifiers);
+    cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(
+        ev_gui::point(from.x + px(20.), from.y),
+        Some(ev_gui::MouseButton::Left),
+        modifiers,
+    );
+    cx.update(|_, cx| {
+        assert!(
+            cx.active_drag::<super::super::workbench_ui::PaneTab>()
+                .is_some(),
+            "the drag started",
+        );
+    });
+    // a drag lays the lone column out as a pane, which moves the inspector
+    // out of the session view: aim at the pane as it is now.
+    cx.run_until_parked();
+    cx.redraw();
+    let pane = cx
+        .debug_bounds("peer-column-1")
+        .expect("a drag lays the column out as a pane");
+    let to = ev_gui::point(pane.right() - px(40.), pane.center().y);
+    cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+    cx.run_until_parked();
+    cx.redraw();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.tab_destination,
+            Some(super::super::TabDestination::Split {
+                column: 1,
+                side: super::super::workbench::Side::Right,
+            })
+        );
+    });
+    let overlay = cx
+        .debug_bounds("split-overlay")
+        .expect("the split is shown");
+    assert!(
+        (overlay.left() - pane.center().x).abs() < px(1.) && overlay.right() == pane.right(),
+        "the overlay covers the right half: {overlay:?} of {pane:?}",
+    );
+    cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.workbench.columns.len(),
+            2,
+            "{:?}",
+            root.workbench.columns
+        );
+        assert_eq!(
+            root.workbench.columns[1].tabs,
+            [Surface::Session(session(6))],
+            "the dragged session has the right pane to itself",
+        );
+        assert_eq!(
+            root.workbench.columns[0].tabs,
+            [Surface::Session(session(5))]
+        );
+    });
+}
+
+/// The bar and the tab strip mean "into this column" everywhere along them, and
+/// a tab alone in its column has nothing to split from: neither may open a
+/// column. The first is what a press that wobbles past the drag threshold
+/// on a tab does.
+#[ev_gui::test]
+fn the_strip_and_a_lone_tab_never_split(cx: &mut TestAppContext) {
+    let session = |i: usize| -> Key { ("mac".into(), format!("{i:032x}")) };
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+        for i in [5, 6, 7, 5] {
+            root.select_tab(&session(i), cx);
+        }
+        root.workbench.beside(&session(7));
+        root
+    });
+    cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
+    cx.run_until_parked();
+    cx.redraw();
+    let before = root.read_with(cx, |root, _| root.workbench.clone());
+    assert_eq!(before.columns.len(), 2);
+    let modifiers = ev_gui::Modifiers::default();
+    let drag = |cx: &mut ev_gui::VisualTestContext,
+                tab: &str,
+                to: fn(
+        ev_gui::Bounds<ev_gui::Pixels>,
+        ev_gui::Point<ev_gui::Pixels>,
+    ) -> ev_gui::Point<ev_gui::Pixels>,
+                column: &str| {
+        cx.redraw();
+        let from = cx.debug_bounds(tab.to_owned().leak()).unwrap().center();
+        let pane = cx.debug_bounds(column.to_owned().leak()).unwrap();
+        cx.simulate_mouse_move(from, None, modifiers);
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        let at = to(pane, from);
+        cx.simulate_mouse_move(at, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+        let destination = root.read_with(cx, |root, _| root.tab_destination);
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        destination
+    };
+
+    // a press on a tab in the left third of its column, moved 3 points: a
+    // sloppy click, not a request for a new column.
+    let wobble = drag(
+        cx,
+        "peer-tab-00000000000000000000000000000005",
+        |_, from| ev_gui::point(from.x + px(3.), from.y),
+        "peer-column-1",
+    );
+    assert_eq!(wobble, None, "a click that wobbles offers nothing");
+
+    // the far right of a column's strip is still the strip.
+    let strip = drag(
+        cx,
+        "peer-tab-00000000000000000000000000000005",
+        |pane, from| ev_gui::point(pane.right() - px(20.), from.y),
+        "peer-column-2",
+    );
+    assert_eq!(
+        strip,
+        Some(super::super::TabDestination::Column(2)),
+        "the strip moves the tab, wherever along it the drop is",
+    );
+    let after = root.read_with(cx, |root, _| root.workbench.clone());
+    assert_eq!(after.columns.len(), 2, "the strip never opens a column");
+
+    // the move left session 6 alone in the first column, with nothing to
+    // split from.
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.workbench.columns[0].tabs,
+            [Surface::Session(session(6))]
+        );
+    });
+    let lone = drag(
+        cx,
+        "peer-tab-00000000000000000000000000000006",
+        |pane, _| ev_gui::point(pane.right() - px(40.), pane.center().y),
+        "peer-column-1",
+    );
+    assert_ne!(
+        lone.map(|at| matches!(at, super::super::TabDestination::Split { .. })),
+        Some(true),
+        "a lone tab is not offered a split of its own column",
+    );
+    root.read_with(cx, |root, _| {
+        let ids: Vec<_> = root.workbench.columns.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [1, 2], "no column was renumbered");
     });
 }
