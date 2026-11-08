@@ -185,8 +185,7 @@ impl Codex {
                 request_id=crate::request_id(response.headers());
                 if status!=200 {
                     let delay=crate::retry_after(response.headers());
-                    let bytes=crate::read_response(response,64<<10,cancel).await?;
-                    let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);
+                    let value=crate::refusal_body(response,cancel).await?;
                     return Err(crate::fault(status,&value,delay));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("Codex did not return an event stream".into()));}
