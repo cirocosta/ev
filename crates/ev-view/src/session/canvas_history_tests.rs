@@ -763,3 +763,86 @@ async fn session_close_after_unknown_restore_keeps_identity_until_read_reconcili
 ) {
     refused_retry_keeps_original_outcome("closed", cx).await;
 }
+
+#[ev_gui::test]
+fn cross_canvas_pending_restore_blocks_ask(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = setup(cx, client);
+    cx.simulate_keystrokes("v");
+    let bounds = cx.debug_bounds("annotation-editor").unwrap();
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.canvases
+                .editor
+                .as_ref()
+                .unwrap()
+                .editor
+                .read(cx)
+                .selected_ids(),
+            vec!["b".repeat(32)]
+        );
+        view.canvases.history.pending = Some(restore_request(&scene(1), &scene(2)).unwrap());
+    });
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_canvas_ask(window, cx)));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("canvas-ask-input").is_none(),
+        "Ask must wait for the exact pending restore"
+    );
+}
+
+#[ev_gui::test]
+fn cross_canvas_pending_restore_blocks_decisions(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = setup(cx, client);
+    let request = "f".repeat(32);
+    let proposal = ev_protocol::CanvasProposal {
+        request: request.clone(),
+        scene: scene(2).id,
+        revision: 2,
+        selected: vec!["b".repeat(32)],
+        additions: vec![CanvasMark {
+            id: "c".repeat(32),
+            color: CanvasColor::Blue,
+            mark: CanvasMarkKind::Line(CanvasStroke {
+                start: CanvasPoint { x: 20., y: 100. },
+                end: CanvasPoint { x: 40., y: 100. },
+                width: 2.,
+            }),
+        }],
+        reason: "Add a stage".into(),
+        decision: None,
+    };
+    view.update(cx, |view, cx| {
+        view.update_canvas_state(
+            CanvasState {
+                scenes: vec![scene(1), scene(2)],
+                proposals: vec![proposal],
+                requests: vec![ev_protocol::CanvasRequest {
+                    id: request.clone(),
+                    context: ev_protocol::CanvasContext {
+                        scene: scene(2).id,
+                        revision: 2,
+                        selected: vec!["b".repeat(32)],
+                    },
+                    turn: Some("turn".into()),
+                    active: false,
+                    discarded: false,
+                    inherited: false,
+                }],
+                ..CanvasState::default()
+            },
+            cx,
+        );
+        view.canvases.history.pending = Some(restore_request(&scene(1), &scene(2)).unwrap());
+        view.show_canvas_proposal(request, cx);
+    });
+    cx.run_until_parked();
+    for selector in ["canvas-proposal-accept", "canvas-proposal-reject"] {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "{selector} must wait for the pending restore"
+        );
+    }
+}

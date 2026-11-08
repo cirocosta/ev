@@ -677,3 +677,29 @@ fn durable_close_resolves_unrecorded_decision_without_mutation(cx: &mut TestAppC
         );
     });
 }
+
+#[ev_gui::test]
+fn cross_canvas_pending_decision_blocks_restore(cx: &mut TestAppContext) {
+    let owner = Owner::new();
+    let (view, cx) = setup(&owner, cx);
+    view.update(cx, |view, cx| {
+        view.canvases.review.pending = Some(PendingDecision {
+            request: CanvasDecision {
+                operation: "7".repeat(32),
+                proposal: proposal('f').request,
+                expected_revision: 1,
+                decision: CanvasDecisionKind::Reject,
+                preview: None,
+            },
+            proposal: proposal('f'),
+            base: scene(),
+        });
+        view.open_canvas_history(&scene().id, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("canvas-history-panel").is_some());
+    assert!(
+        cx.debug_bounds("canvas-history-restore").is_none(),
+        "restore must wait for the exact pending decision"
+    );
+}

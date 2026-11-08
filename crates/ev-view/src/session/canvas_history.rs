@@ -313,6 +313,7 @@ impl SessionView {
             && self.takes().is_none()
             && !self.canvases.loading
             && !self.canvases.history.sending
+            && !self.canvases.review.pending()
             && self
                 .canvases
                 .draft

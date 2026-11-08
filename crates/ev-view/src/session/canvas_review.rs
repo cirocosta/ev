@@ -85,7 +85,10 @@ impl Review {
 impl SessionView {
     fn canvas_context(&self, cx: &ev_gui::App) -> Result<CanvasContext, &'static str> {
         self.canvas_writable()?;
-        if self.canvases.loading || self.canvases.review.pending() {
+        if self.canvases.loading
+            || self.canvases.review.pending()
+            || self.canvas_history_has_pending()
+        {
             return Err("Resolve the pending canvas request first");
         }
         let draft = self
@@ -285,7 +288,10 @@ impl SessionView {
         if proposal.decision.is_some() {
             return Some("Proposal already decided");
         }
-        if self.canvases.loading || self.canvases.review.pending() {
+        if self.canvases.loading
+            || self.canvases.review.pending()
+            || self.canvas_history_has_pending()
+        {
             return Some("Resolve the pending canvas request first");
         }
         let Some(draft) = &self.canvases.draft else {
@@ -367,7 +373,10 @@ impl SessionView {
     }
 
     fn decide_canvas_proposal(&mut self, decision: CanvasDecisionKind, cx: &mut Context<Self>) {
-        if !self.finish_canvas_edit(cx) || self.canvases.loading {
+        if !self.finish_canvas_edit(cx)
+            || self.canvases.loading
+            || self.canvas_history_has_pending()
+        {
             return;
         }
         if let Err(error) = self.canvas_writable() {

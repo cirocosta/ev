@@ -211,6 +211,7 @@ impl SessionView {
             && self.canvas_writable().is_ok()
             && !self.canvases.loading
             && !self.canvases.review.pending()
+            && !self.canvas_history_has_pending()
         {
             actions = actions.child(
                 button("canvas-proposal-reject", "Reject proposal").on_click(cx.listener(
