@@ -226,7 +226,7 @@ terminal tab, see [Terminal](terminal.md)),
 [review.rs](../../crates/ev-view/src/review.rs),
 [comments.rs](../../crates/ev-view/src/comments.rs),
 [annotation.rs](../../crates/ev-view/src/annotation.rs). See
-[Feed](feed.md).
+[Feed](feed.md) and [Canvas and markup](canvas.md).
 
 **Writing to a session.** [composer.rs](../../crates/ev-view/src/composer.rs),
 [commands.rs](../../crates/ev-view/src/commands.rs),
@@ -262,6 +262,7 @@ See [Panels](panels.md).
 | [Terminal](terminal.md) | The terminal tab: its shell, its grid, its keys, and what it does not do yet. |
 | [Feed](feed.md) | The session feed: cards, activity, timeline. |
 | [Composer](composer.md) | The composer, draft editor, mentions, questions, and voice. |
+| [Canvas and markup](canvas.md) | Drawing on an image or a blank sheet: tools, keys, labels, limits, and what a save produces. |
 | [Commands](commands.md) | Keyboard shortcuts, the command palette, and actions. |
 | [Documents](documents.md) | Markdown, diagrams, SVG, images, file preview and editor. |
 | [Components](components.md) | `ev-view-ui`: theme, icons, controls, prompt editor, selection, perf. |
