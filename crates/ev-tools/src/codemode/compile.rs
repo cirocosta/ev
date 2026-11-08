@@ -631,6 +631,21 @@ impl Compiler {
         };
         let builtin = match name {
             "let" => {
+                // a step beside the body sits where a name goes: say which.
+                if let Some(misplaced) = args
+                    .iter()
+                    .take(n.saturating_sub(1))
+                    .step_by(2)
+                    .find(|arg| !matches!(arg.node, Node::Name(_)))
+                {
+                    return Err((
+                        format!(
+                            "let takes a name before each value, but {} stands where a name goes; let has one body, so run steps before it inside the body with (do ...): (let x 1 (do (step x) x))",
+                            brief(misplaced)
+                        ),
+                        misplaced.at,
+                    ));
+                }
                 // an even count is all bindings and no body: a ) is misplaced.
                 if n >= 2
                     && n.is_multiple_of(2)
