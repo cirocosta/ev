@@ -15,6 +15,8 @@ pub const MAX_SHAPES: usize = 256;
 pub const MAX_SEGMENTS: usize = 24_000;
 /// The points one freehand stroke keeps; denser input adds nothing visible.
 pub const MAX_POINTS: usize = 1024;
+/// The bytes one label keeps.
+pub const MAX_TEXT: usize = 512;
 /// The closest two kept points of a stroke may be, in image pixels.
 pub const POINT_GAP: f32 = 1.5;
 const MAX_BYTES: usize = 8 << 20;
@@ -156,6 +158,16 @@ pub struct Stroke {
     pub width: f32,
 }
 
+/// A label: the top-left corner, the font size, and the width it sets at
+/// that size. The width lives here so geometry needs no font metrics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    pub at: Position,
+    pub size: f32,
+    pub body: Arc<str>,
+    pub width: f32,
+}
+
 /// What a shape draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
@@ -164,6 +176,7 @@ pub enum Mark {
     Rectangle(Stroke),
     Ellipse(Stroke),
     Freehand(Stroke, Arc<Vec<Position>>),
+    Text(Text),
 }
 
 /// A drawn mark and the color it draws in.
@@ -199,6 +212,26 @@ impl Shape {
         }
     }
 
+    pub fn text(color: Color, at: Position, size: f32, body: Arc<str>, width: f32) -> Self {
+        Self {
+            color,
+            mark: Mark::Text(Text {
+                at,
+                size,
+                body,
+                width,
+            }),
+        }
+    }
+
+    /// The label of a text mark, for the layer that sets and measures it.
+    pub fn label(&self) -> Option<&Text> {
+        match &self.mark {
+            Mark::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The box the mark covers, with zero size for a single point.
     pub fn bounds(&self) -> (Position, Position) {
         match &self.mark {
@@ -206,6 +239,13 @@ impl Shape {
             | Mark::Line(stroke)
             | Mark::Rectangle(stroke)
             | Mark::Ellipse(stroke) => box_of(stroke.start, stroke.end),
+            Mark::Text(text) => box_of(
+                text.at,
+                Position {
+                    x: text.at.x + text.width,
+                    y: text.at.y + text.size,
+                },
+            ),
             Mark::Freehand(_, points) => points.iter().fold(
                 match points.first() {
                     Some(first) => (*first, *first),
@@ -247,6 +287,7 @@ impl Shape {
                     shift(point);
                 }
             }
+            Mark::Text(text) => shift(&mut text.at),
         }
     }
 
@@ -290,6 +331,12 @@ impl Shape {
                     stroke.end = *last;
                 }
             }
+            Mark::Text(text) => {
+                text.at = from;
+                text.size =
+                    (text.size * new_h / old_h.max(f32::EPSILON)).clamp(1., MAX_SIDE as f32);
+                text.width = (text.width * new_w / old_w.max(f32::EPSILON)).max(0.);
+            }
         }
     }
 
@@ -301,6 +348,7 @@ impl Shape {
             | Mark::Rectangle(stroke)
             | Mark::Ellipse(stroke)
             | Mark::Freehand(stroke, _) => stroke.width = width,
+            Mark::Text(_) => {}
         }
     }
 
@@ -309,7 +357,14 @@ impl Shape {
         if !self.valid() {
             return false;
         }
-        let reach = self.stroke_width() / 2. + tolerance;
+        if matches!(self.mark, Mark::Text(_)) {
+            let (low, high) = self.bounds();
+            return at.x >= low.x - tolerance
+                && at.x <= high.x + tolerance
+                && at.y >= low.y - tolerance
+                && at.y <= high.y + tolerance;
+        }
+        let reach = self.stroke_width().unwrap_or(0.) / 2. + tolerance;
         self.segments()
             .into_iter()
             .any(|(start, end)| distance_to_segment(at, start, end) <= reach)
@@ -323,18 +378,28 @@ impl Shape {
             | Mark::Rectangle(stroke)
             | Mark::Ellipse(stroke) => vec![stroke.start, stroke.end],
             Mark::Freehand(_, points) => points.to_vec(),
+            Mark::Text(text) => vec![text.at],
         }
     }
 
-    /// The stroke width of the line that draws the mark.
-    pub fn stroke_width(&self) -> f32 {
+    /// The stroke width of the line that draws the mark, if it draws one.
+    pub fn stroke_width(&self) -> Option<f32> {
         match &self.mark {
             Mark::Arrow(stroke)
             | Mark::Line(stroke)
             | Mark::Rectangle(stroke)
             | Mark::Ellipse(stroke)
-            | Mark::Freehand(stroke, _) => stroke.width,
+            | Mark::Freehand(stroke, _) => Some(stroke.width),
+            Mark::Text(_) => None,
         }
+    }
+
+    /// The named weight nearest this mark's stroke, for the toolbar.
+    pub fn weight(&self) -> Option<Weight> {
+        let width = self.stroke_width()?;
+        Weight::ALL
+            .into_iter()
+            .find(|weight| (weight.width() - width).abs() < f32::EPSILON)
     }
 
     pub fn valid(&self) -> bool {
@@ -357,6 +422,15 @@ impl Shape {
             Mark::Freehand(stroke, points) => {
                 stroke.width > 0. && stroke.width.is_finite() && points.len() >= 2 && finite(points)
             }
+            Mark::Text(text) => {
+                !text.body.is_empty()
+                    && text.body.len() <= MAX_TEXT
+                    && text.size > 0.
+                    && text.size <= MAX_SIDE as f32
+                    && text.width.is_finite()
+                    && text.width >= 0.
+                    && finite(&[text.at])
+            }
         }
     }
 
@@ -371,6 +445,7 @@ impl Shape {
             Mark::Rectangle(stroke) => rect_segments(stroke.start, stroke.end),
             Mark::Ellipse(stroke) => ellipse_segments(stroke.start, stroke.end),
             Mark::Freehand(_, points) => points.windows(2).map(|pair| (pair[0], pair[1])).collect(),
+            Mark::Text(_) => Vec::new(),
         }
     }
 
@@ -382,6 +457,7 @@ impl Shape {
             Mark::Rectangle(_) => 4,
             Mark::Ellipse(stroke) => ellipse_steps(&box_of(stroke.start, stroke.end)),
             Mark::Freehand(_, points) => points.len().saturating_sub(1),
+            Mark::Text(_) => 0,
         }
     }
 }
@@ -565,7 +641,9 @@ impl Source {
             return Err("The drawing holds too many strokes; remove a mark and retry".into());
         }
         for shape in shapes {
-            let wide = shape.stroke_width() <= width.max(height) as f32 * 2.;
+            let wide = shape
+                .stroke_width()
+                .is_none_or(|stroke| stroke <= width.max(height) as f32 * 2.);
             let inside = shape.points().into_iter().all(|point| {
                 point.x >= 0.
                     && point.y >= 0.
@@ -583,6 +661,10 @@ impl Source {
 }
 
 fn draw(pixmap: &mut tiny_skia::Pixmap, shape: &Shape) {
+    if let Some(text) = shape.label() {
+        draw_text(pixmap, shape, text);
+        return;
+    }
     let mut builder = tiny_skia::PathBuilder::new();
     for (start, end) in shape.segments() {
         builder.move_to(start.x, start.y);
@@ -594,7 +676,7 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, shape: &Shape) {
     paint.set_color_rgba8(red, green, blue, 255);
     paint.anti_alias = true;
     let stroke = tiny_skia::Stroke {
-        width: shape.stroke_width(),
+        width: shape.stroke_width().unwrap_or(0.),
         line_cap: tiny_skia::LineCap::Round,
         line_join: tiny_skia::LineJoin::Round,
         ..tiny_skia::Stroke::default()
@@ -606,6 +688,47 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, shape: &Shape) {
         tiny_skia::Transform::identity(),
         None,
     );
+}
+
+/// Sets one label on the sheet. Its own small pixmap keeps the marks in the
+/// order they were drawn, and bounds what a long label can allocate.
+fn draw_text(pixmap: &mut tiny_skia::Pixmap, shape: &Shape, text: &Text) {
+    let Some((left, wide)) = span(text.at.x, text.width, pixmap.width()) else {
+        return;
+    };
+    let Some((top, tall)) = span(text.at.y, text.size * 1.4, pixmap.height()) else {
+        return;
+    };
+    let [_, red, green, blue] = shape.color.rgb().to_be_bytes();
+    let label = crate::annotation::text::Label {
+        text: &text.body,
+        x: text.at.x - left as f32,
+        y: text.at.y - top as f32,
+        size: text.size,
+        color: u32::from_be_bytes([0, red, green, blue]),
+    };
+    let Some(layer) = crate::annotation::text::raster(&[label], wide, tall) else {
+        return;
+    };
+    pixmap.draw_pixmap(
+        left,
+        top,
+        layer.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
+}
+
+/// The on-sheet part of `start`..`start + extent`, as first pixel and count.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn span(start: f32, extent: f32, limit: u32) -> Option<(i32, u32)> {
+    let low = start.max(0.).floor();
+    let high = (start + extent).min(limit as f32).ceil();
+    if !low.is_finite() || !high.is_finite() || high <= low {
+        return None;
+    }
+    Some((low as i32, (high - low) as u32))
 }
 
 // tiny-skia stores premultiplied channels; PNG and image store straight channels.

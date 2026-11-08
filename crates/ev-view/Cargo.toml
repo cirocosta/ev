@@ -22,6 +22,8 @@ image = "0.25"
 mimalloc = { version = "0.1", default-features = false }
 # ev-gui already uses this stack; explicit options bound untrusted SVG rendering.
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+# the bundled face's own metrics, at the version resvg's fontdb pins.
+ttf-parser = "0.25.1"
 # hashes the sidebar's per-session lookups; ev-gui already depends on it.
 rustc-hash = "2.1"
 serde.workspace = true

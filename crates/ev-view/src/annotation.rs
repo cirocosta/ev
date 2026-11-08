@@ -7,6 +7,7 @@ pub mod geometry;
 pub mod perf;
 #[cfg(test)]
 mod tests;
+pub mod text;
 
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -17,8 +18,8 @@ use ev_gui::{
     size,
 };
 use geometry::{
-    Color, MAX_POINTS, MAX_SEGMENTS, MAX_SHAPES, Mark, POINT_GAP, Position, Shape, Stroke, Tool,
-    Weight,
+    Color, MAX_POINTS, MAX_SEGMENTS, MAX_SHAPES, Mark, POINT_GAP, Position, Shape, Stroke, Text,
+    Tool, Weight,
 };
 use std::sync::Arc;
 
@@ -148,6 +149,10 @@ impl Corner {
 
 /// The smallest box a resize leaves, in image pixels.
 const MIN_MARK: f32 = 8.;
+/// The size a new label takes: the stroke weight decides it.
+fn text_size(weight: Weight) -> f32 {
+    weight.width() * 8.
+}
 /// How close a press must be to a mark or a handle, in screen points.
 const REACH: f32 = 6.;
 /// Steps kept for undo: enough for a sheet, bounded for memory.
@@ -170,6 +175,8 @@ pub struct Editor {
     live: Option<Shape>,
     /// The mark the Select tool holds, by index into `shapes`.
     selected: Option<usize>,
+    /// The label that keys are typing into, by index into `shapes`.
+    editing: Option<usize>,
     drag: Option<Drag>,
     saving: bool,
     error: Option<String>,
@@ -194,6 +201,7 @@ impl Editor {
             undone: Vec::new(),
             live: None,
             selected: None,
+            editing: None,
             drag: None,
             saving: false,
             error: None,
@@ -322,6 +330,7 @@ impl Editor {
             return;
         }
         let at = self.position(event.position);
+        self.commit_text();
         if self.tool == Tool::Select {
             if let Some((index, corner)) = self.handle_at(at) {
                 self.drag = Some(Drag::Resize {
@@ -342,6 +351,16 @@ impl Editor {
             return;
         }
         if self.shapes.len() == MAX_SHAPES {
+            return;
+        }
+        if self.tool == Tool::Text {
+            let shape = Shape::text(self.color, at, text_size(self.weight), Arc::from(""), 0.);
+            self.shapes.push(shape);
+            self.selected = Some(self.shapes.len() - 1);
+            self.editing = self.selected;
+            self.drag = None;
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if self.segments() >= MAX_SEGMENTS {
@@ -419,6 +438,10 @@ impl Editor {
                             y: anchor.y.max(moved.y),
                         },
                     );
+                    // a resized label sets wider, so its box follows its size.
+                    if let Mark::Text(text) = &mut shape.mark {
+                        text.width = text::width(&text.body, text.size);
+                    }
                 }
                 cx.notify();
             }
@@ -436,6 +459,7 @@ impl Editor {
                         | Mark::Line(stroke)
                         | Mark::Rectangle(stroke)
                         | Mark::Ellipse(stroke) => stroke.end = at,
+                        Mark::Text(_) => {}
                     }
                     cx.notify();
                 }
@@ -478,6 +502,7 @@ impl Editor {
                         | Mark::Line(stroke)
                         | Mark::Rectangle(stroke)
                         | Mark::Ellipse(stroke) => stroke.end = at,
+                        Mark::Text(_) => {}
                     }
                     if shape.valid() {
                         self.record(Step::Add(shape.clone()));
@@ -549,6 +574,12 @@ impl Editor {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.type_key(&event.keystroke);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if event.keystroke.key == "escape" {
             if self.live.is_some() || self.drag.is_some() {
                 self.drag = None;
@@ -755,6 +786,87 @@ impl Editor {
         cx.notify();
     }
 
+    /// Types into the label being edited: Enter and Escape finish it,
+    /// Backspace takes the last character, and any printable key adds one.
+    fn type_key(&mut self, key: &ev_gui::Keystroke) {
+        match key.key.as_str() {
+            "enter" | "escape" => self.commit_text(),
+            "backspace" | "delete" => {
+                let Some((text, size)) = self.editing_label() else {
+                    return;
+                };
+                let mut chars: Vec<char> = text.chars().collect();
+                chars.pop();
+                let typed: String = chars.into_iter().collect();
+                self.set_edited(typed, size);
+            }
+            _ => {
+                // shift is how a capital letter arrives; other modifiers
+                // stay shortcuts, not text.
+                let modifiers = key.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+                    return;
+                }
+                let (Some(typed), Some((text, size))) = (&key.key_char, self.editing_label())
+                else {
+                    return;
+                };
+                // the label's byte budget bounds what one mark can cost.
+                if text.len() + typed.len() > geometry::MAX_TEXT {
+                    return;
+                }
+                self.set_edited(format!("{text}{typed}"), size);
+            }
+        }
+    }
+
+    /// The text and size of the label being edited.
+    fn editing_label(&self) -> Option<(String, f32)> {
+        let index = self.editing?;
+        let text = self.shapes.get(index)?.label()?;
+        Some((text.body.to_string(), text.size))
+    }
+
+    fn set_edited(&mut self, typed: String, size: f32) {
+        let Some(index) = self.editing else {
+            return;
+        };
+        let width = text::width(&typed, size);
+        if let Some(shape) = self.shapes.get_mut(index)
+            && let Mark::Text(text) = &mut shape.mark
+        {
+            text.body = Arc::from(typed);
+            text.width = width;
+        }
+    }
+
+    /// Finishes the label being edited: an empty one leaves no mark, and a
+    /// typed one becomes a step that undo can take back.
+    fn commit_text(&mut self) {
+        let Some(index) = self.editing.take() else {
+            return;
+        };
+        let Some((typed, size)) = self
+            .shapes
+            .get(index)
+            .and_then(Shape::label)
+            .map(|text| (text.body.to_string(), text.size))
+        else {
+            return;
+        };
+        if typed.is_empty() {
+            self.shapes.remove(index);
+            if self.selected == Some(index) {
+                self.selected = None;
+            }
+            return;
+        }
+        self.set_edited(typed, size);
+        if let Some(shape) = self.shapes.get(index).cloned() {
+            self.record(Step::Add(shape));
+        }
+    }
+
     fn choose_weight(&mut self, weight: Weight) {
         self.weight = weight;
         self.restyle(|shape| shape.set_width(weight.width()));
@@ -791,12 +903,7 @@ impl Editor {
     fn shown_weight(&self) -> Weight {
         self.selected
             .and_then(|index| self.shapes.get(index))
-            .and_then(|shape| {
-                let width = shape.stroke_width();
-                Weight::ALL
-                    .into_iter()
-                    .find(|weight| (weight.width() - width).abs() < f32::EPSILON)
-            })
+            .and_then(Shape::weight)
             .unwrap_or(self.weight)
     }
 
@@ -924,7 +1031,7 @@ fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
 fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window) {
     let scale = f32::from(bounds.size.width) / width as f32;
     let color = rgb(shape.color.rgb());
-    let line = shape.stroke_width() * scale;
+    let line = shape.stroke_width().unwrap_or(0.) * scale;
     let style = StrokeOptions::default()
         .with_line_width(line)
         .with_line_cap(LineCap::Round)
@@ -950,6 +1057,17 @@ impl Render for Editor {
             .iter()
             .chain(self.live.iter())
             .cloned()
+            .collect();
+        let labels: Vec<_> = self
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| {
+                let text = shape.label()?;
+                let editing = self.editing == Some(index);
+                (!text.body.is_empty() || editing)
+                    .then(|| (index, text.clone(), editing, shape.color))
+            })
             .collect();
         let selection = self.selected.and_then(|index| {
             let (low, high) = self.shapes.get(index)?.bounds();
@@ -1028,9 +1146,58 @@ impl Render for Editor {
                         .left_0()
                         .size_full(),
                     )
-                    .children(selection.map(|(low, high)| selection_layer(low, high))),
+                    .children(selection.map(|(low, high)| selection_layer(low, high)))
+                    .children(text_layer(&labels, self.bounds, self.width)),
             )
     }
+}
+
+/// The labels of the sheet, clipped to it and sized with the fitted scale.
+/// They sit over the painted strokes rather than inside the paint pass, so
+/// the window sets them with the same shaper as the rest of the window.
+fn text_layer(
+    labels: &[(usize, Text, bool, Color)],
+    fitted: Bounds<Pixels>,
+    width: u32,
+) -> Option<impl IntoElement> {
+    if labels.is_empty() {
+        return None;
+    }
+    let scale = if width == 0 {
+        0.
+    } else {
+        f32::from(fitted.size.width) / width as f32
+    };
+    Some(
+        div()
+            .id("annotation-labels")
+            .debug_selector(|| "annotation-labels".into())
+            .absolute()
+            .left(px(f32::from(fitted.origin.x)))
+            .top(px(f32::from(fitted.origin.y)))
+            .w(px(f32::from(fitted.size.width)))
+            .h(px(f32::from(fitted.size.height)))
+            .overflow_hidden()
+            .children(labels.iter().map(|(index, text, editing, color)| {
+                let size = (text.size * scale).max(1.);
+                div()
+                    .id(("annotation-text", *index))
+                    .debug_selector(move || format!("annotation-text-{index}"))
+                    .absolute()
+                    .left(px(text.at.x * scale))
+                    .top(px(text.at.y * scale))
+                    .flex()
+                    .items_start()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.2))
+                    .text_color(rgb(color.rgb()))
+                    .child(text.body.to_string())
+                    .children(
+                        editing
+                            .then(|| div().w(px(1.)).h(px(size)).bg(theme::accent()).flex_none()),
+                    )
+            })),
+    )
 }
 
 /// The box and handles of the selected mark. They sit inside the drawing

@@ -30,7 +30,7 @@ fn ends(shape: &Shape) -> (Position, Position) {
         | Mark::Line(stroke)
         | Mark::Rectangle(stroke)
         | Mark::Ellipse(stroke) => (stroke.start, stroke.end),
-        Mark::Freehand(..) => panic!("not a two-point mark"),
+        Mark::Freehand(..) | Mark::Text(_) => panic!("not a two-point mark"),
     }
 }
 
@@ -106,6 +106,38 @@ fn ellipses_scale_their_step_count_with_their_size() {
     let large = shape(Tool::Ellipse, (0., 0.), (1800., 1200.)).segment_count();
     assert_eq!(small, 48, "a small ellipse stays cheap");
     assert_eq!(large, 512, "a large one keeps its roundness");
+}
+
+#[test]
+fn text_marks_have_a_box_but_no_segments() {
+    let mark = Shape::text(
+        Color::Black,
+        Position { x: 20., y: 30. },
+        24.,
+        "hi".into(),
+        35.,
+    );
+    assert!(mark.valid());
+    assert_eq!(mark.segments(), vec![]);
+    assert_eq!(mark.segment_count(), 0);
+    assert_eq!(mark.stroke_width(), None);
+    assert_eq!(mark.weight(), None);
+    let (low, high) = mark.bounds();
+    assert_eq!((low.x, low.y, high.x, high.y), (20., 30., 55., 54.));
+    assert!(mark.hit(Position { x: 30., y: 40. }, 0.));
+    assert!(!mark.hit(Position { x: 10., y: 40. }, 2.));
+    assert!(mark.hit(Position { x: 10., y: 40. }, 12.));
+
+    let mut moved = mark.clone();
+    moved.translate(-5., 5.);
+    let (low, high) = moved.bounds();
+    assert_eq!((low.x, low.y, high.x, high.y), (15., 35., 50., 59.));
+
+    let mut empty = mark;
+    if let Mark::Text(text) = &mut empty.mark {
+        text.body = "".into();
+    }
+    assert!(!empty.valid(), "an empty label draws nothing");
 }
 
 #[test]
@@ -188,6 +220,14 @@ fn every_drawing_tool_reaches_the_export() {
                     ]),
                 ),
             },
+            // a label draws through the text layer, not through segments.
+            Tool::Text => Shape::text(
+                Color::Black,
+                Position { x: 8., y: 8. },
+                24.,
+                "a note".into(),
+                crate::annotation::text::width("a note", 24.),
+            ),
             _ => shape(tool, (8., 8.), (40., 30.)),
         };
         let output = exported(&source, &[mark]);
