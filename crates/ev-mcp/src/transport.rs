@@ -352,8 +352,12 @@ async fn refused(
 ) -> std::result::Result<Option<Value>, Failure> {
     if status.is_client_error()
         && let Some(id) = id
-        && let Some(reply) = rpc_error_body(response, id).await
+        && let Some(mut reply) = rpc_error_body(response, id).await
     {
+        // keep the status beside the reason: a 401 is about access.
+        if let Some(message) = reply["error"]["message"].as_str() {
+            reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
+        }
         return Ok(Some(reply));
     }
     let error = err(format!("MCP HTTP status {}", status.as_u16()));
