@@ -32,9 +32,8 @@ impl Manager {
     }
 
     /// Moves session `id` to a work project, answering the recorded result
-    /// and the log's length once it was decided, read under the lock of the
-    /// session that decided it. Grouping only: it never changes the creation
-    /// intent or execution resources.
+    /// and the log's length read under the deciding session's lock. Grouping
+    /// only: it never changes the creation intent or execution resources.
     pub fn associate_project(
         &self,
         id: &str,

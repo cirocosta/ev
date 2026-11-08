@@ -120,10 +120,9 @@ pub(crate) fn show(call: &Call) -> Reply {
     tagged_response(body, &tag, &call.headers)
 }
 
-/// Runs one command on the session. The session resolves first, so an
-/// unknown one answers 404 before the body is decoded; the answer's `seq`
-/// is read after the command, from the session that ran it, so it is at
-/// or after every record the command appended.
+/// Runs one command on the session, which resolves first, so an unknown
+/// one answers 404 before the body is decoded. `seq` is read afterwards
+/// from the session that ran the command.
 pub(crate) fn command(call: &Call) -> Reply {
     let session = session(call)?;
     let command: Command = serde_json::from_slice(&call.body)

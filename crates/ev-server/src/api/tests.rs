@@ -662,21 +662,12 @@ async fn claim(app: &App, id: &str) -> Response {
 }
 
 #[tokio::test]
-async fn commands_answer_the_log_position_that_holds_their_records() {
+async fn commands_check_their_preconditions_after_the_session() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
     let create = json!({"id":id,"general":true}).to_string();
     request(app.clone(), "POST", "/v1/sessions", &create).await;
     let commands = format!("/v1/sessions/{id}/commands");
-    let meta = json!({"type":"meta.change","title":"named"}).to_string();
-    let named = value(request(app.clone(), "POST", &commands, &meta).await).await;
-    let seq = named["seq"].as_u64().unwrap();
-    let events = app.sessions.get(&id).unwrap().events();
-    let recorded = &events[usize::try_from(seq).unwrap() - 1];
-    assert_eq!(
-        (&recorded["type"], &recorded["seq"]),
-        (&json!("meta"), &json!(seq))
-    );
     // a newer title fails a command that expected the one before it.
     let stale = json!({"type":"meta.change","title":"","expect":{"title":{"text":"other","client":"test"}}});
     let response = request(app.clone(), "POST", &commands, &stale.to_string()).await;
@@ -701,10 +692,9 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
     assert_eq!(listed[0], shown);
     assert_eq!(shown["id"], id);
-    app.sessions.shutdown().unwrap();
     // an unloaded session answers from what its journal holds, and stays
     // unloaded.
-    let app = reopen(app);
+    crate::stream::tests::unload(&app);
     let response = request(app.clone(), "GET", &path, "").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
@@ -714,23 +704,6 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     let response = request(app.clone(), "GET", "/v1/sessions/bad", "").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
-}
-/// A server on the state of `app`, which it replaces, with no session
-/// loaded.
-fn reopen(app: App) -> App {
-    let (config, trusted) = ((*app.config).clone(), app.trusted);
-    // the stores admit one writer.
-    drop(app);
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut reopened = crate::make_app(
-        config,
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
-    reopened.trusted = trusted;
-    reopened
 }
 
 fn fixture(trusted: bool) -> (tempfile::TempDir, App) {

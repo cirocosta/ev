@@ -10,7 +10,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(all(test, feature = "perf"))]
 pub(crate) mod perf;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) enum Source {
     Memory(ev_store::memory::Watcher),

@@ -218,7 +218,7 @@ async fn read_records(body: &mut Body, received: &mut Vec<u8>, count: usize) {
     }
 }
 
-fn unload(app: &App) {
+pub(crate) fn unload(app: &App) {
     let until = std::time::Instant::now() + Duration::from_secs(5);
     while app.sessions.unload_idle(Duration::ZERO).is_empty() {
         assert!(

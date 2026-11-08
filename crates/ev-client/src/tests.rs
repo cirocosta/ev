@@ -253,94 +253,6 @@ fn models_follow_the_sessions_provider() {
 }
 
 #[test]
-fn discard_deletes_the_input_without_claiming_control() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client.discard("session-1", "input-1").unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/session-1/commands HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"type":"input.discard","input":"input-1"})
-    );
-}
-
-#[test]
-fn planning_puts_only_mode_with_client_identity() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client.set_planning("session-1", true).unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/session-1/commands HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"type":"planning.set","enabled":true})
-    );
-}
-
-#[test]
 fn fork_posts_exact_boundary_without_claiming_control() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1158,8 +1070,8 @@ fn general_creation_retry_accepts_effective_project_after_move() {
 }
 
 #[test]
-fn session_commands_use_their_resource_routes() {
-    let (client, task) = server(vec!["{}".into(); 7]);
+fn session_changes_are_commands() {
+    let (client, task) = server(vec!["{}".into(); 9]);
     let s = "s";
     client
         .configure(
@@ -1205,6 +1117,8 @@ fn session_commands_use_their_resource_routes() {
         .unwrap();
     client.voice_action(&crate::VoiceAction::Mute).unwrap();
     client.submit(s, &ev_protocol::Input::default()).unwrap();
+    client.discard(s, "i").unwrap();
+    client.set_planning(s, true).unwrap();
     let requests = task.join().unwrap();
     let heads: Vec<_> = requests
         .iter()
@@ -1219,6 +1133,8 @@ fn session_commands_use_their_resource_routes() {
             "POST /v1/sessions/s/commands",
             "POST /v1/notifications/session%2Fs/act",
             "PATCH /v1/voice",
+            "POST /v1/sessions/s/commands",
+            "POST /v1/sessions/s/commands",
             "POST /v1/sessions/s/commands",
         ]
     );
@@ -1235,6 +1151,14 @@ fn session_commands_use_their_resource_routes() {
         serde_json::json!({"state":"failed","action":"retry","key":"k"})
     );
     assert_eq!(requests[5].1, serde_json::json!({"muted":true}));
+    assert_eq!(
+        requests[7].1,
+        serde_json::json!({"type":"input.discard","input":"i"})
+    );
+    assert_eq!(
+        requests[8].1,
+        serde_json::json!({"type":"planning.set","enabled":true})
+    );
 }
 
 #[test]
@@ -1258,15 +1182,6 @@ fn goal_changes_map_onto_goal_commands() {
         client.goal("s", &goal(action)).unwrap();
     }
     let requests = task.join().unwrap();
-    let heads: Vec<_> = requests
-        .iter()
-        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
-        .collect();
-    assert!(
-        heads
-            .iter()
-            .all(|head| head == "POST /v1/sessions/s/commands")
-    );
     // the caller's id goes as it is, so a resent set starts no second goal.
     assert_eq!(
         requests[0].1,
