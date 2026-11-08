@@ -1,300 +1,299 @@
 ---
-status: ready
-created: 2026-10-29
-updated: 2026-10-29
+status: in-progress
+updated: 2026-11-08
 ---
 
-# Fleet file workspaces and remaining feed improvements
+# Fleet file workspaces and feed improvements
+
+This product requirements document (PRD) proposes file editors and management
+tools for files on any machine you reach, without starting or taking control
+of a session. The viewer is ev's macOS app
+([Viewer overview](../ev-view/README.md)). The feed shows one session
+([Feed](../ev-view/feed.md)). This PRD also improves how it shows thinking,
+the model's reasoning text, and activity groups: runs of tool calls and
+thinking under one header row.
+Read [Sessions](../sessions.md) and [Workspace](../ev-view/workspace.md) first.
+
+A fleet is the machines you reach; a machine runs the ev server (`ev serve`).
+A session is server-owned agent work that outlives clients (programs calling
+the server API). At most one client controls a session; others observe.
+Archiving keeps a session readable but refuses new work. A file workspace is
+the editor and explorer, not a managed workspace (a Git checkout ev provisions).
 
 ## Purpose
 
-Propose reliable fleet file management without AI-session ownership, and finish the earlier feed work.
-This is planned behavior, not shipped API documentation. Baseline: `ee7bf2459cefff2b5f9cf89fdfd1ad29dc021a54`.
+File tabs require sessions, and saves fail when another client controls the
+session or after archive. This PRD makes files independent across machines.
+Requirements are proposed, not shipped; companion pages hold the detail:
 
-Companions: [requests](001-fleet-file-workspaces/requests.md), [filesystem contract](001-fleet-file-workspaces/filesystem.md), [identity batch](001-fleet-file-workspaces/identity.md), [core tasks](001-fleet-file-workspaces/core-tasks.md),
-[management tasks](001-fleet-file-workspaces/management-tasks.md), [feed design](001-fleet-file-workspaces/feed.md), [verification](001-fleet-file-workspaces/verification.md).
-These define the work; the native checklist tracks execution.
+- [Requirements](001-fleet-file-workspaces/requests.md)
+- [Filesystem contract](001-fleet-file-workspaces/filesystem.md)
+- [Core tasks](001-fleet-file-workspaces/core-tasks.md)
+- [Feed tasks](001-fleet-file-workspaces/feed-tasks.md)
+- [Management tasks](001-fleet-file-workspaces/management-tasks.md)
+- [Feed visual-system contract](001-fleet-file-workspaces/feed.md)
+- [Verification](001-fleet-file-workspaces/verification.md)
 
 ## Goals
 
-- Give authenticated humans consistent EVServe/explorer access to the server OS account's filesystem.
-- Save immediately while sessions run, without claiming or stopping them.
-- Make missing, stale, unsupported, read-only and uncertain states explicit.
-- Preserve unsaved text through failures, navigation, reconnect and restart.
-- Support independent file surfaces beside sessions and `ev view <file>`.
-- Complete Markdown thinking, feed hierarchy, sidebar and native evidence work.
+- Give authenticated people consistent access to files the server's OS
+  account can reach, through the server and viewer's file explorer.
+- Save immediately while sessions run, without taking control or stopping them.
+- Make missing, stale, unsupported, read-only, and uncertain states explicit.
+- Preserve unsaved text through failures, navigation, reconnect, and restart.
+- Support file surfaces without sessions and `ev view <file>` to open files
+  in the viewer ([Launch the viewer](../ev-view/README.md#launch-the-viewer)).
+  A surface is a tab in the workbench, the viewer's columns and tabs.
+- Render the model's thinking text as Markdown, make feed row hierarchy
+  consistent, give the sidebar's **New result** mark
+  ([Attention marks](../ev-view/workspace.md#attention-marks)) its own
+  attention color, and verify on a native macOS build.
 
-## Non-Goals
+## Non-goals
 
-- Privilege escalation, raw devices, a full POSIX API, FUSE mount or full IDE.
-- A trash service: the user chose confirmed permanent deletion.
-- Automatic model-tool permission expansion or implicit mutation retries.
-- Retroactive replacement of instructions already read by an in-flight model.
-- Remote testing or deployment: execution checks for this work run on this Mac.
+- Privilege escalation, raw devices, a full POSIX filesystem API, a filesystem
+  mount, or a full integrated development environment.
+- A trash service. Permanent deletion requires explicit confirmation.
+- Automatic expansion of model-tool permissions or implicit mutation retries.
+- Reloading instructions in existing sessions. `AGENTS.md` is captured once at
+  creation in [instructions.rs](../../crates/ev-store/src/instructions.rs).
+  Forks, independent continuations from recorded messages, inherit their
+  source session's captured instructions in
+  [lifecycle.rs](../../crates/ev-session/src/lifecycle.rs). File edits do not
+  refresh either captured set.
+- Remote testing or deployment. Verification uses a macOS development machine,
+  private synthetic files, and isolated local loopback servers.
 
-## Solution Design
+## Solution design
 
-Separate filesystem, document and session ownership; use server authority locally and remotely.
-Preserve session/skill adapters. Sequence Plan correctness, identity contract, recovery/transactions, surfaces and management.
-Schedule the feed lane independently after the Plan checkpoint.
+The filesystem authority is the server component that validates and performs
+file operations. A document holds one open file's text buffer, saved
+baseline, undo history, and recovery record; several views can share it.
 
-## Target Architecture
+Route every local and remote file operation through the filesystem authority
+on the file's owning machine. Keep the session-rooted routes working:
+`/v1/sessions/{id}/file` (read and save),
+`/v1/sessions/{id}/files` (listing), and their
+`/v1/sessions/{id}/skill/...` counterparts in
+[routes.rs](../../crates/ev-server/src/routes.rs). A skill is a directory
+containing a `SKILL.md` that a session can load.
+
+`Surface::File` retains a session owner in
+[workbench.rs](../../crates/ev-view/src/root/workbench.rs). `save_file_at` in
+[files.rs](../../crates/ev-session/src/files.rs) calls `Session::action` in
+[lib.rs](../../crates/ev-session/src/lib.rs), which refuses saves under another
+client's control or after archive.
+
+The proposal makes the document, not the session, own an open file's state
+without adding a tab type. Define recovery keys (versioned keys for unsaved
+drafts) and transaction guarantees, the rules for operation IDs, precondition
+checks, and outcome reporting in [Invariants](#invariants), before independent
+surfaces and management.
+
+## Target architecture
 
 ```mermaid
 flowchart LR
-  CLI[CLI launch intent] --> Workbench[Session and file workbench]
-  Workbench --> Session[Session surface]
-  Workbench --> Document[File surface and recovery]
-  Document --> Client[Typed filesystem client]
-  Client --> Server[Owning EVServe filesystem authority]
-  Server --> Disk[OS-user filesystem]
-  Server --> Events[Operation evidence and invalidation]
-  Events --> Document
-  Events --> Session
+  Document["File surface and recovery"] -->|requests| Client["Typed filesystem client"]
+  Client -->|routes to the owning machine| Server["Owning server filesystem authority"]
+  Server -->|validates and mutates| Disk["Files the server OS account can reach"]
+  Server -->|publishes| Events["Operation outcomes and change events"]
+  Events -->|refreshes facts| Document
+  Events -->|optional session notice| Session["Session surface"]
 ```
 
-File identity is machine + resolved resource, not endpoint/focused session; cwd only chooses navigation.
-Explicit split mounts share buffer/baseline/undo/recovery, with independent selection/scroll; duplicate opens focus an existing mount.
-Sessions own transcript/composer/control. No fake session hosts files.
+In this design, the typed client library defines request and result types
+and routes file-surface requests to the owning server. The server validates
+and applies mutations, then publishes outcomes and change events. Documents
+refresh file facts from those events. Optional notices update a session's
+next model context; failed notices cannot undo or mislabel committed changes.
+
+A file's origin is its owning machine plus a namespace: ordinary machine
+files or a skill location that a session records at creation. File identity
+also includes a resource reference, a server-issued handle that binds the
+namespace, resolved identity (such as device and inode), and path. This
+distinguishes the original file from a replacement at the same path.
+[Filesystem contract](001-fleet-file-workspaces/filesystem.md) defines
+the handle.
+A transport is how a client reaches the server: a Unix socket, TCP, or Tailscale
+([Reach the server](../http-api.md#reach-the-server)). Neither transport nor
+the focused session changes a file's identity.
+
+Explicit split views share one document but keep independent selection and
+scrolling. Duplicate opens focus an existing view. Sessions retain their
+feed, message input, and control state; files need no synthetic session.
 
 ## Invariants
 
-1. A Plan destination is not proof that a document exists.
-1. Human filesystem authorization does not depend on session idleness/control.
-1. Every mutation rechecks authority, resource identity and preconditions.
-1. Unknown effects are reconciled before retry; an expired ID is not a new request.
-1. Refresh, conflicts and external changes never replace dirty text.
-1. File origin survives focus, reconnect, session closure and transport changes.
-1. CLI cwd is captured before detach; remote paths use remote authority.
-1. Watches invalidate caches; they never authorize writes.
-1. Permanent deletion requires explicit machine/path/recursive-scope confirmation.
-1. Feed updates preserve paused reading and disclosure choices.
+- Human filesystem authorization does not depend on whether a session is
+  idle or who controls it.
+- Every mutation rechecks authority, resource identity, and preconditions.
+- Every mutation carries a server-issued operation ID so a client can learn
+  the outcome after a lost response. Unknown effects require reconciliation
+  before retry. An expired operation ID does not authorize a new request.
+- Refreshes, conflicts, and external changes never replace unsaved text.
+- File origin survives focus changes, reconnect, session archive, and
+  transport changes.
+- `ev view` records its working directory before it detaches from the
+  terminal. Remote paths use the remote machine's authority.
+- File watches (server notices that a file changed) invalidate cached file
+  facts. They never authorize writes.
+- Permanent deletion requires confirmation of the machine, path, and
+  recursive scope.
+- Feed updates never scroll a reader who has scrolled away from the latest
+  event or change which rows the reader expanded or collapsed.
 
 ## Observability
 
-Record identity, origin, phase, precondition, certainty, duration and bytes; never bodies/recovery text/credentials.
-Expose pending/committed/failed/unknown states. Measure idle, scale and frames; compilation is not performance proof.
+Record operation identity, origin, phase, preconditions, certainty, duration,
+and bytes, never file bodies, recovery text, or credentials. Distinguish
+pending, committed, failed, and unknown states; a lost response is not failure.
+Measure idle, scale, and frame behavior; builds and still images are not proof.
 
 ## APIs
 
-The companion defines proposed `/v1/fs/...` surfaces. T-102 freezes schemas, bounds, authority and minimum metadata detection before rollout.
-Later capabilities add operations, not retroactive safety. Proposed routes are not existing behavior.
+The [Filesystem contract](001-fleet-file-workspaces/filesystem.md) defines
+proposed `/v1/fs/...` surfaces.
+[T-102](001-fleet-file-workspaces/core-tasks.md) must freeze schemas,
+bounds, authority, recovery-key migration, operation-ID expiry, and minimum
+metadata detection before persistence or mutation rollout.
 
 ## Security
 
-Trusted Unix, bearer and owner-device admission establish the server-owner domain; `X-Ev-Client` is attribution only.
-Admitted owner clients share operation records. Token rotation preserves domain identity; T-102 verifies each transport.
-Keep OS permissions/tool approvals intact. No same-account sandbox claim or local-path policy bypass.
+The proposed filesystem authority builds on
+[Owner identity](../http-api.md#owner-identity). Its contract must decide who
+may call the server and read operation outcomes on each supported transport.
+The `X-Ev-Client` request header names the caller for session control, not
+authentication or filesystem permission. `execute` in
+[api.rs](../../crates/ev-server/src/api.rs) reads it after authentication.
+
+Keep OS permissions and tool approvals intact. Even local requests undergo
+server validation. Keep managed workspace readiness and removal checks;
+managed workspaces are not security boundaries. A pod is an isolated place
+where a pod session's core tools run. Its paths resolve in its own authority,
+never the host filesystem. Neither UI conventions nor same-account file
+access constitute an OS sandbox.
 
 ## UX
 
-Show origin, dirty/save state and reasons; retain recoverable text. Focus routes shortcuts and close actions.
-Verified Plan drafts stay editable after off; missing drafts are not links.
-`ev view <file>` opens its target with explorer at invocation cwd, including outside-cwd files; preserve directory launch.
+Show machine, path, unsaved changes, save state, and unavailable-action reasons.
+Retain text after failures. Route shortcuts and closing to the focused surface.
 
-## User Stories
+Proposed `ev view <file>` opens its target without a session. The explorer
+starts where you ran the command, even if the file lies outside that directory.
+Keep `ev view DIR`, which opens a session in an existing directory
+([Directory sessions](../ev-view/workspace.md#directory-sessions)), working.
+`directory` in [view.rs](../../crates/ev-cli/src/view.rs) rejects file operands.
 
-### US-001: Trust document state and retain edits
+## User stories
 
-**Description:** As a human editor, I want truthful document/save state so that my edits remain safe.
+IDs T-002 to T-006 are the [Implementation tasks](#implementation-tasks).
 
-**Context:** A reserved Plan path yielded 404; busy skill saves yielded 409.
+### US-001: Retain document drafts
 
-**Outcome:** The UI distinguishes existence, permission, capability and unsaved text.
+**Description:** Recover unsaved edits after failures and restart.
 
-**Scope:** Plan availability, reason facts, durable recovery and immediate saves.
+**Dependencies:** T-002.
 
-**Out of Scope:** Changing in-flight instructions or silently replaying saves.
+**Acceptance criteria:** Conflicts, failed saves, navigation, and restart
+retain the exact draft and its origin. Restoring never saves automatically.
 
-**Dependencies:** T-001, T-002.
-
-**Acceptance Criteria:**
-
-- [ ] Missing plans are not links; busy saves work under OS permissions; conflicts/restarts retain exact drafts.
-
-**Verification:**
-
-- [ ] Run V-PLAN, V-SAVE and V-RECOVERY.
+**Verification:** [V-RECOVERY](001-fleet-file-workspaces/verification.md).
 
 ### US-002: Manage files on the owning machine
 
-**Description:** As a fleet user, I want server-owned file management so that local and remote operations behave consistently.
+**Description:** Manage local and remote files under one server-owned contract.
 
-**Context:** Current APIs are session-rooted and lack management operations.
+**Dependencies:** T-002 and T-004.
 
-**Outcome:** Hosts expose one negotiated operation and failure contract.
+**Acceptance criteria:** Operations expose confirmation, conflicts,
+unsupported capabilities, partial results, and unknown outcomes. Saves do
+not require taking control of an associated session.
 
-**Scope:** Account-wide file management, search, transfer, invalidation and metadata capabilities.
+**Verification:** [V-AUTH](001-fleet-file-workspaces/verification.md),
+[V-SAVE](001-fleet-file-workspaces/verification.md),
+[V-FS](001-fleet-file-workspaces/verification.md),
+[V-FAILURE](001-fleet-file-workspaces/verification.md), and
+[V-SCALE](001-fleet-file-workspaces/verification.md).
 
-**Out of Scope:** Privilege escalation, silent overwrites, trash or blind retries.
+### US-003: Edit independently of a session
 
-**Dependencies:** T-002, T-004.
-
-**Acceptance Criteria:**
-
-- [ ] Every operation checks authority/preconditions and exposes confirmation, partial and unknown outcomes honestly.
-
-**Verification:**
-
-- [ ] Run V-AUTH, V-FS, V-FAILURE and V-SCALE with isolated local servers.
-
-### US-003: Work beside a session or start with a file
-
-**Description:** As an ev user, I want independent file panes so that I can edit beside a session or launch directly from a shell.
-
-**Context:** File mode currently replaces the owning session's center.
-
-**Outcome:** File/session surfaces retain origin, focus and recoverable drafts.
-
-**Scope:** File tabs, splits, move/close/restore and CLI cwd propagation.
-
-**Out of Scope:** Fake editor sessions or implicit attachment/upload drops.
+**Description:** Edit beside a session or launch a file from a shell.
 
 **Dependencies:** T-003.
 
-**Acceptance Criteria:**
+**Acceptance criteria:** Sessions keep running beside files. Files retain
+their origin and drafts through source-session archive and viewer restart.
+`ev view <file>` opens the file without a session; the explorer starts in
+the directory where you ran the command.
 
-- [ ] Target and explorer cwd are independent; sessions continue; dirty close/restart is recoverable.
-
-**Verification:**
-
-- [ ] Run V-LAUNCH and V-WORKBENCH, including native narrow layouts.
+**Verification:** [V-LAUNCH](001-fleet-file-workspaces/verification.md) and
+[V-WORKBENCH](001-fleet-file-workspaces/verification.md).
 
 ### US-004: Read a coherent feed without losing position
 
-**Description:** As a feed reader, I want consistent hierarchy and formatted thinking so that I can scan activity without losing my place.
+**Description:** Scan thinking and activity groups without losing your place.
 
-**Context:** The audit identified alignment, surface, type and disclosure inconsistencies.
+**Scope:** [Feed visual-system contract](001-fleet-file-workspaces/feed.md):
+safe Markdown thinking, hierarchy, and **New result** color. A question is
+a request from the model for your answer; the split-pane question gap is a
+blank space reported after you edit an answer in a split pane.
 
-**Outcome:** Roles, ownership and navigation are visually coherent.
+**Dependencies:** T-005 and T-006.
 
-**Scope:** Remaining feed/sidebar findings, safe Markdown thinking, question diagnosis and native proof.
+**Acceptance criteria:** Thinking renders as safe Markdown, feed rows follow
+one hierarchy, and **New result** has its own attention color. Copying thinking
+copies its source text. Updates preserve selection, expanded and collapsed
+rows, and scroll position. The split-pane question gap is fixed or documented
+as unresolved.
 
-**Out of Scope:** Forced tailscroll, speculative gap masking or full-proof claims from three image pairs.
+**Verification:** [V-FEED](001-fleet-file-workspaces/verification.md),
+[V-THINKING](001-fleet-file-workspaces/verification.md), and
+[V-NATIVE](001-fleet-file-workspaces/verification.md).
 
-**Dependencies:** T-005, T-006.
+## Implementation tasks
 
-**Acceptance Criteria:**
-
-- [ ] Every ledger item has evidence or a named unresolved state; copy and paused reading survive changes.
-
-**Verification:**
-
-- [ ] Run V-FEED, V-THINKING and V-NATIVE.
-
-## Implementation Tasks
+T-002 to T-004 run in order; T-005 runs independently; T-006 verifies both:
 
 ```mermaid
 flowchart LR
-  T001[T-001] --> T003[T-003]
-  T002[T-002] --> T003 --> T004[T-004] --> T006[T-006]
-  T001 --> T005[T-005] --> T006
+  T002["T-002: Recovery and filesystem authority"] -->|enables| T003["T-003: Independent file surfaces"]
+  T003 -->|enables| T004["T-004: Management and scale"]
+  T004 -->|feeds into| T006["T-006: Verification"]
+  T005["T-005: Feed improvements"] -->|feeds into| T006
 ```
 
-### T-001: Restore truthful Plan document state
+### T-002: Establish recovery and filesystem authority
 
-**Depends on:** None
+**Description:** Define file transactions, recovery, and session-free APIs.
+Details are in [T-102 to T-105](001-fleet-file-workspaces/core-tasks.md).
 
-**Parallel group:** One source writer; independent read-only review.
+**Dependencies:** None.
 
-**Write scope:** Viewer availability and tests; detailed task T-101.
+### T-003: Make file surfaces and launches session-independent
 
-**Read scope:** Planning fold/context, file reads, editor and pane invalidation.
+**Description:** Complete independent file ownership, views, and launches.
+Details are in [T-106 to T-108](001-fleet-file-workspaces/core-tasks.md).
 
-**Handoff context:** Preserve the two failing regressions; do not create empty plans.
-
-**Acceptance Criteria:**
-
-- [ ] Missing/verified/failed states and neutral off notice pass without breaking existing drafts.
-
-### T-002: Establish identity, recovery and filesystem authority
-
-**Depends on:** None
-
-**Parallel group:** Serial API/recovery writer; read-only contract critique may overlap T-001.
-
-**Write scope:** T-102 contract, then T-103 recovery and T-104/T-105 engine/API/adapters.
-
-**Read scope:** Authentication, ownership, versioned saves, persistence and audit semantics.
-
-**Handoff context:** Freeze recovery keys/owner-domain identity before persistence; user chose immediate saves.
-
-**Acceptance Criteria:**
-
-- [ ] Versioned human writes and durable recovery work without session claims; unresolved IDs never re-execute blindly.
-
-### T-003: Introduce independent file workspaces and launches
-
-**Depends on:** T-001, T-002
-
-**Parallel group:** Serial viewer/CLI writer; shared-target builds serialized.
-
-**Write scope:** File surfaces, workbench identity/focus and CLI routing; T-106 through T-108.
-
-**Read scope:** Native editor, recovery, tabs and pane measurement.
-
-**Handoff context:** Share one document model across explicit mounts; capture invocation cwd exactly.
-
-**Acceptance Criteria:**
-
-- [ ] Standalone launch and same-session/file split pass, with directory-launch compatibility.
+**Dependencies:** T-002.
 
 ### T-004: Complete management and scale capabilities
 
-**Depends on:** T-002, T-003
+**Description:** Add file management, transfers, search, watches, and metadata.
+Details are in [T-201 to T-206](001-fleet-file-workspaces/management-tasks.md).
 
-**Parallel group:** Serial operation-by-operation writer with independent review.
+**Dependencies:** T-002 and T-003.
 
-**Write scope:** Management, transfer/search/watch, links and metadata; T-201 through T-206.
+### T-005: Complete the feed improvements
 
-**Read scope:** Resource/precondition identity, operation evidence and platform behavior.
+**Description:** Implement the feed contract and diagnose the question gap.
+Details are in [T-109 to T-111](001-fleet-file-workspaces/feed-tasks.md).
 
-**Handoff context:** Permanent delete needs confirmation; cross-machine move is not atomic rename.
+**Dependencies:** None.
 
-**Acceptance Criteria:**
+### T-006: Verify the completed scope
 
-- [ ] Each operation passes its matrix or is explicitly unsupported; minimum safety precedes every rollout.
+**Description:** Verify filesystem safety, recovery, surfaces, and feed.
+Details are in [T-207](001-fleet-file-workspaces/management-tasks.md).
 
-### T-005: Finish the feed visual-system lane
-
-**Depends on:** T-001
-
-**Parallel group:** Serial feed writer; independent native comparison and critique.
-
-**Write scope:** Thinking, hierarchy, surfaces, sidebar and question reproduction; T-109 through T-111.
-
-**Read scope:** Ledger, selection/caches, folding, scroll anchors and native evidence.
-
-**Handoff context:** Preserve shipped modes, agent/count behavior and Question status.
-
-**Acceptance Criteria:**
-
-- [ ] Finding-specific feed criteria pass; the gap is fixed only from a failing reproduction or remains named unresolved.
-
-### T-006: Verify and deliver bounded batches
-
-**Depends on:** T-001, T-002, T-003, T-004, T-005
-
-**Parallel group:** Stable checkout review; one build/source owner.
-
-**Write scope:** Tests, current-behavior docs and evidence; T-207.
-
-**Read scope:** Exact candidate revisions, contracts, fallback and recovery records.
-
-**Handoff context:** Fetch/integrate main before batches/delivery; invalidate affected evidence after integration.
-
-**Acceptance Criteria:**
-
-- [ ] Checks/review/provenance pass or name gaps; signed commits and scoped push/publication approval remain separate.
-
-## Open Questions
-
-Ready for phased execution, not filesystem rollout. T-102 must prove authority, recovery-key migration,
-bounded ID expiry and metadata/race guarantees before persistence/mutations; new policy conflicts return to the user.
-
-## Progress Tracking
-
-- 2026-10-29: Created and independently critiqued; five contract/dependency gaps resolved in this plan.
-- 2026-10-29: User chose OS-user access, immediate saves and confirmed permanent delete; requested frequent main integration.
-- 2026-10-29: Plan fix `830208fa`, main integration `3278ec3d`: 128 selected viewer tests and strict Clippy pass; native layout unverified.
-- 2026-10-29: Identity foundation `2420360a`: 496 package tests pass, 5 ignored, 1 process-metrics test skipped after stalls; no filesystem rollout.
+**Dependencies:** T-002, T-003, T-004, and T-005.

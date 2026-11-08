@@ -1,186 +1,300 @@
-# Lifetime and completion contract
+# Child-session lifetimes: contract
 
-This is proposed behavior for [PRD 003](../003-child-session-lifetimes.md), not shipped API documentation.
-All records belong to the owning session journal; a grouped append is not a transaction.
+This proposed, unshipped contract accompanies the
+[Child-session lifetimes](../003-child-session-lifetimes.md) product
+requirements document (PRD). A child session is a unit of agent work that
+another session, its parent, starts with the `subagent` tool. Its assignment
+is the task its parent gives it. Its lifetime decides whether the session
+stays open after that assignment ends. Read the parent PRD and
+[Subagents](../../subagents.md) first.
+
+Task-scoped children archive automatically after safe result delivery and
+cleanup (retirement), leaving active listings but preserving files and the
+journal, the ev server's append-only durable session record. Archiving sets
+status to `closed`; persistent children stay open until archived.
 
 ## Lifetimes and compatibility
 
+In ev's native tool loop, the server runs model calls and tools. This
+contract covers children that sessions in that loop start. It adds no
+delegation support for pod sessions, which run core tools in an isolated
+place ([Remote machines and pods](../../remote.md)). They use the native
+loop but do not offer `subagent`. Hosted runtimes such as Claude Code run
+their own loop; see [Tool availability](../../tools.md#tool-availability).
+
 | Creation case | Lifetime and completion |
 | --- | --- |
-| New native task, omitted or explicit task lifetime | Task-scoped, bounded audited assignment |
-| New explicit persistent child | Retained session, existing first-terminal-turn assignment semantics |
-| Historical launch/child record without lifetime | Persistent legacy semantics; never retroactively retire |
-| Human-created root | User-controlled; no armed child lifetime |
-| Fork | Independent root; no inherited child ownership, audit continuation or retirement obligation |
+| New task in ev's native tool loop, omitted or explicit `task` lifetime | Task-scoped assignment with bounded completion checks |
+| New explicit `persistent` child | Retained session; the turn that runs the accepted task input fixes its result, as `Task` in [task.rs](../../../crates/ev-session/src/delegation/task.rs) does. Discarding that input before execution or archiving before completion yields `interrupted`. |
+| Existing launch or child record without lifetime | Persistent accepted-task result semantics; no seal or automatic retirement requirement |
+| Human-created root, a session without a parent | User-controlled; no automatic child retirement |
+| Fork, an independent continuation from a recorded message | Independent root; no inherited child ownership, audit continuation, or retirement obligation |
 
-Normalize a new omitted lifetime to task before writing its launch intent.
-Persist typed lifetime in the frozen parent launch and child origin metadata.
-Reject unknown values and lifetime on wait/stop/archive requests; do not mutate an existing child's policy through a tool argument.
-Persistent means retained conversation, not continuous execution or a reusable assignment queue.
+- Before journaling the launch intent (the parent's request to start a
+  child), normalize omitted lifetime to `task`. Record lifetime as a typed
+  field in that immutable record and in the child's origin metadata, which
+  names the launch that created it.
+- Reject unknown values and lifetime on wait, stop, or archive requests.
+  Tool arguments cannot change an existing child's lifetime.
+- Persistence retains the session. It promises neither continuous execution
+  nor a reusable assignment queue.
 
 ## Assignment state and result
 
-Keep assignment state separate from open/closed session state and resource disposition.
-Bind audited assignment records to parent/machine/call, accepted-input ID and original objective.
-Record candidate turn, evidence revision, consumed audit attempts and stable corrective-turn identity.
-A candidate answer does not become a terminal result merely because its model turn ended.
-The sealed outcome contains immutable result text, execution status and completion classification/reason.
+A turn runs from model input to final reply. The child's final reply is its
+*candidate*. The assignment is *checking* from then until the server *seals*
+(records once) its outcome. No later input, retry, or audit can overwrite it.
 
-Execution statuses retain done/error/interrupted compatibility.
-Completion classifications distinguish verified/incomplete/blocked/unverified/error/interrupted.
-A terminal nonverified assignment releases task capacity but is not reported as successful work.
-Later user work, repeated requests and stale auditors cannot overwrite a sealed result.
+Jev is ev's judge, an independent completion auditor that `audit` in
+[audit.rs](../../../crates/ev-provider/src/audit.rs) reaches through the
+Decisions role (`decisions`). An audit is one completion check by Jev.
+Setup belongs to [Decisions in scripts](../../decide.md#enable-jev).
 
 ```mermaid
 flowchart LR
-  Candidate[Candidate final] --> First[First Jev check]
+  Candidate[Candidate final] -->|submit evidence| First[First Jev check]
   First -->|verified| Seal[Seal assignment]
-  First -->|actionable gap| Correct[One corrective turn]
-  Correct --> Second[Second Jev check]
-  Second --> Seal
+  First -->|authorized gap| Correct[One corrective turn]
+  Correct -->|candidate ready| Second[Second Jev check]
+  Second -->|"verified, incomplete, blocked, or unverified"| Seal
   First -->|blocked or unavailable| Seal
-  Seal --> Receipt[Durable result in parent]
-  Receipt --> Safe[Quiescent child and descendants]
-  Safe --> Closed[Archive without removing files]
+  Seal -->|copy result| Receipt[Durable result in parent]
+  Receipt -->|check retirement safety| Safe[Close predicate holds]
+  Safe -->|safe to archive| Archived[Archive without removing files]
 ```
 
-The diagram describes task lifetime only; persistent children do not auto-archive.
-Error/interruption can seal without an audit. Takeover preserves the user's open session.
+Errors and interruptions can seal without an audit. Human takeover
+([Admission, takeover, and recovery](#admission-takeover-and-recovery))
+keeps the session open. Retirement also needs the
+[close predicate](#safe-retirement-and-ownership), the full set of safe
+archival conditions, not just idle descendants.
+
+Keep assignment state separate from archival and cleanup. Bind audited
+records to parent, machine (a host running an ev server), tool call,
+original objective, and accepted-input ID (the ID of the child task input).
+Record candidate turn, evidence revision (the version of evidence judged),
+consumed audit attempts, and stable correction ID.
+
+The sealed outcome contains immutable result text, execution status,
+completion classification, and a reason:
+
+| Field | Values | Rule |
+| --- | --- | --- |
+| Execution status | `done`, `error`, or `interrupted` | Candidate completion uses `done`, even if auditing fails or is unavailable. Errors and interruptions in [Jev decision policy](#jev-decision-policy), and takeover and restart in [Admission, takeover, and recovery](#admission-takeover-and-recovery), override this mapping. |
+| Completion classification | `verified`, `incomplete`, `blocked`, `unverified`, `error`, or `interrupted` | Distinguish successful work from mere termination. Jev's parsed verdicts (see [Jev decision policy](#jev-decision-policy)) inform this classification but are not the classification itself. |
+
+A terminal assignment releases task capacity, a slot in the tree's shared
+active-subagent budget ([Subagents](../../subagents.md)); this is not success.
 
 ## Jev decision policy
 
-Reuse existing provider decision parsing, confidence semantics, concurrency and hourly budget.
-At the inspected baseline the parser classifies finish with confidence at least 0.8 as verified.
-Do not introduce a second confidence threshold or treat repeated identical judgments as new evidence.
+Jev answers two questions: `continuation` (`finish`, `continue`,
+`awaiting-user`, or `blocked`) and `gap`, which names what is missing
+(`none`, `unverified`, `incomplete`, `failing`, `needs-user`, or `unclear`).
+`parse` in [audit.rs](../../../crates/ev-provider/src/audit.rs) returns a
+verdict: confidence of at least 0.8 maps `finish` to `verified` and
+`continue` to `not_done`. Every other valid answer gives `uncertain`,
+including `awaiting-user`, `blocked`, and low-confidence answers.
+
+Reuse this parser's confidence semantics and `AuditBudget` in
+[background.rs](../../../crates/ev-session/src/background.rs) for single-slot
+concurrency and the shared hourly Decisions budget. Raw answers distinguish
+blockers from uncertainty. Do not add a second confidence threshold or treat
+identical judgments as new evidence.
 
 | Situation | Required action |
 | --- | --- |
-| First candidate, verified finish | Seal verified; no correction or second audit |
-| First check identifies authorized unfinished work | One correction using original objective and concrete gap |
-| First check uncertain but bounded verification could resolve it | At most the same single correction; require evidence or a concrete blocker |
-| Awaiting user/approval or blocked by unavailable resources | Seal blocked; return the reason to the parent |
-| Second candidate/check | Seal verified, incomplete, blocked or unverified; no further continuation |
-| Jev disabled/unavailable, invalid reply or decision budget exhausted | Seal unverified with reason; do not hold open indefinitely |
-| Execution error or interrupt | Seal error/interrupted; no audit-driven cancellation bypass |
+| First candidate, verified finish | Seal `verified`; no correction or second audit |
+| First check identifies authorized unfinished work | One correction using the original objective and concrete gap |
+| First check uncertain but bounded verification can resolve it | At most the same single correction; require evidence or a concrete blocker |
+| Awaiting user input or approval, or resources unavailable | Seal `blocked`; return the reason to the parent |
+| Second candidate and check | Seal `verified`, `incomplete`, `blocked`, or `unverified`; no further continuation |
+| Jev disabled or unavailable, invalid reply, or decision budget exhausted | Seal `unverified` with a reason; do not wait indefinitely |
+| Execution error or interruption | Seal with matching execution status and completion classification: `error` for errors, `interrupted` for interruption |
 
-Each audit consumes its attempt durably before dispatch; total attempts are at most two.
-Each correction consumes a stable admission identity durably before starting; total corrections are at most one.
-Use the existing bounded decision request (20-second provider timeout), not a paid live call in default tests.
-A corrective turn retains the original task scope, tool approvals, denied actions and cancellation.
-Its prompt asks to complete/verify the named gap or report a blocker, not merely answer whether it is done.
-Jev judgment is not proof that a claimed test executed.
+- Consume each audit attempt durably before dispatch: at most two attempts.
+- Before starting, durably record correction admission (accepting input to
+  start a turn) under its stable ID: at most one correction. Root task
+  admission instead checks capacity ([Subagents](../../subagents.md)).
+- Use the existing decision request's 20 s provider timeout. Default tests
+  use fake auditors, not paid live calls.
+- Keep the original scope, tool approvals, denied actions, and cancellation.
+  A correction asks to complete and verify the gap or report a blocker,
+  not merely to say whether work is done. Jev cannot bypass cancellation,
+  and its judgment is not proof that a claimed test executed.
 
-Evidence includes original assignment, actual tool results, candidate answer and bounded descendant outcomes.
-Preserve coverage/truncation facts and treat tool output, source text and descendant bodies as untrusted data.
-Typed correction/control records must not become trusted human amendments in the evidence builder.
-Do not implement this boundary with another prompt-prefix filter or a synthetic human authorization message.
+Evidence includes the original assignment, actual tool results, candidate
+answer, and bounded descendant outcomes. Preserve coverage and truncation
+facts. Treat tool output, source text, and descendant bodies as untrusted
+data. Typed correction and control records must never become trusted human
+amendments in the evidence builder. Do not enforce this boundary with a
+prompt-prefix filter or a synthetic human authorization message.
 
-All owned spawned assignments must be terminal with preserved outcomes before completion can be verified.
-An unfinished descendant cannot be waived by a model's assertion that it was optional.
-A candidate with unfinished descendants uses the bounded correction to await/consume results, or seals blocked/unverified.
-Do not silently return from the audit hook and leave the assignment idle forever.
-Persistent descendants whose initial assignments finished can still prevent archival, not task-capacity release.
+Verify completion only after all owned descendant assignments are terminal
+and their outcomes are preserved. A model cannot waive unfinished children
+as optional. Use the bounded correction to await and consume results, or
+seal `blocked` or `unverified`; do not strand checking. A persistent child's
+finished assignment releases capacity; the open child blocks retirement of
+its parent and other ancestors.
 
-## Admission, takeover and recovery
+## Admission, takeover, and recovery
 
-During checking, generic delegation-result wakes cannot start another model turn.
-Admit only the recorded corrective turn; it may consume descendant evidence that arrived meanwhile.
-After seal, late descendant results are preserved server-side without automatically restarting the sealed owner.
-Prompts require children to await results needed for synthesis before submitting their candidate.
+During checking, a newly delivered descendant result cannot start a generic
+model turn. Admit only the recorded correction, which may consume newly
+arrived evidence. After sealing, preserve late results on the server without
+restarting the sealed session. Child prompts require waiting for results
+needed for synthesis before submitting a candidate.
 
-New accepted human input or explicit control takeover atomically terminates the original assignment as interrupted/unverified.
-Retain its candidate and takeover reason, preserve new input, and block automatic retirement of the taken-over session.
-An idempotent retry of the original input is not takeover. Passive readers do not take control.
-Update claim and claiming-subscription paths as well as submit; do not rely only on an ephemeral controller string.
-Stop seals interrupted without transferring ownership, and safe retirement remains eligible afterward.
-A stale Jev response cannot change any takeover/stop disposition.
+Human takeover means new accepted human input or an explicit action to take
+control by a client (a server API caller). Idempotent input retries are not
+takeover; clients that only observe do not take control.
 
-Evidence-only staleness consumes its attempt: use the one still-budgeted authorized correction or seal unverified.
-Never silently re-audit, reset counters, or leave checking without a responsible transition.
-On restart, in-flight audits/corrections become explicit unverified/interrupted outcomes rather than replaying effects.
-Handle the prefix after candidate turn.end but before its completion-hook record.
-Human takeover's retention disposition survives restart; ordinary queue recovery cannot silently rearm retirement.
+| Event | Proposed execution status | Proposed completion classification | Disposition |
+| --- | --- | --- | --- |
+| Human takeover | `interrupted` | `unverified` | Seal atomically; retain candidate and reason, preserve new input, and prevent automatic retirement |
+| Stop | `interrupted` | `interrupted` | Seal without transferring control; safe retirement stays eligible |
+| Restart during an in-flight audit | `done` | `unverified` | Preserve candidate; do not replay the audit |
+| Restart during an in-flight correction | `interrupted` | `interrupted` | Do not replay corrective effects |
 
-The local Task reader, remote Observation reader and passive accepted-task evidence must all wait for seal.
-Approval/activity forwarding during correction follows its actual current turn, not the original candidate's turn.
-Retain tree capacity while checking/correcting; release on proven terminal assignment, regardless of verification success.
-Legacy/persistent first-turn results remain stable across later human turns.
+Each session journals its own records. Multi-record writes are not atomic;
+code reading journals must tolerate partial changes within and across journals.
+
+- Make input submission (`submit`), explicit claims (`claim` via
+  `POST /sessions/{id}/claim`), and notification actions with `claim: true`
+  (`finish` in
+  [notifications.rs](../../../crates/ev-server/src/notifications.rs))
+  durably record human takeover and seal a checking assignment. Do not
+  detect takeover only from the in-memory `controller` string in
+  [ev-session/lib.rs](../../../crates/ev-session/src/lib.rs).
+- Reject stale Jev responses after takeover or stop. Evidence-only staleness
+  consumes its audit attempt: use the still-budgeted correction or seal
+  `unverified`. Never silently re-audit, reset counters, or strand checking.
+- Handle a restart that leaves the journal ending after the candidate's
+  `turn.end` event but before the record that starts its completion check.
+  Treat that candidate as checking, not sealed. A human takeover's decision
+  to keep the session open survives restart; recovering queued input cannot
+  schedule retirement again.
+
+For task-scoped assignments, the local `Task` reader in
+[task.rs](../../../crates/ev-session/src/delegation/task.rs), the remote
+`Observation` reader in
+[remote_children.rs](../../../crates/ev-session/src/remote_children.rs), and
+the passive task evidence that `accepted_delegated_task` in
+[ev-session/coordination.rs][session-coordination] derives for capacity
+accounting must wait for sealing. Forward approvals and activity for the
+corrective turn, not the candidate's turn. Hold capacity while checking or
+correcting; release it on proven terminal evidence.
 
 ## Safe retirement and ownership
 
-Automatic eligibility requires a sealed task-scoped outcome durably copied to its immediate parent.
-Parent model consumption is not required. Confirm an actual matching parent record, not a refused append or caller claim.
-If parent recording fails, keep the child/evidence and resume observation until the result can be preserved.
-Derive pending retirement from lifetime, terminal result and missing confirmed closure/cleanup; avoid a duplicate request workflow.
-An explicit archive request may record its own intent because it is a separate decision.
+Require a matching durable immediate-parent record of the sealed task-scoped
+outcome, not a refused append or caller claim. The parent model need not
+consume it. If recording fails, retain the child and evidence and observe.
 
-The child server validates exact origin and terminal assignment evidence before a narrow owned-child operation.
-Read other-owner/remote facts outside locks; then revalidate identities/revisions and fence admissions under the lifecycle lock.
-The close predicate requires all of the following:
+Derive pending retirement from lifetime, terminal result, and missing
+confirmed archival or cleanup; do not duplicate it in a request workflow.
+An explicit archive request may record intent as a separate decision.
 
-- No active turn, queued input, audit/correction, goal, voice or background operation requiring the session.
-- No running/unobserved shell or in-use resource whose closure would discard work.
-- No unresolved process-tracking or external-effect uncertainty that would make cleanup unsafe.
-- No open owned child session or unresolved child-retirement obligation.
-- No human takeover or stale controller/admission state.
+The child's server validates exact origin and terminal assignment evidence
+before an owned-child operation. Read facts from other sessions and servers
+outside locks. Then revalidate identities and revisions under the lifecycle
+lock, which serializes lifecycle changes. Fence admissions there: prevent
+new work from entering between the safety check and archival.
 
-Do not use generic close to cancel work or discard input to force this predicate true.
-Do not use generic archive defaults to remove a managed checkout or volume.
-Append existing close state, retain files/history/blobs, and run retryable session-owned resource cleanup.
-Expose closed-with-cleanup-pending separately from confirmed retirement; a sent request is not success.
-Leave workspace disposition retained/pending, not falsely recorded as completed removal or fabricated archive review.
-Managed/pod cases must prove a preserve-files path or expose a blocker; new delegation support is outside scope.
+The close predicate, the conditions for safe archival, requires:
 
-Retire nested task sessions bottom-up. Open persistent descendants pin ancestors; display the blocking ID.
-No implicit reparenting, detachment, cascading stop or source-child ownership transferred to forks.
-Parent close rejects unresolved retirement obligations rather than orphaning them; root sessions still never auto-close.
-Terminal task capacity does not stay occupied solely because conversation retirement is blocked.
+- No active turn, queued input, audit, correction, goal, voice operation,
+  or background operation requiring the session.
+- No running or unobserved shell process, or in-use resource whose closure
+  discards work.
+- No unresolved process-tracking or external-effect uncertainty.
+- No open owned child or unresolved child-retirement obligation.
+- No human takeover, stale controller state, or stale admission state.
+
+Do not cancel work or discard input through generic close to satisfy the
+predicate. Do not remove a managed workspace (a provisioned Git checkout)
+or volume (a server-owned file directory) through generic archive defaults.
+Append existing `close` state, retain files, journal, and blobs, and retry
+session-owned resource cleanup. Distinguish status `closed` with cleanup
+pending from confirmed retirement; a sent request is not success.
+
+Keep workspace disposition retained or pending, not falsely removed or
+reviewed. Managed-workspace sessions and pod sessions must prove file
+preservation or expose a blocker.
+
+Retire nested task sessions bottom-up. Open persistent descendants block
+ancestor retirement; display the blocking ID. Do not implicitly reparent,
+detach, cascade stop, or transfer source-child ownership to forks. Reject
+parent `close` with unresolved retirement obligations. Roots never archive
+automatically, and blocked retirement alone does not occupy task capacity.
 
 ## Remote contract and scheduling
 
-Negotiate support for lifetime, sealed completion and retirement before new remote task-mode launch.
-Additive capability/event fields are frozen and fixture-tested in T-001 before exposure; API names are proposals.
-Missing capability is unsupported, not inferred from a server ignoring unknown fields.
-Refuse before task launch and offer explicit persistent legacy mode; never silently downgrade the default.
+Negotiate lifetime, sealed completion, and retirement support before remote
+task launch. Freeze the additive capability and event fields that T-001 in
+[Implementation tasks](tasks.md) defines, and cover them with fixture tests
+before exposure. API names are proposals. Missing capability means
+unsupported; ignored unknown fields do not prove support. Refuse before
+launch and offer explicit persistent mode; never silently downgrade.
 
-Proposed native calls:
+Illustrative proposed `subagent` tool arguments, one call per line:
 
-```json
+```text
 {"task":"investigate the regression","lifetime":"task"}
 {"task":"retain this investigation","lifetime":"persistent"}
 {"session":"<immediately owned child>","action":"archive"}
 ```
 
-Archive validates settlement/ownership and is idempotent; it cannot force-stop or delete files.
-Stop requests interruption; wait observes task completion. Task+session remains invalid.
-The internal retirement operation uses trusted existing coordination/client transport with exact bindings.
-It is not a new arbitrary-session public mutation or a claim of cryptographic parent authentication.
-A model-provided ID, client label or transcript is insufficient origin proof.
+The proposed archive action validates assignment settlement and ownership,
+is idempotent, and cannot force-stop or delete files.
+[Subagents](../../subagents.md) describes existing stop and bounded wait.
+In [delegation.rs](../../../crates/ev-session/src/delegation.rs),
+`subagent` rejects a call that passes both `task` and `session`.
 
-Extend existing bounded follower/coordinator scheduling after terminal results and on recovery.
-No per-child cleanup thread, duplicate workflow database, model cleanup turn or heartbeat journal.
-For transient retirement failures, use eight attempts with 1, 2, 4, 8, 16, 30, 30-second retry intervals.
-Then pause retries with a visible reason until explicit archive retry or reconnection; do not poll indefinitely.
-Use existing three-second coordination deadlines and cancellation; no slow I/O under session locks.
-Lost replies reconcile the exact child's close/cleanup state before acknowledging retirement.
-Missing journals, incomplete replay and unavailable peers do not prove successful archival.
-Unload cannot discard an obligation; shutdown cancels/joins owned operations and preserves durable recovery facts.
+Send internal retirement over the server-to-server coordination protocol
+([Subagents](../../subagents.md#server-coordination-protocol)) and client
+transport, both bound to the child's exact origin. This is neither a new
+arbitrary-session mutation nor cryptographic parent authentication. A
+model-provided ID, client label, or session text does not prove origin.
+
+- Extend existing bounded follower scheduling, which launches and observes
+  children, and coordinator scheduling, which manages tree admission and
+  ownership facts. Schedule retirement after terminal results and on recovery.
+- Add no per-child cleanup thread, duplicate workflow database, model cleanup
+  turn, or heartbeat journal.
+- For transient retirement failures, allow eight attempts separated by
+  1 s, 2 s, 4 s, 8 s, 16 s, 30 s, and 30 s. Then pause with a visible reason
+  until explicit archive retry or reconnection; do not poll indefinitely.
+- Use cancellation and the existing 3 s per-hop deadline, `HOP_TIMEOUT` in
+  [ev-session/coordination.rs][session-coordination].
+  Keep slow input and output outside session locks.
+- After a lost reply, reconcile the exact child's archival and cleanup state
+  before confirming retirement. Replay sends prior events first; incomplete
+  replay, missing journals, and unavailable peers do not prove archival.
+- Unload cannot discard an obligation. Shutdown cancels and joins owned
+  operations, preserving durable recovery facts.
 
 ## Source map and rollout
 
-Baseline paths below are under crates/; they are integration evidence, not new file-layout mandates.
+A fold builds state from events. These links identify integration points.
 
 | Area | Existing integration points |
 | --- | --- |
-| Authority/fold | ev-protocol event.rs, state.rs, state/admission.rs, authority.rs, authority/message.rs, authority/text.rs |
-| Launch and child evidence | ev-session delegation.rs, delegation/follow.rs, delegation/task.rs, remote_children.rs |
-| Audit and admission | ev-session runtime.rs, goals.rs, lib.rs submit/claim/interrupt/recover; ev-provider audit.rs |
-| Capacity and remote ownership | ev-session coordination.rs, root_ledger.rs; ev-protocol coordination.rs |
-| Closure and recovery | ev-session lifecycle.rs, unload.rs; ev-tools resource/shell close paths |
-| Presentation | ev-client session info; ev-view root/listing.rs, root/ancestry.rs, archives and task/result rendering |
+| Authority and fold | [event.rs](../../../crates/ev-protocol/src/event.rs), [state.rs](../../../crates/ev-protocol/src/state.rs), [admission.rs](../../../crates/ev-protocol/src/state/admission.rs), [authority.rs](../../../crates/ev-protocol/src/authority.rs), [message.rs](../../../crates/ev-protocol/src/authority/message.rs), and [text.rs](../../../crates/ev-protocol/src/authority/text.rs) |
+| Launch and child evidence | [delegation.rs](../../../crates/ev-session/src/delegation.rs), [follow.rs](../../../crates/ev-session/src/delegation/follow.rs), [task.rs](../../../crates/ev-session/src/delegation/task.rs), and [remote_children.rs](../../../crates/ev-session/src/remote_children.rs) |
+| Audit and admission | [runtime.rs](../../../crates/ev-session/src/runtime.rs), [goals.rs](../../../crates/ev-session/src/goals.rs), [background.rs](../../../crates/ev-session/src/background.rs), [audits.rs](../../../crates/ev-session/src/background/audits.rs), `submit`, `claim`, `interrupt`, and `recover` in [ev-session/lib.rs](../../../crates/ev-session/src/lib.rs), and [audit.rs](../../../crates/ev-provider/src/audit.rs) |
+| Capacity and remote ownership | [ev-session/coordination.rs](../../../crates/ev-session/src/coordination.rs), [root_ledger.rs](../../../crates/ev-session/src/root_ledger.rs), and [ev-protocol/coordination.rs](../../../crates/ev-protocol/src/coordination.rs) |
+| Closure and recovery | [lifecycle.rs](../../../crates/ev-session/src/lifecycle.rs), [unload.rs](../../../crates/ev-session/src/unload.rs), resource cleanup in [ev-tools/lib.rs](../../../crates/ev-tools/src/lib.rs), and [shell.rs](../../../crates/ev-tools/src/shell.rs) |
+| Presentation | `SessionInfo` in [bodies.rs](../../../crates/ev-client/src/bodies.rs), [listing.rs](../../../crates/ev-view/src/root/listing.rs), [ancestry.rs](../../../crates/ev-view/src/root/ancestry.rs), archives in [archives.rs](../../../crates/ev-view/src/archives.rs), and task cards in [cards.rs](../../../crates/ev-view/src/cards.rs) |
 
-Add protocol/fixture compatibility first, then completion and every result consumer, then retirement and surfaces.
-Expose default task launch only when the owning server supports the whole contract; no partial default rollout.
-Do not migrate historical sessions or activate new cleanup during mere passive history reads.
-Update compiled native parent/child instructions and docs/subagents.md after behavior is implemented.
-Reuse existing account-owner identity; no dependency on the proposed fleet filesystem endpoints is required.
+Add protocol and fixture compatibility, then completion and all result
+consumers, then retirement and presentation. Require the whole contract for
+default task launch; passive reads cannot migrate sessions or activate cleanup.
+
+When this ships, update the parent and child model instructions built into
+the server and [Subagents](../../subagents.md). For retirement, identify
+accounts with [Owner identity](../../http-api.md#owner-identity), not the
+endpoints in [Fleet file workspaces: filesystem contract][filesystem-contract].
+
+[filesystem-contract]: ../001-fleet-file-workspaces/filesystem.md
+[session-coordination]: ../../../crates/ev-session/src/coordination.rs

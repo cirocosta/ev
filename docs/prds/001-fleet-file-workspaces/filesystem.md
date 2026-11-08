@@ -1,221 +1,300 @@
-# Proposed fleet filesystem contract
+# Fleet file workspaces: filesystem contract
 
-This is a design to implement, not an existing API reference. T-102 freezes the
-wire schema, concrete limits and route table before server mutation work.
+This companion to the [Fleet file workspaces](../001-fleet-file-workspaces.md)
+product requirements document (PRD) proposes a filesystem contract that is
+not shipped: authenticated file access without a session. A session is one
+unit of agent work that the ev server owns.
 
-## Verified baseline
+The viewer, ev's macOS desktop app, uses a session for its
+[file editor](../../ev-view/documents.md#the-file-editor) reads and saves.
+A save can fail because that session is archived even when the file is
+writable. The proposal lets you browse files the server's operating system
+(OS) account can reach and edit supported text without a session.
 
-- `ev-server/src/routes.rs:190-202`: session/skill text, directory, Git and image routes.
-- `ev-server/src/api.rs:161-235`: trusted Unix socket, bearer or owner-device authentication.
-- `ev-session/src/files.rs:150-219`: captured-skill resolution, session action and idle-save gate.
-- `ev-session/src/files.rs:223-318`: temporary write, version recheck, rename and uncertain post-commit errors.
-- `ev-client/src/file.rs`: no automatic save retries; no general filesystem mutation client.
-- Text currently means regular UTF-8 without NUL, at most 1 MiB. Images are bounded separately.
-- Existing list/picker code is not complete enumeration: limits, ignored paths,
-  hidden-directory skipping, symlink omission and non-UTF-8 errors apply.
+Read [Requirements](requests.md) first and
+[HTTP API routes](../../http-api-routes.md) for existing endpoints.
+Task [T-102](core-tasks.md) defines filesystem authority, schemas, and
+guarantees. It must specify request and response formats, limits, and routes
+before enabling new routes that change files. T-numbers name tasks in
+[Core tasks](core-tasks.md) and [Management tasks](management-tasks.md).
+
+## Current behavior
+
+The proposal builds on these routes and checks. A client calls the server API.
+
+- `table` in [routes.rs](../../../crates/ev-server/src/routes.rs) registers
+  session and skill text, directory, Git status, and image routes. A skill
+  is a directory containing a `SKILL.md` that a session can load.
+- [Reach the server](../../http-api.md#reach-the-server) explains trusted
+  Unix-socket, bearer-token, and owner-device authentication.
+- `Session::read_file`, `Session::skill_root`, and `Session::save_file_at` in
+  [ev-session/src/files.rs](../../../crates/ev-session/src/files.rs) provide
+  text access. The captured skill catalog is the list of skills recorded
+  in session state. Text must be regular UTF-8 without NUL and, on Unix,
+  without setuid, setgid, or sticky bits. Editor saves refuse session
+  journals, the server's append-only, durable records of session events.
+- A pod is the isolated place for a pod session's core tools. A host session
+  has no pod; its core tools run on the server's host under the server account.
+  For pod-session saves, `Session::save_file` in
+  [ev-session/src/files.rs](../../../crates/ev-session/src/files.rs) returns
+  409 `conflict` before archive; archived sessions refuse every save.
+- Human saves, made by a person in the editor, run during a turn (from
+  model input through final reply) without pausing or interrupting it.
+  `Session::action` in [lib.rs](../../../crates/ev-session/src/lib.rs) checks
+  archive state, control, and managed workspace readiness. A managed
+  workspace is the Git checkout ev provisions from a Git
+  [input](../../sessions.md#inputs), a named source copied into the session's
+  working directory. The controller is the client with exclusive session
+  control. A concurrent save in the same session gets 409 `conflict`.
+- `coordinate` in
+  [coordination.rs](../../../crates/ev-tools/src/files/coordination.rs)
+  serializes writes from ev's file tools and editor saves to the same
+  resolved target within the server process. Shell commands and other
+  programs do not take part.
+- `Session::replace_file_at` and `file_version` in
+  [ev-session/src/files.rs](../../../crates/ev-session/src/files.rs)
+  implement versioned saves: stage text, preserve ordinary permissions,
+  recheck its version, rename the temporary file, and journal `file.edit`.
+  Versions hash size and content with SHA-256, plus device, inode, and
+  modification time on Unix. Failed version confirmation, journaling, or
+  directory sync returns `saved_uncertain`: replacement occurred but
+  confirmation or durability failed. Reload before retrying.
+- `list`, `all`, `directory`, and `image` in
+  [ev-server/src/files.rs](../../../crates/ev-server/src/files.rs) implement
+  browsing and image reads. Directory listings keep only directories and
+  regular files and omit `.git`. The Git-backed `all` picker uses
+  `git ls-files`, can list symlinks, and excludes ignored untracked paths.
+  Directory responses return at most 2000 entries; `all` returns at most
+  50,000 paths. Both include a `truncated` flag. Encountering a non-UTF-8 name
+  aborts the whole request with 400 `invalid`, not a partial response.
+  If Git listing fails, `all` walks directories, skipping hidden ones and
+  `node_modules`; it sets `truncated` above directory depth 64 (root depth 0).
+- `Client::save_file` and `Client::save_skill_file` in
+  [file.rs](../../../crates/ev-client/src/file.rs) do not retry saves
+  automatically. The client has no general filesystem mutation interface.
+
+| Route family | Path base | Absolute paths, `..`, `.git` | Content size ceiling |
+| --- | --- | --- | --- |
+| Host-session text read and save (no pod) | Any path the server account can reach; relative paths use the session's working directory | Allowed | 1 MiB |
+| Pod-session text read | The session's working directory | Refused | 1 MiB |
+| Skill text read and save | Directories of skills in the captured catalog | Refused | 1 MiB |
+| Session directory listing and image | The session's working directory | Refused; no links followed below it | Images: 8 MiB |
 
 ## Authority and identity
 
-The human acts through the owning machine's EVServe OS account. A connection to
-machine A must never reinterpret a path against machine B or the viewer's disk.
-The initial explorer cwd is not an authorization sandbox.
+A machine is a reachable host running a server. Its proposed file authority
+is the server's OS account; supported operations cannot exceed that account's
+permissions. A connection to machine A never resolves paths on machine B or
+the viewer's disk. The viewer's file explorer uses its initial working
+directory for navigation, not as an authorization sandbox.
 
-Use a typed filesystem origin containing stable server/machine identity and an
-explicit namespace. Machine filesystem access is independent of session
-execution/control. Existing session-workspace and captured-skill namespaces
-remain adapters with their current identity and lifecycle checks. Pod paths
-are a different authority; never resolve a pod path on the host by accident.
+A filesystem origin identifies a stable server and namespace: machine files,
+session files, or captured skill files. Machine access must not depend on
+session execution or control. Existing session and skill file routes keep
+their identity and lifecycle checks. Pod paths belong to another authority;
+never resolve them on the host by accident.
 
-A server-issued resource reference binds namespace, resolved identity and path
-representation. Authenticate and revalidate policy on every request; possession
-of a handle is not authorization. Endpoint addresses and client IDs are not
-durable identity. Reconnect replaces transport, never a dirty document's origin.
+A resource reference is a server-issued file handle binding namespace,
+resolved identity (such as device and inode), and a lossless path. Authenticate
+and revalidate policy on every request; handles are not authorization.
+Endpoint addresses and client IDs are not durable identity. Reconnection
+replaces transport, not a dirty document's origin (dirty means unsaved edits).
 
-Define the operation authority as the stable server-owner domain: server
-identity plus owning OS account. Existing trusted-socket, bearer and owner-device
-admission all admit that owner domain; they do not establish distinct human
-identities. Admitted owner clients may query that domain's operation records.
-Token rotation/reconnect preserves the domain; server identity/account changes
-do not. T-102 must expose this authenticated context explicitly and test each
-transport. Do not derive it from `X-Ev-Client` or invent per-device isolation.
+Drafts are unsaved edits the viewer holds only in memory. [T-103](core-tasks.md)
+proposes persistence for restart recovery. Before storage, specify a
+versioned key: server installation and OS-account identity, origin
+namespace, and resolved resource and path identity. Map session and skill
+origins onto it, including alias collisions. Aliases are different paths
+to one file via symlinks, hard links, or `..`. Each file gets one mutable
+document model in the proposal. Duplicate opens focus an existing view;
+explicit splits share buffer and undo with independent selection and scroll.
+Keep all drafts resolving to one file; reconcile, never choose by timestamp.
 
-Freeze a versioned recovery key before persisting new drafts: server-owner
-domain, origin namespace and resolved resource/path identity. Define legacy
-session/skill-key migration and alias collisions. One mutable document model
-owns each resolved file; duplicate opens focus an existing mount, while an
-explicit split shares buffer/undo state with independent view selection/scroll.
-If two recovered dirty records resolve to one file, preserve both versions and
-require explicit reconciliation; never select one by timestamp and discard the other.
+The server exposes `owner_domain`, the installation and OS-account identity.
+[Owner identity](../../http-api.md#owner-identity) explains persistence and
+transport. T-102 must bind resource references, draft recovery keys, and
+[operation records](#mutation-evidence-durability-and-retries) to this domain.
+Admitted clients share records. `X-Ev-Client` is a client's label for itself,
+not authority or per-device isolation.
 
-The server advertises filesystem operations and limits on an authenticated
-capability surface. Enable account-wide human filesystem access explicitly;
-use existing transport authentication, not an `X-Ev-Client` naming convention.
-Keep model-tool approval paths unchanged and avoid claims of isolation from
-arbitrary code already running under the same OS account.
+The server lists supported operations and limits in authenticated capabilities.
+Approvals (a person's yes or no on one model tool call) stay unchanged.
+The proposal does not isolate files from other programs under that OS account.
 
 ## Proposed API families
 
-Reserve an additive `/v1/fs/...` family, subject to T-102 route review. The
-existing `/v1/sessions/{id}/file` and skill routes remain compatible adapters.
-All filesystem endpoints are proposals until implemented and documented.
+The additive `/v1/fs/...` routes are proposed, not registered. T-102 must
+review them. Existing session and skill routes retain wire compatibility;
+adapting them to session-independent transactions is also proposed.
 
-| Surface          | Contract                                                                                              |
-| ---------------- | ----------------------------------------------------------------------------------------------------- |
-| capabilities     | Supported operations, path codecs, bounds, metadata/link guarantees, read/write reasons               |
-| resolve / stat   | Resolve explicit origin/path; report object type, identity, version, permissions, size and link facts |
-| entries          | Complete paginated directory listing; stable cursor rules and explicit invalidation                   |
-| content          | Bounded text/range reads; version returned with representation                                        |
-| mutations        | Typed create/replace/patch/mkdir/rename/move/copy/delete requests with operation ID and preconditions |
-| operations/{id}  | Durable known operation outcome or explicit expired/unknown result; no inferred failure               |
-| transfers        | Bounded binary upload/download and cross-origin copy jobs; progress, cancel and reconciliation        |
-| search           | Bounded filename/content search with scope, limits, continuation and partial-result facts             |
-| changes          | Bounded watch/invalidation stream with reconnect token and overflow/rescan indication                 |
-| metadata / links | Negotiated ordinary mode, timestamp, link and platform-metadata operations                            |
+| Surface | Contract |
+| --- | --- |
+| capabilities | Supported operations, lossless path encodings, bounds, metadata and link guarantees, and reasons for read or write restrictions |
+| resolve and stat | Explicit origin and path, object type, identity, version, permissions, size, and link facts |
+| entries | Complete paginated listing, stable cursor rules, and explicit invalidation |
+| content | Bounded text or range reads with a version for the returned representation |
+| mutations | Typed requests with an operation ID and preconditions |
+| operations | Issue and durably register an operation ID before a mutation; query its known, expired, or unknown outcome by ID, never inferred failure |
+| transfers | Bounded binary upload, download, and cross-origin copy jobs with progress, cancellation, and reconciliation |
+| search | Bounded filename and content search with scope, continuation, and partial-result facts |
+| changes | Bounded invalidation stream with a reconnect token and overflow or rescan indication |
+| metadata and links | Negotiated mode, timestamp, link, and platform-metadata operations |
 
-Common response facts: machine/origin, resource/path identity, returned version,
-operation ID where relevant, completeness/continuation, and capability/reason.
-Errors use stable codes; UI does not infer type by matching English prose.
-Separate not-found, not-regular, denied, unsupported, too-large, invalid-path,
-conflict, replaced-root, offline, partial, cancelled and unknown outcome.
+Responses carry origin, resource, path, version, relevant operation ID,
+completeness, continuation, and capability restrictions. Proposed codes,
+not English prose, identify errors: `not_found`, `not_regular`, `denied`,
+`unsupported`, `too_large`, `invalid_path`, `conflict`, `replaced_root`,
+`offline`, `partial`, `cancelled`, and `unknown_outcome`. T-102 freezes them.
 
-## Complete operation matrix and rollout
+## Operation matrix and rollout
 
-| Operation              | First supported contract                                                   | Later extension / limit                                                 |
-| ---------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| stat / lstat / resolve | Explicit type, resource identity, version and advisory capabilities        | Lossless platform path and metadata facts                               |
-| list                   | Complete paginated entries, including explicit hidden/ignored filters      | Watch-backed invalidation; never picker-style silent omission           |
-| text read              | Bounded UTF-8 read, baseline/version, no Git subprocess requirement        | Range/paged preview with negotiated limits                              |
-| create text            | Create-only; parent exists; never overwrite                                | Template/empty new-file UX and explicit intermediate-directory creation |
-| replace text           | Existing-file version precondition, atomic publication where supported     | Metadata-preserving policies; hard-link behavior explicitly negotiated  |
-| patch                  | Versioned server-validated edits; one atomic resulting text replacement    | No unversioned search/replace against a moving target                   |
-| mkdir                  | Create-only, explicit parents flag and result for each created directory   | Idempotent reconciliation, not blind retry                              |
-| rename / move          | Same-origin no-clobber default; source and destination preconditions       | Cross-filesystem move is copy plus explicit source deletion             |
-| copy                   | Explicit destination/overwrite policy, recursive limits and progress       | Cross-machine transfer with separate source/destination authorities     |
-| delete                 | Permanent, exact target/version, explicit recursive scope and confirmation | Batch partial results; no trash and no silent fallback behavior         |
-| name/content search    | Explicit root, include/exclude/hidden/link policy, limits and continuation | Cancellation and bounded incremental results                            |
-| binary / large files   | Stream/range download and staged upload; bounded memory                    | Resume only against identified content and an operation status contract |
-| symlinks               | lstat/readlink first; explicit follow versus operate-on-link choice        | Create/update links only with server-side path/race policy              |
-| permissions / metadata | Ordinary chmod/timestamps where OS permits; advertise exact support        | ACL/xattr/ownership preservation or explicit refusal, never silent loss |
-| change feed            | Cache invalidation only; bounded subscription and rescan on overflow       | No promise to observe every intermediate write or authorize a mutation  |
+| Operation | First supported contract | Extension or limit |
+| --- | --- | --- |
+| stat, lstat, and resolve | Type, resource identity, version, and advisory capabilities | Lossless platform paths and metadata facts |
+| list | Complete pages with explicit hidden and ignored filters | Watch-backed invalidation, never silent picker omissions |
+| text read | Bounded UTF-8 read returning loaded file content (the editor baseline) and a version, independent of Git | Range or paged preview with negotiated limits |
+| create text | Create-only, existing parent, no overwrite | Templates, empty files, and explicit intermediate-directory creation |
+| replace text | Existing-file version precondition and atomic publication where supported | Negotiated metadata and hard-link behavior |
+| patch | Versioned server-validated edits producing one atomic text replacement | No unversioned search and replace against a moving target |
+| mkdir | Create-only with an explicit parents flag and a result per created directory | Reconciliation instead of blind retry |
+| rename and move | Same-origin no-clobber default, with source and destination preconditions | Cross-filesystem movement requires copy and separate source deletion |
+| copy | Explicit destination and overwrite policy, recursive limits, and progress | Cross-machine transfer uses separate source and destination authorities |
+| delete | Permanent, exact target and version, confirmed recursive scope | Bounded batch partial results, no trash or silent fallback |
+| filename and content search | Explicit root, inclusion, exclusion, hidden-entry and link policies, limits, and continuation | Cancellation and bounded incremental results |
+| binary and large files | Stream or range download and staged upload with bounded memory | Resume only against identified content and operation status |
+| symlinks | lstat and readlink, with an explicit follow or operate-on-link choice | Link creation and updates require server-side path-race policy |
+| permissions and metadata | Ordinary modes and timestamps where the OS permits | Richer preservation or explicit refusal |
+| change feed | Cache invalidation, bounded subscriptions, and rescan on overflow | No guarantee of observing every intermediate write or authorizing mutations |
 
-Minimum type/link/lossless-name representation and metadata/hard-link detection
-are core T-105 gates, not deferred safety work. Early listing is complete only
-if it represents every supported entry or explicitly reports a limitation.
-Before replacement, preserve promised metadata or refuse with a precise reason.
-Later T-204/T-205 add richer operations, not retroactive protection.
-
-Special devices, sockets, FIFOs and a general privileged ownership API are not
-part of the editor. Represent them truthfully and refuse unsupported content
-operations without blocking on device reads. Do not advertise arbitrary-file
-text editing simply because a binary download is possible.
+Entry types, links, lossless names, metadata detection, and hard-link
+detection are core [T-105](core-tasks.md) gates. Listings must represent every
+supported entry or report a limitation. [T-204](management-tasks.md) and
+[T-205](management-tasks.md) add operations; they do not defer these safeguards.
 
 ## Paths and filesystem semantics
 
-- Carry invocation spelling and server-resolved identity separately.
-- Local launch captures cwd before spawning. A remote relative path requires
-  an explicit remote cwd; do not transplant a local cwd to another host.
-- Whole-account access does not justify unsafe string-prefix checks. Traverse
-  through validated descriptors/handles and verify the intended object at use.
-- Resolve links on the server, show link/target facts, and make the mutation
-  target explicit. Never reinterpret a displayed symlink as permission to
-  replace its target silently. Test link swaps and replaced parent directories.
-- Preserve case and Unicode spelling. Do not normalize two distinct names into
-  one identity. For Unix non-UTF-8 names use a negotiated lossless path codec;
-  legacy UTF-8-only clients must refuse explicitly rather than replace bytes.
-- Machine APIs do not inherit the legacy blanket `.git` exclusion accidentally;
-  they follow the approved account scope and operation confirmation contract.
-- Managed workspace readiness/removal and pod ownership remain explicit facts.
-  Do not use a path alias to circumvent a lifecycle refusal in that namespace.
-- Evaluate root removal/replacement and mount changes before reusing handles.
+- Keep the caller's path text separate from its server-resolved identity.
+- Proposed `ev view <file>` captures the CLI's working directory before the
+  viewer detaches. Remote relative paths require a remote working directory.
+- Traverse validated descriptors or handles and verify the object at use.
+  Account-wide access does not justify unsafe string-prefix checks.
+- Resolve links on the server, report link and target facts, and make the
+  mutation target explicit. Test link swaps and replaced parent directories.
+- Preserve case and Unicode spelling. Do not merge distinct names through
+  normalization. Negotiate lossless encoding for Unix non-UTF-8 names;
+  UTF-8-only clients must refuse them rather than replace bytes.
+- Proposed machine file routes can reach `.git`, like host-session saves.
+  They use OS permissions and confirmation for destructive actions, not the
+  `.git` refusal of existing session directory and image routes.
+- Keep managed workspace readiness and removal checks and pod ownership.
+  Different paths must not bypass lifecycle refusals in those namespaces.
+- Check root removal, replacement, and mount changes before reusing references.
 
 ## Immediate saves and concurrent writers
 
-Human saves do not claim, pause or interrupt a session. Remove session idleness
-as the authority only after extracting the filesystem transaction boundary.
-Do not delete one `if` and retain hidden dependence on session closure/control.
+A proposed session-independent transaction for human saves drops archive
+and control checks without claiming, pausing, or interrupting a session.
+Extract the transaction rather than bypassing a check in session-owned code.
 
-Keep the loaded baseline and version. Validate content and supported metadata
-before mutation, serialize participating writes per resource, stage content,
-recheck source/destination identity and preconditions, publish, then report a
-new version. Preserve concurrent typing in the editor while a snapshot saves.
+Keep the loaded baseline and its version. Validate content and supported
+metadata, serialize ev's own writes per resource, stage content,
+recheck source and destination identity and preconditions, publish, and
+return the new version. Preserve typing while a snapshot saves.
 
-The current recheck-plus-rename is not atomic compare-and-swap against arbitrary
-external writers. T-102/T-104 must state the actual guarantee and test the race
-window. Never claim a server lock prevents a shell, agent tool or another
-program from writing. Refuse detected stale writes; preserve all editor text.
-Explicit overwrite is a new user decision against a refreshed baseline, not a
-retry flag quietly appended to a failed request.
+The version recheck followed by rename is not atomic compare-and-swap
+against external writers. T-102 and [T-104](core-tasks.md) must specify the
+guarantee and test that race. Refuse detected stale writes and preserve
+editor text. Explicit overwrite requires a new decision against a refreshed
+baseline, not a retry flag attached to a failed request.
 
-Running sessions can receive bounded file-change evidence at a defined context
-boundary. The durable filesystem outcome must not depend on acquiring session
-control or successfully appending every affected session journal. Existing
-in-flight model context is not changed retroactively. Use the next context
-refresh/turn semantics explicitly and avoid injecting arbitrary file contents.
+Running sessions may receive bounded change evidence at a defined context
+boundary. A durable filesystem outcome must not depend on session control
+or on appending to the journal of every affected session. Define visibility
+at the next context refresh or turn; do not change in-flight model input
+retroactively or inject arbitrary file contents.
 
-## Mutation evidence, durability and retries
+## Mutation evidence, durability, and retries
 
-An operation ID is bound to the server-owner authority domain, origin, operation
-and request digest. Changed-payload reuse is rejected. Repeating an ID returns
-known evidence or an explicit unknown state; it never blindly executes an
-unresolved intent again. Publication followed by a crash can remain unknown
-after another writer changes the file. Reconciliation or explicit abandonment
-is required before a fresh user-directed attempt.
+Before mutating, request an operation ID from the server, bound to owner
+domain, origin, operation, and request digest, with expiry and an epoch that
+changes when older records cannot be trusted. Register it durably before
+effects; reject changed-payload reuse and unknown or unissued IDs.
 
-Use server-issued intent IDs with a validated validity epoch/expiry. Register
-intent durably before effects; an unknown/unissued ID cannot execute a mutation.
-Reject expired IDs even after detailed records are evicted, rather than treating
-them as fresh requests. T-102 freezes the bounded token/record scheme and tests
-restart, credential rotation and expiry. Do not build distributed transactions
-or retain unbounded tombstones. Expired status is unknown, not proof of no effect.
+Registration creates a not-started record. Only the first request that
+atomically and durably marks it started may execute effects. Subsequent
+requests query evidence without restarting execution.
 
-Separate validation/staging from publication. Record enough operation intent
-and outcome evidence to reconcile after crash or a lost response. Define the
-boundary between committed filesystem effects, durable operation evidence and
-optional session attribution. Do not report rollback unless the effect was
-actually rolled back. `saved_uncertain` remains compatible and actionable.
+```mermaid
+stateDiagram-v2
+  state "Not started" as NotStarted
+  [*] --> NotStarted: register ID
+  NotStarted --> Started: first request atomically marks started
+  Started --> Known: preconditions fail, refused
+  Started --> Known: effect published and recorded
+  Started --> Unknown: crash or evidence failure
+  Unknown --> Known: reconcile
+  Unknown --> [*]: abandon
+  NotStarted --> Expired: expiry
+  Known --> Expired: expiry
+  Unknown --> Expired: expiry
+```
 
-For delete/rename/create, require identity/existence preconditions in addition
-to an ID. A reused pathname can name another object after reconnect. A recursive
-operation freezes or explicitly describes its traversal/race policy, reports
-partial outcomes, and does not continue outside confirmed scope.
+Repeating an ID returns known evidence or an explicit unknown state. A
+crash after publication can leave the outcome unknown if another writer
+changes the file. Require reconciliation or explicit abandonment before a
+fresh user-directed attempt.
 
-Cross-machine move is never a single atomic operation. Copy/verify destination
-first; deletion is a separate confirmed step. Cancellation and partial failure
-leave identifiable source/destination state and reconciliation actions.
-No remote mutation is retried automatically because a progress timer expired.
+Reject expired IDs even after detailed records are evicted. T-102 freezes
+the bounded ID and record scheme and tests restart, credential rotation,
+and expiry. Do not require distributed transactions or keep a record of
+every expired ID forever. Expired status is unknown, not proof of no effect.
+
+Retain intent and outcome evidence for crashes and lost responses. Distinguish
+filesystem effects, durable operation records, and optional session attribution.
+Claim rollback only if it occurred; keep `saved_uncertain` actionable.
+
+Delete, rename, and create need an operation ID plus identity and existence
+preconditions for each source and destination. Path reuse can name another
+object. Specify recursive traversal and race policy, report partial outcomes,
+and stay within confirmed scope.
+
+Cross-machine move is not atomic. Copy and verify the destination first;
+source deletion is a separate confirmed step. Cancellation and partial
+failure leave identifiable source and destination state with reconciliation
+actions. A progress timeout must not trigger an automatic mutation retry.
 
 ## Metadata and content guarantees
 
-Preserve ordinary executable mode where supported. Detect hard links and
-platform metadata whose semantics differ under atomic replacement. Before
-rollout, prove preservation or refuse that save mode with a precise reason;
-do not silently lose ACLs, xattrs, ownership or hard-link relationships.
-Negotiated capabilities can explicitly omit operations not yet implemented.
+Preserve ordinary executable modes where supported. Detect hard links and
+metadata affected by atomic replacement. Before rollout, prove preservation
+or refuse the save mode with a precise reason. Never silently lose access
+control lists, extended attributes, ownership, or hard-link relationships.
 
-Bound request bodies, text decoding, directory pages, search results, transfer
-chunks, concurrent operations and operation history. Large directories and
-transfers must not allocate their entire contents on the UI thread. Symlinks,
-binary files and unsupported encodings still appear as truthful entries.
+Bound bodies, decoded text, directory pages, search results, transfer chunks,
+concurrency, and operation records. Never allocate whole large directories
+or transfers on the viewer's main thread. Show symlinks, binary files, and
+unsupported encodings truthfully. Represent devices, sockets, and named pipes,
+but refuse unsupported content operations without blocking on device reads.
+Binary download is not text editing. Privileged ownership APIs are out of scope.
 
-## Permanent-delete UX and API boundary
+## Permanent deletion and confirmation
 
-Confirmation shows machine, full target, object type, recursive scope and
-permanence. A batch shows the selected inventory and bounded partial results.
-Do not silently broaden "delete file" into recursive deletion. Dirty open
-buffers get a keep/cancel/reconcile choice before destructive actions. A path
-change between confirmation and execution triggers a conflict, not deletion of
-the replacement object. Confirmation is not a reusable broad authorization.
+Confirmation identifies machine, full target, object type, recursive scope,
+and permanence. Batches show the selected inventory and bounded partial
+results. Never broaden file deletion into recursive deletion. Offer to
+keep, cancel, or reconcile dirty buffers before destructive actions. A path
+change after confirmation causes a conflict, not deletion of a replacement
+object. Confirmation is not reusable broad authorization.
 
 ## Compatibility and migration
 
-1. Add negotiated capabilities and typed client support with old-server fallback.
-1. Implement machine authority and the transaction engine behind new routes.
-1. Adapt session/skill writes to the engine while retaining wire compatibility
-   and explicit origin/session attribution. Remove busy/control coupling only
-   when the new human-operation contract is established.
-1. Migrate the viewer to independent file origins/surfaces.
-1. Enable management/scale capabilities only as each operation passes its gates.
-1. Update the public HTTP route reference and client docs for actual behavior.
+1. Add negotiated capabilities, typed clients, and old-server fallback.
+2. Implement machine authority and session-independent transactions.
+3. Adapt session and skill writes with wire compatibility and origin and
+   session attribution once the human-operation contract is established.
+4. Migrate the viewer to independent file origins and surfaces.
+5. Gate management and scale operations on [Verification](verification.md).
+6. Document implemented behavior in the public route and client references.
 
-A mixed-version fleet must show disabled/unsupported operations honestly.
-Discovery or successful authentication alone does not prove write capability.
+When connected machines run different ev versions, show unavailable
+operations honestly. Discovery and authentication do not prove write capability.
