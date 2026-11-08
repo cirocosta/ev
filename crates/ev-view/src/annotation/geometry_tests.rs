@@ -244,6 +244,55 @@ fn every_drawing_tool_reaches_the_export() {
 }
 
 #[test]
+fn exported_text_keeps_overhanging_ink_and_clips_only_at_sheet_edges() {
+    use crate::annotation::text;
+
+    let source = Source {
+        pixels: RgbaImage::new(160, 128),
+    };
+    for (x, y) in [
+        (50., 20.),
+        (0., 20.),
+        (150., 20.),
+        (50., 0.),
+        (50., 100.),
+        (50.25, 20.75),
+    ] {
+        let label = text::Label {
+            text: "î",
+            x,
+            y,
+            size: 64.,
+            color: Color::Black.rgb(),
+        };
+        let reference = text::raster(&[label], 160, 128).unwrap();
+        assert!(reference.pixels().iter().any(|pixel| pixel.alpha() > 0));
+        let mark = Shape::text(
+            Color::Black,
+            Position { x, y },
+            label.size,
+            label.text.into(),
+            text::width(label.text, label.size),
+        );
+        let output = exported(&source, &[mark]);
+        let mismatches = output
+            .pixels()
+            .zip(reference.pixels())
+            .filter(|(actual, expected)| actual[3] != expected.alpha())
+            .count();
+        let samples: Vec<_> = output
+            .pixels()
+            .zip(reference.pixels())
+            .enumerate()
+            .filter(|(_, (actual, expected))| actual[3] != expected.alpha())
+            .take(12)
+            .map(|(i, (actual, expected))| (i % 160, i / 160, actual[3], expected.alpha()))
+            .collect();
+        assert_eq!(mismatches, 0, "alpha mismatches at ({x}, {y}): {samples:?}");
+    }
+}
+
+#[test]
 fn a_blank_sheet_is_white_and_inside_the_source_limits() {
     let source = Source::blank(64, 48);
     assert_eq!(source.pixels.dimensions(), (64, 48));

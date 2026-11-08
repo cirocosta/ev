@@ -696,21 +696,16 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, shape: &Shape) {
 /// Sets one label on the sheet. Its own small pixmap keeps the marks in the
 /// order they were drawn, and bounds what a long label can allocate.
 fn draw_text(pixmap: &mut tiny_skia::Pixmap, shape: &Shape, text: &Text) {
-    let Some((left, wide)) = span(text.at.x, text.width, pixmap.width()) else {
-        return;
-    };
-    let Some((top, tall)) = span(text.at.y, text.size * 1.4, pixmap.height()) else {
-        return;
-    };
-    let [_, red, green, blue] = shape.color.rgb().to_be_bytes();
     let label = crate::annotation::text::Label {
         text: &text.body,
-        x: text.at.x - left as f32,
-        y: text.at.y - top as f32,
+        x: text.at.x,
+        y: text.at.y,
         size: text.size,
-        color: u32::from_be_bytes([0, red, green, blue]),
+        color: shape.color.rgb(),
     };
-    let Some(layer) = crate::annotation::text::raster(&[label], wide, tall) else {
+    let Some((left, top, layer)) =
+        crate::annotation::text::raster_cropped(label, pixmap.width(), pixmap.height())
+    else {
         return;
     };
     pixmap.draw_pixmap(
@@ -721,17 +716,6 @@ fn draw_text(pixmap: &mut tiny_skia::Pixmap, shape: &Shape, text: &Text) {
         tiny_skia::Transform::identity(),
         None,
     );
-}
-
-/// The on-sheet part of `start`..`start + extent`, as first pixel and count.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn span(start: f32, extent: f32, limit: u32) -> Option<(i32, u32)> {
-    let low = start.max(0.).floor();
-    let high = (start + extent).min(limit as f32).ceil();
-    if !low.is_finite() || !high.is_finite() || high <= low {
-        return None;
-    }
-    Some((low as i32, (high - low) as u32))
 }
 
 // tiny-skia stores premultiplied channels; PNG and image store straight channels.
