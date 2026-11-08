@@ -12,11 +12,12 @@ pub mod text;
 use crate::icons::{self, Icon};
 use crate::theme;
 use ev_gui::{
-    Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, LineCap, LineJoin, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point,
-    RenderImage, StrokeOptions, Subscription, Window, canvas, div, point, prelude::*, px, rgb,
-    size,
+    Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, LineCap, LineJoin,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels,
+    Point, RenderImage, StrokeOptions, Subscription, Window, canvas, div, point, prelude::*, px,
+    rgb, size,
 };
+use ev_view_ui::editor::{Editor as LabelInput, EditorEvent as LabelEvent};
 use geometry::{
     Color, MAX_POINTS, MAX_SEGMENTS, MAX_SHAPES, Mark, POINT_GAP, Position, Shape, Stroke, Text,
     Tool, Weight,
@@ -229,6 +230,10 @@ pub struct Editor {
     additional: Vec<usize>,
     /// The label that keys are typing into, by index into `shapes`.
     editing: Option<usize>,
+    label_input: ev_gui::Entity<LabelInput>,
+    label_before: Option<Shape>,
+    _label_changes: Subscription,
+    label_events: Option<Subscription>,
     /// Whether the space bar is held, which makes a drag pan the sheet.
     pan_pending: bool,
     drag: Option<Drag>,
@@ -240,6 +245,15 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(image: Arc<RenderImage>, width: u32, height: u32, cx: &mut Context<Self>) -> Self {
+        let label_input = cx.new(|cx| {
+            LabelInput::new("", cx)
+                .single_line()
+                .max_bytes(geometry::MAX_TEXT)
+        });
+        let label_changes = cx.observe(&label_input, |this, _, cx| {
+            this.sync_label(cx);
+            cx.notify();
+        });
         Self {
             image,
             inline: false,
@@ -262,6 +276,10 @@ impl Editor {
             selected: None,
             additional: Vec::new(),
             editing: None,
+            label_input,
+            label_before: None,
+            _label_changes: label_changes,
+            label_events: None,
             pan_pending: false,
             drag: None,
             saving: false,
@@ -340,6 +358,9 @@ impl Editor {
         marks: Vec<(String, Shape)>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self.editing.is_some() {
+            return Err("Finish the current label edit before loading a scene".into());
+        }
         self.validate_scene(&marks)?;
         self.abandon_drag();
         (self.ids, self.shapes) = marks.into_iter().unzip();
@@ -396,7 +417,6 @@ impl Editor {
             return Ok(());
         }
         self.abandon_drag();
-        self.commit_text();
         let mut steps = Vec::with_capacity(additions.len());
         for (id, shape) in additions {
             self.ids.push(id.clone());
@@ -419,6 +439,11 @@ impl Editor {
         self.inline = true;
         self.tool = tool;
         self.color = color;
+    }
+
+    /// ancestor key handlers must leave text keys to the native label input.
+    pub fn is_editing_label(&self) -> bool {
+        self.editing.is_some()
     }
 
     /// Whether closing the editor would lose a mark, drawn or in progress.
@@ -445,7 +470,9 @@ impl Editor {
     /// Applies the marks, as the Apply button does. A label still being
     /// typed is part of them, and an empty one leaves nothing to apply.
     pub fn done(&mut self, cx: &mut Context<Self>) {
-        self.commit_text();
+        if !self.finish_label_edit(cx) {
+            return;
+        }
         if !self.enabled(Control::Done) {
             return;
         }
@@ -635,10 +662,14 @@ impl Editor {
 
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.seed_ids();
-        self.focus(window);
         if self.saving || !self.sheet().contains(&event.position) {
             return;
         }
+        if !self.finish_label_edit(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        self.focus(window);
         let at = self.position(event.position);
         if self.pan_pending {
             self.drag = Some(Drag::Pan {
@@ -649,9 +680,16 @@ impl Editor {
             cx.notify();
             return;
         }
-        self.commit_text();
         if self.tool == Tool::Select {
             let hit = self.mark_at(at);
+            if event.click_count == 2
+                && let Some(index) = hit
+                && self.shapes[index].label().is_some()
+            {
+                self.start_label(index, true, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if event.modifiers.shift {
                 let mut selection = self.selection();
                 if let Some(index) = hit {
@@ -715,8 +753,7 @@ impl Editor {
             self.ids.push(ev_client::new_input_id());
             self.additional.clear();
             self.selected = Some(self.shapes.len() - 1);
-            self.editing = self.selected;
-            self.drag = None;
+            self.start_label(self.shapes.len() - 1, false, window, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1118,11 +1155,20 @@ impl Editor {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            self.type_key(&event.keystroke);
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // the child owns text input, navigation, clipboard and composition keys.
+        if self.is_editing_label() {
+            return;
+        }
+        if !self.saving
+            && event.keystroke.key == "enter"
+            && !event.keystroke.modifiers.modified()
+            && self.selection().len() == 1
+            && let Some(index) = self.selected
+            && self.shapes[index].label().is_some()
+        {
+            self.start_label(index, true, window, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
         if event.keystroke.key == "space" {
@@ -1147,6 +1193,9 @@ impl Editor {
     }
 
     fn key_up(&mut self, event: &ev_gui::KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_editing_label() {
+            return;
+        }
         if event.keystroke.key == "space" {
             self.pan_pending = false;
             self.drag = None;
@@ -1330,7 +1379,14 @@ impl Editor {
                     let (fill, foreground) = control.hover_colors();
                     b.bg(fill).text_color(foreground)
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.control(control, cx)));
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.control(control, cx);
+                    if this.editing.is_some() {
+                        window.focus(&this.label_input.focus_handle(cx));
+                    } else {
+                        this.focus(window);
+                    }
+                }));
         }
         button
     }
@@ -1339,10 +1395,8 @@ impl Editor {
         if !self.enabled(control) {
             return;
         }
-        if matches!(control, Control::Undo | Control::Redo) {
-            // the label being typed is not a step yet: undo would take
-            // something else away.
-            self.commit_text();
+        if !self.finish_label_edit(cx) {
+            return;
         }
         match control {
             Control::Tool(tool) => self.tool = tool,
@@ -1359,87 +1413,101 @@ impl Editor {
         cx.notify();
     }
 
-    /// Types into the label being edited: Enter and Escape finish it,
-    /// Backspace takes the last character, and any printable key adds one.
-    fn type_key(&mut self, key: &ev_gui::Keystroke) {
-        match key.key.as_str() {
-            "enter" | "escape" => self.commit_text(),
-            "backspace" | "delete" => {
-                let Some((text, size)) = self.editing_label() else {
-                    return;
-                };
-                let mut chars: Vec<char> = text.chars().collect();
-                chars.pop();
-                let typed: String = chars.into_iter().collect();
-                self.set_edited(typed, size);
-            }
-            _ => {
-                // shift is how a capital letter arrives; other modifiers
-                // stay shortcuts, not text.
-                let modifiers = key.modifiers;
-                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
-                    return;
-                }
-                let (Some(typed), Some((text, size))) = (&key.key_char, self.editing_label())
-                else {
-                    return;
-                };
-                // the label's byte budget bounds what one mark can cost.
-                if text.len() + typed.len() > geometry::MAX_TEXT {
-                    return;
-                }
-                self.set_edited(format!("{text}{typed}"), size);
-            }
-        }
+    fn start_label(
+        &mut self,
+        index: usize,
+        existing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.abandon_drag();
+        self.set_selection(vec![index]);
+        self.label_before = existing.then(|| self.shapes[index].clone());
+        let body = self.shapes[index]
+            .label()
+            .expect("a text mark")
+            .body
+            .clone();
+        self.label_input
+            .update(cx, |input, cx| input.set_text(&body, cx));
+        self.editing = Some(index);
+        self.error = None;
+        self.pan_pending = false;
+        window.focus(&self.label_input.focus_handle(cx));
+        cx.notify();
     }
 
-    /// The text and size of the label being edited.
-    fn editing_label(&self) -> Option<(String, f32)> {
-        let index = self.editing?;
-        let text = self.shapes.get(index)?.label()?;
-        Some((text.body.to_string(), text.size))
-    }
-
-    fn set_edited(&mut self, typed: String, size: f32) {
-        let Some(index) = self.editing else {
+    /// provisional input is drawn by the child, never copied into the scene.
+    fn sync_label(&mut self, cx: &Context<Self>) {
+        let input = self.label_input.read(cx);
+        if input.is_composing() {
             return;
-        };
-        let width = text::width(&typed, size);
-        if let Some(shape) = self.shapes.get_mut(index)
+        }
+        if let Some(index) = self.editing
+            && let Some(shape) = self.shapes.get_mut(index)
             && let Mark::Text(text) = &mut shape.mark
         {
-            text.body = Arc::from(typed);
-            text.width = width;
+            text.body = Arc::from(input.text());
+            text.width = text::width(input.text(), text.size);
         }
     }
 
-    /// Finishes the label being edited: an empty one leaves no mark, and a
-    /// typed one becomes a step that undo can take back.
-    fn commit_text(&mut self) {
-        let Some(index) = self.editing.take() else {
-            return;
+    /// commits the current label as one history step before save or selection changes.
+    /// returns false with visible feedback if composition or an empty existing label
+    /// must be resolved first. callers must not save a scene when this returns false.
+    pub fn finish_label_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.editing else {
+            return true;
         };
-        let Some((typed, size)) = self
-            .shapes
-            .get(index)
-            .and_then(Shape::label)
-            .map(|text| (text.body.to_string(), text.size))
-        else {
-            return;
-        };
-        if typed.is_empty() {
+        if self.label_input.read(cx).is_composing() {
+            self.error = Some("Finish text composition before leaving this label.".into());
+            cx.notify();
+            return false;
+        }
+        self.sync_label(cx);
+        let after = self.shapes[index].clone();
+        if after.label().is_some_and(|text| text.body.is_empty()) && self.label_before.is_some() {
+            self.error =
+                Some("A label cannot be empty. Enter text or press Escape to cancel.".into());
+            cx.notify();
+            return false;
+        }
+        self.editing = None;
+        self.error = None;
+        if let Some(before) = self.label_before.take() {
+            if before != after {
+                self.record(Step::Replace {
+                    index,
+                    before,
+                    after,
+                });
+            }
+        } else if after.label().is_some_and(|text| text.body.is_empty()) {
             self.shapes.remove(index);
             self.ids.remove(index);
-            if self.selected == Some(index) {
-                self.selected = None;
+            self.set_selection(Vec::new());
+        } else {
+            self.record(Step::Add {
+                shape: after,
+                id: self.ids[index].clone(),
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    fn cancel_label(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.editing.take() {
+            if let Some(before) = self.label_before.take() {
+                self.shapes[index] = before;
+            } else {
+                self.shapes.remove(index);
+                self.ids.remove(index);
+                self.set_selection(Vec::new());
             }
-            return;
         }
-        self.set_edited(typed, size);
-        if let Some(shape) = self.shapes.get(index).cloned() {
-            let id = self.ids[index].clone();
-            self.record(Step::Add { shape, id });
-        }
+        self.error = None;
+        cx.notify();
     }
 
     fn choose_weight(&mut self, weight: Weight) {
@@ -1449,7 +1517,6 @@ impl Editor {
 
     /// Applies `change` to the selected mark as one undoable step.
     fn restyle(&mut self, change: impl Fn(&mut Shape)) {
-        self.commit_text();
         self.abandon_drag();
         let mut steps = Vec::new();
         for index in self.selection() {
@@ -1497,6 +1564,22 @@ impl Editor {
         if self.activation.is_some() {
             return;
         }
+        self.label_events = Some(cx.subscribe_in(
+            &self.label_input,
+            window,
+            |this, _, event, window, cx| match event {
+                LabelEvent::Send | LabelEvent::Queue => {
+                    if this.finish_label_edit(cx) {
+                        this.focus(window);
+                    }
+                }
+                LabelEvent::Interrupt => {
+                    this.cancel_label(cx);
+                    this.focus(window);
+                }
+                _ => {}
+            },
+        ));
         self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 // a key-up that never arrives must not leave the sheet
@@ -1648,11 +1731,15 @@ impl Render for Editor {
             .filter_map(|(index, shape)| {
                 let text = shape.label()?;
                 let editing = self.editing == Some(index);
-                (!text.body.is_empty() || editing)
+                (!text.body.is_empty() && !editing)
                     .then(|| (index, text.clone(), editing, shape.color))
             })
             .collect();
-        let selected = self.selection();
+        let selected = if self.editing.is_some() {
+            Vec::new()
+        } else {
+            self.selection()
+        };
         let selection = selected.first().and_then(|first| {
             let (mut low, mut high) = self.shapes.get(*first)?.bounds();
             for index in selected.iter().skip(1) {
@@ -1697,12 +1784,14 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
-            .children(
-                self.error
-                    .clone()
-                    .filter(|_| !self.inline)
-                    .map(|error| div().px_2().text_color(theme::danger()).child(error)),
-            )
+            .children(self.error.clone().filter(|_| !self.inline).map(|error| {
+                div()
+                    .id("annotation-error")
+                    .debug_selector(|| "annotation-error".into())
+                    .px_2()
+                    .text_color(theme::danger())
+                    .child(error)
+            }))
             .child(self.drawing(cx, selection, &labels))
     }
 }
@@ -1832,6 +1921,43 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(error)
             }))
+            .children(self.label_overlay())
+    }
+
+    /// the native editor lives in sheet coordinates and clips at the sheet edge.
+    fn label_overlay(&self) -> Option<impl IntoElement> {
+        let index = self.editing?;
+        let shape = self.shapes.get(index)?;
+        let text = shape.label()?;
+        let sheet = self.local();
+        let mask = visible(self.area, self.sheet());
+        let mask_origin = mask.origin - self.area.origin;
+        let offset = sheet.origin - mask_origin;
+        let scale = self.scale();
+        let font_size = (text.size * scale).max(1.);
+        Some(
+            div()
+                .absolute()
+                .left(mask_origin.x)
+                .top(mask_origin.y)
+                .w(mask.size.width)
+                .h(mask.size.height)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("annotation-label-input")
+                        .debug_selector(move || format!("annotation-text-{index}"))
+                        .absolute()
+                        .left(offset.x + px(text.at.x * scale))
+                        .top(offset.y + px(text.at.y * scale))
+                        .w(px(((self.width as f32 - text.at.x) * scale).max(font_size)))
+                        .text_size(px(font_size))
+                        .line_height(px(font_size * geometry::LABEL_LINE))
+                        .text_color(rgb(shape.color.rgb()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.label_input.clone()),
+                ),
+        )
     }
 
     /// The marks a frame paints, the one being drawn last.

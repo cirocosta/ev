@@ -1,5 +1,7 @@
 use super::*;
-use ev_gui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use ev_gui::{
+    Entity, EntityInputHandler, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+};
 
 fn image() -> Arc<RenderImage> {
     Arc::new(RenderImage::new(image::RgbaImage::new(1600, 1000)))
@@ -7,6 +9,7 @@ fn image() -> Arc<RenderImage> {
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
     let (editor, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(ev_view_ui::editor::bindings());
         let editor = Editor::new(image(), 1600, 1000, cx);
         editor.focus(window);
         editor
@@ -104,6 +107,7 @@ impl Render for Nested {
 #[ev_gui::test]
 fn a_label_lands_under_the_pointer_in_a_nested_editor(cx: &mut TestAppContext) {
     let (overlay, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(ev_view_ui::editor::bindings());
         let editor = cx.new(|cx| {
             let image = Arc::new(RenderImage::new(image::RgbaImage::new(1600, 1000)));
             let editor = Editor::new(image, 1600, 1000, cx);
@@ -156,6 +160,7 @@ impl Render for Overlay {
 #[ev_gui::test]
 fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppContext) {
     let (overlay, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(ev_view_ui::editor::bindings());
         let editor = cx.new(|cx| {
             let image = Arc::new(RenderImage::new(image::RgbaImage::new(1400, 900)));
             let editor = Editor::new(image, 1400, 900, cx);
@@ -451,6 +456,7 @@ fn delete_during_a_drag_does_not_move_the_mark_that_takes_its_place(cx: &mut Tes
 #[ev_gui::test]
 fn moving_a_label_wider_than_the_sheet_does_not_panic(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(ev_view_ui::editor::bindings());
         let image = Arc::new(RenderImage::new(image::RgbaImage::new(100, 150)));
         let editor = Editor::new(image, 100, 150, cx);
         editor.focus(window);
@@ -686,6 +692,20 @@ fn delete_removes_the_selection_and_undo_restores_its_place(cx: &mut TestAppCont
         assert_eq!(editor.shapes.len(), 2);
         let (low, _) = editor.shapes[0].bounds();
         assert!(low.x < 1600. * 0.2, "undo restores the first mark's place");
+    });
+}
+
+#[ev_gui::test]
+fn enter_reedits_a_selected_label_and_escape_restores_it(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.simulate_keystrokes("hi enter v enter");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.editing, Some(0)));
+    cx.simulate_keystrokes("x escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "hi");
+        assert_eq!(editor.history.len(), 1);
     });
 }
 
@@ -1491,4 +1511,232 @@ fn escape_restores_all_group_origins_during_drag(cx: &mut TestAppContext) {
         assert_eq!(editor.shapes(), &[first, second])
     });
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+}
+
+#[ev_gui::test]
+fn native_label_selection_paste_and_graphemes_form_one_stable_edit(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.simulate_input("a👩‍💻e\u{301}");
+    cx.simulate_keystrokes("backspace left shift-left");
+    cx.update(|_, cx| cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("界".into())));
+    cx.simulate_keystrokes("cmd-v enter");
+    let id = editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "界👩‍💻");
+        assert_eq!(editor.history.len(), 1);
+        editor.ids[0].clone()
+    });
+    cx.simulate_keystrokes("v enter cmd-a");
+    cx.simulate_input("replacement");
+    cx.simulate_keystrokes("enter");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert_eq!(editor.ids[0], id);
+        assert_eq!(editor.history.len(), 2);
+        assert!(matches!(&editor.history[1], Step::Replace { .. }));
+        assert_eq!(
+            editor.shapes[0].label().unwrap().body.as_ref(),
+            "replacement"
+        );
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.ids[0], id);
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "界👩‍💻");
+    });
+    cx.simulate_keystrokes("cmd-shift-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(
+            editor.shapes[0].label().unwrap().body.as_ref(),
+            "replacement"
+        );
+    });
+}
+
+#[ev_gui::test]
+fn double_click_reedits_and_escape_discards_a_new_label(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    let position = at(&editor, cx, 0.2, 0.2);
+    cx.simulate_click(position, Modifiers::default());
+    cx.simulate_input("original");
+    cx.simulate_keystrokes("enter v");
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    editor.read_with(cx, |editor, _| assert_eq!(editor.editing, Some(0)));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("discard");
+    cx.simulate_keystrokes("escape t");
+    cx.simulate_click(at(&editor, cx, 0.6, 0.6), Modifiers::default());
+    cx.simulate_input("new draft");
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert_eq!(editor.history.len(), 1);
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "original");
+    });
+}
+
+#[ev_gui::test]
+fn composition_blocks_label_boundaries_and_native_unmark_updates_the_scene(
+    cx: &mut TestAppContext,
+) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    let input = editor.read_with(cx, |editor, _| editor.label_input.clone());
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "語", Some(0..1), window, cx);
+        });
+    });
+    cx.simulate_keystrokes("enter escape");
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.editing, Some(0));
+        assert!(editor.history.is_empty());
+        assert!(editor.label_input.read(cx).is_composing());
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "");
+    });
+    editor.update(cx, Editor::done);
+    click(cx, "annotation-Select");
+    cx.simulate_click(at(&editor, cx, 0.7, 0.7), Modifiers::default());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, Some(0));
+        assert_eq!(editor.tool, Tool::Text);
+        assert!(!editor.saving);
+        assert_eq!(editor.shapes.len(), 1);
+        assert!(editor.error.as_ref().unwrap().contains("composition"));
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("annotation-error").is_some(),
+        "composition feedback is laid out above the sheet"
+    );
+    cx.update(|window, cx| input.update(cx, |input, cx| input.unmark_text(window, cx)));
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "語");
+    });
+    cx.simulate_keystrokes("enter");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, None);
+        assert_eq!(editor.history.len(), 1);
+        assert!(editor.error.is_none());
+    });
+}
+
+#[ev_gui::test]
+fn a_label_rejects_controls_and_committed_text_beyond_512_utf8_bytes(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    let body = "界".repeat(170) + "ab";
+    cx.simulate_input(&body);
+    cx.simulate_input("c");
+    cx.update(|_, cx| cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("bad\nline".into())));
+    cx.simulate_keystrokes("cmd-a cmd-v enter");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), body);
+        assert_eq!(editor.history.len(), 1);
+    });
+}
+
+#[ev_gui::test]
+fn native_label_overlay_tracks_zoom_in_a_nested_editor(cx: &mut TestAppContext) {
+    let (overlay, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(ev_view_ui::editor::bindings());
+        let editor = cx.new(|cx| {
+            let editor = Editor::new(image(), 1600, 1000, cx);
+            editor.focus(window);
+            editor
+        });
+        Nested(editor)
+    });
+    let editor = overlay.read_with(cx, |overlay, _| overlay.0.clone());
+    cx.run_until_parked();
+    let pressed = at(&editor, cx, 0.4, 0.4);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(pressed, Modifiers::default());
+    cx.simulate_input("zoomed label");
+    for zoom in [1., 2., 0.75] {
+        editor.update(cx, |editor, cx| {
+            editor.zoom_to(zoom, pressed);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let drawn = cx.debug_bounds("annotation-text-0").unwrap();
+        editor.read_with(cx, |editor, cx| {
+            let label = editor.shapes[0].label().unwrap();
+            assert!(
+                editor.scale() > 0.,
+                "the nested fixture must lay out a sheet"
+            );
+            let expected = editor.origin()
+                + point(
+                    px(label.at.x * editor.scale()),
+                    px(label.at.y * editor.scale()),
+                );
+            assert!(
+                (f32::from(drawn.origin.x - expected.x)).abs() < 1.,
+                "{drawn:?} expected {expected:?}"
+            );
+            assert!(
+                (f32::from(drawn.origin.y - expected.y)).abs() < 1.,
+                "{drawn:?} expected {expected:?}"
+            );
+            assert!(
+                (f32::from(drawn.size.height) - label.size * editor.scale() * geometry::LABEL_LINE)
+                    .abs()
+                    < 1.,
+                "{drawn:?}, expected height {} at zoom {zoom}",
+                label.size * editor.scale() * geometry::LABEL_LINE
+            );
+            assert_eq!(
+                editor.label_input.read(cx).last_painted_text().unwrap().1,
+                "zoomed label"
+            );
+        });
+    }
+}
+
+#[ev_gui::test]
+fn unchanged_label_has_no_step_and_empty_existing_label_cannot_be_saved(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    cx.simulate_input("keep");
+    cx.simulate_keystrokes("enter v enter enter");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.history.len(), 1));
+    cx.simulate_keystrokes("enter cmd-a backspace enter");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, Some(0));
+        assert_eq!(editor.history.len(), 1);
+        assert!(editor.error.as_ref().unwrap().contains("cannot be empty"));
+    });
+    editor.update(cx, |editor, cx| assert!(!editor.finish_label_edit(cx)));
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "keep");
+        assert_eq!(editor.history.len(), 1);
+    });
+}
+
+#[ev_gui::test]
+fn native_label_space_key_is_text_not_a_canvas_pan(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    assert!(editor.read_with(cx, |editor, _| editor.is_editing_label()));
+    cx.simulate_keystrokes("hi space there enter");
+    editor.read_with(cx, |editor, _| {
+        assert!(!editor.is_editing_label());
+        assert!(!editor.pan_pending);
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "hi there");
+        assert_eq!(editor.history.len(), 1);
+    });
 }
