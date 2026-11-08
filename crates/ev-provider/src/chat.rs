@@ -156,6 +156,7 @@ impl Chat {
         let start = Instant::now();
         let mut failed_usage = Usage::default();
         let mut retries = crate::Retries::of(request, crate::MAX_ATTEMPTS);
+        let mut bytes = bytes::Bytes::from(serde_json::to_vec(&body)?);
         loop {
             let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
             let mut send = self
@@ -167,7 +168,8 @@ impl Chat {
                     "User-Agent",
                     format!("cirocosta/ev/{}", self.config.version),
                 )
-                .json(&body);
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes.clone());
             for (name, value) in &self.config.headers {
                 send = send.header(name, value);
             }
@@ -207,6 +209,7 @@ impl Chat {
                         lock_refused().insert(self.config.url.clone());
                         breakpoints = false;
                         body = self.body_marked(request, false)?;
+                        bytes = bytes::Bytes::from(serde_json::to_vec(&body)?);
                         continue;
                     }
                     failed_usage.add(usage);
