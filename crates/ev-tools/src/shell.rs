@@ -96,6 +96,7 @@ pub struct Info {
     pub exit_code: Option<i32>,
 }
 
+#[derive(Default)]
 struct State {
     /// The first [`HEAD`] bytes since the last observation.
     head: Vec<u8>,
@@ -107,6 +108,9 @@ struct State {
     newlines: u64,
     ends_line: bool,
     truncated: bool,
+    /// The start of a UTF-8 sequence the last observation cut off, which
+    /// the next one delivers whole.
+    carry: Vec<u8>,
     exit_code: Option<i64>,
     ended: Option<Instant>,
     drained: bool,
@@ -115,6 +119,16 @@ struct State {
 /// How often an observation checks again for a cancel flag set without
 /// [`Manager::wake`].
 const OBSERVATION_RECHECK: Duration = Duration::from_millis(250);
+/// Where a UTF-8 sequence that `bytes` ends before completing starts.
+fn cut_character(bytes: &[u8]) -> Option<usize> {
+    let start = (bytes.len().saturating_sub(3)..bytes.len())
+        .rev()
+        .find(|&at| bytes[at] & 0xc0 != 0x80)?;
+    match std::str::from_utf8(&bytes[start..]) {
+        Err(error) if error.valid_up_to() == 0 && error.error_len().is_none() => Some(start),
+        _ => None,
+    }
+}
 struct Process {
     id: String,
     command: String,
@@ -299,7 +313,7 @@ impl Manager {
     pub fn settled(&self) -> bool {
         lock(&self.registry).processes.iter().all(|process| {
             let state = lock(&process.state.0);
-            state.ended.is_some() && state.written == 0
+            state.ended.is_some() && state.written == 0 && state.carry.is_empty()
         })
     }
     /// Wake every observation so it sees a cancel flag set since it began
@@ -468,16 +482,8 @@ impl Process {
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("Unix PID fits in pid_t"));
         let state = Arc::new((
             Mutex::new(State {
-                head: Vec::new(),
-                output: VecDeque::new(),
-                written: 0,
-                newlines: 0,
                 ends_line: true,
-                truncated: false,
-                exit_code: None,
-                ended: None,
-                drained: false,
-                stop_reader: None,
+                ..State::default()
             }),
             Condvar::new(),
         ));
@@ -589,8 +595,11 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        let mut bytes = std::mem::take(&mut state.head);
+        let mut bytes = std::mem::take(&mut state.carry);
+        bytes.append(&mut state.head);
         let tail = std::mem::take(&mut state.output);
+        // nothing follows a drained buffer, so it keeps no partial character.
+        let last = state.ended.is_some() && state.drained;
         let output_bytes = std::mem::take(&mut state.written);
         let output_lines = std::mem::take(&mut state.newlines)
             + u64::from(!std::mem::replace(&mut state.ends_line, true));
@@ -614,6 +623,9 @@ impl Process {
             bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
         }
         bytes.extend(tail);
+        if !last && let Some(at) = cut_character(&bytes) {
+            lock(&self.state.0).carry = bytes.split_off(at);
+        }
         observation.output = String::from_utf8(bytes)
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
         observation
@@ -746,6 +758,23 @@ pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, Stri
 mod construction_tests {
     use super::*;
 
+    #[test]
+    fn only_an_unfinished_character_is_cut() {
+        let crab = "🦀".as_bytes();
+        for (bytes, cut) in [
+            (&b"ascii"[..], None),
+            (crab, None),
+            (&crab[..1], Some(0)),
+            (&crab[..3], Some(0)),
+            (&[b'a', crab[0], crab[1]][..], Some(1)),
+            (&[0xff][..], None),
+            (&[0x80, 0x80, 0x80][..], None),
+            (&[0xe0, 0x41][..], None),
+            (&[][..], None),
+        ] {
+            assert_eq!(cut_character(bytes), cut, "{bytes:?}");
+        }
+    }
     #[test]
     fn lifecycle_waitid_error_is_unknown_not_a_signal_exit() {
         assert!(wait_exit(Pid::this()).is_err());
