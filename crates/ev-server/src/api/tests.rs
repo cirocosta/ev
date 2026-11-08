@@ -2504,6 +2504,25 @@ async fn canvas_save_http_roundtrips_real_owner_and_retry() {
     let retry = request(app.clone(), "POST", &path, &save.to_string()).await;
     assert_eq!(retry.status(), StatusCode::OK);
     assert_eq!(value(retry).await, saved);
+    let mut changed = save.clone();
+    changed["scene"]["name"] = json!("different");
+    let conflict = request(app.clone(), "POST", &path, &changed.to_string()).await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(value(conflict).await["code"], "conflict");
+    let decision = json!({"operation":"d".repeat(32),"proposal":"e".repeat(32),"expected_revision":1,"decision":"reject","preview":null});
+    let decision_path = format!("/v1/sessions/{id}/canvas-proposals/decisions");
+    let refusal = request(app.clone(), "POST", &decision_path, &decision.to_string()).await;
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refusal).await["error"], "canvas proposal not found");
+    let other = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("X-Ev-Client", "other")
+        .body(Body::from(save.to_string()))
+        .unwrap();
+    let refusal = crate::router(app.clone()).oneshot(other).await.unwrap();
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refusal).await["code"], "not_controller");
     let state = value(
         request(
             app.clone(),
