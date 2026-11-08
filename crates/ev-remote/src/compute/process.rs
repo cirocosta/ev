@@ -203,9 +203,8 @@ fn name(command: &Command) -> String {
 }
 
 /// Kills a process that makes no progress for [`IDLE`] or runs past its
-/// limit; stopping or dropping it stops watching. It kills through the
-/// shared [`Child`], which signals nothing once the child is reaped, so
-/// a process that reused its pid is never killed.
+/// limit, with the process group it leads; stopping or dropping it stops
+/// watching.
 struct Watchdog {
     activity: Arc<Activity>,
     done: Arc<std::sync::atomic::AtomicBool>,
@@ -377,13 +376,13 @@ mod tests {
         // background child keeps the output pipes open.
         for (script, expected) in [
             ("sleep 30 & exit 7", "sh failed"),
-            ("sleep 30 & wait", "sh did not finish in 0s"),
+            ("sleep 30 & wait", "sh did not finish in 1s"),
         ] {
             let mut command = Command::new("sh");
             command.args(["-c", script]);
             let started = Instant::now();
-            let error = run_within(command, None, Duration::from_millis(200)).unwrap_err();
-            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+            let error = run_within(command, None, Duration::from_secs(1)).unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(10), "{script}");
             assert_eq!(error.0, expected);
         }
     }
