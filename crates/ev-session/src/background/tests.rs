@@ -397,7 +397,7 @@ fn cancellation_stops_model_without_recording_exchange_or_losing_source() {
     cleanup(root, manager, background);
 }
 #[test]
-fn companion_batches_bound_truncated_evidence_and_keep_shell_outcomes_explicit() {
+fn companion_batches_bound_excerpts_and_keep_shell_outcomes_explicit() {
     let script = Script::default();
     let (root, manager, background) = fixture(script, 10);
     let session = source_session(&manager, &root);
