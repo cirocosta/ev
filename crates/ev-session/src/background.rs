@@ -331,7 +331,7 @@ impl Background {
                 companions.remove(id);
             }
         }
-        let sessions = self.manager.list()?;
+        let sessions = self.manager.list_shared()?;
         if self.policy("background")?.0 {
             for info in &sessions {
                 self.check_cancel(cancel)?;
@@ -462,11 +462,20 @@ impl Background {
     fn observe_locked(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         self.check_cancel(cancel)?;
         let root = self.manager.get(id)?;
-        let batch = {
+        let (label, lines) = {
             let owner = lock(&root.inner);
             observation_eligible(&owner)?;
-            companion_batch(&owner)?
+            let label = owner.state.view.label.clone();
+            // a record's sequence number is its index plus one.
+            let base =
+                usize::try_from(label.as_ref().map_or(0, |l| l.through)).unwrap_or(usize::MAX);
+            let lines = owner.journal.lines();
+            (label, lines[base.min(lines.len())..].to_vec())
         };
+        let batch = companion_batch_from_records(
+            label.as_ref(),
+            lines.iter().map(|line| journal::decode(line)),
+        )?;
         if batch.sources.is_empty() {
             return Ok(lock(&root.inner)
                 .state
@@ -711,17 +720,23 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 fn companion_batch(owner: &Inner) -> Result<Batch> {
     let label = owner.state.view.label.as_ref();
+    let base = usize::try_from(label.map_or(0, |l| l.through)).unwrap_or(usize::MAX);
+    companion_batch_from_records(label, owner.journal.records(base))
+}
+fn companion_batch_from_records(
+    label: Option<&Label>,
+    records: impl Iterator<Item = Value>,
+) -> Result<Batch> {
     let mut batch = Batch {
         base: label.map_or(0, |l| l.through),
         through: 0,
         sources: Vec::new(),
         milestones: acknowledgements(label),
     };
-    // a record's sequence number is its index plus one.
-    let base = usize::try_from(batch.base).unwrap_or(usize::MAX);
-    for event in owner.journal.records(base) {
+    for event in records {
         let event = &event;
         if event["seq"].as_u64().unwrap_or(0) <= batch.base || !source_kind(text(event, "type")) {
             continue;
