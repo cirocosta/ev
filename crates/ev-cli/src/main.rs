@@ -144,6 +144,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_path_that_is_not_utf8_is_refused_by_name() {
         use std::os::unix::ffi::OsStrExt;
@@ -156,7 +158,6 @@ mod tests {
             "/tmp/café"
         );
     }
-    use super::*;
 
     #[test]
     fn a_refusal_with_no_text_still_says_something() {

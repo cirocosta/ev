@@ -587,6 +587,8 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     #[tokio::test]
     async fn an_overlong_socket_path_names_its_remedy() {
         let socket = std::env::temp_dir().join("x".repeat(200)).join("ev.sock");
@@ -597,7 +599,6 @@ mod tests {
         );
         assert!(error.contains("xxxxxxxx"), "{error}");
     }
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn identity_failure_precedes_listeners_and_background() {
