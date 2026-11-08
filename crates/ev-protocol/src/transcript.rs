@@ -25,6 +25,8 @@ pub struct Transcript {
     pub memory: Vec<MemoryUse>,
     /// The voice delegations that inputs carried out, by input id.
     pub voice: HashMap<String, VoiceInput>,
+    /// Immutable plan evidence for the active goal, derived from its input event.
+    accepted_plan: Option<(String, u64, crate::PlanImplementation)>,
     /// How many spoken lines wait for the log to record them.
     pending: usize,
     /// The last utterances the log recorded that no line heard from the
@@ -431,6 +433,15 @@ impl Transcript {
         }
     }
 
+    /// The original accepted plan for the active goal, never its edited objective.
+    pub fn accepted_plan(&self) -> Option<&crate::PlanImplementation> {
+        let (id, since, plan) = self.accepted_plan.as_ref()?;
+        self.state.goal.as_ref().filter(|goal| {
+            goal.id == *id && goal.since == *since && goal.status != crate::GOAL_CLEARED
+        })?;
+        Some(plan)
+    }
+
     /// Adds the next event as [`Transcript::push`] does, moving its
     /// input, prompt, message, and turn into the transcript rather than
     /// copying them.
@@ -474,6 +485,38 @@ impl Transcript {
         e
     }
 
+    fn forget_replaced_plan(&mut self) {
+        if self.accepted_plan.as_ref().is_some_and(|(id, since, _)| {
+            self.state.goal.as_ref().is_none_or(|goal| {
+                goal.id != *id || goal.since != *since || goal.status == crate::GOAL_CLEARED
+            })
+        }) {
+            self.accepted_plan = None;
+        }
+    }
+
+    fn input_evidence(&mut self, seq: u64) {
+        // an owned event has moved its input into the state queue already.
+        let Some(input) = self.state.queue().last() else {
+            return;
+        };
+        if let Some(plan) = input.implementation.as_ref().filter(|plan| plan.goal)
+            && self
+                .state
+                .goal
+                .as_ref()
+                .is_some_and(|goal| goal.id == input.id && goal.since == seq)
+        {
+            self.accepted_plan = Some((input.id.clone(), seq, plan.clone()));
+        }
+        if let Some(review) = &input.review {
+            self.reviews.push((input.id.clone(), review.clone()));
+        }
+        if let Some(voice) = &input.voice {
+            self.voice.insert(input.id.clone(), voice.clone());
+        }
+    }
+
     /// Adds all of the event but the payload [`Rest`] names, which the
     /// caller copies or moves in. `moved` holds payloads taken out of the
     /// event.
@@ -494,6 +537,7 @@ impl Transcript {
             self.note(Note::Error(err));
             return Rest::Nothing;
         }
+        self.forget_replaced_plan();
         match e.kind.as_str() {
             crate::TYPE_MAIL => self.mail_receipt(e),
             crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),
@@ -525,18 +569,7 @@ impl Transcript {
             crate::TYPE_WORKSPACE_BASE
             | crate::TYPE_WORKSPACE_READY
             | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
-            TYPE_INPUT => {
-                // the input the fold just queued, which an owned event no
-                // longer holds.
-                if let Some(input) = self.state.queue().last() {
-                    if let Some(review) = &input.review {
-                        self.reviews.push((input.id.clone(), review.clone()));
-                    }
-                    if let Some(voice) = &input.voice {
-                        self.voice.insert(input.id.clone(), voice.clone());
-                    }
-                }
-            }
+            TYPE_INPUT => self.input_evidence(e.seq),
             TYPE_VOICE => {
                 if let Some(voice) = &e.voice {
                     self.voice_event(e.time, voice);

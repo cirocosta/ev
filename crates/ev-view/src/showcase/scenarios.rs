@@ -11,6 +11,8 @@ pub(super) const NAMES: &[&str] = &[
     "Approvals",
     "Coordination",
     "Tests & compaction",
+    "Large goal",
+    "Paused goal",
 ];
 
 struct History(Vec<Value>);
@@ -182,9 +184,32 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.call("shell", json!({"command":"cargo test --verbose"}), Some(json!({"text":json!({"id":"sh-tests","running":false,"exit_code":101,"output":"test aligned ... ok\ntest narrow ... FAILED\ntest optional ... ignored\n"}).to_string(),"facts":{"shell":{"id":"sh-tests","exit_code":101,"duration_ms":180},"tests":{"runner":"cargo","files":[{"file":"src/feed_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"narrow","status":"fail","message":"Synthetic assertion: target exceeded row bounds","location":"src/feed_tests.rs:42"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}}}})));
             h.push(json!({"type":"compact","compact":{"summary":"Synthetic earlier context retained for the visual reference.","start":0,"before_tokens":12000,"after_tokens":2000}}));
         }
+        7 | 8 => {
+            let content = format!("# Fix the terminal insertion cursor\n\n## Objective\nKeep the cursor aligned with the active cell.\n\n{}\n## Final verification\nThe entire accepted scope stays reachable.", "## Scope and approach\n\n- Preserve requested cursor shapes and verify offset panels.\n- Add a failing regression before changing rendering.\n\n".repeat(70));
+            h.push(json!({"type":"planning","planning":{"enabled":true}}));
+            h.push(json!({"type":"input","input":{"id":"accepted","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"goal":true,"version":"synthetic-v1","content":content}}}));
+            h.push(json!({"type":"message","message":{"role":"user","input":"accepted","text":ev_protocol::IMPLEMENT_PLAN_TEXT}}));
+            h.say("I will trace cursor geometry and add a regression before changing it.");
+            h.call(
+                "read_file",
+                json!({"path":"/synthetic/project/terminal.rs"}),
+                Some(json!({"text":"Synthetic cursor rendering source"})),
+            );
+            h.call(
+                "shell",
+                json!({"command":"cargo test cursor_alignment"}),
+                Some(json!({"text":"Synthetic regression output"})),
+            );
+            if index == 8 {
+                for _ in 0..4 {
+                    h.push(json!({"type":"goal","goal":{"id":"accepted","action":"audit","verdict":{"verdict":"not_done","reason":"Verify the native cursor after resizing. ".repeat(20)}}}));
+                }
+                h.push(json!({"type":"goal","goal":{"id":"accepted","action":"pause","reason":"Native verification is pending. ".repeat(20)}}));
+            }
+        }
         _ => unreachable!(),
     }
-    h.finish(!matches!(index, 1 | 4))
+    h.finish(!matches!(index, 1 | 4 | 7))
 }
 
 #[cfg(test)]

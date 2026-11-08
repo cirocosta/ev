@@ -1,25 +1,16 @@
-//! The goal line: pinned atop the transcript while a session works
-//! toward a goal, it says the objective, where the goal stands, the
-//! turns used of its budget, and Jev's verdicts, with Pause, Resume,
-//! Edit, and Clear.
+//! Compact execution controls. Full scope and verdicts live in a bounded reader.
 
-use ev_gui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px, relative};
-use ev_protocol::{
-    GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal, VERDICT_NOT_DONE,
-    VERDICT_VERIFIED, Verdict,
-};
+use ev_gui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px};
+use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal};
 
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
-use crate::theme;
-use crate::tools;
+use crate::{markdown, theme};
 
-/// Where a goal stands, as its line shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stand {
     Working,
-    /// The goal works, but its turn ended: Jev checks it.
     Auditing,
     Verified,
     Paused,
@@ -37,12 +28,10 @@ impl Stand {
         }
     }
 
-    /// Whether the goal is under way: working, or waiting for Jev.
     pub fn active(self) -> bool {
         matches!(self, Stand::Working | Stand::Auditing)
     }
 
-    /// The stand in a word and a color.
     fn look(self) -> (&'static str, Rgba) {
         match self {
             Stand::Auditing => ("Jev is checking", theme::faint()),
@@ -54,206 +43,212 @@ impl Stand {
     }
 }
 
-/// The goal line, with its verdicts when `history` is open.
-pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView>) -> Div {
-    let stand = Stand::of(goal, running);
-    let (word, color) = stand.look();
-    let actions = match stand {
-        Stand::Working | Stand::Auditing => {
-            vec![("pause", "Pause"), ("edit", "Edit"), ("clear", "Clear")]
+pub fn title(objective: &str) -> String {
+    let blocks = markdown::parse(objective);
+    let heading = blocks.iter().find_map(|block| match block {
+        markdown::Block::Heading(_, inline) if !inline.text.trim().is_empty() => {
+            Some(inline.text.trim().to_string())
         }
-        Stand::Paused => vec![("resume", "Resume"), ("edit", "Edit"), ("clear", "Clear")],
-        _ => vec![("clear", "Clear")],
-    };
-    let toggle = view.clone();
+        _ => None,
+    });
+    heading.unwrap_or_else(|| {
+        let line = objective
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        let inline = markdown::inline(line.trim());
+        if inline.text.trim().is_empty() {
+            "Session goal".into()
+        } else {
+            inline.text.trim().into()
+        }
+    })
+}
+
+pub fn line(
+    goal: &Goal,
+    running: bool,
+    compact: bool,
+    accepted: Option<&ev_protocol::PlanImplementation>,
+    menu: bool,
+    view: &Entity<SessionView>,
+) -> Div {
+    let (word, color) = Stand::of(goal, running).look();
+    let stand = Stand::of(goal, running);
     let head = div()
         .flex()
         .items_center()
         .gap_2()
+        .min_w_0()
+        .h(px(22.))
         .text_size(px(12.))
         .child(icons::icon(Icon::Target, 13., color))
         .child(
             div()
+                .flex_none()
+                .text_color(color)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text())
-                .child("Goal"),
+                .child(word),
         )
-        .child(chip(word, color))
+        .when(!compact, |head| {
+            head.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::faint())
+                    .child(format!("Turn {} of {}", goal.used, goal.budget)),
+            )
+        })
+        .child(div().flex_1())
+        .when(stand.active() || stand == Stand::Paused, |head| {
+            let (action, label) = if stand == Stand::Paused {
+                ("resume", "Resume")
+            } else {
+                ("pause", "Pause")
+            };
+            head.child(action_button(action, label, view))
+        })
         .child(
             div()
-                .text_color(theme::faint())
-                .child(format!("Turn {} of {}", goal.used, goal.budget)),
-        )
-        .child(div().flex_1())
-        .children(actions.into_iter().map(|(action, label)| {
-            let view = view.clone();
-            quiet(format!("goal/{action}"), label, action == "resume").on_click(
-                move |_, window, cx| {
-                    view.update(cx, |view, cx| view.goal_action(action, window, cx));
-                },
-            )
-        }))
-        .children((!goal.audits.is_empty()).then(|| {
-            clickable("goal/history")
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .px_1()
-                .rounded_sm()
-                .text_color(theme::faint())
-                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-                .on_click(move |_, _, cx| toggle.update(cx, SessionView::toggle_goal_history))
-                .child(tools::plural(goal.audits.len(), "verdict", "verdicts"))
-                .child(icons::icon(
-                    if history {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    11.,
-                    theme::faint(),
-                ))
-        }));
-    let mut body = div()
+                .relative()
+                .child(action_button("menu", "...", view))
+                .when(menu, |button| {
+                    button.child(ev_gui::deferred(menu_panel(
+                        view,
+                        stand.active() || stand == Stand::Paused,
+                        accepted.is_some(),
+                    )))
+                }),
+        );
+    let body = div()
         .debug_selector(|| "session-goal-column".into())
         .w_full()
+        .min_w_0()
         .max_w(px(theme::READING_MEASURE))
         .px_3()
-        .py_2p5()
+        .py_2()
         .flex()
         .flex_col()
-        .gap_1p5()
+        .gap_1()
         .rounded(px(9.))
         .border_1()
         .border_color(theme::border())
         .bg(theme::raised())
         .child(head)
+        .child(objective_title(&goal.objective, compact))
         .child(
             div()
-                .text_size(px(13.))
-                .line_clamp(2)
-                .child(goal.objective.clone()),
-        )
-        .child(progress(goal, color));
-    if let Some(note) = note(goal, stand) {
-        body = body.child(
-            div()
-                .text_size(px(12.))
-                .text_color(theme::muted())
-                .line_clamp(2)
-                .child(note),
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(20.))
+                .child(action_button(
+                    "view",
+                    if accepted.is_some() {
+                        "View accepted plan"
+                    } else {
+                        "View goal"
+                    },
+                    view,
+                ))
+                .when(
+                    accepted.is_some_and(|plan| plan.content != goal.objective),
+                    |row| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme::attention())
+                                .child("Scope changed"),
+                        )
+                    },
+                ),
         );
-    }
-    if history {
-        body = body.child(verdicts(&goal.audits));
-    }
-    let frame = div().px(px(theme::READING_INSET)).pt_2().pb_1().flex();
-    frame.justify_center().child(body)
-}
-
-/// Why it paused or how it ended, or what Jev said last.
-fn note(goal: &Goal, stand: Stand) -> Option<String> {
-    if !goal.reason.is_empty() && stand != Stand::Working {
-        return Some(goal.reason.clone());
-    }
-    goal.last()
-        .filter(|_| stand.active())
-        .map(|v| format!("Jev, last turn: {}", lower(&v.reason)))
-}
-
-/// The turns used of the budget, as a thin bar.
-fn progress(goal: &Goal, color: Rgba) -> Div {
-    #[allow(clippy::cast_precision_loss)] // a fraction of a bar
-    let fill = (goal.used as f32 / goal.budget.max(1) as f32).clamp(0., 1.);
     div()
-        .h(px(3.))
-        .w_full()
-        .rounded_full()
-        .bg(theme::hover())
-        .child(div().h_full().w(relative(fill)).rounded_full().bg(color))
+        .px(px(theme::READING_INSET))
+        .pt_2()
+        .pb_1()
+        .flex()
+        .flex_none()
+        .justify_center()
+        .child(body)
 }
 
-/// Jev's verdicts on the goal's turns, newest first.
-fn verdicts(audits: &[Verdict]) -> Div {
+fn objective_title(objective: &str, compact: bool) -> Div {
     div()
-        .pt_1()
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .max_h(px(if compact { 18. } else { 36. }))
+        .overflow_hidden()
+        .line_clamp(if compact { 1 } else { 2 })
+        .child(title(objective))
+}
+
+fn menu_panel(view: &Entity<SessionView>, can_edit: bool, accepted: bool) -> Div {
+    let close = view.clone();
+    div()
+        .absolute()
+        .top(px(26.))
+        .right_0()
+        .w(px(202.))
+        .py_1()
         .flex()
         .flex_col()
-        .gap_1()
-        .border_t_1()
+        .rounded(px(8.))
+        .border_1()
         .border_color(theme::border())
-        .children(audits.iter().enumerate().rev().map(|(i, v)| {
-            let (word, color) = match v.verdict.as_str() {
-                VERDICT_VERIFIED => ("verified", theme::added()),
-                VERDICT_NOT_DONE => ("not done", theme::attention()),
-                _ => ("uncertain", theme::accent()),
-            };
-            div()
-                .pt_1()
-                .flex()
-                .gap_2()
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .w(px(52.))
-                        .flex_none()
-                        .text_color(theme::faint())
-                        .child(format!("Turn {}", i + 1)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(color)
-                        .child(format!("Jev {word}")),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme::muted())
-                        .child(v.reason.clone()),
-                )
-        }))
+        .bg(theme::raised())
+        .shadow_md()
+        .on_mouse_down_out(move |_, window, cx| {
+            close.update(cx, |view, cx| view.goal_action("dismiss-menu", window, cx));
+        })
+        .child(action_button("history", "Verification history", view))
+        .child(action_button("current", "View current goal", view))
+        .when(accepted, |menu| {
+            menu.child(action_button("draft", "Open plan draft", view))
+        })
+        .when(can_edit, |menu| {
+            menu.child(action_button("edit", "Edit goal", view))
+        })
+        .child(action_button("clear", "Clear goal", view))
 }
 
-fn chip(word: &'static str, color: Rgba) -> Div {
-    let mut tint = color;
-    tint.a = 0.12;
-    div()
-        .h(px(18.))
-        .px(px(7.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .bg(tint)
-        .text_color(color)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .child(word)
-}
-
-fn quiet(id: String, label: &'static str, primary: bool) -> Stateful<Div> {
-    clickable(ev_gui::ElementId::Name(id.into()))
+pub fn action_button(
+    action: &'static str,
+    label: &'static str,
+    view: &Entity<SessionView>,
+) -> Stateful<Div> {
+    let view = view.clone();
+    clickable(ev_gui::ElementId::Name(format!("goal/{action}").into()))
+        .debug_selector(move || format!("goal-{action}"))
         .h(px(22.))
         .px_2()
+        .flex_none()
         .flex()
         .items_center()
         .rounded(px(5.))
         .text_size(px(12.))
-        .text_color(if primary {
-            theme::text()
-        } else {
-            theme::muted()
-        })
-        .when(primary, |b| b.font_weight(FontWeight::MEDIUM))
+        .text_color(theme::muted())
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+        .on_click(move |_, window, cx| {
+            view.update(cx, |view, cx| view.goal_action(action, window, cx));
+        })
         .child(label)
 }
 
-fn lower(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_lowercase().chain(chars).collect())
-        .unwrap_or_default()
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn display_title_does_not_include_markdown_or_the_document_body() {
+        assert_eq!(
+            super::title("\n# Fix **the cursor**\n\n## Scope\nMany details"),
+            "Fix the cursor"
+        );
+        assert_eq!(
+            super::title("Use `existing` paths\nMore details"),
+            "Use existing paths"
+        );
+        assert_eq!(super::title("\n\n"), "Session goal");
+    }
 }

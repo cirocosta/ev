@@ -217,6 +217,14 @@ impl SessionView {
 
     pub(super) fn planning_document(&self, view: &Entity<Self>) -> Option<AnyElement> {
         let plan = self.transcript.state.planning.as_ref()?;
+        // the goal header owns accepted-plan access; the draft remains in its menu.
+        if !plan.enabled
+            && self
+                .goal_status()
+                .is_some_and(|stand| stand != crate::goal::Stand::Cleared)
+        {
+            return None;
+        }
         let matching = plan.enabled
             && plan.proposal.as_ref().is_some_and(|proposal| {
                 self.plan_draft.state == Availability::Available

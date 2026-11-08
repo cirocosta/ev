@@ -77,6 +77,9 @@ impl Showcase {
             let mut session = SessionView::showcase(&events, cx);
             session.showcase_style(self.semantic, cx);
             session.showcase_expand(self.expanded, cx);
+            if index >= 7 {
+                session.workbench_mode(true, cx);
+            }
             session
         });
         cx.notify();
@@ -170,7 +173,9 @@ impl Render for Showcase {
                 .child(div().flex_1().min_w_0().min_h_0().flex().justify_center().px_2()
                     .child(div().w(px(f32::from(self.width))).max_w_full().min_w_0().h_full().flex().flex_col()
                         .debug_selector(|| "showcase-feed".into())
-                        .child(self.session.read(cx).showcase_surface()))))
+                        .child(if self.scenario >= 7 {
+                             self.session.read(cx).measured_surface(self.session.clone().into_any_element(), self.session.downgrade())
+                         } else { self.session.read(cx).showcase_surface() }))))
     }
 }
 

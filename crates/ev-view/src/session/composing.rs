@@ -1019,6 +1019,7 @@ impl SessionView {
             stop: self.composer_stop(cx),
             context: self.context_dock(view, surface_height, cx),
             surface_height,
+            input_height: self.goal_input_height(window),
             closed: self.transcript.state.closed,
             send_disabled: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()
@@ -1031,7 +1032,7 @@ impl SessionView {
                     .as_ref()
                     .and_then(|items| items.get(self.slash.at))
                     .is_some_and(|s| s.pick == Pick::Unavailable),
-            dictation: if self.initial.is_some() {
+            dictation: if self.showcase.offline() || self.initial.is_some() {
                 composer::Dictation::Unavailable
             } else if self.dictation.is_some() {
                 composer::Dictation::Recording

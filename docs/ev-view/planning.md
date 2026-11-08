@@ -66,6 +66,26 @@ human draft save, explicit mode change, or failed/interrupted planning turn
 clears readiness. External file changes are detected by saved-version checks;
 use **Recheck** when changing the file outside ev. There is no background poller.
 
+## Read the goal while it runs
+
+Implementation leaves a compact goal header above the conversation. The title
+is a display label; execution and verification still receive the full objective.
+Pause or resume from the header. Its overflow menu opens verification history
+and the current goal, or lets you edit or clear the goal.
+
+**View accepted plan** opens the original accepted content and version, not the
+current draft file. If an explicit goal edit changes scope, **Scope changed**
+appears and the reader offers **View current goal** separately. Goals created
+with `/goal` instead show **View goal**, without an accepted-plan claim.
+**Open plan draft** in the overflow menu opens the editable file separately.
+
+The read-only Markdown reader temporarily replaces the conversation area. It
+scrolls independently and keeps the goal header and composer visible. Use
+**Back to conversation** or Escape to return. The composer draft is preserved.
+Long pause reasons and verdict history live in this bounded surface, not in
+the pinned header. In short panes the timeline is temporarily hidden and the
+composer editor scrolls within its available space; its text is not discarded.
+
 ## Retries, recovery, and permissions
 
 A lost reply does not prove failure. Retry implementation with the retained input

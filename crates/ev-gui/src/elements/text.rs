@@ -302,7 +302,8 @@ struct TextLayoutInner {
     // shaped once per frame; measuring at a width only counts the wraps,
     // and prepaint wraps these at `wrap_width`.
     lines: SmallVec<[MeasuredLine; 1]>,
-    lines_wrap_width: Option<Pixels>,
+    lines_wrap_width: Option<Option<Pixels>>,
+    visible_lines: usize,
     // truncated text depends on the width, so it is shaped per measure.
     truncated: bool,
     line_height: Pixels,
@@ -314,7 +315,10 @@ struct TextLayoutInner {
 
 impl TextLayoutInner {
     fn lines(&self) -> impl Iterator<Item = &WrappedLine> {
-        self.lines.iter().map(|measured| &measured.line)
+        self.lines
+            .iter()
+            .take(self.visible_lines)
+            .map(|measured| &measured.line)
     }
 }
 
@@ -403,6 +407,7 @@ impl TextLayout {
                         len,
                         lines,
                         lines_wrap_width: None,
+                        visible_lines: 0,
                         truncated: truncate_width.is_some(),
                         line_height,
                         line_clamp: text_style.line_clamp,
@@ -435,13 +440,13 @@ impl TextLayout {
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
-        if element_state.lines_wrap_width != element_state.wrap_width {
-            window.text_system().wrap_measured(
+        if element_state.lines_wrap_width != Some(element_state.wrap_width) {
+            element_state.visible_lines = window.text_system().wrap_measured(
                 &mut element_state.lines,
                 element_state.wrap_width,
                 element_state.line_clamp,
             );
-            element_state.lines_wrap_width = element_state.wrap_width;
+            element_state.lines_wrap_width = Some(element_state.wrap_width);
         }
         element_state.bounds = Some(bounds);
     }
@@ -512,6 +517,10 @@ impl TextLayout {
             .bounds
             .expect("prepaint has not been performed");
 
+        let clipped_right = element_state.line_clamp.is_some() && position.x >= bounds.right();
+        if clipped_right {
+            position.x = bounds.right();
+        }
         if position.y < bounds.top() {
             return Err(0);
         }
@@ -527,7 +536,10 @@ impl TextLayout {
             } else {
                 let position_within_line = position - line_origin;
                 match line.index_for_position(position_within_line, line_height) {
-                    Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
+                    Ok(index_within_line) => {
+                        let index = line_start_ix + index_within_line;
+                        return if clipped_right { Err(index) } else { Ok(index) };
+                    }
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
                 }
             }
@@ -560,7 +572,15 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let position =
+                    line_origin + line.position_for_index(ix_within_line, line_height)?;
+                if element_state.line_clamp.is_some()
+                    && (position.x > bounds.right()
+                        || (position.x == bounds.right() && index < line_end_ix))
+                {
+                    return None;
+                }
+                return Some(position);
             }
         }
 
@@ -569,6 +589,7 @@ impl TextLayout {
 
     /// Retrieve the layout for the line containing the given byte index.
     pub fn line_layout_for_index(&self, index: usize) -> Option<Arc<WrappedLineLayout>> {
+        self.position_for_index(index)?;
         let element_state = self.0.borrow();
         let element_state = element_state
             .as_ref()
@@ -590,6 +611,7 @@ impl TextLayout {
                 line_start_ix = line_end_ix + 1;
                 continue;
             } else {
+                line.position_for_index(index - line_start_ix, line_height)?;
                 return Some(line.layout.clone());
             }
         }
@@ -618,8 +640,9 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .unwrap()
-            .lines()
-            .map(|s| s.text.to_string())
+            .lines
+            .iter()
+            .map(|s| s.line.text.to_string())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -888,6 +911,105 @@ impl IntoElement for InteractiveText {
 
     fn into_element(self) -> Self::Element {
         self
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+    use crate::{
+        Context, ParentElement as _, Render, Styled as _, TestAppContext, div, point, px, size,
+    };
+
+    struct Display {
+        layout: TextLayout,
+        nowrap: bool,
+    }
+
+    impl Render for Display {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = StyledText::new("one two three four five six seven eight\nsecond\nthird");
+            self.layout = text.layout().clone();
+            let node = div()
+                .w(crate::px(100.))
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .line_clamp(2);
+            let node = if self.nowrap {
+                node.whitespace_nowrap()
+            } else {
+                node
+            };
+            node.child(text)
+        }
+    }
+
+    #[ev_gui::test]
+    fn first_no_wrap_paint_hides_hard_lines(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Display {
+            layout: TextLayout::default(),
+            nowrap: true,
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.layout.bounds().size.height, px(40.));
+            assert!(view.layout.position_for_index(49).is_none());
+            assert!(view.layout.position_for_index(30).is_none());
+            assert!(
+                view.layout
+                    .index_for_position(point(px(1000.), px(0.)))
+                    .is_err()
+            );
+            assert!(view.layout.text().ends_with("third"));
+        });
+    }
+
+    #[ev_gui::test]
+    fn clamped_element_reflows_without_losing_its_source(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Display {
+            layout: TextLayout::default(),
+            nowrap: false,
+        });
+        cx.run_until_parked();
+        let layout = view.read_with(cx, |view, _| view.layout.clone());
+        let original = layout.text();
+        cx.update(|window, _| {
+            for width in [px(25.), px(1000.), px(25.)] {
+                {
+                    let mut inner = layout.0.borrow_mut();
+                    let state = inner.as_mut().unwrap();
+                    state.wrap_width = Some(width);
+                }
+                layout.prepaint(
+                    Bounds::new(point(px(0.), px(0.)), size(width, px(40.))),
+                    &original,
+                    window,
+                );
+                assert!(
+                    layout
+                        .position_for_index(original.find("third").unwrap())
+                        .is_none()
+                );
+                if width == px(1000.) {
+                    assert!(
+                        layout
+                            .position_for_index(original.find("second").unwrap())
+                            .is_some()
+                    );
+                } else {
+                    assert!(
+                        layout
+                            .position_for_index(original.find("second").unwrap())
+                            .is_none()
+                    );
+                    assert!(layout.position_for_index(30).is_none());
+                    let hit = layout.index_for_position(point(px(1000.), px(20.)));
+                    assert!(hit.is_err());
+                }
+                assert_eq!(layout.text(), original);
+                assert_eq!(layout.len(), original.len());
+            }
+        });
     }
 }
 
