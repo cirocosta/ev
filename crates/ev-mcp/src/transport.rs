@@ -183,8 +183,11 @@ impl Connection {
         cancel: &AtomicBool,
     ) -> Result<Value> {
         let reply = match self.exchange(method, params.clone(), timeout, cancel) {
-            // a listing is safe to repeat in a new session; a call is not.
-            Err(Failure::Expired(_)) if method == "tools/list" => {
+            // a first listing is safe to repeat in a new session; a call is
+            // not, and a later page's cursor belongs to the old session.
+            Err(Failure::Expired(_))
+                if method == "tools/list" && params.get("cursor").is_none() =>
+            {
                 self.initialize_again(cancel)?;
                 self.exchange(method, params, timeout, cancel)?
             }
@@ -387,20 +390,17 @@ fn rpc_refusal(value: &Value) -> Option<String> {
         reason.chars().take(1024).collect::<String>()
     ))
 }
-/// The outcome of a request answered with a failure status. A 404 for a
-/// request that named a session means the server forgot it. A 4xx body that
+/// The outcome of a request answered with a failure status. A 4xx body that
 /// is a JSON-RPC error for the request is its reply, so a call quotes the
-/// reason as it would from a 200; a 4xx was refused, anything else is unknown.
+/// reason as it would from a 200. Otherwise a 404 for a request that named a
+/// session means the server forgot it; a 4xx was refused, anything else is
+/// unknown.
 async fn refused(
     status: reqwest::StatusCode,
     response: &mut reqwest::Response,
     id: Option<u64>,
     named: bool,
 ) -> std::result::Result<Option<Value>, Failure> {
-    // the spec answers a request naming an unknown session with 404.
-    if named && status == reqwest::StatusCode::NOT_FOUND {
-        return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
-    }
     if status.is_client_error()
         && let Some(id) = id
         && let Some(mut reply) = rpc_error_body(response, id).await
@@ -410,6 +410,11 @@ async fn refused(
             reply["error"]["message"] = format!("{message} (HTTP {})", status.as_u16()).into();
         }
         return Ok(Some(reply));
+    }
+    // the spec answers a request naming an unknown session with a bare
+    // 404; one carrying a JSON-RPC reply was answered above.
+    if named && status == reqwest::StatusCode::NOT_FOUND {
+        return Err(Failure::Expired(err("MCP HTTP status 404 for the session")));
     }
     let error = err(format!("MCP HTTP status {}", status.as_u16()));
     Err(if status.is_client_error() {
