@@ -943,7 +943,7 @@ impl Session {
                 let error = if name.starts_with("mcp__") {
                     codemode::mcp_not_offered(name)
                 } else {
-                    "this tool was not offered for this model request".into()
+                    not_offered(name, offered)
                 };
                 self.record_tool(&calls[first], ev_tools::ToolResult::failure(error))?;
                 first += 1;
@@ -1462,6 +1462,31 @@ fn question_spec() -> ToolSpec {
 
 fn memory_spec() -> ToolSpec {
     ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Level defaults to session; update/forget must match the fact's level and current scope. Text has at most 300 characters after whitespace normalization; use at most 5 tags, each one word of at most 32 characters after trimming and lowercasing. Search existing facts first; update duplicates, forget disproven facts. Search returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"default":"session"},"id":{"type":"string"},"text":{"type":"string","description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"tags":{"type":"array","maxItems":5,"items":{"type":"string","description":"Trimmed and lowercased before validation; each normalized tag is one word of at most 32 characters."}}},"required":["action"]})}
+}
+
+/// What a call to a name this request does not offer says: name the tool that
+/// means it, so the model corrects itself in one call instead of reading a
+/// policy refusal into a typo. The offered tools are in the request already, so
+/// the message stays short enough not to weigh on the context.
+fn not_offered(name: &str, offered: &[ToolSpec]) -> String {
+    let meant = match name {
+        "bash" | "exec" | "sh" | "shell_exec" | "run_command" | "terminal" => Some("shell"),
+        "read" | "cat" | "Read" => Some("read_file"),
+        "write" | "Write" => Some("write_file"),
+        "edit" | "patch" | "apply_patch" | "Edit" => Some("edit_file"),
+        "grep" | "rg" | "search" => Some("grep_files"),
+        "glob" | "find" => Some("glob_files"),
+        _ => None,
+    }
+    .filter(|meant| offered.iter().any(|tool| tool.name == *meant));
+    match meant {
+        Some(meant) => format!(
+            "this tool was not offered for this model request: {name:?} is not a tool here; {meant:?} is the one that does this"
+        ),
+        None => format!(
+            "this tool was not offered for this model request: no tool is named {name:?}; call one of the tools this request offers"
+        ),
+    }
 }
 
 /// The result recorded for a call a turn left open.

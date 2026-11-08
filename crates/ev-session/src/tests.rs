@@ -1526,6 +1526,47 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
 }
 
 #[test]
+fn a_call_to_a_tool_named_differently_is_answered_with_the_one_that_means_it() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        tool_calls: vec![
+            ToolCall {
+                id: "wrong-name".into(),
+                name: "bash".into(),
+                arguments: json!({"command":"printf hi"}),
+            },
+            ToolCall {
+                id: "no-such-tool".into(),
+                name: "frobnicate".into(),
+                arguments: json!({}),
+            },
+        ],
+        ..Default::default()
+    }]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    let events = session.events();
+    let answer = |id: &str| {
+        events
+            .iter()
+            .find(|event| event["message"]["tool_call_id"] == id)
+            .map(|event| text(&event["message"], "text"))
+            .unwrap_or_default()
+    };
+    // a near miss names the tool that would have run it.
+    let bash = answer("wrong-name");
+    assert!(bash.contains("not offered"), "{bash}");
+    assert!(bash.contains("shell"), "{bash}");
+    // an invented name says the name is the problem, not the permission.
+    let invented = answer("no-such-tool");
+    assert!(invented.contains("not offered"), "{invented}");
+    assert!(invented.contains("no tool is named"), "{invented}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_recorded_once() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
