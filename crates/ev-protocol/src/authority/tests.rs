@@ -1587,7 +1587,13 @@ mod admission_tests {
         let mut state = codemode_turn();
         state.apply(&marked(5, "outer", "n1", 0, 0)).unwrap();
         let before = state.clone();
-        for field in ["start", "finished_at", "joined_at"] {
+        for field in [
+            "start",
+            "queue_ms",
+            "finished_at",
+            "joined_at",
+            "cleanup_ms",
+        ] {
             let mut result = nested_result(6, "outer", "n1");
             result["codemode_result"]["failed"] = json!(true);
             result["codemode_result"]["execution"] = json!({"state":"not_started"});
