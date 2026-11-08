@@ -286,7 +286,9 @@ impl CanvasMark {
                     || *size <= 0.
                     || *size > 2048.
                     || body.trim().is_empty()
-                    || body.chars().any(char::is_control)
+                    || body
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
                     || body.len() > 512
                     || !text_width.is_finite()
                     || *text_width <= 0.
@@ -371,7 +373,14 @@ mod tests {
     #[test]
     fn canvas_rejects_invisible_or_unrenderable_labels() {
         let mut mark = line();
-        for body in ["", "   ", "hello\nworld", "a\0b"] {
+        for body in [
+            "",
+            "   ",
+            "hello\nworld",
+            "a\0b",
+            "a\u{fffe}b",
+            "a\u{ffff}b",
+        ] {
             mark.mark = CanvasMarkKind::Text {
                 at: CanvasPoint { x: 1., y: 1. },
                 size: 12.,
