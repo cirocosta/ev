@@ -83,7 +83,7 @@ fn mark(label: &Label<'_>) -> Option<String> {
     // the document only ever sees the low three bytes of the color.
     let color = label.color & 0x00ff_ffff;
     Some(format!(
-        "<text x=\"{x}\" y=\"{baseline}\" font-family=\"{FAMILY}\" font-size=\"{size}\" fill=\"#{color:06x}\">{}</text>",
+        "<text xml:space=\"preserve\" x=\"{x}\" y=\"{baseline}\" font-family=\"{FAMILY}\" font-size=\"{size}\" fill=\"#{color:06x}\">{}</text>",
         escape(label.text),
     ))
 }
@@ -192,6 +192,23 @@ mod tests {
         assert!(raster(&[label("a", f32::NAN, 0.0, 32.0)], 100, 40).is_none());
         assert!(raster(&[label("a", 0.0, 0.0, 32.0)], 0, 0).is_none());
         assert!(raster(&[label("a", 0.0, 0.0, 1.0)], 100, 40).is_some());
+    }
+
+    #[test]
+    fn raster_preserves_leading_and_repeated_spaces() {
+        let plain = raster(&[label("A B", 8., 8., 40.)], 400, 100).unwrap();
+        let spaced = raster(&[label("  A  B", 8., 8., 40.)], 400, 100).unwrap();
+        let plain = ink(&plain).unwrap();
+        let spaced = ink(&spaced).unwrap();
+        let space = width(" ", 40.);
+        assert!(
+            spaced.0 as f32 >= plain.0 as f32 + 2. * space - 1.,
+            "{plain:?} vs {spaced:?}"
+        );
+        assert!(
+            spaced.2 as f32 >= plain.2 as f32 + 3. * space - 1.,
+            "{plain:?} vs {spaced:?}"
+        );
     }
 
     #[test]
