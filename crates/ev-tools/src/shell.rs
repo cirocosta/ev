@@ -68,6 +68,9 @@ pub struct Observation {
     output_bytes: u64,
     #[serde(skip)]
     output_lines: u64,
+    /// Processes the command left running in its group after it exited.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub background: String,
 }
 // serde predicates receive a reference to the serialized field.
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -121,6 +124,57 @@ struct State {
 /// How often an observation checks again for a cancel flag set without
 /// [`Manager::wake`].
 const OBSERVATION_RECHECK: Duration = Duration::from_millis(250);
+/// Whether `command` puts a job in the background: a `&` that is not part
+/// of `&&`, `>&`, `&>` or `|&`.
+fn backgrounds(command: &str) -> bool {
+    let bytes = command.as_bytes();
+    (0..bytes.len()).any(|at| {
+        bytes[at] == b'&'
+            && bytes
+                .get(at + 1)
+                .is_none_or(|next| !matches!(next, b'&' | b'>'))
+            && at
+                .checked_sub(1)
+                .is_none_or(|before| !matches!(bytes[before], b'&' | b'>' | b'|'))
+    })
+}
+
+/// How many live processes other than the leader are in `group`. The
+/// leader stays unreaped until stop, so the group cannot be probed by a
+/// signal; Linux lists members in `/proc`, elsewhere this is unknown.
+#[cfg(target_os = "linux")]
+fn live_members(group: Pid) -> Option<usize> {
+    let group = group.as_raw();
+    let named = group.to_string();
+    let mut count = 0;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // the name may hold spaces and parentheses; fields follow the last.
+        let mut fields = stat
+            .rsplit_once(") ")
+            .map_or("", |(_, rest)| rest)
+            .split(' ');
+        let (state, pgrp) = (fields.next(), fields.nth(1));
+        if pid != group && pgrp == Some(named.as_str()) && state != Some("Z") {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+#[cfg(not(target_os = "linux"))]
+fn live_members(_: Pid) -> Option<usize> {
+    None
+}
+
 /// Where a UTF-8 sequence that `bytes` ends before completing starts.
 fn cut_character(bytes: &[u8]) -> Option<usize> {
     let start = (bytes.len().saturating_sub(3)..bytes.len())
@@ -633,6 +687,10 @@ impl Process {
         let output_bytes = std::mem::take(&mut state.written);
         let output_lines = std::mem::take(&mut state.newlines)
             + u64::from(!std::mem::replace(&mut state.ends_line, true));
+        // a job can outlive the command only when it was put in the
+        // background, or when something still holds the output; only then
+        // is the group scanned.
+        let left = last && (!state.drained || backgrounds(&self.command));
         let mut observation = Observation {
             id: self.id.clone(),
             running: state.ended.is_none(),
@@ -645,9 +703,17 @@ impl Process {
                 .ended
                 .unwrap_or_else(Instant::now)
                 .saturating_duration_since(self.started),
+            background: String::new(),
         };
         // joining and validating a full buffer need not hold up the reader.
         drop(state);
+        if left && let Some(count) = live_members(self.pid).filter(|&n| n > 0) {
+            let noun = if count == 1 { "process" } else { "processes" };
+            observation.background = format!(
+                "{count} {noun} it started still run; they end when {} is stopped or evicted, or the session unloads. Run a long command without & to keep its handle",
+                self.id
+            );
+        }
         if observation.truncated {
             let omitted = output_bytes - (bytes.len() - carried + tail.len()) as u64;
             bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
@@ -667,6 +733,7 @@ impl Process {
         }
         if !force {
             let _ = killpg(self.pid, Signal::SIGTERM);
+            let deadline = Instant::now() + Duration::from_secs(2);
             let state = lock(&self.state.0);
             drop(
                 self.state
@@ -674,6 +741,11 @@ impl Process {
                     .wait_timeout_while(state, Duration::from_secs(2), |s| s.ended.is_none())
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
+            // the rest of the group gets the same grace as the leader, whose
+            // unreaped exit still anchors the group id.
+            while Instant::now() < deadline && live_members(self.pid).is_some_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         // descendants can survive the group leader; always signal the entire group.
         let _ = killpg(self.pid, Signal::SIGKILL);
@@ -788,6 +860,21 @@ pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, Stri
 mod construction_tests {
     use super::*;
 
+    #[test]
+    fn only_a_lone_ampersand_backgrounds() {
+        for (command, background) in [
+            ("sleep 30 &", true),
+            ("a & b", true),
+            ("sleep 1&", true),
+            ("a && b", false),
+            ("make 2>&1", false),
+            ("make &> log", false),
+            ("make |& tee log", false),
+            ("true", false),
+        ] {
+            assert_eq!(backgrounds(command), background, "{command}");
+        }
+    }
     #[test]
     fn only_an_unfinished_character_is_cut() {
         let crab = "🦀".as_bytes();
