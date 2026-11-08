@@ -91,44 +91,49 @@ fn section(target: &mut String, text: &str) {
 /// from. A session that has to guess which checkout on the machine it owns
 /// reads another revision of the same repository, and then reports on it.
 fn copies(session: &Value, cwd: &str) -> String {
-    let inputs = match session["volume"]["inputs"].as_array() {
-        Some(inputs) if !inputs.is_empty() => inputs,
-        _ => return String::new(),
-    };
+    let inputs = volume_inputs(session);
+    if inputs.is_empty() {
+        return String::new();
+    }
     let branch = format!("ev/task/{}", text(session, "id"));
     let root = cwd.trim_end_matches('/');
     let mut lines = Vec::with_capacity(inputs.len() + 1);
     lines.push(
         "Workspace copies: work in these; they are the copies this session owns. Repository branches and commits below describe initial provisioning, not current Git state; inspect Git before relying on them.".to_owned(),
     );
-    for input in inputs {
-        let name = text(input, "name");
+    for input in &inputs {
+        let name = input.name.as_str();
         let at = if name.is_empty() || name == "." {
             root.to_owned()
         } else {
             format!("{root}/{}", name.trim_start_matches('/'))
         };
-        let repository = text(input, "repository");
-        lines.push(if !repository.is_empty() {
-            let commit = text(input, "commit");
-            let base = text(input, "branch");
-            let from = if base.is_empty() {
+        lines.push(if !input.repository.is_empty() {
+            let (repository, commit) = (&input.repository, &input.commit);
+            let from = if input.branch.is_empty() {
                 format!("from commit {commit}")
             } else {
-                format!("branched from {base} at {commit}")
+                format!("branched from {} at {commit}", input.branch)
             };
             format!("- {at}: {repository} initially created on branch {branch}, {from}")
-        } else if !text(input, "directory").is_empty() {
-            format!("- {at}: a copy of {}", text(input, "directory"))
+        } else if !input.directory.is_empty() {
+            format!("- {at}: a copy of {}", input.directory)
+        } else if input.path.is_empty() {
+            format!("- {at}: a copy of volume {}", input.volume)
         } else {
             format!(
                 "- {at}: a copy of {} from volume {}",
-                text(input, "path"),
-                text(input, "volume")
+                input.path, input.volume
             )
         });
     }
     lines.join("\n")
+}
+
+/// A volume session's inputs as they are written today: older journals
+/// recorded a Git input's repository as `endpoint`.
+pub(crate) fn volume_inputs(session: &Value) -> Vec<ev_protocol::VolumeInput> {
+    serde_json::from_value(session["volume"]["inputs"].clone()).unwrap_or_default()
 }
 
 pub(crate) fn compose_claude(session: &Value) -> String {
@@ -358,6 +363,22 @@ mod tests {
             pod.contains("- /home/dev/.ev/s/work/ev: a copy of /home/me/ev"),
             "{pod}"
         );
+    }
+
+    #[test]
+    fn older_and_whole_volume_inputs_name_their_source() {
+        // git inputs were recorded with `endpoint` before they named their
+        // repository; a whole volume has no path.
+        let session = json!({"cwd":"/w","id":"abc","volume":{"handle":"h","inputs":[
+            {"name":"api","endpoint":"https://example.com/api.git","commit":"c1"},
+            {"name":"seed","volume":"v"},
+        ]}});
+        let policy = compose(&session);
+        assert!(
+            policy.contains("- /w/api: https://example.com/api.git initially created"),
+            "{policy}"
+        );
+        assert!(policy.contains("- /w/seed: a copy of volume v"), "{policy}");
     }
 
     #[test]

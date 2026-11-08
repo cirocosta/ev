@@ -223,7 +223,7 @@ impl Session {
         // a volume session owns copies inside its working directory, and its
         // paths are the only answer to "which checkout is mine".
         let volume = session["volume"].is_object().then(
-            || json!({"handle":session["volume"]["handle"],"inputs":session["volume"]["inputs"]}),
+            || json!({"handle":session["volume"]["handle"],"inputs":crate::prompts::volume_inputs(session)}),
         );
         json!({
             "harness":"ev",
