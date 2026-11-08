@@ -23,6 +23,7 @@ pub(super) struct Library {
     pub(super) draft: Option<Draft>,
     editor: Option<Surface>,
     pub(super) loading: bool,
+    taking_control: bool,
     error: Option<String>,
     confirm_close: bool,
     close_after_save: bool,
@@ -444,6 +445,35 @@ impl SessionView {
         cx.notify();
     }
 
+    fn take_canvas_control(&mut self, cx: &mut Context<Self>) {
+        if self.canvases.taking_control || self.transcript.state.closed || self.showcase.offline() {
+            return;
+        }
+        self.canvases.taking_control = true;
+        self.run(
+            true,
+            |_, _| Ok(()),
+            |view, result, cx| {
+                view.canvases.taking_control = false;
+                match result {
+                    Ok(()) => {
+                        if let Some(surface) = &mut view.canvases.editor
+                            && let Some(image) = surface.readonly_image.take()
+                        {
+                            cx.drop_image(image);
+                        }
+                        view.canvases.error = None;
+                    }
+                    Err(error) => {
+                        view.canvas_failed(format!("Could not take control: {error}"), cx)
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     fn canvas_button(&mut self, cx: &mut Context<Self>) {
         if !self.finish_canvas_edit(cx) {
             self.canvases.close_after_save = false;
@@ -474,7 +504,7 @@ impl SessionView {
         let status = if self.transcript.state.closed {
             "read-only: session closed"
         } else if read_only {
-            "read-only: another client controls the session; take control and reopen"
+            "read-only: another client controls the session"
         } else if self.canvases.loading {
             "saving or loading"
         } else if draft.pending.is_some() {
@@ -528,6 +558,12 @@ impl SessionView {
                     cx.notify();
                 }),
             ));
+        }
+        if self.takes().is_some() && !self.transcript.state.closed {
+            header = header.child(
+                button("canvas-take-control", "Take control")
+                    .on_click(cx.listener(|view, _, _, cx| view.take_canvas_control(cx))),
+            );
         }
         header = header
             .child(
@@ -1015,6 +1051,30 @@ mod tests {
             "retry must preserve the operation and snapshot"
         );
         assert_eq!(history.lock().unwrap().len(), 2);
+        drop(requests);
+        view.update(cx, |view, cx| {
+            view.steering.set_controller("other".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let take = cx
+            .debug_bounds("canvas-take-control")
+            .expect("explicit control action");
+        cx.simulate_click(take.center(), ev_gui::Modifiers::default());
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if view.read_with(cx, |view, _| view.takes().is_none()) {
+                break;
+            }
+            cx.background_executor
+                .spawn(async {
+                    std::thread::sleep(Duration::from_millis(5));
+                })
+                .await;
+        }
+        view.read_with(cx, |view, _| {
+            assert!(view.takes().is_none(), "{:?}", view.canvases.error)
+        });
     }
 
     #[ev_gui::test]
