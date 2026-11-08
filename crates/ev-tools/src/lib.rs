@@ -792,6 +792,9 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
     Ok(T::deserialize(value)?)
 }
 
+/// `path` joined to `directory`, with `.` dropped and `..` applied
+/// lexically where that names what the kernel would. After a link or a
+/// file, the kernel's `..` differs, so the rest is left for it to resolve.
 pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
     let joined = if path.is_absolute() {
@@ -800,10 +803,20 @@ pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
         directory.join(path)
     };
     let mut normalized = PathBuf::new();
-    for part in joined.components() {
+    let mut parts = joined.components();
+    while let Some(part) = parts.next() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
+                // a missing entry has nothing to follow, so it pops too.
+                let lexical = normalized.as_os_str().is_empty()
+                    || std::fs::symlink_metadata(&normalized)
+                        .map_or(true, |metadata| metadata.is_dir());
+                if !lexical {
+                    normalized.push("..");
+                    normalized.extend(parts);
+                    break;
+                }
                 if !normalized.pop() && !joined.is_absolute() {
                     normalized.push("..");
                 }
@@ -1224,6 +1237,45 @@ mod tests {
         );
         let facts = result.facts.unwrap().search.unwrap();
         assert_eq!((facts.matches, facts.files, facts.limited), (49, 1, true));
+    }
+    #[test]
+    fn a_parent_after_a_link_is_the_kernel_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = directory.path();
+        fs::create_dir_all(ws.join("vendor/real/sub")).unwrap();
+        symlink(ws.join("vendor/real/sub"), ws.join("vendor/link")).unwrap();
+        fs::write(ws.join("vendor/real/file"), "real").unwrap();
+        fs::write(ws.join("vendor/file"), "lexical").unwrap();
+        fs::write(ws.join("plain"), "x").unwrap();
+        let path = resolve(ws, "vendor/link/../file");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "real");
+        // a file is no directory to leave, so the kernel refuses it.
+        assert!(fs::read_to_string(resolve(ws, "plain/../vendor/file")).is_err());
+        // ordinary parents and missing entries still read lexically.
+        assert_eq!(resolve(ws, "vendor/real/../file"), ws.join("vendor/file"));
+        assert_eq!(resolve(ws, "new/../file"), ws.join("file"));
+        assert_eq!(resolve(ws, "/a/./b/../c"), Path::new("/a/c"));
+        let tools = set(ws);
+        let wrote = run(
+            &tools,
+            "write_file",
+            json!({"path":"vendor/link/../file","content":"new"}),
+        );
+        assert!(!wrote.failed, "{}", wrote.text);
+        assert_eq!(
+            fs::read_to_string(ws.join("vendor/real/file")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("vendor/file")).unwrap(),
+            "lexical"
+        );
+        let found = run(
+            &tools,
+            "grep_files",
+            json!({"query":"new","path":"vendor/link/.."}),
+        );
+        assert_eq!(found.text, "file:1: new");
     }
     #[test]
     fn an_unreadable_explicit_root_is_an_error() {
