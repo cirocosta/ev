@@ -1,5 +1,5 @@
 use chrono::{DateTime, FixedOffset};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
 
 /// A point in time as the server writes it: RFC 3339 with an offset.
@@ -375,7 +375,6 @@ pub struct InstructionSource {
 
 /// A retryable, compare-and-set organizational move, independent of execution.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProjectAssociation {
     pub request_id: String,
     pub expected_revision: u64,
@@ -1149,7 +1148,11 @@ pub struct DeferredRead {
 
 /// Observed worker lifetime; recovery leaves these facts unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    try_from = "DeferredExecutionRecord"
+)]
 pub enum DeferredExecution {
     NotStarted {},
     Finished {
@@ -1158,6 +1161,55 @@ pub enum DeferredExecution {
         joined_at: Time,
         cleanup_ms: u64,
     },
+}
+
+/// [`DeferredExecution`] as recorded: newer fields are ignored, but a read
+/// that never started cannot carry lifetime facts.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum DeferredExecutionRecord {
+    NotStarted {
+        start: Option<IgnoredAny>,
+        queue_ms: Option<IgnoredAny>,
+        finished_at: Option<IgnoredAny>,
+        joined_at: Option<IgnoredAny>,
+        cleanup_ms: Option<IgnoredAny>,
+    },
+    Finished {
+        queue_ms: u64,
+        finished_at: Time,
+        joined_at: Time,
+        cleanup_ms: u64,
+    },
+}
+
+impl TryFrom<DeferredExecutionRecord> for DeferredExecution {
+    type Error = &'static str;
+    fn try_from(record: DeferredExecutionRecord) -> Result<Self, Self::Error> {
+        match record {
+            DeferredExecutionRecord::NotStarted {
+                start: None,
+                queue_ms: None,
+                finished_at: None,
+                joined_at: None,
+                cleanup_ms: None,
+            } => Ok(Self::NotStarted {}),
+            DeferredExecutionRecord::NotStarted { .. } => {
+                Err("a not-started read cannot carry lifetime facts")
+            }
+            DeferredExecutionRecord::Finished {
+                queue_ms,
+                finished_at,
+                joined_at,
+                cleanup_ms,
+            } => Ok(Self::Finished {
+                queue_ms,
+                finished_at,
+                joined_at,
+                cleanup_ms,
+            }),
+        }
+    }
 }
 
 /// The result of the nested call `call` of the code-mode call `parent`.
@@ -2052,6 +2104,17 @@ mod tests {
         let text = serde_json::to_string(&chosen).unwrap();
         assert_eq!(text, r#"{"context":"","on":{"arch":"arm64","gpu":"l4"}}"#);
         assert_eq!(serde_json::from_str::<PodRequest>(&text).unwrap(), chosen);
+    }
+
+    #[test]
+    fn event_payloads_accept_newer_fields() {
+        for line in [
+            r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"thinking","thinking":{"op":"end","turn":"t","segment":"s","duration_ms":5,"truncated":false,"interrupted":false,"deferred_ms":3}}"#,
+            r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"project.associate","project_association":{"request_id":"r","expected_revision":0,"project_id":"p","reason":"x"}}"#,
+            r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"codemode.result","codemode_result":{"parent":"p","call":"c","text":"","execution":{"state":"not_started","waited_ms":1}}}"#,
+        ] {
+            serde_json::from_str::<Event>(line).expect(line);
+        }
     }
 
     #[test]
