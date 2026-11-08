@@ -63,6 +63,7 @@ impl Ui<'_> {
             },
         };
         let request = input.clone();
+        let sent = input.id.clone();
         let failure = Failure::Input(Box::new(input));
         match self.schedule(Lane::Normal, failure, move |client, id| {
             no_session(client.submit(&id, &request))
@@ -70,6 +71,9 @@ impl Ui<'_> {
             Ok(()) => {
                 self.draft.clear();
                 self.remember(text);
+                let state = &self.state;
+                self.unconfirmed.retain(|(id, _)| !state.seen(id));
+                self.unconfirmed.push((sent, text.to_owned()));
             }
             Err(failure) => self.queue_full("request queue is full; draft kept", failure)?,
         }
