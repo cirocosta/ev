@@ -1011,7 +1011,7 @@ impl SessionView {
             notice: if self.submitting.is_some() {
                 Some("Submitting…".into())
             } else {
-                self.notice.clone()
+                self.notice.clone().or_else(|| self.canvas_agent_notice())
             },
             aside: self.resume_question(view),
             destination: self.fork_destination(view),

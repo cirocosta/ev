@@ -16,6 +16,12 @@ fn button(id: &'static str, label: &'static str) -> ev_gui::Stateful<ev_gui::Div
 }
 
 impl SessionView {
+    pub(crate) fn canvas_agent_notice(&self) -> Option<String> {
+        let review = &self.canvases.review;
+        (!review.requests.is_empty() || !review.proposals.is_empty())
+            .then(|| self.canvas_agent_status())
+    }
+
     /// Session chrome can expose this even when the document surface is closed.
     pub(crate) fn canvas_agent_status(&self) -> String {
         let review = &self.canvases.review;

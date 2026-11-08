@@ -630,6 +630,11 @@ fn durable_feed_refreshes_proposals_and_status_after_editor_closes(cx: &mut Test
         assert!(view.canvas_agent_status().contains("1 ready"));
         assert!(view.canvases.review.showing.is_none());
     });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("composer-notice").is_some(),
+        "proposal status must remain visible after the canvas closes"
+    );
 }
 
 #[ev_gui::test]

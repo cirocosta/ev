@@ -302,6 +302,7 @@ impl SessionView {
         let decisions = std::mem::take(&mut state.decisions);
         self.canvases.replace_history(state);
         self.reconcile_canvas_review(&decisions, cx);
+        self.panes.box_changed();
         cx.notify();
     }
 
@@ -781,6 +782,7 @@ impl SessionView {
         self.canvases.confirm_close = false;
         self.canvases.close_after_save = false;
         self.canvases.show_scenes = false;
+        self.panes.box_changed();
         cx.notify();
     }
 }

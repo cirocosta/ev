@@ -401,6 +401,7 @@ impl Composer<'_> {
         if let Some(notice) = self.notice {
             column = column.child(
                 div()
+                    .debug_selector(|| "composer-notice".into())
                     .px_2()
                     .pb_1()
                     .text_xs()
