@@ -1740,3 +1740,22 @@ fn native_label_space_key_is_text_not_a_canvas_pan(cx: &mut TestAppContext) {
         assert_eq!(editor.history.len(), 1);
     });
 }
+
+#[ev_gui::test]
+fn document_toolbar_does_not_offer_image_apply_or_cancel(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let editor = cx.new(|cx| Editor::new(image(), 1600, 1000, cx));
+        Toolbar::tools(editor, cx)
+    });
+    cx.run_until_parked();
+    for control in [
+        "annotation-Select",
+        "annotation-Text",
+        "annotation-Undo",
+        "annotation-Blue",
+    ] {
+        assert!(cx.debug_bounds(control).is_some(), "missing {control}");
+    }
+    assert!(cx.debug_bounds("annotation-Apply").is_none());
+    assert!(cx.debug_bounds("annotation-Cancel").is_none());
+}

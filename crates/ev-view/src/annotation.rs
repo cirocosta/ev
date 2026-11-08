@@ -32,6 +32,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 
 pub struct Toolbar {
     editor: ev_gui::Entity<Editor>,
+    actions: bool,
     _changes: Subscription,
 }
 
@@ -49,14 +50,23 @@ impl Toolbar {
         });
         Self {
             editor,
+            actions: true,
             _changes: changes,
         }
+    }
+
+    /// A document surface owns Save and Close; keep image Apply/Cancel out of it.
+    pub fn tools(editor: ev_gui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        let mut toolbar = Self::new(editor, cx);
+        toolbar.actions = false;
+        toolbar
     }
 }
 
 impl Render for Toolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.editor.update(cx, |editor, cx| editor.toolbar(cx))
+        self.editor
+            .update(cx, |editor, cx| editor.toolbar(self.actions, cx))
     }
 }
 
@@ -1244,7 +1254,7 @@ impl Editor {
         }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, actions: bool, cx: &mut Context<Self>) -> Div {
         // two rows keep every control inside the preview's caption row.
         let mut tools = Vec::new();
         for tool in Tool::ALL {
@@ -1259,8 +1269,10 @@ impl Editor {
         for weight in Weight::ALL {
             styles.push(self.button(Control::Weight(weight), cx));
         }
-        styles.push(self.button(Control::Cancel, cx));
-        styles.push(self.button(Control::Done, cx));
+        if actions {
+            styles.push(self.button(Control::Cancel, cx));
+            styles.push(self.button(Control::Done, cx));
+        }
         div()
             .flex()
             .flex_none()
@@ -1783,7 +1795,7 @@ impl Render for Editor {
             .text_color(theme::text())
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
-            .when(!self.inline, |this| this.child(self.toolbar(cx)))
+            .when(!self.inline, |this| this.child(self.toolbar(true, cx)))
             .children(self.error.clone().filter(|_| !self.inline).map(|error| {
                 div()
                     .id("annotation-error")
