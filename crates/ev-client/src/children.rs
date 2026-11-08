@@ -9,6 +9,7 @@ use std::{
 
 const REPLAY_LIMIT: usize = 64 << 20;
 const EVENT_LIMIT: u64 = 8 << 20;
+const MAX_REUSED_LINE: usize = 64 << 10;
 impl Client {
     pub fn child_models(&self, timeout: Duration) -> Result<Value, Error> {
         self.child_json("GET", "/v1/models", None, timeout)
@@ -88,8 +89,13 @@ impl Client {
         let mut reader = response.body;
         let mut events = Vec::new();
         let mut bytes = 0;
+        let mut line = Vec::new();
         loop {
-            let mut line = Vec::new();
+            if line.capacity() > MAX_REUSED_LINE {
+                line = Vec::new();
+            } else {
+                line.clear();
+            }
             let count = match reader
                 .by_ref()
                 .take(EVENT_LIMIT + 1)
