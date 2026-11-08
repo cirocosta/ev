@@ -874,6 +874,104 @@ mod tests {
         manager.shutdown().unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn native_claude_refuses_canvas_steer_after_mid_turn_provider_switch() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let executable = f.session.config.claude_executable.as_ref().unwrap();
+        fs::write(
+            executable,
+            r#"#!/bin/sh
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+printf '%s\n' "$request" >> "$EV_FIXTURE_LOG"
+: > "$EV_FIXTURE_STARTED"
+while test ! -f "$EV_FIXTURE_RELEASE"; do sleep 0.01; done
+printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":2}}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        f.session
+            .configure(
+                "client",
+                serde_json::from_value(
+                    json!({"provider":"claude","model":"claude-sonnet-5-5","effort":"medium"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        // only the child receives fixture paths; no process-global environment changes.
+        lock(&f.session.inner).environment.extend([
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            (
+                "EV_FIXTURE_LOG".into(),
+                f.root.join("requests").to_string_lossy().into_owned(),
+            ),
+            (
+                "EV_FIXTURE_STARTED".into(),
+                f.root.join("started").to_string_lossy().into_owned(),
+            ),
+            (
+                "EV_FIXTURE_RELEASE".into(),
+                f.root.join("release").to_string_lossy().into_owned(),
+            ),
+        ]);
+        let save = f.save();
+        f.session.canvas_save("client", save.clone()).unwrap();
+        f.session
+            .submit("client", crate::tests::input("ordinary task"))
+            .unwrap();
+        crate::tests::wait(|| f.root.join("started").exists());
+        f.session
+            .configure(
+                "client",
+                serde_json::from_value(
+                    json!({"provider":"openrouter","model":"anthropic/claude-sonnet"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let input = Input {
+            id: new_id(),
+            text: "add a line".into(),
+            mode: "steer".into(),
+            canvas: Some(CanvasContext {
+                scene: save.scene.id,
+                revision: 1,
+                selected: vec![save.scene.marks[0].id.clone()],
+            }),
+            ..Input::default()
+        };
+        f.session.submit("client", input.clone()).unwrap();
+        fs::write(f.root.join("release"), "").unwrap();
+        crate::tests::done(&f.session);
+        let requests = fs::read_to_string(f.root.join("requests")).unwrap();
+        assert_eq!(
+            requests.lines().count(),
+            1,
+            "the captured native adapter must not consume the canvas steer: {requests}"
+        );
+        let events = f.session.events();
+        assert!(
+            events
+                .iter()
+                .any(|event| event["message"]["input"] == input.id)
+        );
+        let end = events
+            .iter()
+            .find_map(|event| event.get("turn_end"))
+            .unwrap();
+        assert_eq!(end["error"], NATIVE_CLAUDE_CANVAS_REASON);
+        assert_eq!(end["usage"]["input_tokens"], 3);
+        let canvas = f.session.canvas_state();
+        assert_eq!(canvas.requests.len(), 1);
+        assert!(!canvas.requests[0].active);
+        assert_eq!(canvas.proposals, []);
+    }
+
     #[test]
     fn native_claude_refuses_canvas_admitted_before_provider_switch() {
         let f = Fixture::new();

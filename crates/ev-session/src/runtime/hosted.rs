@@ -84,7 +84,25 @@ impl Session {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
             }
-            if let Err(error) = self.steer().and_then(|_| self.prepare_context(cancel)) {
+            if let Err(error) = self.steer() {
+                return (usage, Some(error.to_string()));
+            }
+            // settings can change mid-turn, but this loop still uses the captured
+            // native adapter. check after steering activates any new canvas request.
+            if lock(&self.inner)
+                .state
+                .view
+                .canvas
+                .requests
+                .iter()
+                .any(|request| request.active && !request.inherited && !request.discarded)
+            {
+                return (
+                    usage,
+                    Some(crate::canvas::NATIVE_CLAUDE_CANVAS_REASON.into()),
+                );
+            }
+            if let Err(error) = self.prepare_context(cancel) {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
