@@ -1,4 +1,6 @@
 //! UTF-8 composer editing. Network completions never own the draft.
+use std::fmt::Write as _;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
@@ -204,16 +206,18 @@ fn bounded_prefix(text: &str) -> &str {
 }
 
 fn escape(text: &str) -> String {
-    text.chars().map(piece).collect()
-}
-
-fn piece(character: char) -> String {
-    match character {
-        '\n' => "\\n".into(),
-        '\t' => "    ".into(),
-        character if character.is_control() => format!("\\u{{{:x}}}", u32::from(character)),
-        character => character.to_string(),
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("    "),
+            character if character.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            }
+            character => out.push(character),
+        }
     }
+    out
 }
 
 // retain the hard-ended logical lines so resize accounting includes wide glyphs.
@@ -250,6 +254,19 @@ struct WidthUnit {
 // Quadratic prefix measurements are restricted to bounded render windows.
 fn width_units(text: &str) -> Vec<WidthUnit> {
     debug_assert!(text.len() <= WINDOW_SIDE_BYTES * 32);
+    if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return (0..text.len())
+            .map(|start| WidthUnit {
+                start,
+                end: start + 1,
+                width: 1,
+            })
+            .collect();
+    }
+    generic_width_units(text)
+}
+
+fn generic_width_units(text: &str) -> Vec<WidthUnit> {
     let mut units: Vec<WidthUnit> = Vec::new();
     let mut total = 0;
     for (start, grapheme) in text.grapheme_indices(true) {
@@ -359,6 +376,58 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_units_match_generic_measurement() {
+        let fields = |units: Vec<WidthUnit>| {
+            units
+                .into_iter()
+                .map(|unit| (unit.start, unit.end, unit.width))
+                .collect::<Vec<_>>()
+        };
+        let printable: String = (b' '..=b'~').map(char::from).collect();
+        for text in [
+            String::new(),
+            " ".to_owned(),
+            "~".to_owned(),
+            "hello, world!".to_owned(),
+            printable.clone(),
+            printable.repeat(10),
+            "x".repeat(WINDOW_SIDE_BYTES * 2),
+            escape("before\tafter\nnext"),
+            escape("before\t界👩‍💻e\u{301}"),
+            "abc界xyz".to_owned(),
+            "abc👩‍💻🇺🇸xyz".to_owned(),
+            "ae\u{301}z".to_owned(),
+            "a\u{2d4f}\u{2d7f}\u{2d3e}z".to_owned(),
+            "a\n\t\0\x1b\x7fz".to_owned(),
+        ] {
+            assert_eq!(
+                fields(width_units(&text)),
+                fields(generic_width_units(&text)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn escape_preserves_control_literals_and_unicode() {
+        for (text, expected) in [
+            ("", ""),
+            ("plain ASCII ~", "plain ASCII ~"),
+            ("\n", "\\n"),
+            ("\t", "    "),
+            ("\0", "\\u{0}"),
+            ("\x7f", "\\u{7f}"),
+            ("\x1b", "\\u{1b}"),
+            ("界", "界"),
+            ("👩‍💻", "👩‍💻"),
+            ("a\n\t\0\x7f\x1b界👩‍💻", "a\\n    \\u{0}\\u{7f}\\u{1b}界👩‍💻"),
+        ] {
+            assert_eq!(escape(text), expected, "{text:?}");
+        }
+    }
+
     #[test]
     fn ctrl_h_erases_alt_d_deletes_a_word_and_other_alt_letters_insert_nothing() {
         let ctrl = |letter| KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
