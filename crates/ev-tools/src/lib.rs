@@ -622,6 +622,12 @@ impl ToolSet {
             value["requested_yield_ms"] = json!(requested);
             value["effective_yield_ms"] = json!(MAX_YIELD_MS);
         }
+        if action == ShellAction::Run && !a.id.is_empty() {
+            value["ignored"] = json!(format!(
+                "id {:?}: run chooses its own handle, returned as id; id names a shell for poll and stop",
+                a.id
+            ));
+        }
         if a.yield_time_ms.is_some() {
             value["notice"] = json!("yield_time_ms was read as yield_ms; the field is yield_ms");
         }
@@ -1663,6 +1669,20 @@ mod tests {
         );
         let result = observation(&result);
         assert_eq!(result["output"], "later");
+    }
+    #[test]
+    fn a_run_says_it_ignored_an_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let named = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"run","id":"build","command":"true"}),
+        ));
+        assert_ne!(named["id"], "build");
+        assert!(named["ignored"].as_str().unwrap().contains("\"build\""));
+        let plain = observation(&run(&tools, "shell", json!({"command":"true"})));
+        assert!(plain.get("ignored").is_none());
     }
     #[test]
     fn shell_reads_yield_time_ms_and_reports_a_shortened_wait() {
