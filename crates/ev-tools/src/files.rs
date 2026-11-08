@@ -42,8 +42,40 @@ pub(crate) struct WriteArgs {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditArgs {
     pub path: String,
-    pub old_string: String,
+    #[serde(default)]
+    old_string: String,
+    #[serde(default)]
     new_string: String,
+    /// Several replacements, applied in order to one text and written once.
+    #[serde(default)]
+    edits: Vec<Replacement>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    old_string: String,
+    new_string: String,
+}
+impl EditArgs {
+    /// The replacements in order, from either form but not both.
+    pub(crate) fn hunks(&self) -> Result<Vec<(&str, &str)>> {
+        let hunks: Vec<_> = if self.edits.is_empty() {
+            vec![(self.old_string.as_str(), self.new_string.as_str())]
+        } else if self.old_string.is_empty() && self.new_string.is_empty() {
+            self.edits
+                .iter()
+                .map(|h| (h.old_string.as_str(), h.new_string.as_str()))
+                .collect()
+        } else {
+            return Err(ToolError(
+                "pass old_string and new_string, or edits, not both".into(),
+            ));
+        };
+        if hunks.iter().any(|(old, _)| old.is_empty()) {
+            return Err(ToolError("old_string must not be empty".into()));
+        }
+        Ok(hunks)
+    }
 }
 
 pub fn read_text(path: &Path) -> Result<String> {
@@ -347,11 +379,10 @@ fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
 
 pub(crate) fn edit(
     directory: &Path,
-    a: EditArgs,
+    a: &EditArgs,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
     let path = resolve(directory, &a.path);
-    let given = a.path.clone();
     let edited = fs::canonicalize(&path)
         .map_err(ToolError::from)
         .and_then(|target| {
@@ -360,60 +391,64 @@ pub(crate) fn edit(
                 edit_inner(directory, key, a)
             })?
         });
-    naming(&given, &path, edited)
+    naming(&a.path, &path, edited)
 }
 
-fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult> {
-    if a.old_string.is_empty() {
-        return Err(ToolError("old_string must not be empty".into()));
-    }
-    let path = resolve(directory, a.path);
+fn edit_inner(directory: &Path, target: &Path, a: &EditArgs) -> Result<ToolResult> {
+    let hunks = a.hunks()?;
+    let path = resolve(directory, &a.path);
     let before = read_text(target)?;
-    // overlapping occurrences are ambiguous too; str::matches skips them.
-    // Two linear searches decide; only an error counts them all.
-    let second = |first: usize| {
-        let next = first + before[first..].chars().next().map_or(1, char::len_utf8);
-        before[next..].find(a.old_string.as_str()).is_some()
-    };
-    let first = before.find(a.old_string.as_str());
-    let occurrences = match first {
-        None => 0,
-        Some(first) if !second(first) => 1,
-        Some(_) => before
-            .char_indices()
-            .filter(|(index, _)| before[*index..].starts_with(&a.old_string))
-            .count(),
-    };
-    match occurrences {
-        0 if a.old_string.contains('\n')
-            && before.contains(&a.old_string.replace('\n', "\r\n")) =>
-        {
-            return Err(ToolError(
-                "old_string was not found; this file ends its lines with CRLF, so old_string must too, and new_string should"
-                    .into(),
-            ));
-        }
-        0 => return Err(ToolError("old_string was not found".into())),
-        1 => {}
-        n => {
-            return Err(ToolError(format!(
-                "old_string occurs {n} times; include more context"
-            )));
-        }
+    let mut after = before.clone();
+    for (index, (old, new)) in hunks.iter().enumerate() {
+        let at = find_once(&after, old).map_err(|ToolError(error)| {
+            ToolError(if a.edits.is_empty() {
+                error
+            } else {
+                format!("edit {}: {error}", index + 1)
+            })
+        })?;
+        after.replace_range(at..at + old.len(), new);
     }
-    let first = first.expect("one occurrence");
-    let after = [
-        &before[..first],
-        a.new_string.as_str(),
-        &before[first + a.old_string.len()..],
-    ]
-    .concat();
     atomic_write(target, &after)?;
+    let text = if a.edits.is_empty() {
+        format!("edited {}", path.display())
+    } else {
+        format!("edited {} ({} edits)", path.display(), hunks.len())
+    };
     Ok(ToolResult {
-        text: format!("edited {}", path.display()),
+        text,
         facts: Some(edit_facts(&path, &before, &after, false)),
         ..ToolResult::default()
     })
+}
+
+/// Where the only occurrence of `old` in `text` starts.
+fn find_once(text: &str, old: &str) -> Result<usize> {
+    // overlapping occurrences are ambiguous too; str::matches skips them.
+    // Two linear searches decide; only an error counts them all.
+    let second = |first: usize| {
+        let next = first + text[first..].chars().next().map_or(1, char::len_utf8);
+        text[next..].contains(old)
+    };
+    match text.find(old) {
+        Some(first) if !second(first) => Ok(first),
+        Some(_) => {
+            let n = text
+                .char_indices()
+                .filter(|(index, _)| text[*index..].starts_with(old))
+                .count();
+            Err(ToolError(format!(
+                "old_string occurs {n} times; include more context"
+            )))
+        }
+        None if old.contains('\n') && text.contains(&old.replace('\n', "\r\n")) => {
+            Err(ToolError(
+                "old_string was not found; this file ends its lines with CRLF, so old_string must too, and new_string should"
+                    .into(),
+            ))
+        }
+        None => Err(ToolError("old_string was not found".into())),
+    }
 }
 
 /// Replace the directory entry, preserving the existing target's mode.
