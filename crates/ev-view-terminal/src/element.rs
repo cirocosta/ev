@@ -136,7 +136,13 @@ impl Element for TerminalElement {
                 if let Some(cursor) = cursor
                     && cursor.line == index
                 {
-                    paint_cursor(window, cursor.column as f32, top, metrics, cursor.shape);
+                    paint_cursor(
+                        window,
+                        point(bounds.origin.x, top),
+                        cursor.column as f32,
+                        metrics,
+                        cursor.shape,
+                    );
                 }
                 for (x, _, line, _) in runs {
                     let origin = point(bounds.origin.x + metrics.cell * *x as f32, top);
@@ -251,37 +257,44 @@ impl TerminalElement {
 /// the mark that shows where typing goes, in the shape the program asked for.
 fn paint_cursor(
     window: &mut Window,
+    row_origin: Point<Pixels>,
     column: f32,
-    top: Pixels,
     metrics: Metrics,
     shape: CursorShape,
 ) {
-    let left = metrics.cell * column;
-    let color = theme::accent();
-    let origin = point(left, top);
-    match shape {
+    if let Some(bounds) = cursor_bounds(row_origin, column, metrics, shape) {
         // a tint under the glyph keeps the character it sits on readable.
-        CursorShape::Block => window.paint_quad(fill(
-            Bounds::new(origin, size(metrics.cell, metrics.line)),
-            ev_gui::Hsla::from(color).opacity(0.45),
-        )),
-        CursorShape::HollowBlock => window.paint_quad(fill(
-            Bounds::new(origin, size(metrics.cell, metrics.line)),
-            ev_gui::Hsla::from(color).opacity(0.2),
-        )),
-        CursorShape::Underline => window.paint_quad(fill(
-            Bounds::new(
-                origin + point(px(0.), metrics.line - px(2.)),
-                size(metrics.cell, px(2.)),
-            ),
-            color,
-        )),
-        CursorShape::Beam | CursorShape::Hidden => {
-            if shape == CursorShape::Beam {
-                window.paint_quad(fill(Bounds::new(origin, size(px(2.), metrics.line)), color));
-            }
-        }
+        let opacity = match shape {
+            CursorShape::Block => 0.45,
+            CursorShape::HollowBlock => 0.2,
+            _ => 1.,
+        };
+        window.paint_quad(fill(
+            bounds,
+            ev_gui::Hsla::from(theme::accent()).opacity(opacity),
+        ));
     }
+}
+
+fn cursor_bounds(
+    row_origin: Point<Pixels>,
+    column: f32,
+    metrics: Metrics,
+    shape: CursorShape,
+) -> Option<Bounds<Pixels>> {
+    let origin = row_origin + point(metrics.cell * column, px(0.));
+    let bounds = match shape {
+        CursorShape::Block | CursorShape::HollowBlock => {
+            Bounds::new(origin, size(metrics.cell, metrics.line))
+        }
+        CursorShape::Underline => Bounds::new(
+            origin + point(px(0.), metrics.line - px(2.)),
+            size(metrics.cell, px(2.)),
+        ),
+        CursorShape::Beam => Bounds::new(origin, size(px(2.), metrics.line)),
+        CursorShape::Hidden => return None,
+    };
+    Some(bounds)
 }
 
 /// whether a background is the panel's own, which needs no quad.
@@ -302,5 +315,53 @@ pub fn measure(window: &Window) -> Metrics {
         cell,
         line: window.line_height(),
         font,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_shapes_use_the_text_rows_window_origin() {
+        let metrics = Metrics {
+            cell: px(8.),
+            line: px(20.),
+            font: px(14.),
+        };
+        let origin = point(px(160.), px(95.));
+        for (shape, offset, dimensions) in [
+            (
+                CursorShape::Block,
+                point(px(0.), px(0.)),
+                size(px(8.), px(20.)),
+            ),
+            (
+                CursorShape::HollowBlock,
+                point(px(0.), px(0.)),
+                size(px(8.), px(20.)),
+            ),
+            (
+                CursorShape::Beam,
+                point(px(0.), px(0.)),
+                size(px(2.), px(20.)),
+            ),
+            (
+                CursorShape::Underline,
+                point(px(0.), px(18.)),
+                size(px(8.), px(2.)),
+            ),
+        ] {
+            for column in [0., 5., 30.] {
+                let bounds = cursor_bounds(origin, column, metrics, shape).unwrap();
+                assert_eq!(
+                    bounds.origin,
+                    origin + point(px(8.) * column, px(0.)) + offset,
+                    "{shape:?}, column {column}"
+                );
+                assert_eq!(bounds.size, dimensions);
+            }
+        }
+        assert!(cursor_bounds(origin, 0., metrics, CursorShape::Hidden).is_none());
     }
 }

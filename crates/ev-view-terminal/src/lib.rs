@@ -267,17 +267,20 @@ impl Terminal {
         if self.dirty {
             if let Some(snapshot) = self.screen.snapshot() {
                 self.snapshot = snapshot;
+                let base = window.text_style();
+                let font = self.metrics.font;
+                self.shaped_rows = Rc::new(shape_rows(
+                    &mut self.shaped,
+                    &self.snapshot,
+                    &base,
+                    font,
+                    window,
+                ));
+                self.dirty = false;
+            } else {
+                // the parser may still hold its lock after its last wakeup.
+                ev_view_ui::perf::next_frame(window, window.current_view());
             }
-            let base = window.text_style();
-            let font = self.metrics.font;
-            self.shaped_rows = Rc::new(shape_rows(
-                &mut self.shaped,
-                &self.snapshot,
-                &base,
-                font,
-                window,
-            ));
-            self.dirty = false;
         }
         Painted {
             bounds,
@@ -596,4 +599,76 @@ pub fn ordinal() -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_gui::{
+        AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, div,
+    };
+
+    struct View(Entity<Terminal>);
+
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(element::TerminalElement {
+                terminal: self.0.clone(),
+            })
+        }
+    }
+
+    #[ev_gui::test]
+    fn a_contended_snapshot_retries_without_more_terminal_output(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            View(cx.new(|cx| {
+                let (signals, _) = async_channel::unbounded();
+                let size = Size::new(80, 24);
+                Terminal::new(
+                    cx,
+                    Origin {
+                        session_machine: String::new(),
+                        directory: PathBuf::from("/tmp"),
+                    },
+                    Screen::new(size, Proxy { signals }),
+                    size,
+                    Metrics::default(),
+                )
+            }))
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let terminal = cx.update(|_, cx| view.read(cx).0.clone());
+        terminal.update(cx, |terminal, cx| {
+            terminal.screen.feed(b"old");
+            terminal.apply(Signal::Wakeup, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let (handle, previous) = terminal.update(cx, |terminal, _| {
+            assert!(!terminal.dirty);
+            terminal.screen.feed(b"\rnew text");
+            (terminal.screen.handle(), terminal.shaped_rows.clone())
+        });
+        let guard = handle.lock();
+        terminal.update(cx, |terminal, cx| terminal.apply(Signal::Wakeup, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        terminal.update(cx, |terminal, _| {
+            assert!(terminal.dirty, "a missed snapshot must stay pending");
+            assert!(Rc::ptr_eq(&previous, &terminal.shaped_rows));
+            assert_eq!(terminal.snapshot.cursor.unwrap().column, 3);
+        });
+        cx.simulate_vsync();
+        terminal.update(cx, |terminal, _| assert!(terminal.dirty));
+        drop(guard);
+        // no new bytes, notification, or forced draw: the retry must wake itself.
+        cx.simulate_vsync();
+        terminal.update(cx, |terminal, _| {
+            assert!(!terminal.dirty);
+            assert_eq!(terminal.snapshot.cursor.unwrap().column, 8);
+            assert!(
+                terminal.snapshot.rows[0].runs[0]
+                    .text
+                    .starts_with("new text")
+            );
+        });
+    }
 }

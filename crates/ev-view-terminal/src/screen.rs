@@ -464,6 +464,19 @@ mod tests {
         assert_eq!((cursor.line, cursor.column), (0, 2));
         screen.feed(b"\x1b[?25l");
         assert!(screen.snapshot().unwrap().cursor.is_none());
+        screen.feed(b"\x1b[?25h\x1b[1D");
+        let cursor = screen.snapshot().unwrap().cursor.unwrap();
+        assert_eq!((cursor.line, cursor.column), (0, 1));
+        for (sequence, shape) in [
+            (b"\x1b[2 q".as_slice(), CursorShape::Block),
+            (b"\x1b[4 q".as_slice(), CursorShape::Underline),
+            (b"\x1b[6 q".as_slice(), CursorShape::Beam),
+        ] {
+            screen.feed(sequence);
+            let cursor = screen.snapshot().unwrap().cursor.unwrap();
+            assert_eq!(cursor.shape, shape);
+            assert_eq!((cursor.line, cursor.column), (0, 1));
+        }
     }
 
     #[test]
