@@ -794,7 +794,7 @@ impl SessionView {
                         .child(
                             div()
                                 .id(("canvas-scene", index))
-                                .debug_selector(move || format!("canvas-scene-{index}").into())
+                                .debug_selector(move || format!("canvas-scene-{index}"))
                                 .cursor_pointer()
                                 .child(label)
                                 .on_click(cx.listener(move |view, _, window, cx| {
