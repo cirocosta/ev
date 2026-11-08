@@ -75,10 +75,15 @@ without a word. An ellipse costs one segment per two pixels of its sides, so a
 large one stays round and a small one stays cheap.
 
 Select picks the newest mark under the pointer, within 6 points of a stroke;
-a label is hit anywhere in its box. A drag moves it, clamped so it stays on the
-sheet. A press on a corner handle resizes it about the opposite corner and
-leaves it at least 8 pixels wide and high; a label resized that way scales its
-font with the height and measures its width again.
+a label is hit anywhere in its box. Shift-click adds or removes one mark from
+the selection. Drag a marquee from empty sheet space to select the marks it
+fully encloses; Shift preserves the previous selection. Moving, restyling,
+deleting, or duplicating several selected marks forms one undo step.
+
+A drag moves the selection, clamped so it stays on the sheet. A single selected
+mark has corner handles: resizing keeps the opposite corner fixed, and a label
+scales its font with the height and measures its width again. Lines and arrows
+keep their fixed endpoint, including axis-aligned strokes.
 
 The five colors are red, blue, yellow, green, and black. The three weights are
 thin (2 pixels), medium (4), and thick (8). Picking a color or weight while a
@@ -95,7 +100,9 @@ The editor owns every key while it is focused.
 | wheel | zoom about the pointer |
 | `Space` and drag | pan the sheet |
 | `0` or `F` | fit: zoom 1, no pan |
-| `Delete` or `Backspace` | remove the selected mark |
+| `Delete` or `Backspace` | remove the selected marks |
+| `Cmd-D`, `Ctrl-D` | duplicate the selection as one undo step |
+| `Enter` with a selected label | edit its text again |
 | `Cmd-Z`, `Ctrl-Z` | undo |
 | `Cmd-Shift-Z`, `Ctrl-Shift-Z` | redo |
 | `Esc` | cancel the stroke in progress, then drop the selection, then cancel the editor |
@@ -112,33 +119,38 @@ holds may no longer name the marks it started on.
 
 ## Labels
 
-Pick the text tool and press the sheet. A label starts empty at that corner,
-with a caret, and the next keys type into it.
+Pick the text tool and press the sheet. A retained native text editor opens at
+that position. Double-click a label with Select, or select it and press Enter,
+to edit its text again without changing the mark's identity.
 
-- `Enter` or `Esc` finishes it, and so does a press on the sheet elsewhere;
-  a press in the letterbox around the sheet starts and finishes nothing.
-- `Backspace` takes the last character.
-- A key with control, option, command, or function held stays a shortcut, so
-  shift alone types a capital. Keys arrive as typed characters: there is no
-  composition, so an input method is not used and composed text does not
-  reach a label.
-- An empty label leaves no mark. A typed one becomes one undoable step.
-- One label is one line: a line break is not a character it accepts.
+- Native caret movement, selection, clipboard operations, and input-method
+  composition work inside the label. Backspace respects grapheme boundaries.
+- Enter finishes the edit. Escape restores the previous label, or discards a
+  new label. An unchanged edit creates no undo step; a changed label creates
+  one step for the whole edit.
+- An empty new label leaves no mark. An existing label cannot be committed
+  empty; delete its mark instead.
+- Each label is one line and at most 512 UTF-8 bytes. Committed text past that
+  bound is refused. Provisional input stays in the native editor until the
+  input method commits it; saves and navigation refuse to leave an active
+  composition rather than exporting incomplete text.
+- While typing, Space is text, not pan, and canvas shortcuts do not consume
+  label input.
 
-A label sets in the bundled IBM Plex Sans, the face the rest of the viewer
-uses, at 8 pixels per weight unit: 16, 32, or 64 pixels for thin, medium, or
-thick. Its width is the sum of that face's advances, with no shaping, no
-kerning, and no fallback, and a character the face lacks advances by zero. The
-export sets the same family from the same bundled files through `usvg`, and
-escapes the five XML characters, so a label that contains `<` or `&` sets
-literally. Ordinary spaces are preserved. Export crops to glyph ink and its
-antialias fringe, not the selection box, so overhanging accents remain visible
-unless the sheet itself clips them.
+Labels use IBM Plex Sans at 16, 32, or 64 image pixels for thin, medium, or
+thick. The editor's width is a local hit-test cache, not scene data or a PNG
+clip. Export uses the bundled font database through `usvg` and escapes XML
+characters, so `<` and `&` stay literal. Ordinary spaces are preserved. Export
+crops to glyph ink and its antialias fringe, not the selection box, so
+overhanging accents remain visible unless the sheet itself clips them. Native
+font fallback and the bundled export fonts can differ for unsupported glyphs;
+Unicode input support does not guarantee identical fallback glyph rendering.
 
-Both the screen and exported PNG draw marks in creation order: a later stroke
-covers an earlier label. Consecutive strokes share a paint run, with shaped
-label layers between runs. The selection sits above the marks. Zoomed strokes,
-labels, and selection stay clipped to the drawing viewport.
+Committed marks draw in creation order on screen and in the exported PNG: a
+later stroke covers an earlier label. Consecutive strokes share a paint run,
+with label layers between runs. The selection and active native label editor
+sit above committed marks. Zoomed strokes, labels, and selection stay clipped
+to the drawing viewport.
 
 ## Limits
 
