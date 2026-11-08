@@ -2112,6 +2112,7 @@ mod tests {
             r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"thinking","thinking":{"op":"end","turn":"t","segment":"s","duration_ms":5,"truncated":false,"interrupted":false,"deferred_ms":3}}"#,
             r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"project.associate","project_association":{"request_id":"r","expected_revision":0,"project_id":"p","reason":"x"}}"#,
             r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"codemode.result","codemode_result":{"parent":"p","call":"c","text":"","execution":{"state":"not_started","waited_ms":1}}}"#,
+            r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"codemode.result","codemode_result":{"parent":"p","call":"c","text":"","execution":{"state":"finished","queue_ms":1,"finished_at":"2026-06-01T12:00:00Z","joined_at":"2026-06-01T12:00:00Z","cleanup_ms":0,"waited_ms":1}}}"#,
         ] {
             serde_json::from_str::<Event>(line).expect(line);
         }
