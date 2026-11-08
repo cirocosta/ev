@@ -220,12 +220,18 @@ impl Session {
         let workspace = session["workspace"].is_object().then(|| {
             json!({"path":session["workspace"]["path"],"branch":session["workspace"]["branch"],"repository":session["workspace"]["repository"]})
         });
+        // a volume session owns copies inside its working directory, and its
+        // paths are the only answer to "which checkout is mine".
+        let volume = session["volume"].is_object().then(
+            || json!({"handle":session["volume"]["handle"],"inputs":session["volume"]["inputs"]}),
+        );
         json!({
             "harness":"ev",
             "session":{"machine":machine,"session":session["id"]},
             "parent":session["parent"],
             "cwd":session["cwd"],
             "workspace":workspace,
+            "volume":volume,
             "general":session["general"].as_bool().unwrap_or_default(),
             "permissions":session["settings"]["permissions"],
             "provider":session["settings"]["provider"],

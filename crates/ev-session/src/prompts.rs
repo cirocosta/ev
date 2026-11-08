@@ -1,4 +1,5 @@
 //! Shared execution policy is independent of provider transport and UI rendering.
+use ev_protocol::authority::text;
 use serde_json::Value;
 
 const SYSTEM: &str = include_str!("../prompts/system.md");
@@ -21,6 +22,7 @@ pub(crate) fn compose(session: &Value) -> String {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
     }
+    section(&mut result, &copies(session, cwd));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     } else {
@@ -85,6 +87,49 @@ fn section(target: &mut String, text: &str) {
     }
 }
 
+/// The copies the working directory holds, each with the revision it came
+/// from. A session that has to guess which checkout on the machine it owns
+/// reads another revision of the same repository, and then reports on it.
+fn copies(session: &Value, cwd: &str) -> String {
+    let inputs = match session["volume"]["inputs"].as_array() {
+        Some(inputs) if !inputs.is_empty() => inputs,
+        _ => return String::new(),
+    };
+    let branch = format!("ev/task/{}", text(session, "id"));
+    let root = cwd.trim_end_matches('/');
+    let mut lines = Vec::with_capacity(inputs.len() + 1);
+    lines
+        .push("Workspace copies: work in these; they are the copies this session owns.".to_owned());
+    for input in inputs {
+        let name = text(input, "name");
+        let at = if name.is_empty() || name == "." {
+            root.to_owned()
+        } else {
+            format!("{root}/{}", name.trim_start_matches('/'))
+        };
+        let repository = text(input, "repository");
+        lines.push(if !repository.is_empty() {
+            let commit = text(input, "commit");
+            let base = text(input, "branch");
+            let from = if base.is_empty() {
+                format!("from commit {commit}")
+            } else {
+                format!("branched from {base} at {commit}")
+            };
+            format!("- {at}: {repository} on branch {branch}, {from}")
+        } else if !text(input, "directory").is_empty() {
+            format!("- {at}: a copy of {}", text(input, "directory"))
+        } else {
+            format!(
+                "- {at}: a copy of {} from volume {}",
+                text(input, "path"),
+                text(input, "volume")
+            )
+        });
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn compose_claude(session: &Value) -> String {
     let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
         .trim_end()
@@ -93,6 +138,7 @@ pub(crate) fn compose_claude(session: &Value) -> String {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
     }
+    section(&mut result, &copies(session, text(session, "cwd")));
     section(
         &mut result,
         "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, memory, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
@@ -268,5 +314,54 @@ mod tests {
         assert!(!machine.contains("rust:1") && !machine.contains("12Gi"));
         assert!(!machine.contains(SUBAGENTS.trim()));
         assert!(!own.contains("/w\n"));
+    }
+
+    #[test]
+    fn a_volume_session_names_the_copies_it_owns_and_their_revision() {
+        let session = json!({"cwd":"/w","id":"abc","volume":{"handle":"h","inputs":[
+            {"name":"ev","repository":"https://github.com/cirocosta/ev","branch":"main",
+             "commit":"1c191bf8e6c3c3e37f67f86f8a38b7fdd0e107bd"},
+            {"name":"notes","directory":"/home/me/notes"},
+            {"name":"seed","volume":"v","path":"data"},
+        ]}});
+        for policy in [compose(&session), compose_claude(&session)] {
+            assert!(
+                policy.contains(
+                    "- /w/ev: https://github.com/cirocosta/ev on branch ev/task/abc, \
+                     branched from main at 1c191bf8e6c3c3e37f67f86f8a38b7fdd0e107bd"
+                ),
+                "{policy}"
+            );
+            assert!(
+                policy.contains("- /w/notes: a copy of /home/me/notes"),
+                "{policy}"
+            );
+            assert!(
+                policy.contains("- /w/seed: a copy of data from volume v"),
+                "{policy}"
+            );
+            assert!(
+                policy.contains("they are the copies this session owns"),
+                "{policy}"
+            );
+        }
+        // the copies live in a pod's own workspace when it has one.
+        let pod = compose(&json!({"cwd":"/w","id":"abc","pod":{"provider":"docker",
+            "image":"rust:1","cpu":"2","memory":"4Gi","workspace":"/home/dev/.ev/s/work"},
+            "volume":{"handle":"h","inputs":[{"name":"ev","directory":"/home/me/ev"}]}}));
+        assert!(
+            pod.contains("- /home/dev/.ev/s/work/ev: a copy of /home/me/ev"),
+            "{pod}"
+        );
+    }
+
+    #[test]
+    fn a_session_without_copies_says_nothing_about_them() {
+        for session in [
+            json!({"cwd":"/w"}),
+            json!({"cwd":"/w","volume":{"handle":"h","inputs":[]}}),
+        ] {
+            assert!(!compose(&session).contains("Workspace copies"), "{session}");
+        }
     }
 }

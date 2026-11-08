@@ -726,6 +726,37 @@ fn identity_reports_configured_effort_without_resolving_provider_defaults() {
 }
 
 #[test]
+fn identity_names_the_volume_copies_this_session_owns() {
+    let fixture = Fixture::new();
+    let session = fixture.session("self", &new_id(), None);
+    {
+        let mut owner = lock(&session.inner);
+        owner.state.session["volume"] = json!({"handle":"h","request_hash":"r","inputs":[
+            {"name":"ev","repository":"https://github.com/cirocosta/ev",
+             "branch":"main","commit":"1c191bf8"},
+        ]});
+    }
+    let result = native(&session, "session_self", json!({}));
+    assert!(!result.failed, "{}", result.text);
+    let identity: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(identity["volume"]["handle"], "h");
+    assert_eq!(identity["volume"]["inputs"][0]["name"], "ev");
+    // a session without a volume has nothing to name.
+    {
+        let mut owner = lock(&session.inner);
+        owner
+            .state
+            .session
+            .as_object_mut()
+            .unwrap()
+            .remove("volume");
+    }
+    let result = native(&session, "session_self", json!({}));
+    let identity: Value = serde_json::from_str(&result.text).unwrap();
+    assert!(identity["volume"].is_null());
+}
+
+#[test]
 fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
     let fixture = Fixture::new();
     fixture.ask_policy();
