@@ -77,7 +77,7 @@ fn ends(shape: &Shape) -> (Position, Position) {
         | Mark::Line(stroke)
         | Mark::Rectangle(stroke)
         | Mark::Ellipse(stroke) => (stroke.start, stroke.end),
-        Mark::Freehand(..) => panic!("not a two-point mark"),
+        Mark::Freehand(..) | Mark::Text(_) => panic!("not a two-point mark"),
     }
 }
 
@@ -307,10 +307,15 @@ fn select_moves_a_mark_and_undo_puts_it_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("v");
     let edge = at(&editor, cx, 0.2, 0.2);
     cx.simulate_click(edge, Modifiers::default());
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.selected, Some(0));
-        assert!(cx_selection_is_drawn(editor));
-    });
+    editor.read_with(cx, |editor, _| assert_eq!(editor.selected, Some(0)));
+    assert!(
+        cx.debug_bounds("annotation-selection").is_some(),
+        "the selected mark shows its box"
+    );
+    assert!(
+        cx.debug_bounds("annotation-handle-0").is_some(),
+        "the selected mark shows its handles"
+    );
     let moved = at(&editor, cx, 0.3, 0.3);
     drag_from(edge, moved, cx);
     editor.read_with(cx, |editor, _| {
@@ -324,11 +329,6 @@ fn select_moves_a_mark_and_undo_puts_it_back(cx: &mut TestAppContext) {
         let (low, _) = editor.shapes[0].bounds();
         assert!((low.x - 1600. * 0.2).abs() < 8., "{low:?}");
     });
-}
-
-/// The selection layer exists in the frame the editor draws.
-fn cx_selection_is_drawn(editor: &Editor) -> bool {
-    editor.selected.is_some()
 }
 
 #[ev_gui::test]
@@ -398,6 +398,88 @@ fn delete_removes_the_selection_and_undo_restores_its_place(cx: &mut TestAppCont
 }
 
 #[ev_gui::test]
+fn the_text_tool_types_a_label_into_the_sheet(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.2, 0.2), Modifiers::default());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert_eq!(editor.editing, Some(0));
+    });
+    assert!(
+        cx.debug_bounds("annotation-text-0").is_some(),
+        "the label layer draws the mark"
+    );
+    cx.simulate_keystrokes("hi");
+    editor.read_with(cx, |editor, _| {
+        let label = editor.shapes[0].label().expect("a label");
+        assert_eq!(label.body.as_ref(), "hi");
+        assert!(label.width > 0.);
+        assert_eq!(label.size, text_size(Weight::Medium));
+    });
+    cx.simulate_keystrokes("backspace");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "h");
+    });
+    cx.simulate_keystrokes("enter");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.editing, None);
+        assert_eq!(editor.history.len(), 1, "the label is one step");
+        assert_eq!(editor.selected, Some(0));
+    });
+    cx.simulate_keystrokes("cmd-z");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 0));
+}
+
+#[ev_gui::test]
+fn an_empty_label_leaves_no_mark_and_a_click_elsewhere_finishes_it(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(&editor, cx, 0.3, 0.3), Modifiers::default());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.editing, Some(0)));
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 0, "an empty label is not a mark");
+        assert_eq!(editor.editing, None);
+        assert_eq!(editor.history.len(), 0);
+    });
+    cx.simulate_click(at(&editor, cx, 0.3, 0.3), Modifiers::default());
+    cx.simulate_keystrokes("hello");
+    cx.simulate_click(at(&editor, cx, 0.1, 0.1), Modifiers::default());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 2, "the press starts the next label");
+        assert_eq!(editor.shapes[0].label().unwrap().body.as_ref(), "hello");
+        assert_eq!(editor.editing, Some(1), "a press elsewhere finishes it");
+    });
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert_eq!(editor.history.len(), 1);
+    });
+}
+
+#[ev_gui::test]
+fn a_label_reaches_the_export_as_glyphs(_cx: &mut TestAppContext) {
+    let shape = Shape::text(
+        Color::Black,
+        Position { x: 20., y: 30. },
+        32.,
+        "note".into(),
+        crate::annotation::text::width("note", 32.),
+    );
+    let shapes = vec![shape];
+    let source = geometry::Source::blank(400, 200);
+    let bytes = source.export(&shapes).expect("an exported sheet");
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(pixels.dimensions(), (400, 200));
+    let ink = pixels
+        .pixels()
+        .filter(|pixel| pixel.0 != [255, 255, 255, 255])
+        .count();
+    assert!(ink > 40, "the label must be drawn, got {ink} inked pixels");
+}
+
+#[ev_gui::test]
 fn the_toolbar_restyles_the_selected_mark(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     stroke(&editor, cx);
@@ -407,13 +489,13 @@ fn the_toolbar_restyles_the_selected_mark(cx: &mut TestAppContext) {
     click(cx, "annotation-Thick");
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes[0].color, Color::Blue);
-        assert!((editor.shapes[0].stroke_width() - Weight::Thick.width()).abs() < 0.001);
+        assert_eq!(editor.shapes[0].weight(), Some(Weight::Thick));
     });
     cx.simulate_keystrokes("cmd-z");
     cx.simulate_keystrokes("cmd-z");
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.shapes[0].color, Color::Red);
-        assert!((editor.shapes[0].stroke_width() - Weight::Medium.width()).abs() < 0.001);
+        assert_eq!(editor.shapes[0].weight(), Some(Weight::Medium));
     });
 }
 
