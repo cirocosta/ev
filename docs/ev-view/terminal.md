@@ -1,129 +1,251 @@
-# The terminal
+# Terminal
 
-This page explains the terminal tab: where its shell runs, how its output
-becomes a grid the viewer draws, which keys reach it, and what it does not do
-yet. Read [Workspace](workspace.md) first for tabs and columns, and
-[Architecture](architecture.md) for how the window redraws.
+The terminal tab in the viewer, ev's macOS desktop app
+([Viewer overview](README.md)), gives you an interactive shell beside your
+sessions, with keyboard input, text selection, and scrollback. The shell
+runs on the viewer's machine, even when the adjacent session runs elsewhere.
+Read [Workspace](workspace.md) first for tabs and columns, and
+[Architecture](architecture.md) for how the viewer updates the screen.
 
-## What it is
+## Mental model
 
-A terminal is a shell the viewer starts. It is a third kind of workbench
-surface (`Surface::Terminal` in
-[workbench.rs](../../crates/ev-view/src/root/workbench.rs)), so it gets a tab
-in the focused column, takes focus the way any surface does, and closes with
-the keys that already close tabs.
+A session is one unit of agent work owned by
+[the ev server](../getting-started.md#the-ev-server), the process `ev serve`
+runs. The terminal is a separate shell owned by the viewer process, not a
+shell the server starts for the agent. Its output does not enter the
+session's journal, the server's append-only durable record. For the agent's
+shell output in the session feed, read [Feed](feed.md).
 
-`ctrl-\`` shows the focused column's terminal, starting one when the column has
-none. `cmd-t` starts another whether or not one is open. Both are
-[shortcut catalog](../../crates/ev-view/src/shortcuts/model.rs) entries and can
-be rebound in Settings.
+The terminal occupies a tab in the workbench, the viewer's columns and tabs.
+The header labels the shell **viewer-local**, shows its starting directory,
+and names the session's machine for both local and remote sessions. That
+machine name is context, not the shell's location.
 
-The header above the grid reads `viewer-local · <directory>`, and adds
-`· session on <machine>` when the session it sits beside belongs to another
-machine. That line is the point: the shell always runs where the viewer runs,
-and a session does not. `EV_SESSION_MACHINE` tells a program which session it
-was opened from; there is no variable claiming this shell runs there.
+`Surface::Terminal` in
+[workbench.rs](../../crates/ev-view/src/root/workbench.rs) represents the tab;
+`Terminal` in [lib.rs](../../crates/ev-view-terminal/src/lib.rs) owns its
+screen and shell connection.
+
+## Open and close a terminal
+
+Open a session first. The terminal belongs to the focused session tab, or
+to the selected session when the focused tab is not a session, and opens as
+a tab in the focused column. Without a session, the viewer reports
+**No session open** and starts nothing.
+
+| Default key | Effect |
+| --- | --- |
+| Ctrl-Backtick | Show a live terminal for that session in the focused column, or start one if none exists. |
+| Cmd-T | Start another terminal, even if one is already open. |
+| Cmd-W | Close the focused terminal tab. Ctrl-W goes to the shell instead. |
+
+These shortcuts come from the catalog in
+[model.rs](../../crates/ev-view/src/shortcuts/model.rs). You can rebind them in
+**Settings**; [Commands](commands.md) explains key bindings and the
+`Terminal` key context, which scopes actions to a focused terminal.
+
+Closing the tab drops its shell connection. `ShellSession::drop` in
+[pty.rs](../../crates/ev-view-terminal/src/pty.rs) requests event-loop
+shutdown and sends `SIGHUP`, the hangup signal, to the shell's process group.
+A job that ignores the signal can outlive the tab. Quitting the viewer drops
+all its terminal connections; it does not archive the server's sessions.
 
 ## Where the shell runs
 
-[crates/ev-view-terminal](../../crates/ev-view-terminal/src/lib.rs) starts a
-login shell on a new pty with `tty::new` from `alacritty_terminal`, which calls
-`setsid` and makes the pty the child's controlling terminal. Closing the tab
-sends `Msg::Shutdown`, then `SIGHUP` to the shell's process group, then drops
-the pty; a job in its own process group gets the hangup when the master side
-closes, and a job that ignores `SIGHUP` can outlive the tab.
+The terminal starts `$SHELL -l`, or `/bin/zsh -l` when `SHELL` is unset, on a
+new pseudoterminal (PTY). A PTY connects a program's input and output to a
+terminal emulator. `ShellSession::spawn` in
+[pty.rs](../../crates/ev-view-terminal/src/pty.rs) uses `alacritty_terminal`,
+the terminal-emulation library from the Alacritty terminal emulator, to
+create it and make it the shell's controlling terminal.
 
-The shell starts in the session's directory when that session runs on this
-machine, and in this machine's home directory otherwise. It inherits the
-viewer's environment, then gets `TERM=xterm-256color`, `COLORTERM=truecolor`,
-`TERM_PROGRAM=ev`, `TERM_PROGRAM_VERSION`, `EV_TERM=1`, `EV_SESSION`, and
-`EV_SESSION_MACHINE`. `TERM` stays conventional because that entry is on every
-machine; the viewer ships no terminfo of its own.
+The shell starts in the session's directory when the session runs on the
+viewer's own machine (the server the viewer reaches over its local socket)
+and that directory exists. Otherwise, the shell starts in `$HOME`, or `/`
+when `HOME` is unset. `terminal_directory` in
+[terminal.rs](../../crates/ev-view/src/root/terminal.rs) makes this choice;
+it never opens a shell on another machine.
 
-The viewer is a client, and this shell is the one thing it runs itself: no
-request to the server, no stream, no session ownership. Closing the viewer ends
-every terminal with it.
+The shell inherits the viewer's environment with terminal-specific values
+set by `start_terminal` in the same file:
+
+| Variable | Value or meaning |
+| --- | --- |
+| `TERM` | `xterm-256color` |
+| `COLORTERM` | `truecolor` |
+| `TERM_PROGRAM` | `ev` |
+| `TERM_PROGRAM_VERSION` | The viewer crate's version |
+| `EV_TERM` | `1` |
+| `EV_SESSION` | The ID of the session the terminal opens from |
+| `EV_SESSION_MACHINE` | That session's machine, not the shell's machine |
+
+`ShellSession::spawn` in
+[pty.rs](../../crates/ev-view-terminal/src/pty.rs) passes a per-terminal
+counter to `alacritty_terminal`, which sets `ALACRITTY_WINDOW_ID` and
+`WINDOWID` to that value. A program that checks for `ALACRITTY_WINDOW_ID` may
+treat this terminal as Alacritty.
 
 ## How output becomes a grid
 
-`alacritty_terminal` owns the read side. Its event loop runs on its own thread
-(`"PTY reader"`), parses what the shell writes into a shared `Term` behind a
-`FairMutex`, and reports what a program asked of the terminal through
-`EventListener`. The viewer never parses bytes on the main thread; the only
-parser it runs itself is `Screen::feed`, which exists for tests.
+`alacritty_terminal` runs the PTY reader and parser on a separate thread.
+It applies output bytes to a shared `Term`, the terminal grid state, behind
+a lock (`alacritty_terminal`'s `FairMutex`). The viewer takes copies of that
+state to draw, rather than parsing shell output on the main thread.
 
-[pty.rs](../../crates/ev-view-terminal/src/pty.rs) turns those reports into
-`Signal` values on a bounded channel. A `cx.spawn` task drains them and calls
-`Terminal::apply`, which is where a title change, an exit, and the parser's own
-`PtyWrite` replies go. Those replies matter: a program that asks for the cursor
-position (`\e[6n`) or the device attributes waits for an answer, so the bytes
-the parser generates are written straight back to the pty. A wakeup may be
-dropped when the channel is full; a reply or an exit never is.
+```mermaid
+flowchart LR
+  Shell["Viewer-local shell"] -->|"Output bytes"| Parser["PTY reader and parser thread"]
+  Parser -->|"Update under lock"| Grid["Shared Term grid"]
+  Grid -->|"Try to copy visible cells"| Snapshot["Snapshot of styled runs"]
+  Snapshot -->|"Shape and cache text"| Rows["Terminal::paint_state"]
+  Rows -->|"Pass shaped rows"| Element["TerminalElement"]
+  Element -->|"Paint backgrounds, cursor, and text"| Window["Viewer window"]
+```
 
-[screen.rs](../../crates/ev-view-terminal/src/screen.rs) copies the visible
-cells under `try_lock_unfair` into a `Snapshot`: rows of runs, where a run is
-adjacent cells that share a color, an attribute set, and whether they are
-selected. A snapshot taken while the loop holds the lock is skipped and the
-previous frame is drawn. Scrollback is five thousand lines.
+`Screen::snapshot` in
+[screen.rs](../../crates/ev-view-terminal/src/screen.rs) tries to copy visible
+cells without waiting for the parser's lock. It groups adjacent cells with
+the same resolved style into runs. If the lock is busy, the viewer draws the
+previous snapshot and schedules another attempt on the next frame.
+After a successful snapshot, `Terminal::paint_state` reuses the shaped rows
+until a change, such as new output, scrolling, a selection change, or
+resizing, requires another snapshot.
 
-[element.rs](../../crates/ev-view-terminal/src/element.rs) shapes each run once
-and caches it by its text and style, then paints a quad behind the runs that
-are not the default background and the shaped line on top, with the cursor
-between them so its glyph stays readable. Underline, strikethrough, bold,
-italic, inverse, and a selection all reach the screen. A frame with nothing new
-in it reuses the last one: output sets a dirty flag, and only a dirty terminal
-copies and shapes again.
+`Terminal::paint_state` shapes these runs and caches them by text, style, and
+font size, dropping cache entries the current frame does not use.
+[element.rs](../../crates/ev-view-terminal/src/element.rs) paints each run's
+non-default background, then the cursor, then the text. Bold, italic,
+underline, strikethrough, inverse colors, and selection reach the display.
 
-The cell size comes from the font's own advance for `M` at the terminal's size,
-so a column is exactly as wide as the shaper says. A wide glyph claims two
-cells; a run that mixes wide and narrow characters leans on the fallback font
-being exactly two cells wide, which CoreText does not promise.
+The pane uses `theme::MONO` at 13 px with an 18 px line height. `measure` in
+[element.rs](../../crates/ev-view-terminal/src/element.rs) takes the font's
+advance for `M` as the cell width, falling back to 8 px if measurement fails.
+Resizing the pane fits the grid to the available space and reports its new
+size to a running shell.
 
-## Keys
+Scrollback retains up to 5,000 lines above the screen, fixed by `HISTORY` in
+[screen.rs](../../crates/ev-view-terminal/src/screen.rs). The scroll wheel
+moves through those lines and clears any selection. The next keystroke that
+the terminal encodes returns to the live screen.
 
-A keyboard event reaches the grid only after the keymap has had it. `cmd-c`,
-`cmd-shift-c`, and `cmd-v` are bound to `Terminal` actions in
-[actions.rs](../../crates/ev-view-terminal/src/actions.rs); `ctrl-c` is not
-bound and arrives as `0x03`, which is what a shell expects. Two global keys are
-gated with `!Terminal` so the shell keeps them: `ctrl-w` (erase a word, not
-close the tab) and `cmd-shift-c` (copy, not toggle Changes).
+## Replies to programs
 
-[keys.rs](../../crates/ev-view-terminal/src/keys.rs) encodes one keystroke:
-printable text as itself, `alt` as an escape prefix, `ctrl` letters folded into
-the control range, and the `ESC [ …` forms for the editing keys, which switch to
-`ESC O …` while the program has application cursor mode set. Pasting strips
-`ESC` and `CSI` bytes so a pasted sequence cannot send keys of its own, and
-wraps the text in bracketed-paste markers when the program asked for them.
+Besides drawing, the terminal answers requests that programs write as
+escape sequences.
 
-Text the platform resolves without keys — an input method's commit, a composed
-character — arrives through `EntityInputHandler` and goes to the shell as typed
-text. Composition itself is not drawn before it commits.
+`Proxy` in [screen.rs](../../crates/ev-view-terminal/src/screen.rs) converts
+parser events into `Signal` values (defined in
+[pty.rs](../../crates/ev-view-terminal/src/pty.rs)) and sends them on a
+channel that holds 64 signals. A viewer task drains batches and calls
+`Terminal::apply` in
+[lib.rs](../../crates/ev-view-terminal/src/lib.rs) to update titles, record
+exits, and send replies back to the PTY. Cursor-position and device-attribute
+queries need these replies so the requesting program can continue. When the
+channel is full, a redraw request or title change may be dropped; replies,
+color queries, exits, and clipboard writes wait for room instead. Dropping
+a redraw request does not remove parsed output from the shared grid.
 
-The kitty keyboard protocol is tracked by the parser but not encoded: keys go
-the legacy way, which every shell and full-screen program understands.
+Programs can set the system clipboard with the Operating System Command
+(OSC) 52 escape sequence. Requests to read the clipboard receive no answer.
+Queries for one of the 256 indexed colors (OSC 4) are answered from the
+viewer's palette through `palette::rgb_of` in
+[palette.rs](../../crates/ev-view-terminal/src/palette.rs).
 
-## What it does not do yet
+## Keys and pasted text
 
-- No search, no hyperlinks, and no mouse reporting: a drag is always a
-  selection, so a program that asks for the mouse gets none.
-- No composition preview, as above.
-- Program colour overrides (`OSC 4`, `OSC 10`) are parsed but the grid resolves
-  from the viewer's palette, so they have no effect yet.
-- A terminal tab is not saved with the workbench. Its shell belongs to the
-  viewer process, so a restored tab would be a lie; `ctrl-\`` starts a new one.
-- After the shell exits the grid stays as its last frame, the header says how it
-  ended, and `ctrl-\`` starts a fresh terminal in the same column.
+The keymap handles keyboard events before the grid receives them. Bindings
+in [actions.rs](../../crates/ev-view-terminal/src/actions.rs) give Cmd-C and
+Cmd-Shift-C to copy, and Cmd-V to paste. Ctrl-C reaches the shell as `0x03`.
+The global Ctrl-W and Cmd-Shift-C bindings use the `!Terminal` predicate, so
+they do not close the tab or toggle [Changes](panels.md#changes-and-diffs),
+the session's diff pane, while a terminal has focus. Ctrl-W reaches the
+shell; Cmd-Shift-C copies the selection.
+
+[keys.rs](../../crates/ev-view-terminal/src/keys.rs) encodes unmodified
+printable text as itself. For printable text without Ctrl, Option adds an
+escape prefix; Ctrl letters map to control characters. Cursor, paging, and
+function keys use escape sequences:
+
+- Unmodified arrows and Home and End use `ESC [` sequences, switching to
+  `ESC O` when the program enables application cursor mode.
+- Modified arrows and Home and End keep the `ESC [1;N` form, where `N`
+  encodes the modifiers.
+- Insert, Delete, Page-Up, Page-Down, and F5 through F12 use `ESC [` forms.
+  Unmodified F1 through F4 use `ESC O P` through `ESC O S` in every mode;
+  their modified forms use `ESC [`.
+
+Pasting removes Escape (`U+001B`) and the Control Sequence Introducer
+(`U+009B`). When the program enables bracketed paste, the terminal surrounds
+the text with paste markers; removing those characters prevents pasted text
+from ending the bracket early. Other control characters and newlines pass
+through unchanged. Without bracketed paste, a pasted newline can execute a
+shell command. `Screen::paste` in
+[screen.rs](../../crates/ev-view-terminal/src/screen.rs) implements this
+behavior.
+
+Text that the platform resolves without a key event, such as an input
+method's committed text or a composed character, reaches the shell through
+`EntityInputHandler` in
+[lib.rs](../../crates/ev-view-terminal/src/lib.rs). The terminal does not draw
+composition text before it commits.
+
+## Limitations
+
+- The terminal has no search, clickable hyperlinks, or mouse reporting.
+  Dragging selects text even when a program requests mouse input.
+- The terminal does not support the kitty keyboard protocol. The parser
+  ignores its requests and does not answer its query. Keyboard input uses
+  legacy sequences.
+- Program color overrides such as OSC 4 and OSC 10 do not change the
+  rendered grid. It resolves colors from the viewer's palette.
+- Foreground, background, and cursor color queries (OSC 10, 11, and 12) are
+  all answered with the theme's accent color, which differs from the
+  foreground and background the grid renders. A program that picks a light
+  or dark scheme from OSC 11 receives the wrong color. This is a bug.
+- A wide glyph occupies two grid cells, but a shaped run can mix wide and
+  narrow characters. Alignment depends on fallback-font advances, which
+  CoreText, the macOS text layout library, does not guarantee will match
+  those cell widths.
+
+The input and rendering paths are in
+[element.rs](../../crates/ev-view-terminal/src/element.rs),
+[keys.rs](../../crates/ev-view-terminal/src/keys.rs), and
+[palette.rs](../../crates/ev-view-terminal/src/palette.rs).
 
 ## Testing it
 
-The grid and the key encoder are ordinary tests:
+Run the terminal crate's tests from the repository root:
 
 ```sh
 cargo test -p ev-view-terminal
 ```
 
-A screen is driven without a shell through `Screen::feed`, which parses bytes
-straight into the grid: the tests in `screen.rs` use it for runs, wide glyphs,
-the alternate screen, selection text, paste bracketing, and resize, and
-`palette.rs` checks the colour cube's ends. The pty itself, the element, and the
-viewer wiring have no tests; they were exercised by hand in a scratch server.
+`Screen::feed` drives the parser without starting a shell. Tests in
+[screen.rs](../../crates/ev-view-terminal/src/screen.rs) cover text order,
+styled runs, wide glyphs, cursor state, the alternate screen, scrollback,
+selection text, paste bracketing, and resizing.
+[keys.rs](../../crates/ev-view-terminal/src/keys.rs) tests key encoding;
+[palette.rs](../../crates/ev-view-terminal/src/palette.rs) checks the ends of
+the color cube and grayscale ramp.
+
+[element.rs](../../crates/ev-view-terminal/src/element.rs) tests cursor
+placement. A headless test in
+[lib.rs](../../crates/ev-view-terminal/src/lib.rs) verifies that a contended
+snapshot retries without more terminal output. In the viewer,
+[workbench.rs](../../crates/ev-view/src/root/workbench.rs) tests that saved
+layouts exclude terminals, and
+[tests.rs](../../crates/ev-view/src/root/tabs/tests.rs) tests that closing a
+terminal returns keyboard focus to the session. Run `make view-test` for the
+complete viewer test suite; [Development](development.md) covers its setup.
+The PTY module has no tests of its own. These tests do not verify a live
+shell or native font alignment.
+
+## Pitfalls and invariants
+
+- Treat the terminal as local access to the viewer's machine, regardless of
+  the session machine named in its header or environment.
+- A terminal tab is not saved with the workbench. Reopening the viewer does
+  not restore its shell; Ctrl-Backtick opens a new terminal.
+- After a shell exits, the grid keeps its last contents and the header
+  reports how it ended. Ctrl-Backtick selects another live terminal in the
+  column or starts a fresh one; it does not restart the exited process.

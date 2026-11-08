@@ -1,194 +1,291 @@
 # Dictation
 
-Hold **left Option-Space** in any app, speak, and the words are typed into the
-focused field as ev transcribes them. Release to finish. **Esc** while holding
-cancels and erases what that dictation typed.
-
-Dictation is the `ev-dictation` crate, hosted by `ev-view`, ported from
-[dicta](https://github.com/cirocosta/dicta). It shares ev's dictation backend
-(`ev-voice`) and provider policy (`ev-provider`), so it uses the same `~/.ev`
-config and `~/.codex` login as everything else. It is **off until you turn it
-on** in Settings > General > Dictation, and `ev dictate --stdio` remains a
-separate frontend to the same backend.
+Computer-wide dictation lets you hold left Option-Space in any macOS app,
+speak, and have the viewer, ev's macOS desktop app, type the transcript into
+the focused field as you speak.
+Microphone audio streams over a WebSocket to ChatGPT's transcription service
+at `chatgpt.com`, using your OpenAI Codex subscription through the ChatGPT
+account you use with the Codex command-line tool. It needs network access;
+transcription does not run locally. Read the [Viewer overview](README.md)
+first and sign in with that tool (`codex login`). The viewer reads its
+credentials from `$CODEX_HOME` (default `~/.codex`);
+[Providers and settings](../providers.md) covers credentials.
 
 ## Turning it on
 
-A tap that sees every keystroke is not for every viewer, so it is opt-in and
-`"dictation": true` in `settings.json` is what turns it on. The viewer applies the
-saved value at launch, and again whenever Settings loads or successfully saves
-that file.
+Dictation is off by default. Once enabled, its microphone menu bar item
+shows status text in its tooltip and menu. To enable it:
 
-With the setting off, ev creates no tap, shows no menu bar item and asks for no
-permission, even when Accessibility was already granted for the computer tool.
+1. Open **Settings**, then **General**.
+2. Click **Dictation: Off** so it reads **Dictation: On**.
+3. Click **Save** and grant the permissions described in
+   [Permissions](#permissions).
+4. Focus a text field, hold left Option-Space, and wait for **Listening...**
+   before speaking. Words appear as you talk, and earlier words can change
+   as the transcript is revised.
+5. Release either key to finish. Wait for **Transcribing...** to end before
+   moving the caret or submitting: the final text can still replace what you
+   see.
 
-Closing the last window leaves dictation working, because the process stays
-alive. Quitting ev stops it, and that is expected. Two viewers in different
-`EV_STATE` scopes each install a tap; head insertion should make the newest
-swallow the key before the older one sees it, and the older take over when the
-newest quits, but that handover has not been measured on a Mac.
+A role picks which connection (one configured model backend entry) handles
+a kind of work. The default provider settings already enable the `dictation`
+role and select the required Codex connection. If you change it
+under **Settings** > **Defaults** for the machine marked **(local)**, keep
+its **Dictation** row **Enabled** and pick a connection with the `codex`
+adapter, the Codex subscription integration. Otherwise, each attempt (one
+use of the hotkey) fails with a menu bar error, even when **Dictation: On**
+is saved. Dictation reads provider settings from the viewer's `$EV_HOME`
+(default `~/.ev`), not another machine's configuration. To change these
+settings, read [Connections and roles](../providers.md#connections-and-roles).
+`Subscription::new` in
+[dictation.rs](../../crates/ev-provider/src/dictation.rs) rejects a disabled
+role or a connection that does not use the `codex` adapter.
 
-## Threads
+The **General** tab's toggle changes only the form until **Save** succeeds.
+To disable dictation, click **Dictation: On** so it reads **Dictation: Off**,
+then click **Save**.
+The saved key is `dictation`, a Boolean that defaults to `false`. The viewer
+applies it at launch and after each successful Settings load or save. For the
+location of `settings.json`, read
+[Settings file](../providers.md#settings-file).
+`EV_VIEW_DICTATION=0` overrides the saved value and disables dictation in any
+build. The viewer turns dictation on or off in
+[ev-view/dictate.rs](../../crates/ev-view/src/dictate.rs). The Settings form
+calls that code after a successful load or save in
+[settings.rs](../../crates/ev-view/src/settings.rs).
 
-Every keystroke in every app waits for the tap callback, so ev never runs the
-tap on its drawing thread.
+If dictation is off at launch, the viewer creates no keyboard event tap,
+shows no menu bar item, and requests no permission. An event tap is a macOS
+callback that receives keyboard events before the focused app does. Once
+installed, it remains until the viewer quits. Disabling dictation hides the
+menu bar item and cancels any active dictation the same way Escape does, so
+the viewer tries to erase the text that dictation typed. The installed tap
+then passes every event through. See
+[lib.rs](../../crates/ev-dictation/src/lib.rs).
 
-```mermaid
-flowchart LR
-  tap["Event tap<br/>own thread"] -->|gesture| coord["Coordinator<br/>own thread"]
-  coord --> session["ev-voice session"]
-  session -->|transcript| coord
-  coord --> typist["Typist<br/>CGEvent keystrokes"]
-  session -->|"waveform, lifecycle"| mailbox["Latest-value mailbox"]
-  coord -->|status| mailbox
-  mailbox --> overlay["NSPanel + CAShapeLayer<br/>main thread"]
-  coord -->|status| menu["Status item and cues<br/>main thread"]
-```
+Only left Option counts. Right Option, both Option keys, or Option-Space with
+Cmd, Ctrl, Shift, or Fn passes through to the app. Caps Lock does not block
+the hotkey. Without an active tap, Option-Space reaches the app and can type
+a non-breaking space. The detector in
+[hotkey.rs](../../crates/ev-dictation/src/hotkey.rs) consumes the initiating
+Space press, its repeats, and its release.
 
-The tap thread runs its own `CFRunLoop` and only reads event fields. The
-coordinator runs one dictation at a time: it starts ev's session, diffs each
-transcript revision against what is already on screen, and posts keystrokes.
-The main thread only draws.
-
-Audio and lifecycle updates reach the main thread through a latest-value
-mailbox with at most one queued delivery, so stale peaks cannot queue up behind
-a busy frame. Core Animation interpolates the contour, so a late delivery delays
-a new peak instead of freezing the wave.
-
-## How text is inserted
-
-The typist posts synthetic Unicode keystrokes rather than pasting, so the
-clipboard is never touched and the same path works in native apps, browsers,
-Electron apps and terminals. Each transcript update is diffed against the text
-already on screen, so a revised word costs a few backspaces rather than a full
-retype. Line breaks become spaces so a chat box cannot send mid-sentence.
-
-Text only goes to the app that had focus when you pressed the hotkey. Before
-posting each keystroke, ev checks that app still has focus; unknown or changed
-focus stops the batch. Events are addressed to the starting process so a focus
-change between the check and post cannot redirect them to another app.
-
-The same synthetic keys reach ev-view and every other app. There is no special
-composer transaction or Send guard. Within an app, keys go to the currently
-focused control and caret, so do not move the caret, switch fields, or submit
-until the final transcript arrives.
-
-## The capsule
-
-A small ivory capsule appears above the Dock on the pointer's display. It never
-takes keyboard focus or mouse clicks. One warm ochre contour follows the centred
-audio peak trace. Starting shows a quiet neutral line, finishing fades it, and a
-brief still ochre waveform accompanies an error; the menu bar keeps the
-diagnostic. Idle and Esc hide it.
-
-The envelope covers the latest 160 ms of audio in 5 ms bins, supplied by a
-native `Float32` input callback and read from a fixed-size snapshot every 10 ms.
-WAV fixtures and unsupported native formats fall back to frame-derived peaks.
-
-Reduced Motion disables the waveform and finishing animations. These timings
-describe the implementation, not measured microphone-to-screen latency.
-
-The menu bar shows ready, listening, transcribing and error states, and its item
-is hidden while the setting is off. Start and stop cues are bundled with the
-crate; like dicta's, they ignore the viewer's **Sounds** switch and
-`EV_VIEW_SOUNDS=0`, which is a follow-up.
+Closing the last viewer window leaves dictation working because the process
+stays alive. Quitting the viewer stops it.
 
 ## Permissions
 
-On the first enable, ev asks for:
+On the first enable, the viewer requests:
 
-- **Accessibility** (System Settings > Privacy & Security > Accessibility). It
-  sees the hotkey and types the transcript, and dictation starts working as soon
-  as access is granted, with no relaunch.
-- **Microphone**, when prompted.
+- **Accessibility**, under **System Settings** > **Privacy & Security** >
+  **Accessibility**, to intercept the hotkey and type the transcript. The
+  viewer detects a grant without a relaunch.
+- **Microphone**, to capture your speech. If access is denied, enable it under
+  **System Settings** > **Privacy & Security** > **Microphone**.
 
-An install signed ad hoc changes its executable hash on every rebuild, so macOS
-may treat the new build as a different app and forget both grants. Run
-`make signing-setup` once: it creates an `ev Local Code Signing` certificate in
-your login Keychain, trusted for code signing only, and pins its fingerprint in
-the ignored `.signing.local.mk`. Later installs reuse it, and the grants survive.
-Release archives from `make macos-app` stay ad hoc unless an identity is
-configured, so their grants may not survive an update.
+The menu bar can show missing-permission messages before an attempt starts,
+including **allow ev in System Settings > Privacy & Security > Accessibility**
+or a microphone-denied message. The permission requests and Accessibility
+polling live in
+[permissions.rs](../../crates/ev-dictation/src/permissions.rs). The tap reads
+keycodes and modifiers, not the text of unrelated keystrokes. Dictation sends
+your recorded audio to ChatGPT's transcription service at `chatgpt.com`.
 
-If Accessibility shows ev enabled and the app still asks for access, quit ev,
-remove the stale entry with `tccutil reset Accessibility dev.ev.view`, add
-`~/Applications/ev.app` again, and relaunch.
+Without a local signing identity, `make install` signs the app ad hoc (with
+no certificate) through [install.sh](../../packaging/macos/install.sh), using
+the bundle identifier `dev.ev.view`. macOS can then treat each rebuild as a
+different app and drop its permission grants. For a stable local signing
+identity, follow [macOS packaging](development.md#macos-packaging). Its
+`make signing-setup` step changes your login Keychain and code-signing trust.
+Ordinary builds do not create a certificate.
 
-`CFBundleExecutable` is a launcher that execs `ev`, which execs `ev-view`, so
-the final image after the execs is `ev-view`. The installer signs that binary
-with the bundle's identifier (`--identifier dev.ev.view`) so a grant binds to one
-identity instead of two.
+If Accessibility shows ev enabled but the viewer still asks for access:
 
-A daemon started by ev.app is spawned without disclaiming responsibility, so
-shell tools under a session may inherit ev's Accessibility grant. That is
-unverified on a Mac; check `AXIsProcessTrusted` from a daemon started by the
-installed app before relying on it.
+1. Quit the viewer.
+2. Run `tccutil reset Accessibility dev.ev.view` to clear its Accessibility
+   grant.
+3. Add `~/Applications/ev.app` again under **Accessibility**.
+4. Relaunch the viewer and check that dictation works in a text field.
 
-## Behavior kept from dicta
+## Mental model
 
-These are deliberate, and each could become its own change if it starts to hurt:
+Dictation runs inside the viewer process. The viewer links `ev-dictation`,
+a Rust library crate that coordinates the global hotkey,
+typed text, and native indicators. That crate uses the `ev-voice` crate for
+audio capture and remote transcription, and the `ev-provider` crate for
+Codex subscription policy and credentials.
+`ev dictate --stdio` is a separate command-line frontend to the same audio and
+transcription code; see [ev-cli/dictate.rs](../../crates/ev-cli/src/dictate.rs).
 
-| Behavior | Consequence |
-| --- | --- |
-| ev's key handlers read typed text as `a` on QWERTY | Dictating with a question's options focused picks option A, the annotation editor switches tool, and vim normal mode runs dictated text as commands |
-| Esc is swallowed only while holding | After release it reaches the app, so in ev it can interrupt a running turn |
-| Secure Input or sleep can eat the key release | The microphone stays open up to 300 s and the next Space is swallowed |
-| Voice and dictation can run at once | Speech can reach both |
-| Errors show as a brief capsule state, a cue and a menu bar line | A missing `codex login` is easy to miss |
-| Cues ignore the viewer's Sounds switch | Turn dictation off to silence them |
-| Focus moves within ev keep typing | The check compares process ids only |
-| Enter right after release sends the partial text | The final text lands in the emptied box; without a tap, Option-Space types a non-breaking space |
+Every app's keyboard input waits for the tap callback, so the tap runs on its
+own thread rather than the viewer's main thread, which draws the interface.
+The coordinator also has its own thread: it starts one dictation attempt,
+handles transcript revisions, and posts synthetic keystrokes. Audio and
+lifecycle updates go to the capsule, the small on-screen indicator described in
+[Indicators and cues](#indicators-and-cues). They pass through a latest-value
+mailbox, which holds the newest state and audio peaks, without waiting for
+text insertion.
 
-While the capsule is visible, macOS counts it as a visible window, so with every
-ev window closed a Dock click during those seconds does not reopen one. Fixing
-that needs the window count to come from `ev-gui` rather than
-`applicationShouldHandleReopen:hasVisibleWindows:`.
+```mermaid
+flowchart LR
+  tap["Keyboard event tap<br/>own thread"] -->|"start, finish, cancel"| coord["Coordinator<br/>own thread"]
+  coord -->|"control attempt"| voice["ev-voice<br/>capture and transcription"]
+  voice -->|"audio"| service["chatgpt.com"]
+  service -->|"transcript"| voice
+  voice -->|"transcript revisions"| coord
+  coord -->|"focus-checked edits"| typist["Typist<br/>synthetic keystrokes"]
+  voice -->|"waveform and lifecycle"| mailbox["Latest-value mailbox"]
+  coord -->|"status"| mailbox
+  mailbox -->|"one queued delivery"| overlay["Capsule<br/>main thread"]
+  coord -->|"status"| menu["Menu bar and cues<br/>main thread"]
+```
+
+The tap thread runs a macOS event loop (`CFRunLoop`) in
+[hotkey.rs](../../crates/ev-dictation/src/hotkey.rs). It receives events,
+consumes the hotkey, and sends gestures (start, finish, and cancel signals)
+to the coordinator. When macOS disables the tap because a callback was slow
+or because of user input, the thread turns the tap back on. When
+`EV_DICTATION_DEBUG` is set, it also samples how long each keyboard event
+took to reach the tap callback. Read
+[Debugging and fixtures](#debugging-and-fixtures) for the summaries. The
+coordinator accepts only one dictation at a time. Pressing again while the
+preceding attempt finishes or shuts down does nothing, but the tap still
+consumes Space.
+
+Releasing before the microphone is ready discards the attempt without a
+transcript. Every recording has a 300 s ceiling. At that limit, recording
+stops automatically; transcription then has up to 15 s to deliver final text.
+The same finishing deadline applies when you release the hotkey. See
+[coordinator.rs](../../crates/ev-dictation/src/coordinator.rs) and
+[ev-voice/dictate.rs](../../crates/ev-voice/src/dictate.rs). The remote
+endpoint and streaming protocol live in
+[transcription.rs](../../crates/ev-voice/src/transcription.rs).
+
+## How text is inserted
+
+The typist posts synthetic Unicode keystrokes instead of pasting, so it does
+not touch the clipboard. It compares each transcript revision with the text
+it has typed, keeps their shared prefix, backspaces the changed tail, and
+types the replacement. Line breaks become spaces to avoid submitting a form
+mid-dictation. See [typist.rs](../../crates/ev-dictation/src/typist.rs).
+
+Before each keystroke, the typist checks that the app focused at the start
+still has focus. If focus is unknown or has moved, the coordinator abandons
+the whole dictation, cancels capture, and ignores later transcript updates.
+The menu bar shows **focus moved to another app; dictation stopped**. Events
+are addressed to the starting process, so a focus change between the check
+and posting cannot redirect them to another app. The native posting code is
+in [sys/native.rs](../../crates/ev-dictation/src/sys/native.rs);
+[sys.rs](../../crates/ev-dictation/src/sys.rs) selects platform bindings or
+non-macOS stubs.
+
+The check compares process IDs, not fields or caret positions. Within the
+same app, synthetic keys reach the currently focused control and caret. This
+also applies to the viewer's composer, its message input: there is no
+special insertion transaction or submission guard.
+
+Escape while holding cancels the attempt and tries to erase its text.
+Erasure sends backspaces at the current caret, only while the original app
+still has focus. If focus has moved, nothing is erased; if focus changes
+partway through, erasure stops. Moving the caret within the same app can
+make those backspaces erase unrelated text.
+
+## Indicators and cues
+
+A small ivory capsule appears above the Dock on the pointer's display. It
+does not take keyboard focus or mouse clicks. While listening, an ochre
+contour follows the centered audio peak trace. Starting shows a dim neutral
+line. Finishing pulses a neutral line until transcription completes. An
+error shows a flat ochre line for 3 s, while the menu bar keeps the diagnostic.
+Cancellation and completion hide the capsule.
+
+The waveform represents the latest 160 ms of audio in 5 ms bins. Native
+32-bit floating-point input supplies the peaks, polled every 10 ms; file
+fixtures and unsupported native formats use frame-derived peaks. A
+latest-value mailbox allows at most one queued main-thread delivery. Core
+Animation interpolates the contour between deliveries. The macOS reduced
+motion preference disables waveform and finishing animations. These are
+implementation timings, not measured microphone-to-screen latency. See
+[overlay.rs](../../crates/ev-dictation/src/overlay.rs) and
+[overlay/native.rs](../../crates/ev-dictation/src/overlay/native.rs).
+
+The menu bar item shows a symbol and one of these status lines, defined in
+[status.rs](../../crates/ev-dictation/src/status.rs):
+
+- **Hold left Option + Space to dictate**
+- **Starting microphone...**
+- **Listening...**
+- **Transcribing...**
+- An error message for a failed attempt or a missing Accessibility or
+  Microphone grant.
+
+The start, stop, and error cues are bundled Waveform Audio File Format (WAV)
+files loaded by [menu_bar.rs](../../crates/ev-dictation/src/menu_bar.rs). They
+ignore the viewer's **Sounds: Off** setting and `EV_VIEW_SOUNDS=0`. Turn
+dictation off to silence its cues.
 
 ## Debugging and fixtures
 
+On macOS, preview the capsule without a microphone, credentials, hotkeys, or
+synthetic keystrokes:
+
 ```sh
-ev-view dictation-preview                 # capsule states; no microphone or hotkey
-make dictation-e2e                        # TextEdit and ev's composer; takes the desktop
+ev-view dictation-preview
+```
+
+The preview checks each state as it displays it and asserts that the panel
+cannot take keyboard focus or become the main window (in macOS terms, key
+or main), ignores mouse events, and leaves the frontmost app unchanged.
+
+The end-to-end test drives the real desktop. It launches a scratch viewer
+with its own `$EV_HOME`, posts the hotkey, feeds a spoken WAV file in place
+of the microphone, and checks the text that TextEdit receives. It also
+clears `~/Library/Logs/ev-dictation.log`, takes focus, and opens and closes
+unsaved TextEdit documents. It requires terminal Accessibility access,
+network access, and a Codex login. Do not type while it runs. Read
+[e2e.sh](../../crates/ev-dictation/tests/support/e2e.sh) before running it:
+
+```sh
+make dictation-e2e
 ```
 
 | Variable | Effect |
 | --- | --- |
-| `EV_DICTATION_INPUT` | a PCM16 mono 24 kHz WAV replaces the microphone, e.g. `say -o fox.wav --data-format=LEI16@24000 "hello"` |
-| `EV_DICTATION_DEBUG` | also log gestures, update kinds and lengths, `publish` to `render` delays, and tap delays |
-| `EV_DICTATION_PREVIEW_STEADY` | with `dictation-preview`, show one second of quiet listening, then continuous synthetic peaks |
-| `EV_VIEW_DICTATION` | `0` keeps the tap out of a debug build |
+| `EV_DICTATION_INPUT` | Replaces the microphone with a WAV file containing 16-bit signed pulse-code modulation (PCM), mono, at 24 kHz. |
+| `EV_DICTATION_DEBUG` | When set, adds gestures, update kinds and lengths, publish-to-render delays, and tap-delay summaries to the state log. |
+| `EV_DICTATION_PREVIEW_STEADY` | In the preview, shows 1 s of quiet listening, then continuous synthetic peaks. |
+| `EV_VIEW_DICTATION` | `0` disables dictation in any build, regardless of the saved setting. |
 
-`dictation-preview` captures each state as it shows and asserts that the panel
-never becomes key or main, ignores mouse events, and leaves the frontmost
-application unchanged.
+A process paused under LLDB can delay every app's keystrokes, including input
+to the debugger. Set `EV_VIEW_DICTATION=0` before launching a viewer you plan
+to pause.
 
-A process stopped under lldb can delay every keystroke in every app, including
-keys typed into the debugger, and macOS may not disable the tap. Set
-`EV_VIEW_DICTATION=0` for debug builds.
+The state log at `~/Library/Logs/ev-dictation.log` records startup, tap
+installation, errors, and character counts for completed attempts. It does
+not record transcript text. With `EV_DICTATION_DEBUG` set, tap-delay summaries
+cover 500 keyboard events, including key-down, key-up, and modifier changes.
+Their format is `tap delay n=500 p99=<n>ns max=<n>ns`, with delays in
+nanoseconds. Batching avoids a log write for every event on the tap's input
+path. See [log.rs](../../crates/ev-dictation/src/log.rs) and
+[hotkey.rs](../../crates/ev-dictation/src/hotkey.rs). Fixture input and
+credential paths are configured in
+[config.rs](../../crates/ev-dictation/src/config.rs).
 
-The state log is `~/Library/Logs/ev-dictation.log`. It records states, lengths,
-gestures and delays, never transcript text. Tap delays are reported once per 500
-keys as `tap delay n=500 p99=<ns> max=<ns>`, because a write per keystroke would
-make every app wait on the log and would perturb the very latency it measures.
+## Pitfalls and invariants
 
-## Cues
+Keep focus, the caret, and the target field unchanged until transcription
+finishes. The process-level focus guard does not protect against edits or
+submission within the same app.
 
-Both chirps are original synthesized 100 ms tones: 24 kHz mono PCM16, peak
-amplitude 0.035 (below -29 dBFS), with a squared-sine envelope. Start sweeps from
-660 to 880 Hz; stop sweeps from 660 to 440 Hz. To reproduce their samples, for
-`i` from 0 through 2399 use `t = i / 24000` and:
+| Behavior | Consequence |
+| --- | --- |
+| Dictated text uses keycode 0 with a Unicode payload; keycode 0 is A on QWERTY. | Keycode-based handlers can read dictated text as `a`: the [Composer](composer.md) question form can pick option A, the image annotation editor can switch tools, and Vim normal mode can run commands. |
+| Escape is consumed only while holding the hotkey. | After release, Escape reaches the app; in the viewer it can interrupt a running turn (the model's work from its input through its final reply). |
+| Secure Input (a macOS mode that hides keystrokes from other apps) or sleep can hide the key release. | Capture can continue to the 300 s ceiling, and the next Space can be consumed. |
+| [Voice](composer.md#voice-and-sound), a spoken conversation with a session (one unit of agent work), can run alongside computer-wide dictation. | The local ev server captures voice audio; the viewer captures dictation audio. Speech can reach both. |
+| Errors use a brief capsule state, a cue, and a menu bar line. | Check the menu bar if nothing is typed, including when `codex login` is missing. |
+| Enter immediately after release submits partial text. | Final text can land in the emptied field. |
 
-```text
-round(32767 * 0.035 * sin(pi * i / 2399)^2
-      * sin(2 * pi * (660 * t + (end_hz - 660) * t^2 / 0.2)))
-```
-
-Write these as little-endian signed 16-bit samples with a standard 44-byte WAV
-header. The error cue is the viewer's own, copied into
-`crates/ev-dictation/assets/`.
-
-## Source
-
-`hotkey` is the tap and the hold detector, `coordinator` runs one dictation at a
-time, `typist` diffs and types, `config` holds ev's policy, `overlay` is the
-mailbox and the panel, `menu_bar` the status item and cues, `permissions` the
-grants, `log` the state log, and `sys` the raw FFI with its non-macOS stubs.
+While the capsule is visible, macOS counts it as a visible window. If all
+viewer windows are closed, clicking the Dock icon during that interval does
+not reopen one. This is a bug.

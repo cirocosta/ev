@@ -1,300 +1,300 @@
 # Viewer architecture
 
-This page follows data from an ev server, through `ev-client` and the
-presentation fold in `ev-protocol`, into the window's views, and back out as
-requests. You will learn which thread does what, how results reach the UI
-without blocking a frame, and which state the viewer may keep. Read the
-[viewer overview](README.md) first; for framework terms (entity, `Context`,
-`cx.spawn`, `notify`) see the [ev-gui documentation](../ev-gui/README.md).
+The viewer is a macOS client of the ev server, the process that `ev serve`
+runs. It sends your actions as requests without blocking the user interface
+(UI) on network work. Read the [Viewer overview](README.md) first; the
+[ev-gui overview](../ev-gui/README.md) introduces entities, the stateful objects
+that views use. This page follows events to the screen and requests back.
 
-## The mental model
+## Mental model
 
-The server owns each session, and a session is its event log. The viewer
-never decides what happened. It reads the log, folds it into a presentation
-model, and draws that model. When you act, the viewer sends a request and
-then waits for the log to say what the server did.
+A session is server-owned agent work that outlives clients. Its journal is
+the server's append-only, durable record. Following reads its event stream;
+replay sends recorded events first, and a fold applies them to build state.
+Each journaled event has a nonzero sequence number (`seq`) that orders it.
+Live frames are stream messages with `seq` 0 that are not journaled, such as
+`text` and the `ping` keep-alive. They differ from rendered ev-gui frames.
 
-Two rules follow, both from [CONTRIBUTING.md](../../CONTRIBUTING.md). Closing a
-tab or window only stops following; archiving is an explicit `close` request.
-The viewer projection retains only presentation state: durable transitions
-belong to the authoritative fold in `ev-protocol`.
+Only one client can control a session. Control gates actions such as sending
+input, stopping work, and answering approvals; other clients observe. Closing
+a window stops following, not the session. Archiving ends a session through
+a server request; read [Archive and delete](../sessions.md#archive-and-delete).
+The server alone makes changes durable; the viewer keeps presentation state,
+as [CONTRIBUTING.md](../../CONTRIBUTING.md) requires.
+
+The viewer lists sessions across machines, reachable hosts running an ev
+server ([Machines](../remote.md#machines)). A listing thread feeds the sidebar;
+a follow thread reads each session. Session views fold events into feed rows:
+the feed is the surface showing one session. Cached panes draw those rows.
+Actions go through a steering worker using `ev-client`, the Rust client library.
 
 ```mermaid
 flowchart LR
-  Server["ev servers"] -->|"listings"| Listing["feed::machines thread"]
-  Server -->|"event stream"| Follow["feed::follow_folding thread"]
-  Listing -->|"async_channel"| Root["Root entity"]
-  Follow -->|"async_channel"| Session["SessionView entity"]
-  Session --> Fold["ev_protocol::Transcript"]
-  Root -->|"owns open tabs"| Session
-  Root --> Store["workbench_store thread"]
-  Session -->|"Steering jobs"| Exec["background executor"]
-  Exec -->|"claim, submit, interrupt"| Server
-  Root --> Frame["ev-gui frame"]
-  Session --> Frame
+  Server["ev servers"] -->|"listings via ev-client"| Listing["Machine listing thread"]
+  Listing -->|"channel updates"| Root["Root entity"]
+  Server -->|"events via ev-client"| Follow["Session follow thread"]
+  Follow -->|"replay and signal batches"| Session["SessionView entity"]
+  Session -->|"applies events"| Fold["Transcript presentation fold"]
+  Root -->|"retains session views"| Session
+  Fold -->|"rows and display state"| Panes["Cached panes"]
+  Panes -->|"render"| Frame["ev-gui frame"]
+  Session -->|"queues actions"| Steering["Steering worker"]
+  Steering -->|"requests via ev-client"| Server
 ```
 
-Every arrow touching a server is an `ev-client` call off the main thread.
+## Connecting with `ev-client`
 
-## Connecting with ev-client
+The viewer and command-line interface (CLI) use `ev-client` to call the
+server over HTTP (Hypertext Transfer Protocol). Its `Client` pairs an
+`Endpoint`, where the server listens, with a client identifier (ID). Calls
+block, so they run off the main thread, which draws the UI. For setup, read
+[Reach the server](../http-api.md#reach-the-server).
+Implementation: [lib.rs](../../crates/ev-client/src/lib.rs).
 
-[ev-client](../../crates/ev-client/src/lib.rs) is a blocking client. Its
-module comment says calls block, "so the viewer runs them on threads of their
-own". A `Client` pairs an `Endpoint` with a client id:
+`new_client_id("ev-view")` in [ids.rs](../../crates/ev-client/src/ids.rs)
+mints `ev-view-<pid>-<nanos>` on each call (both fields hexadecimal). A process
+can have several IDs; the listing thread shares one across its clients.
+`control` frames name the controlling client, so views recognize themselves.
 
-- `Endpoint::Socket(path)` for the local server, by default
-  `$EV_STATE/ev.sock` (`default_socket`), and for `ssh:` workers, whose
-  machine entry names a Unix socket (`machine_client`).
-- `Endpoint::Tcp(host_port)` and `Endpoint::Remote { url, token }` for other
-  machines ([http.rs](../../crates/ev-client/src/http.rs)).
-
-`new_client_id` gives each process an id (`ev-view-<pid>-<nanos>`), so the
-server can tell viewers apart when it reports who controls a session.
-
-`discover(&local)` asks the local server for itself and the tailnet machines
-that run a server, one `Server` per machine, and refuses a local server whose
-`ev_protocol::API` differs. `discover_fresh` bypasses the discovery cache.
+`discover` asks the local server for machines, returning one `Server` per
+machine. It rejects a mismatched local protocol version (`ev_protocol::API`).
+`discover_fresh` bypasses the discovery cache and reports failures.
+`machine_client` uses a listed URL. For a Secure Shell (SSH) worker, a machine
+configured under `ssh_workers` in the settings file and listed as `ssh:...`
+with no URL, it uses an absolute path to a local Unix socket that forwards
+to that machine over SSH.
+Implementation: [discovery.rs](../../crates/ev-client/src/discovery.rs).
 
 ## Listing every machine
 
-[`feed::machines`](../../crates/ev-view/src/feed.rs) starts one thread that
-owns discovery and listing. It lists every 5 seconds (`LIST_EVERY`) and
-discovers again every 60 seconds (`DISCOVER_EVERY`) or when a page asks
-through `Refresh::request`. `list_all` lists all servers at once in scoped
-threads, so a slow machine costs the slowest request, not the sum.
-`Client::list_again` sends the last `ETag`, so an unchanged listing is a
-`304` that reuses the previous answer.
+`feed::machines` in [feed.rs](../../crates/ev-view/src/feed.rs) lists every
+5 s (`LIST_EVERY`) and rediscovers after 60 s (`DISCOVER_EVERY`) or through
+`Refresh::request`. `list_all` lists servers concurrently in scoped threads.
+`Client::list_again` sends the last `ETag`, an HTTP response version tag; an
+unchanged listing returns HTTP 304 and reuses the previous answer.
 
-`remember` keeps a machine that failed a listing, or that discovery no longer
-finds, with its last sessions and a `stale` reason, so sidebar rows neither
-vanish nor move around a gap. The channel to the window has capacity 1 and
-the thread sends with `send_blocking`: it waits for a busy window instead of
-queueing stale snapshots, and exits when the window drops the receiver.
+`remember` keeps a machine's last sessions and a `stale` reason after a failed
+listing or disappearance from discovery. The thread hands listings to the
+root over a channel holding one listing. `send_blocking` waits for room;
+dropping the receiver ends the producer thread.
 
-`main.rs` calls `feed::machines()` before the application starts, so the first
-listing is often ready for the first frame; `Root::new` takes it with
-`try_recv`. Each later listing arrives in `Root::take_listing`, which refreshes
-the shared `Clients` map (one client per machine), the sidebar rows,
-notifications, placement, and any session the reader asked to open by prefix.
+`open_main_window` in [main.rs](../../crates/ev-view/src/main.rs) starts the
+machine listing thread just before opening the window. `Root::new` takes
+any available listing with `try_recv`; `Root::take_listing` applies later
+listings ([root.rs](../../crates/ev-view/src/root.rs)).
 
 ## Following a session
 
 `Client::follow(session, after, handle)` in
-[follow.rs](../../crates/ev-client/src/follow.rs) streams the session's events
-after sequence `after` and calls `handle` with a `Signal`:
+[follow.rs](../../crates/ev-client/src/follow.rs) streams events after the
+sequence number `after` and calls `handle` with a `Signal`:
 
 | Signal | Meaning |
 | --- | --- |
-| `Connected` | A connection came up; the replay of missed events follows. |
+| `Connected` | A connection came up; replay of missed events follows. |
 | `Event(event)` | A persisted event, or a live frame other than a keep-alive. |
-| `Unreadable(seq, why)` | A persisted event that did not decode; the follow moves past it. |
-| `Lost(why)` | The connection dropped; the follow reconnects from the last delivered sequence. |
-| `Reset` | The server no longer has events after the cursor; drop everything and replay from zero. |
-| `KeepAlive` | The stream is quiet; lets a handler that no longer listens stop. |
+| `Unreadable(seq, why)` | A persisted event did not decode; the follow moves past it. |
+| `Lost(why)` | The connection dropped; the follow reconnects from its last delivered sequence. |
+| `Reset` | `after` is past the end of the journal; discard derived state and replay from zero. |
+| `KeepAlive` | The stream is quiet; a handler that stops listening can end the follow. |
 
-The follow never claims control. It returns when the handler breaks, the
-session closes, or the server refuses the stream.
+Following takes no control; it ends on handler exit, archive, or refusal.
 
-[`feed::follow_folding`](../../crates/ev-view/src/feed.rs) runs that call on a
-thread and wraps what it reports in `Followed`:
+`feed::follow_folding` in [feed.rs](../../crates/ev-view/src/feed.rs) runs
+this call on a thread and wraps its results in `Followed`:
 
-- `Followed::Signal(signal)` for each live message.
-- `Followed::Replay(messages)` for the whole first replay, held until the
-  replay ends at its `live` frame (or a loss, reset, or end), then sent in one
-  piece.
-- `Followed::Ended(reason)` when it stops, `Followed::Missing(why)` if not found.
+- `Followed::Replay(messages)` holds the first replay until the server's
+  `live` frame marks the end of replay, or until a connection loss, reset, or
+  end, then sends it as one message.
+- `Followed::Signal(signal)` carries signals after that first replay,
+  excluding keep-alives, which `follow_folding` handles itself.
+- `Followed::Ended(reason)` reports the end; `Followed::Missing(why)` reports
+  a session that remains unavailable.
 
-A subagent's call can appear before its child session exists, so a "not
-found" follow is retried with growing waits (`NOT_FOUND_WAITS`, about 20
-seconds in all).
+A `subagent` call can precede its delegated child session's creation
+([Subagents](../subagents.md)). `follow_folding` retries HTTP 404 responses with
+19.75 s of waits (`NOT_FOUND_WAITS`) before reporting `Followed::Missing`.
 
 ## The presentation fold
 
-[`ev_protocol::Transcript`](../../crates/ev-protocol/src/transcript.rs) is
-"what the viewer draws: the log grouped into turns, with each tool call next
-to its result". It holds a `State` (the fold of the log), `entries` (turns,
-notes, setup), shell processes, prompts, reviews, memory uses, and voice
-inputs. It is built one event at a time with `push`, `push_owned`, or
-`fold_owned`, so a live session only appends.
+`ev_protocol::Transcript` groups recorded work into entries and pairs each
+tool call (one use of a capability the session offers the model) with its
+result. `push`, `push_owned`, and `fold_owned` build `State` and the entry list
+event by event ([transcript.rs](../../crates/ev-protocol/src/transcript.rs)).
 
-`State` ([state.rs](../../crates/ev-protocol/src/state.rs)) applies the same
-admission rules as the server's `AuthoritativeState`
-([authority.rs](../../crates/ev-protocol/src/authority.rs)), so an event the
-server would refuse is refused here too. The viewer fold is tolerant: a
-refused event becomes an error note and the rest of the log still shows, and
-an unknown event type from a newer server is stepped over. The authority, by
-contrast, is the strict server projection that keeps complete provider
-messages.
+`State` in [state.rs](../../crates/ev-protocol/src/state.rs) is the current
+folded session state: title, open turn, pending approval, delegations, and
+forks. It rejects invalid transitions; `Transcript` displays an error note
+for each rejected event, steps past it, and skips unknown types.
+The server's `AuthoritativeState` adds rules and retains provider messages
+in full ([authority.rs](../../crates/ev-protocol/src/authority.rs)).
 
-Four kinds are live-only frames: `status`, `text`, `live`, and `control`.
-They have no sequence number, are never persisted, and may be missed
-([event.rs](../../crates/ev-protocol/src/event.rs)); `Transcript::push`
-ignores them (`Event::persisted` is `seq != 0`). The session view handles
-them itself:
+`Transcript` ignores live frames: `status`, `text`, `live`, `control`, `ping`,
+and `child.activity` ([event.rs](../../crates/ev-protocol/src/event.rs)).
+The client maps `ping` to `Signal::KeepAlive`; the view ignores
+`child.activity` and handles the others separately:
 
-- `text` frames extend `ev_protocol::Streamed`, the text of the model call
-  in progress, which the assistant message or the turn's end clears.
-- `status` and `live` frames carry the activity line and compaction progress;
-  `live` also names the controller and marks the end of the first replay.
-- `control` frames name the client that now controls the session.
+- `text` extends `ev_protocol::Streamed`, the model response in progress,
+  and `live` resets it to the server's current text. A turn start or end,
+  or a recorded assistant message, clears it.
+- `status` and `live` carry activity and progress of context compaction
+  (shortening the model's input); `live` and `control` name the controller.
 
 ## The session view applies batches
 
-[`SessionView`](../../crates/ev-view/src/session.rs) owns one followed
-session: its `Transcript` and `Streamed` text, the transcript rows, parse
-caches, folds, the composer, and the followed children of subagent calls
-([subagent.rs](../../crates/ev-view/src/subagent.rs)).
+`SessionView` in [session.rs](../../crates/ev-view/src/session.rs) holds a
+session's `Transcript`, streamed text, feed rows, caches, and the composer
+(message input). It tracks row expansion and follows children of `subagent`.
 
-[following.rs](../../crates/ev-view/src/session/following.rs) connects the
-feed to the view. `follow_folded` awaits one message, then drains everything
-else already waiting with `try_recv`, and applies the whole batch in one
-`this.update`. A burst of events therefore costs one update and one redraw.
+`follow_folded` awaits a message, drains queued messages up to the
+`FOLLOW_QUEUE` limit of 4096, and applies them in one `this.update`.
+Implementation: [following.rs](../../crates/ev-view/src/session/following.rs).
 
-Folding a long first replay would block the frame that opens it, so:
+The follow thread folds the first replay to avoid stalling the main thread:
 
-1. While the follow thread reads the replay, a `ReplayFolder` (the
-   `ReplayFold` passed to `follow_folding`) pushes each event into a
-   `Prefolder`, overlapping folding with reading.
-2. When the replay ends, the folded `Transcript` waits in a shared slot and
-   the view adopts it with `apply_prefolded` instead of folding again.
-3. A replay that reaches the view without such a fold (as through
-   `with_feed`) and has at least `PREFOLD_FROM` (512) messages is folded on
-   the background executor by `prefold`. Batches that arrive meanwhile wait
-   in `prefolding` and are applied in order afterwards.
+1. A `ReplayFolder` pushes events into a `Prefolder` as the follow thread
+   reads them, overlapping reading and folding.
+2. At replay end, the view takes the completed `Transcript` from a shared
+   slot and adopts it with `apply_prefolded` instead of folding again.
 
-`apply_with` makes one pass over a batch and then redraws only what changed. A
-batch of only `text` frames redraws the streaming rows, a batch of only `meta`
-events redraws the bar and inspector, and plain status activity redraws only
-the chrome. Other batches lay out and repaint changed rows.
+`SessionView::with_feed` builds views from a channel, as in fixtures and
+tests. Replays without a precomputed fold and with at least 512 messages
+(`PREFOLD_FROM`) fold on ev-gui's background executor, which schedules work
+on a thread pool ([Async](../ev-gui/async.md)); later batches wait in order.
+
+`apply_with` makes one pass over a batch, then marks affected panes for redraw
+([Frames](../ev-gui/frames.md)). Batches of only `text` frames update streaming
+rows. Batches of only `meta` events (title and description edits), or only
+ordinary activity `status` frames, redraw the session bar (header above the
+feed) and inspector (side panel with session files and details;
+[Inspector](panels.md#inspector)). A changed child session or a verdict from
+Jev (ev's judge) on a [Plan mode](planning.md) goal (a work objective) can
+refresh feed rows ([Jev verdicts](panels.md#jev-verdicts)). Other batches
+refresh affected rows; [Feed](feed.md) explains cards and shell output.
 
 ## The root view
 
-[`Root`](../../crates/ev-view/src/root.rs) is the window's root entity. It
-holds the listing of every machine, the sidebar rows, the tabs and workbench
-columns, the `SessionView` of every open tab (`retained`), navigation history,
-the palette, notifications, and the page shown instead of a session (`Page`
-in [open.rs](../../crates/ev-view/src/root/open.rs): a machine, setup
-progress (`Starting`), a new session draft, the directory form, the project
-catalog, the archive library, or a project's memory).
+`Root` in [root.rs](../../crates/ev-view/src/root.rs) is the window's root
+entity. It holds listings, sidebar rows, session views, navigation,
+notifications, and the workbench (columns and tabs). Session views request
+changes through typed events such as `OpenSession`. The main pane shows a
+session opened from the sidebar, a link, or a notification, or a machine or
+project page ([open.rs](../../crates/ev-view/src/root/open.rs)).
 
-Session views talk to the root through typed events that the root subscribes
-to (`OpenSession`, `NewSession`, `Named`, `RequestArchive`, `RequestNew`, and
-others in `session.rs`). A view never reaches into the sidebar; it asks.
-
-Root draws the sidebar and the empty pane as cached views of their own (`Part`
-in [frame.rs](../../crates/ev-view/src/root/frame.rs)), and a session view
-draws its bar, transcript, inspector, and composer as separate panes
-([pane.rs](../../crates/ev-view/src/session/pane.rs)). A key typed in the
-composer then reuses everything else as drawn. [Workspace](workspace.md)
-describes what these parts show.
+The root and session views cache panes, so typing in the composer can reuse
+the sidebar, bar, feed, file, and inspector's rendered output; read
+[View caching](../ev-gui/frames.md#view-caching). Implementation:
+[frame.rs](../../crates/ev-view/src/root/frame.rs),
+[pane.rs](../../crates/ev-view/src/session/pane.rs). For layout, read
+[Workspace](workspace.md).
 
 ## How results reach the UI
 
-Rendering runs on the main thread and must not block. Slow work runs
-elsewhere and comes back through one of four patterns:
+`feed::off_main` in [feed.rs](../../crates/ev-view/src/feed.rs) is the viewer's
+helper for one-off work on the background executor. A foreground `cx.spawn`
+task awaits it and calls `this.update`; rendering stays on the main thread.
 
-| Pattern | Used by |
+| Pattern | Uses |
 | --- | --- |
-| A dedicated `std::thread` sends on an `async_channel`; a `cx.spawn` task awaits it and calls `this.update(...)`. `feed::deliver` packages this loop. | Listings, session follows, notifications, voice, memory, machine health, SSH connect progress |
-| `cx.background_executor().spawn(...)` awaited in `cx.spawn`, then `this.update(...)` with the result. `feed::off_main` packages one request of this. | Through `off_main`: settings, provider, and project requests, the SSH alias scan and machine save, the new-session catalog, notification actions and answers, memory edits. Spelled out, for work around the request: steering jobs, session setup attempts, long replay folds, the workbench load, the memory listing |
-| A long-lived worker thread that coalesces requests under a `Mutex` and `Condvar`. | [workbench_store.rs](../../crates/ev-view/src/workbench_store.rs) |
-| Moving a large value to another thread only to drop it. | `SessionView`'s `Drop` frees a long transcript off the main thread |
+| A dedicated thread sends on an `async_channel`; a `cx.spawn` loop awaits messages and updates the entity (`feed::deliver`, or `Root::follow_machines` for listings). | Machine listings, notifications, voice, and health updates; session follows use a batching variant. |
+| `feed::off_main` returns one background result to an entity. | Settings, provider, project, new-session catalog, and memory-edit requests. |
+| A background task is awaited in `cx.spawn`, with request-specific coordination around it. | Steering jobs, session setup, replay folds, and workbench loading. |
+| A worker coalesces requests under a `Mutex` and `Condvar`. | Workbench writes in [workbench_store.rs](../../crates/ev-view/src/workbench_store.rs). |
+| A thread takes a large value only to drop it. | `SessionView::drop` frees a nonempty `Transcript` on another thread. |
 
-`this.update` fails once the entity is gone, and every loop treats that as
-the signal to stop. Dropping a view therefore stops its follow: the task ends,
-the receiver drops, and the feed thread sees the closed channel.
-
-Session follows, notifications, and voice queue a bounded number of messages.
-Past that, the feed thread stops reading, so its server may cut the stream. A
-follow reconnects from its cursor, the others from the server's current state.
+`this.update` fails if the entity is gone. Delivery loops stop and drop the
+receiver, letting the producer thread detect the closed channel. A session
+follow queues at most 4096 messages, but its entire first replay occupies one
+message, not one per event. Notification and voice queues hold at most 64
+messages. Full queues pause reading. After a stream cut, session follows
+resume after their last delivered sequence number. Notifications and voice
+restart from current state.
 
 ## Submitting requests
 
-Requests that act on a session go through `Steering` in
-[steering.rs](../../crates/ev-view/src/session/steering.rs). `SessionView::run`
-queues a job; one worker runs jobs one at a time, in the order you made them,
-on the background executor. A job that must take control calls
-`Client::claim` first; the view learns the controller from `live` and
-`control` frames. Sending asks before taking control from another client (a
-second Enter confirms); Stop, Esc, and approvals claim on the first action.
+`Steering` in [steering.rs](../../crates/ev-view/src/session/steering.rs)
+serializes session actions. `SessionView::run` queues jobs; one worker runs
+them in order off the main thread, using `Client::claim` to take control
+when needed. If another client has control, the first Enter asks you to take
+control and a second confirms. Stopping and approval answers take control
+on their first action. Escape dismisses overlays before trying to stop work.
+
+`sending` holds inputs not yet echoed as `input` events. The diagram shows
+a successful send without a takeover, where the HTTP response and streamed
+`input` event can arrive in either order.
 
 ```mermaid
 sequenceDiagram
-  participant You
-  participant View as "SessionView"
-  participant Worker as "Steering worker"
-  participant Server as "ev server"
-  participant Feed as "follow thread"
-  You->>View: Enter in the composer
-  View->>View: push Input to sending
-  View->>Worker: run(claim, submit)
-  Worker->>Server: POST input (same id if resent unchanged)
-  Server-->>Worker: accepted
-  Worker->>View: done(result) clears the draft revision
-  Server-->>Feed: input event
-  Feed->>View: batch with the input event
-  View->>View: remove from sending
-  Server-->>Feed: turn.start, messages, turn.end
-  Feed->>View: batches redraw the feed
+  participant View as SessionView
+  participant Worker as Steering worker
+  participant Server as ev server
+  participant Follow as Follow thread
+  View->>View: Add input to sending
+  View->>Worker: Queue submit job
+  Worker->>Server: Submit input with stable ID
+  par Request response
+    Server-->>Worker: Input accepted
+    Worker->>View: Clear the sent text from the composer
+  and Event stream
+    Server-->>Follow: input event with ID
+    Follow->>View: Batch removes input from sending
+  end
+  Server-->>Follow: Recorded work and turn.end
+  Follow->>View: Batches update the feed
 ```
 
-Request acceptance is not completion. `Client::submit` returns once the server
-accepts the input, and the server accepts an input id once. Nothing retries on
-its own: a failed send leaves the draft in the box, and resending unchanged
-content reuses the input id (`unsent`, `send_id`), so a request that did
-arrive is not recorded twice. The view keeps the input in `sending` until an
-`input` event with that id arrives on the stream, and the work finishes only
-when the turn's events say so. The response and the `input` event can arrive
-in either order, so `send` in
-[composing.rs](../../crates/ev-view/src/session/composing.rs) counts an input
-as accepted when the call succeeded or the transcript saw its id
-(`State::seen`).
+The server records accepted input; later events report when the work is done.
 
-The same holds for `interrupt`, `decide`, and `answer`. `Steering` remembers
-the turn it asked to stop and the approval it answered until the fold shows
-the turn ended or the approval no longer waits (`Steering::settle`).
+- `post_again` retries claims and submissions with the same body, at most
+  3 attempts on transport errors or transient HTTP refusals.
+- Each input ID is accepted once; `sending` holds it until its event arrives.
+- A failed input with no event is removed from `sending`; its draft stays in
+  the composer. Unchanged resends reuse its ID through `unsent` and `send_id`.
+- `send` treats an input as accepted if its request succeeds or the folded
+  state already records that input's ID (`State::seen`).
+- Accepted sends clear the composer only if it is unchanged during the request.
+- `Steering::settle` keeps a stop or approval answer pending until recorded
+  state resolves it.
+
+Implementation: [lib.rs](../../crates/ev-client/src/lib.rs),
+[composing.rs](../../crates/ev-view/src/session/composing.rs).
 
 ## What the viewer stores locally
 
-The viewer keeps no transcripts on disk, only its own presentation state;
-Settings also edits the user's `$EV_HOME/settings.json` (default
-`~/.ev/settings.json`,
-[settings/store.rs](../../crates/ev-view/src/settings/store.rs)).
-[record.rs](../../crates/ev-view/src/record.rs) writes small JSON records
-beside the local server's socket in `$EV_STATE`, through a temporary file and
-a rename. A missing or unreadable record reads as none.
+The viewer stores presentation and request-recovery records, not session events.
+The settings surface edits the [settings file](../providers.md#settings-file).
+[record.rs](../../crates/ev-view/src/record.rs) stores small JSON (JavaScript
+Object Notation) records beside the local socket, using a temporary file and
+rename; read [Reach the server](../http-api.md#reach-the-server) for the
+location. Missing or unreadable records load as none; the workbench and fork
+stores handle their own errors.
 
 | Record | Holds |
 | --- | --- |
-| `view-layout.json` | Sidebar and inspector widths and visibility ([layout.rs](../../crates/ev-view/src/layout.rs)) |
-| `view-seen.json` | What this viewer last showed of each session, for unread marks ([attention.rs](../../crates/ev-view/src/attention.rs)) |
-| `view-placement.json` | The machine you last chose for each project ([placement.rs](../../crates/ev-view/src/placement.rs)) |
-| `view-shortcuts.json` | Shortcut overrides ([shortcuts.rs](../../crates/ev-view/src/shortcuts.rs)) |
-| `view-reviews/` | Draft review comments ([review.rs](../../crates/ev-view/src/review.rs)) |
-| `view-workbench/` | The workbench store: tabs, columns, per-surface local state, and composer drafts |
+| `view-layout.json` | Sidebar and inspector widths and visibility ([layout.rs](../../crates/ev-view/src/layout.rs)). |
+| `view-seen.json` | The last displayed state of each session, for unread marks ([attention.rs](../../crates/ev-view/src/attention.rs)). |
+| `view-placement.json` | The last machine chosen for each project ([placement.rs](../../crates/ev-view/src/placement.rs)). |
+| `view-shortcuts.json` | Shortcut overrides ([shortcuts.rs](../../crates/ev-view/src/shortcuts.rs)). |
+| `view-reviews/` | Draft review comments ([review.rs](../../crates/ev-view/src/review.rs)). |
+| `view-workbench/` | Tabs, columns, per-surface local state, and composer drafts. |
+| `view-fork-intents/` | Requests for independent continuations from recorded messages, with retry identities ([fork_intents.rs](../../crates/ev-view/src/fork_intents.rs), [Forks](forks.md)). |
 
-`workbench_store::Store` is the one writer for `view-workbench/`. `open` takes
-a file lock on `lease`; the viewer that holds it is primary and writes
-`workbench.json` (version 1, at most 4 MiB) with drafts of up to 64 KiB
-inline. A second viewer process is not primary: it writes drafts only as
-separate files under `recovery/`, and the window reports that another viewer
-owns the shared workbench. `save` replaces any pending snapshot, so a burst of
-changes becomes one write, and all serialization happens on the worker thread.
-`flush` is a blocking barrier for orderly quit, not for the UI thread.
-File > Recovery Drafts offers recovery files; nothing is sent automatically
-([persistence.rs](../../crates/ev-view/src/root/persistence.rs)).
+Two viewer processes can share a state directory. `workbench_store::Store`
+locks `view-workbench/lease`; the process that gets the lock is primary and
+writes `workbench.json` (version 1, ceiling 4 MiB), with drafts up to 64 KiB
+inline. A secondary viewer saves only `recovery/` drafts and does not tell
+you it is secondary. `save` replaces pending snapshots; the worker serializes
+them. `flush` blocks until queued writes finish; it runs on the background
+executor after saves and before quitting.
+**File** > **Recovery Drafts** offers recovery files without sending them.
+Storage: [workbench_store.rs](../../crates/ev-view/src/workbench_store.rs),
+[persistence.rs](../../crates/ev-view/src/root/persistence.rs).
 
-## Invariants and pitfalls
+## Pitfalls and invariants
 
-- Do not call `ev-client` from a render or event handler. Every call blocks on
-  the network; run it on a feed thread or the background executor.
-- Treat a successful request as "accepted", not "done". Drive UI state from
-  the events that follow, as `sending` and `Steering::settle` do.
-- Keep derived data derived. Parsed Markdown, tool bodies, the summary memo,
-  and resolved refs are built from the `Transcript` and dropped on
-  `Signal::Reset`. Caches are never an independent authority.
-- Fold through `Transcript`. Adding a second interpretation of an event in the
-  view risks disagreeing with the server's admission rules.
-- Keep idle windows idle: the view redraws only on batches. The test in
-  [idle.rs](../../crates/ev-view/src/root/idle.rs) checks that a window with
-  nothing running draws no frames.
+- Keep blocking client calls out of render methods and event handlers.
+- Use events, not request success, to determine completion.
+- Discard derived caches on `Signal::Reset`, then rebuild them through replay.
+- Fold persisted events through `Transcript`, not another view interpretation.
+- Keep idle windows idle. [Testing](../ev-gui/testing.md) explains the idle
+  check and the limits of headless evidence.

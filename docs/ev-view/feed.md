@@ -1,285 +1,299 @@
 # Session feed
 
-The feed is the scrolling transcript of a session tab. This page explains
-what you see and how it is built from the event log: events become a
-`Transcript`, that becomes list rows with shapes, tool calls are grouped and
-cached, and shell output, subagents, the timeline, search, comments, and
-attention marks fit around it. Read it before changing a card or grouping rule.
-
-Related: [architecture.md](architecture.md) (the pipeline),
-[documents.md](documents.md) (Markdown and diagrams in answers), and
-[composer.md](composer.md) (the message box).
+In the viewer, ev's macOS app, the feed shows one session's messages and
+activity. It lets you inspect tool results, follow child sessions, and find
+or comment on output. Read [Viewer overview](README.md) and
+[Architecture](architecture.md) first, before changing a card or grouping rule.
 
 ## Mental model
 
-The feed is a projection of an append-only log. The server streams events;
-`ev_protocol::Transcript` folds them one at a time into entries (setup, turns,
-notes) and items (user and assistant messages, tool calls with results,
-approvals, questions, memory recalls). The view never edits the transcript.
-What the reader opened or folded lives beside it in `Folds`, and the visible
-rows are recomputed from both.
+A session is one unit of agent work, owned by the ev server. Its journal
+is the durable, append-only record. To **follow** is to stream its events.
+The stream starts with **replay**, the events so far, before live updates.
+To **fold** events is to apply them in order to build state.
+
+`Transcript` in [transcript.rs](../../crates/ev-protocol/src/transcript.rs)
+folds events into entries: setup, turns, and notes. A turn runs from model
+input to final reply and holds items: user and assistant messages, thinking,
+tool calls with results, approvals, questions, memory recalls, and notes.
+A tool call is one use of a capability offered to the model.
+
+The viewer derives rows from `Transcript` without changing it for display.
+Disclosures are controls that expand or collapse turns, groups, or items.
+Despite its name, `Folds` has nothing to do with folding events: it records
+which disclosures are open. Overlays are per-row annotations outside the
+transcript: review comments, [Jev verdicts](panels.md#jev-verdicts) from ev's
+judge, spoken lines, search hits, and shell output state.
+The diagram traces the path from server events to drawn rows:
+
 ```mermaid
 flowchart LR
-    S["ev server"] -->|"follow stream"| F["feed::follow_folding thread"]
-    F -->|"folds first replay: ReplayFolder"| P["FoldedReplay"]
-    F -->|"async_channel"| T["SessionView::follow_folded task"]
-    P --> T
-    T -->|"first replay"| AR["apply_replay"]
-    T -->|"later batches"| A["apply / apply_with"]
-    A --> X["Transcript::fold_owned"]
-    AR --> R["relayout_from"]
-    A --> R
-    R --> W["rows_with_originals + shape"]
-    W -->|"splice changed range"| L["ev-gui ListState"]
-    L -->|"render_row(ix)"| C["cards::*"]
+    S["ev server"] -->|"event stream"| F["feed::follow_folding thread"]
+    F -->|"ReplayFolder folds first replay"| P["FoldedReplay"]
+    F -->|"queued batches"| V["SessionView::follow_folded"]
+    P -->|"apply_replay"| V
+    V -->|"install replay or fold later events"| T["Transcript"]
+    T -->|"shaped_rows"| R["Rows and shapes"]
+    D["Folds and overlays"] -->|"display choices and annotations"| R
+    R -->|"splice_rows"| L["ev-gui ListState"]
+    L -->|"rows near the viewport"| C["render_row and cards"]
 ```
-
-Despite its name, [feed.rs](../../crates/ev-view/src/feed.rs) holds the
-blocking network threads that talk to ev servers (listings, health, session
-follows, notifications, voice, memory). Each stops when the window drops its
-receiver; `feed::deliver` hands messages to a view through `cx.spawn`.
 
 ## From events to a transcript
 
-`SessionView::new` in [session.rs](../../crates/ev-view/src/session.rs) calls
-`follow_session`, which starts `feed::follow_folding`. That thread reads the
-session from sequence zero and wraps everything up to the first `live` frame
-(the event that marks the end of stored history) in one `Followed::Replay`,
-so history arrives in one piece rather than as thousands of small batches. A
-session the server does not know yet (HTTP 404, common for a subagent whose
-call appears before its child exists) is asked for again on the
-`NOT_FOUND_WAITS` schedule, about 20 seconds in all.
+`SessionView::new` in [session.rs](../../crates/ev-view/src/session.rs)
+calls `follow_session`, which starts `feed::follow_folding` in
+[feed.rs](../../crates/ev-view/src/feed.rs). The thread reads from sequence
+number 0. Each stream message is a frame, and the thread holds the first
+replay until `live` marks its end. The `live` frame is never journaled and
+carries the status, the client in control, and any answer text streamed so
+far (`Live` in [event.rs](../../crates/ev-protocol/src/event.rs)).
+The thread releases a partial replay if the stream ends or is lost.
 
-In [session/following.rs](../../crates/ev-view/src/session/following.rs),
-`follow_folded` drains whatever is queued into one batch per wakeup, then:
+A session the server does not know yet returns 404 `not_found`. The follow
+then retries up to 10 times, with waits that grow from 250 ms to 4 s,
+19.75 s in all (`NOT_FOUND_WAITS`). This handles a child session whose tool
+call appears before the child exists.
 
-- `follow_session` passes a `ReplayFolder`, so the follow thread folds every
-  replayed event as it reads it, whatever the replay's size. `follow_folded`
-  hands that fold to `apply_replay`; the drawing thread only swaps it in.
-- `apply` is the fallback when no fold exists (`with_feed`, or a replay after
-  a reset within a follow): a first replay of `PREFOLD_FROM` (512) messages or
-  more folds on the background executor (`prefold`), later batches waiting in
-  `prefolding`; shorter ones fold in place, cheaper than a hand-off.
-- `apply_with` makes one pass over the batch and notes what kinds of change
-  occurred, to pick a cheap path: only `text` frames redraw just the streaming
-  rows; only `meta` events redraw the bar and inspector (`redraw_chrome`) and
-  leave rows alone. Ordinary `status` activity redraws only the chrome, and lays
-  out only when a goal verdict or a followed child changes.
-- When a batch leaves more than `SPENT_IN_PLACE` (256) spent events, all of
-  them are freed on another thread, as is a dropped view's transcript.
+`follow_folded` batches queued messages per wakeup, routing folded first
+replays to `apply_replay` and others to `apply`. Where the first replay
+folds depends on how the view was built
+([following.rs](../../crates/ev-view/src/session/following.rs)):
 
-At the first `live` frame the view sets `replayed`, opens every turn once,
-and expands the latest answer; afterwards only new turns open. Streaming
-text lives apart in `ev_protocol::Streamed` (`live` starts it, `text` extends
-it, the answer or turn end clears it), parsed incrementally by
-`markdown::Growing`.
+- `follow_session` uses `ReplayFolder` on the follow thread for any size;
+  `apply_replay` installs the state on the window's user-interface thread.
+- `SessionView::with_feed` builds a view from a supplied event receiver,
+  without a `ReplayFolder`. While the view is empty, `apply` folds a first
+  replay of at least 512 messages (`PREFOLD_FROM`) on ev-gui's background
+  executor, a thread pool ([Async](../ev-gui/async.md)). Later batches wait
+  in `prefolding`; shorter replays fold in place.
+
+`apply_with` updates only the affected views. Text-only frames update
+streaming rows. Metadata-only events redraw the session bar (the strip of
+controls above the feed) and the inspector (the side panel of session
+facts) without rebuilding rows. Ordinary status activity also updates these
+views, rebuilding rows only if a goal's completion verdict (see
+[Plan mode](planning.md)) or a followed child changes. Mixed batches take
+the general update path.
+
+At the first `live` frame, the view sets `replayed`, opens every turn once,
+and expands the latest answer. Later turn starts open only the new turn.
+Streaming text lives separately in `ev_protocol::Streamed`: `live` starts
+it, `text` extends it, and an answer or turn end clears it. The viewer parses
+it incrementally with `markdown::Growing`; [Documents](documents.md)
+explains how answers render Markdown and diagrams.
 
 ## From a transcript to rows
 
-[session/rows.rs](../../crates/ev-view/src/session/rows.rs) defines `Row`, one
-per list item:
+[rows.rs](../../crates/ev-view/src/session/rows.rs) defines `Row`, one per
+list item:
 
 | Row | What it draws |
 | --- | --- |
-| `Setup`, `SetupDetails` | Managed workspace provisioning |
-| `Turn`, `TurnEnd` | A turn header (one line when folded) and footer |
-| `Item` | A message, tool call, approval, question, recall, or note |
-| `Note` | A transcript note entry, such as a diagram repair or voice line |
-| `Activity` | Outer thinking/tool section, with independent reader fold |
-| `Nested` | An item inside an open activity section |
+| `Setup`, `SetupDetails` | Managed workspace provisioning: the Git checkout ev prepares for a session |
+| `Turn`, `TurnEnd` | A turn header, one line when collapsed, and footer |
+| `Item` | A message, thinking segment, tool call, approval, question, recall, or note |
+| `Note` | A note between turns, such as a diagram repair or voice line |
+| `Activity` | A group of thinking and tool calls with its own disclosure |
+| `Nested` | An item inside an open activity group |
 | `Plan` | The turn's plan, at its first `plan` call |
-| `Child` | A step of a subagent's child session, under its call |
+| `Child` | A child session's step under its `subagent` call |
 | `Test`, `Diff` | A test file or case, or a diff line, under its call |
 | `Stream` | Blocks of the answer being streamed |
-| `Compacting`, `Voice` | Live compaction progress, lines being spoken |
+| `Compacting`, `Voice` | Progress of a running compaction, which shrinks earlier session context to fit the model, and lines being spoken aloud |
 
-`shaped_rows` walks entries from a given index and emits rows
-according to `Folds`. With `originals` set it also emits the shell
-observations that normally merge into their origin call (see Shell output).
-`Folds` records opened turns, runs, calls, full text,
-plans, test files, raw output, [activity groups](activity-groups.md), and more. `Folds` is saved
-with the reading position in `LocalState`
-([session/local.rs](../../crates/ev-view/src/session/local.rs)), so a restored
-tab comes back as you left it.
+`shaped_rows` emits rows according to `Folds`. During search, the `originals`
+flag exposes shell-result rows normally merged into the command's starting
+call, so search can reach them; see [Shell output](#shell-output).
 
-### Shapes and splicing
+The viewer saves presentation choices and reading position in `LocalState`
+([local.rs](../../crates/ev-view/src/session/local.rs)); `Folds` lives in
+[folds.rs](../../crates/ev-view/src/session/rows/folds.rs).
 
-Each row is stored as `(Row, u64)`. The `u64` is a shape: a cheap hash of
-everything that can change the row's height once shown, such as a turn
-ending, a result arriving, or a fold flipping
-(`row_shape`). Comments, verdicts, voice, search hits, and terminal
-state XOR in their own parts.
+### Shapes, splicing, and scroll position
 
-`relayout_from` in
-[session/listing.rs](../../crates/ev-view/src/session/listing.rs) rebuilds rows
-only from the first entry that could have changed, for an ordinary event the
-last one. It compares old and new rows, finds the common prefix and suffix,
-and calls `ListState::splice` on the range between. The ev-gui list keeps the
-heights of untouched rows, so an event remeasures only what changed. A shape
-must cover every input that changes height: a missing one leaves a stale
-height, an extra one costs a remeasure. `splice` also keeps a reader whose top
-row changed in place.
+The view keeps each row as `(Row, u64)`: the row and a shape hash of every
+height-changing input. Matching shapes let relayout keep measured heights.
+`row_shape` covers results and disclosures; `overlay_shape` adds overlays.
+
+`layout_from` in [listing.rs](../../crates/ev-view/src/session/listing.rs)
+rebuilds rows from the first entry that can have changed, usually the last
+entry. Event batches use `relayout_after_events` for passive relayout
+(caused by events, not by you); reader actions use `relayout_from`. Only the
+range between the common prefix and suffix goes to `SessionView::splice_rows`.
+
+For passive updates while you read away from the end,
+`splice_rows` uses `ListState::splice_preserving_item_top` to anchor a stable
+visible row when possible. Active search and a pending jump bypass that path.
+Otherwise it calls `ListState::splice` and restores the offset when the row
+you were reading survives or streaming text grows. [Lists and
+animation](../ev-gui/lists-and-animation.md) explains the ev-gui list API.
+
+After replay, the feed scrolls once to the last user message, even while a
+turn runs. A saved position, an active search, or your own scrolling or
+clicking takes precedence. Passive updates afterward keep your reading
+position. The down-arrow control, tooltip **Jump to latest**, scrolls to
+the end once on click, Enter, or Space. It does not keep following new
+content. New content, wheel input, or a reading click clears `at_tail`, the
+view's hint that it sits at the end.
 
 ### Virtualized drawing
 
-`transcript_list` in
-[session/drawing.rs](../../crates/ev-view/src/session/drawing.rs) creates a
-`ev_gui::list` over the `ListState` (built with `ListAlignment::Top` and 400 px
-of overdraw). The list asks `render_row(ix)` only for rows near the viewport;
-`render_row` matches the `Row` and calls into
-[cards.rs](../../crates/ev-view/src/cards.rs); each row sets its own text style
-because the list lays rows out apart from the tree. See
-[lists-and-animation.md](../ev-gui/lists-and-animation.md) for the element.
+The view creates `ListState` with top alignment and 400 px of overdraw,
+extra height above and below the visible area prepared for scrolling
+([session.rs](../../crates/ev-view/src/session.rs)). `transcript_list` in
+[drawing.rs](../../crates/ev-view/src/session/drawing.rs) requests cards only
+for rows near the viewport ([cards.rs](../../crates/ev-view/src/cards.rs)).
 
-The bar, transcript, and inspector are separate views (`pane::Panes` in
-[session/pane.rs](../../crates/ev-view/src/session/pane.rs)), so a keystroke
-in the composer reuses the drawn transcript.
-
-A conversation opens once on its last user message after replay, even if a
-turn is still running. A saved position, active search, or intervening reader
-input takes precedence (`open_transcript`). Passive later updates preserve the
-reading position. "Jump to latest" (click, Enter, or Space) reveals the end
-once, without enabling ongoing following. `at_tail` tracks the latest-position
-hint; new transcript content, wheel input, or a reading click invalidates it.
+The session bar, feed, and inspector are separate views that redraw only
+when notified ([pane.rs](../../crates/ev-view/src/session/pane.rs)). Typing in
+the composer (message input) does not redraw the feed ([Composer](composer.md)).
 
 ## Cards
 
-[cards.rs](../../crates/ev-view/src/cards.rs) and
-[cards/](../../crates/ev-view/src/cards) hold stateless drawing functions
-(`turn_header`, `user`, `assistant`, `tool`, `activity`, `plan`, `approval`,
-`note`, `recalled`, `setup`, ...). Most take data plus an
-`Entity<SessionView>` for click handlers such as `toggle_activity`, `toggle_turn`,
-or `toggle_full`; `note` takes data only. What you see:
+[cards.rs](../../crates/ev-view/src/cards.rs) draws messages and activity:
 
-- A prompt over nine lines shows six (`PROMPT_LINES`) and "Show more (N lines)".
-- The latest answer is always open, also while it streams. Older answers are
-  clipped to `cards::disclosure::CAP` (240 px) with "View more" and "View
-  less", except those that streamed while you watched: `auto_full` keeps them
-  open for the visit. Explicit choices survive live updates.
-- A tool call is one line: an icon (`tool_icon`), a verb (`tools::call_verb`:
-  "Ran", "Read", "Edited", "Delegated", ...), and an argument hint. The icon
-  becomes a spinner while running and turns red on failure. An expanded
-  result lays out at most `EXPANDED_CHARS` (20,000) characters.
-- Approvals read "Waiting for approval" with "Approve" and "Deny".
-- File changes get a compact header and `Diff` rows
-  ([cards/change.rs](../../crates/ev-view/src/cards/change.rs)); a long diff
-  ends in "Show N more lines" ([diff.rs](../../crates/ev-view/src/diff.rs)).
-
-For speed, [cards/layer.rs](../../crates/ev-view/src/cards/layer.rs) paints
-content in one scene layer so its quads skip ev-gui's bounds tree, which
-otherwise degrades into a chain as rows paint top to bottom. Answer refs,
-the claims the server linked to the shell runs behind them, are resolved in
-[refs.rs](../../crates/ev-view/src/refs.rs).
+- A prompt longer than 9 lines previews 6 (`PROMPT_LINES`). **Show more**
+  includes the hidden line count; **Show less** collapses it again.
+- The latest answer stays open, including while it streams. Older answers
+  default to a 240 px preview (`cards::disclosure::CAP`) with **View more**
+  and **View less**. Answers that stream while you watch remain open for the
+  visit through `auto_full`; explicit choices survive live updates.
+- A tool call's compact row has an icon, an action label, and an argument
+  hint. `tools::call_verb` supplies labels such as **Ran**, **Read**,
+  **Edited**, and **Scheduled agent**. Running calls show a spinner;
+  failures use red. Expanded plain text is capped at 20,000 bytes
+  (`EXPANDED_CHARS`), cut at a character boundary, with an appended count of
+  remaining characters.
+- A waiting approval shows **Requested approval**, the tool, its effect, and
+  **Approve** and **Deny**. A decided approval shows **Approved**, **Denied**,
+  or a capitalized reason, then the tool label, a dot, and the first effect
+  line. `...` indicates more effect lines.
+- File changes use a compact header and `Diff` rows in
+  [change.rs](../../crates/ev-view/src/cards/change.rs). A long diff ends in
+  **Show N more lines**, where N is the hidden line count, in
+  [diff.rs](../../crates/ev-view/src/diff.rs).
 
 ## Tool presentation and grouping
 
-[tools.rs](../../crates/ev-view/src/tools.rs) reads each call into display data
-and never changes the original:
+`status` and `body` in [tools.rs](../../crates/ev-view/src/tools.rs) derive
+display data from calls and results, using shell exit codes when present.
 
-- `status` gives `Running`, `Done`, `Background(id)`, `Skipped`, or
-  `Failed(reason)`, using shell facts (exit code, background) when present.
-- `body` picks a `Body`: `Command`, `Diff`, `Program`, `Mcp`, `Question`, or
-  `Text`.
-- `timing::group` ([tools/timing.rs](../../crates/ev-view/src/tools/timing.rs))
-  shows a group's wall-clock span, not the sum of parallel calls; group lines
-  tally nouns such as "commands" and "files read" (`activity_tally` in
-  [tools/activity_view.rs](../../crates/ev-view/src/tools/activity_view.rs)).
+[timing.rs](../../crates/ev-view/src/tools/timing.rs) shows an activity
+group's wall-clock span of completed executions, not the sum of parallel
+calls. Headers also tally commands and files read.
+[Activity groups](activity-groups.md) explains grouping.
 
-`tool_view` caches each `ToolView` as an `Rc` in `ToolCache`, keyed by
-`(Key, has_result, details)`, so frames never parse a result again. A `Key`
-names an item by entry, item, and the subagent call whose child holds it. MCP
-calls build only their status until you inspect them.
+`ToolCache` reuses parsed results across relayouts. `Key` in
+[session.rs](../../crates/ev-view/src/session.rs) locates any viewer item by
+entry and item index, plus a subagent call for child items. Implementation:
+[cache.rs](../../crates/ev-view/src/session/rows/cache.rs).
 
 ## Shell output
 
-Each shell process gets one surface, `crate::terminal::Terminal`
-([terminal.rs](../../crates/ev-view/src/terminal.rs)), an entity cached per
-`Key` in `Surfaces`
-([session/terminal.rs](../../crates/ev-view/src/session/terminal.rs)). The
-transcript's `shells` index maps later `poll` and `stop` observations to their
-origin call; `consumed` hides those calls and their output joins the origin's
-surface. Errors, test results, and attachments keep their own rows.
+A shell process is a command run through the `shell` tool. It can outlive
+the call; later `shell` calls with `action` `poll` or `stop` report on it.
+An observation is a recorded result reporting on that process.
 
-The surface keeps a 16 KiB tail (`TAIL_BYTES`) and previews 12 lines or 1,600
-bytes, whichever is shorter. "Show more", with the hidden byte count, expands
-inline; there is no nested scrolling. Its status reads "Completed", "Failed"
-with the exit code, "Running when last observed", "Status not reported", or
-"Awaiting observation". The menu has "Copy transcript" (the command and all
-recorded output) and "Original observations", which shows the underlying calls
-with "Copy original result". The viewer never polls a process; output arrives
-only with recorded observations.
+Each process gets one output surface in
+[terminal.rs](../../crates/ev-view/src/terminal.rs). Cached per `Key` in
+[session/terminal.rs](../../crates/ev-view/src/session/terminal.rs), it merges
+later observations into the starting call using `Transcript::shells`.
+Errors, test results, and attachments keep separate rows.
+
+The surface retains at most 16 KiB (`TAIL_BYTES`) and previews at most
+12 lines or 1,600 bytes, whichever is shorter. **Show more**, with the
+hidden byte count, expands the retained tail inline without nested
+scrolling. Status text reports **Completed**, **Failed** with the exit code,
+**Running when last observed**, **Status not reported**, or
+**Awaiting observation**. Successful completion with timing can omit status.
+
+The action row has **Copy transcript**, which copies the command and all
+recorded output, and **Original observations**, which reveals the underlying
+calls with **Copy original result**. The viewer never polls a process:
+output arrives only through recorded observations. The interactive shell
+in a separate tab is [Terminal](terminal.md), not this feed surface.
 
 ## Subagent cards
 
-A `subagent` call with a child session opens in place.
-[subagent.rs](../../crates/ev-view/src/subagent.rs) defines `Child`, which
-follows the child with its own `feed::follow` and `Transcript`.
-`wanted_children` in `rows.rs` picks which to follow: those you opened, those
-still running once the stream is live, all while Changes is open, and up to
-`TIMELINE_CHILDREN` (32) more for the timeline. A child unknown to its server
-is followed again after `RETRY_AFTER` (5 s). Its steps render as `Row::Child`
-under the call.
+The `subagent` tool delegates work to child sessions. `Child` in
+[subagent.rs](../../crates/ev-view/src/subagent.rs) follows a child with
+its own `feed::follow` and `Transcript`. Expand the call to read its steps,
+rendered as `Row::Child` under the call.
+
+`wanted_children` in [rows.rs](../../crates/ev-view/src/session/rows.rs) and
+`sync_children` in [following.rs](../../crates/ev-view/src/session/following.rs)
+choose which children to follow:
+
+- Children whose calls you opened, or that are running after replay.
+- Every child while the **Changes** pane is open to show recorded edits
+  ([Changes and diffs](panels.md#changes-and-diffs)).
+- Up to 32 more with the [Timeline](#timeline) open (`TIMELINE_CHILDREN`).
+- With both closed, the viewer caps the first bullet's selection: it skips
+  children shown in their own panes and follows at most the first 4, in
+  transcript order, as previews.
+
+After the follow exhausts its 404 `not_found` retries, a missing child
+waits 5 s (`RETRY_AFTER`) before another follow.
 
 ## Timeline
 
-`/timeline` toggles a panel over the transcript.
-[flame.rs](../../crates/ev-view/src/flame.rs) builds a `Model`: a flame chart in
-time and a flame graph that sums time by what ran, without drawing anything.
-[timeline.rs](../../crates/ev-view/src/timeline.rs) paints it with `canvas` and
-handles input; per-view state is `timeline::Panel`.
+`/timeline` or the session bar's **Timeline** toggles a panel showing where
+the session's time went; [Timeline](panels.md#timeline) explains its contents.
+[flame.rs](../../crates/ev-view/src/flame.rs) builds the chart and graph data;
+[timeline.rs](../../crates/ev-view/src/timeline.rs) handles drawing and input.
 
-- "Chart" and "Graph" switch modes. Drag across the chart to preview a slice;
-  release to focus it. "Back" and "Reset" walk the zoom stack
-  ([timeline/navigation.rs](../../crates/ev-view/src/timeline/navigation.rs)).
-- A selected span offers "Zoom" and "Show in transcript" ("Show parent call"
-  for child activity). "Subagent details: on/off" nests followed children.
-- Idle gaps over `IDLE_MS` (60 s) fold into narrow breaks; a "Processes"
-  section shares the axis.
-
-[session/strip.rs](../../crates/ev-view/src/session/strip.rs) caches the model;
-each batch recycles it into `flame::Memo`, so finished turns are laid out once.
-A build out of time leaves the rest in `Model::pending` for the next frame.
+- **Chart** and **Graph** switch modes. Drag across the chart to preview a
+  slice and release to focus it. **Back** and **Reset** navigate zoom.
+- A selected span offers **Zoom** and, when it has a feed target,
+  **Show in transcript** or **Show parent call** for child activity.
+  **Subagent details: on** and **Subagent details: off** toggle nested
+  followed children.
+- Gaps between turns longer than 60 s (`IDLE_MS`) collapse into narrow breaks.
 
 ## Search
 
-Cmd-F (`FindFeed`) or `/` with the transcript focused opens "Search this
-chat"; once committed, `n` and Shift-N step through hits and Escape leaves
-([session/search_ui.rs](../../crates/ev-view/src/session/search_ui.rs)). A
-dedicated thread scans with one active and one pending request
-([session/search.rs](../../crates/ev-view/src/session/search.rs)). While search
-is open, rows include originals, so consumed shell observations are findable.
+Cmd-F, or Slash with feed focus, opens **Search this chat**. Enter commits.
+N and Shift-N navigate hits; Escape exits or cancels a committed query edit.
+Interaction: [search_ui.rs](../../crates/ev-view/src/session/search_ui.rs).
+[search.rs](../../crates/ev-view/src/session/search.rs) keeps one active scan
+and one replaceable pending request. Merged observations stay searchable.
 
 ## Comments
 
-A hovered anchor shows a comment button. An anchor is a `review::Spot`: an
-item plus a `Part` (whole item, diff line, answer block, test file or case,
-plan step) in [review.rs](../../crates/ev-view/src/review.rs). Cards are drawn
-by [comments.rs](../../crates/ev-view/src/comments.rs) and
-[session/anchoring.rs](../../crates/ev-view/src/session/anchoring.rs); state is
-in [session/reviewing.rs](../../crates/ev-view/src/session/reviewing.rs). Drafts
-persist per session under `view-reviews/` beside the local server's socket and
-go out as a review with your next message, the box text as its summary. See
-[panels.md](panels.md) for the review and diff surfaces.
+Comments annotate specific output and send notes to the agent as a review
+with your next message, using the [Composer](composer.md) text as its summary.
+Hover a comment anchor to reveal its comment button. An anchor is a
+`review::Spot` (an item and a `Part`) in
+[review.rs](../../crates/ev-view/src/review.rs). Parts identify a whole item,
+a diff line, an answer block, a test file or case, or a plan step. Drafts
+persist per machine and session in `$EV_STATE/view-reviews/`; `$EV_STATE`
+is ev's state directory. State handling:
+[reviewing.rs](../../crates/ev-view/src/session/reviewing.rs).
+[Review comments](panels.md#review-comments) covers review and diff surfaces.
 
 ## Summary and attention
 
-[summary.rs](../../crates/ev-view/src/summary.rs) computes the inspector's
-facts (model versus tool time, tools, files, children); `summary::Memo` keeps
-finished turns, so an event costs only the running turn.
+[summary.rs](../../crates/ev-view/src/summary.rs) summarizes model wait time,
+tool execution time, tools used, files touched, and children for the inspector.
 
 [attention.rs](../../crates/ev-view/src/attention.rs) ranks sessions as
-`Approval`, `Question`, `Unread`, `Failed`, `Running`, or `Quiet`; the first
-three "need you". Sidebar rows show status text without dots or animation.
-Unread state is the `Seen` record, `view-seen.json`
-beside the local server's socket, so it survives a restart; sessions not seen
-for 60 days drop out. Cmd-J ("Next Session Needing You") cycles through them
-with `attention::next`, most pressing first.
+`Approval`, `Question`, `Unread`, `Failed`, `Running`, or `Quiet`. The first
+three need your attention. Sidebar rows show status as text. Session tabs
+show it as a dot (`attention::dot`): blue for the first three, red for
+`Failed`, muted for `Running`, and none for `Quiet`. The viewer saves unread
+state in `$EV_STATE/view-seen.json`; records not seen for 60 days drop out.
+Cmd-J (**Next Session Needing You**) cycles through
+sessions needing attention, most pressing first.
 
 ## Pitfalls and invariants
 
-- Never mutate the transcript for display. Keep presentation state in `Folds`
-  or a cache keyed by `Key`, and invalidate it through relayout.
-- When a row's height starts to depend on new state, add it to the shape.
-- Pass the smallest correct `from` to `relayout_from`; changes that reach
-  earlier rows (delegation, workspace setup, replay end) pass 0.
-- `Key` (entry, item, optional subagent call) is stable: the log only appends.
+- Keep presentation choices in `Folds` or a cache keyed by `Key`, not in the
+  transcript. Invalidate derived rows when those choices change.
+- Include every height-changing input in a row's shape. Missing inputs
+  leave stale heights; extra inputs trigger unnecessary measurement.
+- Pass the smallest correct entry index to `relayout_from` or
+  `relayout_after_events`. Changes that reach earlier rows, such as
+  delegation, setup, or replay end, pass 0.
+- Treat `Key` as stable within a transcript. A replay from the start must
+  invalidate caches derived from the replaced transcript.
