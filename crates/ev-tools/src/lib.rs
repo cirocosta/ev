@@ -332,7 +332,7 @@ impl ToolSet {
                 })
             }
             "experiment" => {
-                let a: ExperimentArgs = decode(&call.arguments)?;
+                let mut a: ExperimentArgs = decode(&call.arguments)?;
                 a.validate()?;
                 Ok(Some(format!(
                     "run {} in {}",
@@ -543,13 +543,14 @@ impl ToolSet {
                 self.run_shell(&a, action, cancelled, &call.id, returns)
             }
             "experiment" => {
-                let a: ExperimentArgs = decode(&call.arguments)?;
+                let mut a: ExperimentArgs = decode(&call.arguments)?;
                 a.validate()?;
                 self.run_shell(
                     &ShellArgs {
                         command: a.command,
                         cwd: a.cwd,
                         yield_ms: a.yield_ms,
+                        yield_time_ms: a.yield_time_ms,
                         ..ShellArgs::default()
                     },
                     ShellAction::Run,
@@ -614,8 +615,26 @@ impl ToolSet {
             None
         };
         let mut value = serde_json::to_value(&observation)?;
+        // a command still running is reachable only through its handle, so the
+        // result names the call that collects it: a model that has to work
+        // that out for itself sleeps instead.
+        if observation.running {
+            let waited = u64::try_from(facts.duration_ms.saturating_mul(2)).unwrap_or(0);
+            value["suggested"] = json!({
+                "action":"poll",
+                "id":facts.id,
+                "yield_ms":waited.clamp(10_000, MAX_YIELD_MS),
+            });
+        }
         if action == ShellAction::Poll && observation.running && observation.output.is_empty() {
             value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
+        }
+        // a success status is the status of the command that ended the list.
+        if !observation.running
+            && observation.exit_code == Some(0)
+            && let Some(reason) = contradiction(&observation.output)
+        {
+            value["warning"] = json!(reason);
         }
         // a caller that asked to wait longer should know it did not.
         if requested > MAX_YIELD_MS {
@@ -714,6 +733,25 @@ fn still_running(facts: ShellFacts, cancelled: &AtomicBool) -> ToolResult {
     }
 }
 
+/// A success exit whose output reports a failure: a pipeline or a `;` list
+/// reports only the status of the command that ended it, so the failure above
+/// it is real and the exit code alone misleads.
+fn contradiction(output: &str) -> Option<&'static str> {
+    let failed = output.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("error[E")
+            || line.starts_with("test result: FAILED")
+            || line.starts_with("--- FAIL:")
+            || line.starts_with("Traceback (most recent call last)")
+            || line.contains("panicked at")
+    });
+    failed.then_some(
+        "the command exited 0 but its output reports a failure: a pipeline or a `;` list \
+         reports only the last command's status, so run that command directly, or under \
+         `set -o pipefail`",
+    )
+}
+
 /// Whether this call starts a command, rather than observing one.
 fn starts_command(call: &ToolCall) -> bool {
     match call.name.as_str() {
@@ -807,9 +845,13 @@ struct ExperimentArgs {
     cwd: String,
     #[serde(default)]
     yield_ms: Option<u64>,
+    /// The spelling models use for `yield_ms`. Like it, it bounds how long the
+    /// call observes and nothing else, so reading it as `yield_ms` is harmless.
+    #[serde(default)]
+    yield_time_ms: Option<u64>,
 }
 impl ExperimentArgs {
-    fn validate(&self) -> Result<()> {
+    fn validate(&mut self) -> Result<()> {
         for (field, text) in [
             ("hypothesis", &self.hypothesis),
             ("expected", &self.expected),
@@ -825,8 +867,16 @@ impl ExperimentArgs {
                 "command must contain 1 to 16384 UTF-8 bytes".into(),
             ));
         }
-        if self.yield_ms.is_some_and(|ms| ms > 30000) {
-            return Err(ToolError("yield_ms must be between 0 and 30000; it limits observation time, not process lifetime".into()));
+        // a wait longer than one call can observe is the shell's business: it
+        // clamps and says so, where a rejection here only costs a round trip.
+        match (self.yield_ms, self.yield_time_ms) {
+            (Some(ms), Some(alias)) if ms != alias => {
+                return Err(ToolError(
+                    "yield_time_ms disagrees with yield_ms; pass only yield_ms".into(),
+                ));
+            }
+            (None, alias) => self.yield_ms = alias,
+            _ => {}
         }
         Ok(())
     }
@@ -1815,6 +1865,90 @@ mod tests {
         assert_eq!(long["requested_yield_ms"], 600_000);
         assert_eq!(long["effective_yield_ms"], 30000);
         assert!(long.get("notice").is_none());
+    }
+    #[test]
+    fn a_running_command_names_the_poll_that_collects_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let started = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf started; sleep 0.6; printf later","yield_ms":10}),
+        ));
+        assert_eq!(started["running"], true);
+        let suggested = &started["suggested"];
+        assert_eq!(suggested["action"], "poll");
+        assert_eq!(suggested["id"], started["id"]);
+        let wait = suggested["yield_ms"].as_u64().unwrap();
+        assert!((10_000..=30_000).contains(&wait), "{wait}");
+        // the suggestion is itself the call that collects the rest.
+        let rest = observation(&run(&tools, "shell", suggested.clone()));
+        assert_eq!(rest["exit_code"], 0);
+        assert_eq!(
+            format!(
+                "{}{}",
+                started["output"].as_str().unwrap(),
+                rest["output"].as_str().unwrap()
+            ),
+            "startedlater"
+        );
+        assert!(tools.shells.settled());
+    }
+    #[test]
+    fn a_success_exit_that_hides_a_failure_is_flagged() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let hidden = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf 'error[E0308]: mismatched types\\n' | tail -1"}),
+        ));
+        assert_eq!(hidden["exit_code"], 0);
+        let warning = hidden["warning"].as_str().unwrap();
+        assert!(warning.contains("exited 0"), "{warning}");
+        assert!(warning.contains("pipefail"), "{warning}");
+        // output that reports nothing keeps the result plain.
+        let clean = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf 'all good\\n'"}),
+        ));
+        assert!(clean.get("warning").is_none());
+        // a failure keeps its own status, and needs no warning.
+        let failed = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf 'error[E0308]: nope\\n'; exit 1"}),
+        ));
+        assert_eq!(failed["exit_code"], 1);
+        assert!(failed.get("warning").is_none());
+    }
+    #[test]
+    fn experiment_reads_yield_time_ms_and_clamps_like_the_shell() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let aliased = observation(&run(
+            &tools,
+            "experiment",
+            json!({"hypothesis":"h","expected":"e","command":"printf ok","yield_time_ms":5000}),
+        ));
+        assert_eq!(aliased["output"], "ok");
+        assert!(aliased["notice"].as_str().unwrap().contains("yield_ms"));
+        let long = observation(&run(
+            &tools,
+            "experiment",
+            json!({"hypothesis":"h","expected":"e","command":"printf ok","yield_ms":600_000}),
+        ));
+        assert_eq!(long["requested_yield_ms"], 600_000);
+        assert_eq!(long["effective_yield_ms"], 30000);
+        let both = run(
+            &tools,
+            "experiment",
+            json!({"hypothesis":"h","expected":"e","command":"printf ok",
+                "yield_ms":1000,"yield_time_ms":5000}),
+        );
+        assert!(both.failed, "{}", both.text);
+        assert!(both.text.contains("yield_time_ms"), "{}", both.text);
     }
     #[test]
     fn a_character_split_across_polls_arrives_whole() {
