@@ -61,40 +61,31 @@ pub(crate) fn create(call: &Call) -> Reply {
         expand_home(&request.cwd)?
     };
     let environment = environment(app, request.env);
-    if request.general {
+    let session = if request.general {
         if !request.cwd.is_empty() || request.parent.is_some() {
             return Err(ServerError::invalid(
                 "general sessions cannot specify cwd or parent",
             ));
         }
-        return Ok(json_response(
-            app.sessions
-                .create_general_in_project(
-                    &request.id,
-                    environment,
-                    settings,
-                    request.project_id.as_deref(),
-                )?
-                .info(),
-        ));
-    }
-    if let Some(project_id) = request.project_id.as_deref() {
+        app.sessions.create_general_in_project(
+            &request.id,
+            environment,
+            settings,
+            request.project_id.as_deref(),
+        )?
+    } else if let Some(project_id) = request.project_id.as_deref() {
         if request.parent.is_some() {
             return Err(ServerError::invalid(
                 "a child inherits its project association",
             ));
         }
-        return Ok(json_response(
-            app.sessions
-                .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
-                .info(),
-        ));
-    }
-    Ok(json_response(
+        app.sessions
+            .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
+    } else {
         app.sessions
             .create(&request.id, &cwd, environment, settings, request.parent)?
-            .info(),
-    ))
+    };
+    Ok(json_response(session.info()))
 }
 
 /// The environment of a new session: the one a trusted caller supplies,
