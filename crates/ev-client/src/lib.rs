@@ -7,6 +7,7 @@
 
 mod work_projects;
 pub use work_projects::WorkProject;
+mod canvas;
 mod children;
 mod discovery;
 pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
