@@ -189,11 +189,8 @@ progress updates in steps of 5 percent. On success the prepared thumbnail is
 cached under the attachment's reference, so the sent message shows without a
 download.
 
-You can mark up an attached image with arrows and rectangles
-([annotation.rs](../../crates/ev-view/src/annotation.rs),
-[session/annotating.rs](../../crates/ev-view/src/session/annotating.rs)).
-A saved markup uploads a new blob and never changes a sent image; Send is
-refused until the markup is applied or canceled.
+The footer's pencil marks up an attached image or opens a blank sheet: see
+[Canvas and markup](canvas.md). Send is refused while a markup is open.
 
 ## The draft editor
 
