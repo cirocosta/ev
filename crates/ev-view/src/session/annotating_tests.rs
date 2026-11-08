@@ -1149,3 +1149,232 @@ fn a_blank_canvas_never_leaves_as_an_attachment(cx: &mut TestAppContext) {
         );
     });
 }
+
+fn blank_canvas() -> Canvas {
+    let source = Arc::new(Source::blank(80, 60));
+    let bytes = source.export(&[]).unwrap();
+    Canvas {
+        image: images::texture(source.pixels.clone()),
+        prepared: Arc::new(images::prepare(&bytes).unwrap()),
+        source,
+    }
+}
+
+#[ev_gui::test]
+fn canvas_completion_cannot_append_after_initial_freeze(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+    view.update(cx, |v, cx| {
+        let request = v.begin_canvas().unwrap();
+        v.prepare_empty(&[], cx);
+        v.canvas_ready(request, Ok(blank_canvas()), cx);
+        assert!(
+            v.attaching.pending.is_empty(),
+            "frozen input must not gain a blank canvas"
+        );
+        assert!(v.attaching.preview.is_none());
+    });
+}
+
+#[ev_gui::test]
+fn canvas_completion_cannot_replace_initial_preparation_notice(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+    view.update(cx, |v, cx| {
+        let request = v.begin_canvas().unwrap();
+        v.prepare_empty(&[], cx);
+        let notice = v.notice.clone();
+        v.canvas_ready(request, Err("old build failed".into()), cx);
+        assert_eq!(
+            v.notice, notice,
+            "stale errors must not replace the new notice"
+        );
+    });
+}
+
+#[ev_gui::test]
+fn canvas_completion_cannot_open_over_hidden_composer(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = setup(cx, client);
+    view.update(cx, |v, cx| {
+        let request = v.begin_canvas().unwrap();
+        v.changing.open = true;
+        v.canvas_ready(request, Ok(blank_canvas()), cx);
+        assert!(
+            v.attaching.pending.is_empty(),
+            "hidden composer must not gain a canvas"
+        );
+        assert!(v.attaching.preview.is_none());
+    });
+}
+
+fn other_preview(v: &mut SessionView, cx: &mut Context<SessionView>) {
+    let canvas = blank_canvas();
+    v.open_preview(
+        super::super::attaching::Preview {
+            name: "Other image".into(),
+            size: 0,
+            width: 80,
+            height: 60,
+            image: Some(canvas.image),
+            thumb: None,
+            id: 0,
+            source: Some(canvas.source),
+            target: None,
+            error: None,
+        },
+        cx,
+    );
+}
+
+#[ev_gui::test]
+fn canvas_completion_rechecks_origin_preview_intent_and_admission(cx: &mut TestAppContext) {
+    for state in [
+        "pending",
+        "bound",
+        "prepared bound",
+        "machine",
+        "endpoint",
+        "preview",
+        "closed preview",
+        "hidden",
+        "fork",
+        "closed",
+        "submitting",
+        "markup",
+    ] {
+        for error in [false, true] {
+            let client =
+                ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+            let (view, cx) =
+                cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+            view.update(cx, |v, cx| {
+                if state == "markup" {
+                    v.initial = None;
+                }
+                let request = v.begin_canvas().unwrap();
+                match state {
+                    "pending" => v.initial.as_mut().unwrap().pending = true,
+                    "bound" | "prepared bound" => {
+                        if state == "prepared bound" {
+                            v.prepare_empty(&[], cx);
+                        }
+                        // simulate bind_empty's identity transition without starting a live follow.
+                        v.id = "real-session".into();
+                        v.initial = None;
+                    }
+                    "machine" => v.machine = "other".into(),
+                    "endpoint" => {
+                        v.client = ev_client::Client::new(
+                            ev_client::Endpoint::Tcp("127.0.0.1:2".into()),
+                            "test",
+                        )
+                    }
+                    "preview" => other_preview(v, cx),
+                    "closed preview" => {
+                        other_preview(v, cx);
+                        v.attaching.free_preview(cx);
+                    }
+                    "hidden" => v.changing.open = true,
+                    "fork" => v.restore_fork_composer(
+                        super::super::fork_composer::Saved {
+                            seq: 1,
+                            prompt: String::new(),
+                            attachments: Vec::new(),
+                            identity: None,
+                            draft: None,
+                        },
+                        cx,
+                    ),
+                    "closed" => v.transcript.state.closed = true,
+                    "submitting" => v.submitting = Some(1),
+                    "markup" => {
+                        other_preview(v, cx);
+                        v.start_markup(cx);
+                        assert!(v.attaching.markup.is_some());
+                    }
+                    _ => unreachable!(),
+                }
+                let preview = v.attaching.preview.as_ref().map(|p| p.id);
+                v.notice = Some("new notice".into());
+                let built = if error {
+                    Err("old error".into())
+                } else {
+                    Ok(blank_canvas())
+                };
+                v.canvas_ready(request, built, cx);
+                assert!(v.attaching.pending.is_empty(), "{state}, error={error}");
+                assert_eq!(
+                    v.attaching.preview.as_ref().map(|p| p.id),
+                    preview,
+                    "{state}, error={error}"
+                );
+                assert_eq!(
+                    v.notice.as_deref(),
+                    Some("new notice"),
+                    "{state}, error={error}"
+                );
+                assert!(v.attaching.building.is_none());
+                assert_eq!(
+                    v.begin_canvas().is_some(),
+                    matches!(
+                        state,
+                        "bound" | "prepared bound" | "machine" | "endpoint" | "closed preview"
+                    ),
+                    "{state} admission"
+                );
+            });
+        }
+    }
+}
+
+#[ev_gui::test]
+fn old_canvas_completion_cannot_cancel_a_new_request(cx: &mut TestAppContext) {
+    for error in [false, true] {
+        let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+        let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+        view.update(cx, |v, cx| {
+            let old = v.begin_canvas().unwrap();
+            assert!(v.begin_canvas().is_none(), "only one build at a time");
+            v.prepare_empty(&[], cx);
+            assert!(v.attaching.building.is_none());
+            // submission failed, so the same initial composer admits a new build.
+            v.initial.as_mut().unwrap().pending = false;
+            let new = v.begin_canvas().unwrap();
+            assert_ne!(old.token, new.token);
+            v.notice = Some("new notice".into());
+            let built = if error {
+                Err("old error".into())
+            } else {
+                Ok(blank_canvas())
+            };
+            v.canvas_ready(old, built, cx);
+            assert_eq!(v.attaching.building, Some(new.token));
+            assert_eq!(v.notice.as_deref(), Some("new notice"));
+            assert!(v.attaching.pending.is_empty());
+            assert!(v.attaching.preview.is_none());
+            v.canvas_ready(new, Ok(blank_canvas()), cx);
+            assert!(v.attaching.building.is_none());
+            assert_eq!(v.attaching.pending.len(), 1);
+            assert!(v.attaching.preview.is_some());
+        });
+    }
+}
+
+#[ev_gui::test]
+fn current_canvas_error_clears_its_request_and_reports_failure(cx: &mut TestAppContext) {
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test");
+    let (view, cx) = setup(cx, client);
+    view.update(cx, |v, cx| {
+        let request = v.begin_canvas().unwrap();
+        v.canvas_ready(request, Err("build failed".into()), cx);
+        assert!(v.attaching.building.is_none());
+        assert_eq!(
+            v.notice.as_deref(),
+            Some("Could not start a canvas: build failed")
+        );
+        assert!(v.attaching.pending.is_empty());
+        assert!(v.attaching.preview.is_none());
+        assert!(v.begin_canvas().is_some(), "failure allows retry");
+    });
+}

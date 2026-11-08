@@ -30,9 +30,9 @@ pub struct Attaching {
     pasted: usize,
     /// Counts drawings, which are named `Canvas N`.
     pub(super) canvases: usize,
-    /// Whether a canvas is being prepared, so a second pencil click starts
-    /// nothing.
-    pub(super) building: bool,
+    /// the request that owns the canvas build, if any.
+    pub(super) building: Option<u64>,
+    pub(super) next_canvas: u64,
     next_key: u64,
     /// Thumbnails of the images of the session, by ref.
     thumbs: HashMap<String, Loaded>,
@@ -45,7 +45,7 @@ pub struct Attaching {
     pub(super) next_markup: u64,
     pub(super) refocus_preview: bool,
     /// Counts previews opened.
-    opened: u64,
+    pub(super) opened: u64,
     focus: FocusHandle,
 }
 
@@ -57,7 +57,8 @@ impl Attaching {
             pending: Vec::new(),
             pasted: 0,
             canvases: 0,
-            building: false,
+            building: None,
+            next_canvas: 0,
             next_key: 0,
             thumbs: HashMap::new(),
             wanted: Vec::new(),
