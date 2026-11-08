@@ -581,7 +581,8 @@ impl ToolSet {
         // a program's calls are serial, so a step waits as long as one call can.
         let step = returns == Returns::Data && action == ShellAction::Run;
         let default = if step { 30000 } else { 10000 };
-        let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(default).min(30000));
+        let requested = a.yield_ms.unwrap_or(default);
+        let wait = std::time::Duration::from_millis(requested.min(MAX_YIELD_MS));
         let observation = match action {
             ShellAction::List => {
                 let mut shells = self.shells.list();
@@ -617,6 +618,14 @@ impl ToolSet {
         let mut value = serde_json::to_value(&observation)?;
         if action == ShellAction::Poll && observation.running && observation.output.is_empty() {
             value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
+        }
+        // a caller that asked to wait longer should know it did not.
+        if requested > MAX_YIELD_MS {
+            value["requested_yield_ms"] = json!(requested);
+            value["effective_yield_ms"] = json!(MAX_YIELD_MS);
+        }
+        if a.yield_time_ms.is_some() {
+            value["notice"] = json!("yield_time_ms was read as yield_ms; the field is yield_ms");
         }
         Ok(ToolResult {
             text: serde_json::to_string(&value)?,
@@ -737,14 +746,29 @@ struct ShellArgs {
     id: String,
     #[serde(default)]
     yield_ms: Option<u64>,
+    /// A spelling models often use for `yield_ms`; it only bounds how long
+    /// the call observes, so reading it as `yield_ms` is harmless.
+    #[serde(default)]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     force: bool,
 }
+/// The longest one shell call observes; the process outlives it.
+const MAX_YIELD_MS: u64 = 30000;
 /// Models often omit `action`; with a command, run is the only meaning.
 fn shell_args(arguments: &Value) -> Result<ShellArgs> {
     let mut a: ShellArgs = decode(arguments)?;
     if a.action.is_empty() && !a.command.is_empty() {
         a.action = "run".into();
+    }
+    match (a.yield_ms, a.yield_time_ms) {
+        (Some(ms), Some(alias)) if ms != alias => {
+            return Err(ToolError(
+                "yield_time_ms disagrees with yield_ms; pass only yield_ms".into(),
+            ));
+        }
+        (None, alias) => a.yield_ms = alias,
+        _ => {}
     }
     Ok(a)
 }
@@ -1595,6 +1619,34 @@ mod tests {
         );
         let result = observation(&result);
         assert_eq!(result["output"], "later");
+    }
+    #[test]
+    fn shell_reads_yield_time_ms_and_reports_a_shortened_wait() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let aliased = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf ok","yield_time_ms":5000}),
+        ));
+        assert_eq!(aliased["output"], "ok");
+        assert!(aliased["notice"].as_str().unwrap().contains("yield_ms"));
+        assert!(aliased.get("requested_yield_ms").is_none());
+        let both = run(
+            &tools,
+            "shell",
+            json!({"command":"printf ok","yield_ms":1000,"yield_time_ms":5000}),
+        );
+        assert!(both.failed, "{}", both.text);
+        let long = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"printf ok","yield_ms":600_000}),
+        ));
+        assert_eq!(long["output"], "ok");
+        assert_eq!(long["requested_yield_ms"], 600_000);
+        assert_eq!(long["effective_yield_ms"], 30000);
+        assert!(long.get("notice").is_none());
     }
     #[test]
     fn a_character_split_across_polls_arrives_whole() {
