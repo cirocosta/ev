@@ -529,11 +529,11 @@ impl Client {
     /// A server without an `ETag` answers in full every time.
     pub fn list_again(&self, last: &mut Listed) -> Result<std::sync::Arc<Vec<SessionInfo>>, Error> {
         let tag = last.tag.as_deref();
-        let response = http::get_unless(&self.endpoint, SESSIONS, &self.id, tag, HEAD_TIMEOUT)?;
+        let mut response = http::get_unless(&self.endpoint, SESSIONS, &self.id, tag, HEAD_TIMEOUT)?;
         if response.status == 304 && tag.is_some() {
             return Ok(last.sessions.clone());
         }
-        let tag = response.etag.clone();
+        let tag = response.etag.take();
         let decoded: Option<Vec<SessionInfo>> = decode(SESSIONS, &answer(response, SESSIONS)?)?;
         let sessions = std::sync::Arc::new(decoded.unwrap_or_default());
         *last = match tag {

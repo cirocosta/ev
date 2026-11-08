@@ -71,9 +71,9 @@ pub struct State {
     diagram_latest: u64,
     diagram_assistants: Vec<u64>,
     diagram_request_seq: u64,
-    diagram_target: Option<Box<crate::DiagramRepair>>,
+    diagram_target: Option<Arc<crate::DiagramRepair>>,
     diagram_attempts: u64,
-    diagram_pending: Option<Box<crate::DiagramRepair>>,
+    diagram_pending: Option<Arc<crate::DiagramRepair>>,
     planning_calls: Vec<String>,
     queue: Vec<Input>,
     seen: HashMap<String, u64>,
@@ -624,11 +624,12 @@ impl State {
             );
         }
         if message.role == ROLE_TOOL {
-            let pending = self
-                .planning_calls
-                .iter()
-                .any(|id| id == &message.tool_call_id);
-            self.planning_calls.retain(|id| id != &message.tool_call_id);
+            let mut pending = false;
+            self.planning_calls.retain(|id| {
+                let matches = id == &message.tool_call_id;
+                pending |= matches;
+                !matches
+            });
             if pending
                 && !message.failed
                 && !message.skipped
@@ -686,9 +687,10 @@ impl State {
         if r.status == "requested" {
             if self.valid_diagram_request(r) {
                 self.diagram_request_seq = e.seq;
-                self.diagram_target = Some(r.clone());
+                let repair = Arc::new((**r).clone());
+                self.diagram_target = Some(Arc::clone(&repair));
                 self.diagram_attempts = r.attempt;
-                self.diagram_pending = Some(r.clone());
+                self.diagram_pending = Some(repair);
                 // go derives one synthetic user message, not a transcript row.
                 self.messages += 1;
             }

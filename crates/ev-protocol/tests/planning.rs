@@ -221,6 +221,52 @@ fn proposal_requires_correlated_success_and_is_invalidated_conservatively() {
         assert!(state.planning.as_ref().unwrap().proposal.is_none());
     }
     let mut state = planning_turn();
+    state.apply(&event(5, "message", json!({"role":"assistant","tool_calls":[{"id":"p","name":"present_plan","arguments":{}},{"id":"q","name":"present_plan","arguments":{}}]}))).unwrap();
+    state
+        .apply(&event(
+            6,
+            "message",
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"first"}}}),
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            7,
+            "message",
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"duplicate"}}}),
+        ))
+        .unwrap();
+    assert_eq!(
+        state
+            .planning
+            .as_ref()
+            .unwrap()
+            .proposal
+            .as_ref()
+            .unwrap()
+            .version,
+        "first"
+    );
+    state
+        .apply(&event(
+            8,
+            "message",
+            json!({"role":"tool","tool_call_id":"q","facts":{"proposal":{"version":"other"}}}),
+        ))
+        .unwrap();
+    assert_eq!(
+        state
+            .planning
+            .as_ref()
+            .unwrap()
+            .proposal
+            .as_ref()
+            .unwrap()
+            .version,
+        "other"
+    );
+
+    let mut state = planning_turn();
     state
         .apply(&event(
             5,

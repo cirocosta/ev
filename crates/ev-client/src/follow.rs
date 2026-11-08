@@ -333,9 +333,9 @@ fn deliver_decoded(
     match line {
         Decoded::Event(e) => deliver(e, after, handle),
         Decoded::Unreadable(seq, error) => {
-            let seq = seq
-                .filter(|seq| *seq == *after + 1)
-                .ok_or_else(|| Error::Decode(error.clone()))?;
+            let Some(seq) = seq.filter(|seq| *seq == *after + 1) else {
+                return Err(Error::Decode(error));
+            };
             *after = seq;
             Ok(handle(Signal::Unreadable(seq, error)).is_break())
         }
