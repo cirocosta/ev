@@ -895,7 +895,7 @@ done
         fs::write(
             &script,
             format!(
-                "readlink /proc/self/fd/2 > '{}'\necho 'fatal: API_KEY is not set' >&2\nexit 3\n",
+                "[ -e /proc/self/fd/2 ] && readlink /proc/self/fd/2 > '{}'\necho 'fatal: API_KEY is not set' >&2\nexit 3\n",
                 seen.display()
             ),
         )
