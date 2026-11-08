@@ -21,6 +21,8 @@ mod comments;
 mod composer;
 mod connect_machine;
 mod crumbs;
+#[cfg(target_os = "macos")]
+mod dictate;
 mod dictation;
 mod diff;
 mod directory_session;
@@ -79,7 +81,7 @@ type SessionKey = (String, String);
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | showcase]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase]";
 
 fn main() {
     perf::started();
@@ -100,6 +102,7 @@ fn main() {
         ["settings"] => open_window(instance::Request::Settings),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
+        ["dictation-preview"] => preview_dictation(),
         ["showcase"] => showcase::open(),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
@@ -117,6 +120,22 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// The overlay fixture: Native panel states with no microphone or hotkey.
+#[cfg(target_os = "macos")]
+fn preview_dictation() {
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(|cx: &mut App| {
+            setup(cx);
+            dictate::preview();
+        });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preview_dictation() {
+    eprintln!("ev-view: the overlay preview runs on macOS only");
 }
 
 fn dump_command(args: &[&str]) {
@@ -197,6 +216,8 @@ fn open_window(request: instance::Request) {
         layout::init(cx);
         shortcuts::init(cx);
         sound::init(cx);
+        #[cfg(target_os = "macos")]
+        dictate::install();
         handle_launch(request, cx);
         cx.set_menus(menus());
         cx.spawn(async move |cx| {

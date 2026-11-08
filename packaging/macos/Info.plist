@@ -11,7 +11,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleIconFile</key><string>ev.icns</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>NSMicrophoneUsageDescription</key><string>ev uses the microphone when you start voice input for a coding session.</string>
+    <key>NSMicrophoneUsageDescription</key><string>ev uses the microphone for voice input and computer-wide dictation.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
