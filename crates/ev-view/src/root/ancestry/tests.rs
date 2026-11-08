@@ -452,7 +452,7 @@ fn active_branch_work_takes_priority_over_a_failed_descendant() {
     forest.walk(0, |n| {
         assert_eq!(n.hidden, Mark::Failed);
         assert_eq!(
-            attention::mark("mac", &sessions[0], None).min(n.hidden),
+            attention::shown(attention::mark("mac", &sessions[0], None), n.hidden),
             Mark::Running
         );
     });
