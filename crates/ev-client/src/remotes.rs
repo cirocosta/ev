@@ -102,6 +102,13 @@ impl Profiles {
                 "remote name must be nonempty, contain no whitespace, and differ from local".into(),
             ));
         }
+        // --remote reads vm:DIR as a VM's state directory, never as a name.
+        if name.starts_with("vm:") {
+            return Err(Error::Invalid(
+                "remote name must not start with vm:, which --remote reads as a VM state directory"
+                    .into(),
+            ));
+        }
         Client::remote(&remote.url, &remote.token, "validate")?;
         self.remotes.insert(name.to_owned(), remote);
         if make_default || self.default.is_empty() {
@@ -141,6 +148,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_name_remote_cannot_select_is_refused() {
+        let remote = || Remote {
+            url: "https://example.com".into(),
+            token: "t".into(),
+        };
+        let mut profiles = Profiles::default();
+        let error = profiles.set("vm:foo", remote(), false).unwrap_err();
+        assert!(error.to_string().contains("vm:"), "{error}");
+        assert!(profiles.remotes.is_empty());
+        // `default` stays: it is selectable while it is the default.
+        profiles.set("default", remote(), true).unwrap();
+    }
     #[test]
     fn profiles_replace_credentials_privately_without_debug_leak() {
         let dir = std::env::temp_dir().join(format!("ev-remote-test-{}", new_input_id()));
