@@ -20,6 +20,10 @@ impl Session {
                 "goal action must be set, edit, pause, resume, or clear",
             ));
         }
+        // the client's id makes a repeated set start no second goal.
+        if action == "set" {
+            validate_id(text(&change, "id"))?;
+        }
         if matches!(action.as_str(), "set" | "resume") && !self.goals_available() {
             return Err(SessionError::unavailable(
                 "goals need a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md",
@@ -40,14 +44,6 @@ impl Session {
             ));
         }
         let input = prompt_input(&mut change, &action)?;
-        if action == "set" {
-            let id = text(&change, "id");
-            if id.is_empty() {
-                change["id"] = json!(new_id());
-            } else {
-                validate_id(id)?;
-            }
-        }
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if repeats(&owner, &action, &change)?

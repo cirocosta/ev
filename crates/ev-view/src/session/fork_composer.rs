@@ -653,7 +653,7 @@ mod tests {
             }
             let input = retry.last().unwrap();
             assert!(input.0.contains("/target/commands "));
-            assert_eq!(input.1["type"], "input");
+            assert_eq!(input.1["type"], "input.submit");
             assert_eq!(input.1["attachments"], json!([attachment()]));
             assert_eq!(input.1["text"], "");
             assert_eq!(input.1["id"], "input");
@@ -746,7 +746,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 inputs.last().unwrap().1,
-                json!({"type":"input","id":"input","text":"original prompt","mode":"queue"})
+                json!({"type":"input.submit","id":"input","text":"original prompt","mode":"queue"})
             );
             if failed_step == 1 {
                 assert_eq!(inputs[0], inputs[1]);
@@ -754,7 +754,8 @@ mod tests {
             assert!(
                 requests
                     .iter()
-                    .all(|(path, _)| !path.contains("/source/commands"))
+                    .all(|(path, body)| !path.contains("/source/commands")
+                        && body["type"] != "control.claim")
             );
         }
     }
@@ -1172,7 +1173,7 @@ mod tests {
                 .0
                 .starts_with("POST /v1/sessions/source/commands ")
         );
-        assert_eq!(requests[0].1, json!({"type":"claim"}));
+        assert_eq!(requests[0].1, json!({"type":"control.claim"}));
         assert!(
             requests[1]
                 .0
@@ -1180,7 +1181,7 @@ mod tests {
         );
         assert_eq!(
             requests[1].1,
-            json!({"type":"interrupt","expect":{"turn":"live-turn"}})
+            json!({"type":"turn.interrupt","expect":{"turn":"live-turn"}})
         );
         view.read_with(cx, |view, cx| {
             assert_eq!(view.box_text(cx), "Keep this fork draft");

@@ -905,7 +905,7 @@ fn working_goal_continues_only_after_independent_audit() {
     session
         .goal(
             "client",
-            json!({"action":"set","objective":"Run the requested check","budget":3}),
+            json!({"id":new_id(),"action":"set","objective":"Run the requested check","budget":3}),
         )
         .unwrap();
     wait(|| session.info()["goal"]["status"] == "verified");
@@ -1192,7 +1192,7 @@ fn editing_goal_while_auditing_cannot_verify_the_new_objective() {
     session
         .goal(
             "client",
-            json!({"action":"set","objective":"initial objective"}),
+            json!({"id":new_id(),"action":"set","objective":"initial objective"}),
         )
         .unwrap();
     wait(|| started.load(Ordering::Acquire));

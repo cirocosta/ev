@@ -914,7 +914,11 @@ mod tests {
         let requests = server.join().unwrap();
         assert!(requests[4].0.contains("events?after=6"));
         assert!(requests[5].0.contains("events?after=10"));
-        assert!(requests.iter().all(|(_, body)| body["type"] != "claim"));
+        assert!(
+            requests
+                .iter()
+                .all(|(_, body)| body["type"] != "control.claim")
+        );
         assert!(
             requests
                 .iter()

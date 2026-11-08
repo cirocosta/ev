@@ -1416,7 +1416,7 @@ mod tests {
             assert_eq!(request, "POST /v1/sessions/session/commands HTTP/1.1\r\n");
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                json!({"type":"planning","enabled":enabled})
+                json!({"type":"planning.set","enabled":enabled})
             );
             view.read_with(&cx, |v, _| {
                 assert!(v.notice.as_deref().unwrap().contains(if enabled {

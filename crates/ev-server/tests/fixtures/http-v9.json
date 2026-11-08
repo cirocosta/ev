@@ -73,7 +73,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "claim"
+      "type": "control.claim"
     },
     "client": "owner",
     "status": 200,
@@ -114,7 +114,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "configure",
+      "type": "settings.change",
       "model": "fixture"
     },
     "client": "foreign",
@@ -129,7 +129,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "input",
+      "type": "input.submit",
       "id": "44444444444444444444444444444444",
       "mode": "queue",
       "text": ""
@@ -145,7 +145,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "configure",
+      "type": "settings.change",
       "permissions": "invalid"
     },
     "client": "owner",
@@ -160,7 +160,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "configure",
+      "type": "settings.change",
       "effort": "high"
     },
     "client": "owner",
@@ -174,7 +174,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "meta",
+      "type": "meta.change",
       "title": "Fixture title"
     },
     "client": "owner",
@@ -199,7 +199,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "discard",
+      "type": "input.discard",
       "input": "55555555555555555555555555555555"
     },
     "client": "owner",
@@ -244,7 +244,7 @@
     "method": "POST",
     "path": "/v1/sessions/22222222222222222222222222222222/commands",
     "body": {
-      "type": "input",
+      "type": "input.submit",
       "id": "66666666666666666666666666666666",
       "mode": "queue",
       "text": "hello"

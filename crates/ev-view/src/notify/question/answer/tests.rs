@@ -146,7 +146,7 @@ fn nonempty_steps_and_multiselect_send_full_answer_and_freeze(cx: &mut TestAppCo
     );
     assert_eq!(
         requests[0].1,
-        json!({"type":"answer","question":"q","answers":[
+        json!({"type":"question.answer","question":"q","answers":[
             {"options":[1]}, {"options":[0,2]}
         ]})
     );
@@ -225,9 +225,9 @@ fn explicit_takeover_claims_before_retrying_and_errors_retain_choices(cx: &mut T
     cx.run_until_parked();
     let requests = worker.join().unwrap();
     assert_eq!(requests.len(), 3);
-    assert_eq!(requests[0].1["type"], "answer");
-    assert_eq!(requests[1].1["type"], "claim");
-    assert_eq!(requests[2].1["type"], "answer");
+    assert_eq!(requests[0].1["type"], "question.answer");
+    assert_eq!(requests[1].1["type"], "control.claim");
+    assert_eq!(requests[2].1["type"], "question.answer");
     assert_eq!(requests[0].1, requests[2].1);
     inbox.read_with(cx, |inbox, _| {
         let response = &inbox.answers[&key()];

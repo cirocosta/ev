@@ -214,7 +214,7 @@ impl Client {
     /// Takes control of a session from whoever has it. Claiming again is
     /// harmless, so a cut request is sent again.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        let claim = Command::Claim(command::Claim::default());
+        let claim = Command::Claim(command::Empty {});
         self.post_again(&commands(session), &encode(&claim)?)
     }
 
@@ -415,17 +415,13 @@ impl Client {
     }
 
     /// Sets, edits, pauses, resumes, or clears the session's goal. A set
-    /// with an id the caller chose once is safe to send again; without one,
-    /// each call picks a new id, so a caller that may resend chooses it.
+    /// needs the id the caller chose, so sending it again starts no second
+    /// goal.
     pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
         let (objective, budget) = (change.objective.clone(), change.budget);
         let command = match change.action.as_str() {
             "set" => Command::GoalSet(command::GoalSet {
-                id: if change.id.is_empty() {
-                    new_input_id()
-                } else {
-                    change.id.clone()
-                },
+                id: change.id.clone(),
                 objective,
                 budget,
             }),

@@ -151,7 +151,7 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
             "/goal objective  ",
             json!({"type":"goal.set","objective":"objective"}),
         ),
-        ("/plan on  ", json!({"type":"planning","enabled":true})),
+        ("/plan on  ", json!({"type":"planning.set","enabled":true})),
     ] {
         let mut cx = TestAppContext::single();
         let (client, worker) = server(400);

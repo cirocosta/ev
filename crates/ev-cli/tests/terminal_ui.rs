@@ -317,7 +317,7 @@ def control():
     process = client('HANG')
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
-    request('POST', '/v1/sessions/'+id+'/commands', {'type':'claim'})
+    request('POST', '/v1/sessions/'+id+'/commands', {'type':'control.claim'})
     wait(lambda: 'takes control' in text(start), 'hint to take control')
     mark = len(raw)
     os.write(master, b'\r/help\r')
@@ -425,7 +425,7 @@ def streaming():
     start = len(raw)
     process = client('PARTIAL')
     wait(lambda: '[partial-text]' in text(start), 'streamed text')
-    request('POST', '/v1/sessions/'+session_id(start)+'/commands', {'type':'claim'})
+    request('POST', '/v1/sessions/'+session_id(start)+'/commands', {'type':'control.claim'})
     wait(lambda: '[observing; partial-text]' in text(start), 'observing over streamed text', 5)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
@@ -645,7 +645,7 @@ try:
             assert raw.count(style + b'> ' + prompt + b'\x1b[0m\r\n') == 1, 'submission not styled exactly once'
         else:
             assert style not in raw
-    request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'claim'})
+    request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
     wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
@@ -663,7 +663,7 @@ try:
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
     if detach != 'ctrl-d':
-        request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'claim'})
+        request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
         wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe before '+detach)
         before_exit = session_info()
         assert before_exit['controller'] == 'observer-qa'

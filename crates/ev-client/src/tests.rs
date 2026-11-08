@@ -292,7 +292,7 @@ fn discard_deletes_the_input_without_claiming_control() {
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"type":"discard","input":"input-1"})
+        serde_json::json!({"type":"input.discard","input":"input-1"})
     );
 }
 
@@ -336,7 +336,7 @@ fn planning_puts_only_mode_with_client_identity() {
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"type":"planning","enabled":true})
+        serde_json::json!({"type":"planning.set","enabled":true})
     );
 }
 
@@ -1224,31 +1224,17 @@ fn session_commands_use_their_resource_routes() {
     );
     assert_eq!(
         requests[2].1,
-        serde_json::json!({"type":"decide","approval":"a/1","approved":true})
+        serde_json::json!({"type":"approval.decide","approval":"a/1","approved":true})
     );
     assert_eq!(
         requests[3].1,
-        serde_json::json!({"type":"answer","question":"q","answers":[{"text":"small"}]})
+        serde_json::json!({"type":"question.answer","question":"q","answers":[{"text":"small"}]})
     );
     assert_eq!(
         requests[4].1,
         serde_json::json!({"state":"failed","action":"retry","key":"k"})
     );
     assert_eq!(requests[5].1, serde_json::json!({"muted":true}));
-}
-
-#[test]
-fn a_goal_set_without_an_id_sends_one() {
-    let (client, task) = server(vec!["{}".into()]);
-    let set = ev_protocol::GoalChange {
-        action: "set".into(),
-        objective: "o".into(),
-        ..ev_protocol::GoalChange::default()
-    };
-    client.goal("s", &set).unwrap();
-    let requests = task.join().unwrap();
-    let id = requests[0].1["id"].as_str().unwrap();
-    assert!(ev_protocol::is_lower_hex(id, 32), "{id}");
 }
 
 #[test]

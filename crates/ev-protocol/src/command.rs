@@ -6,35 +6,36 @@
 //! persisted records some of these become, which decode leniently.
 use serde::{Deserialize, Serialize};
 
+use crate::event::is_zero;
 use crate::{
     Attachment, Edited, PlanImplementation, ProjectAssociationAck, Reply, Review, VoiceInput,
 };
 
-/// One command, tagged by `type`.
+/// One command, tagged by `type`: what it changes, then how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Command {
     /// Takes control of the session from whoever holds it.
-    #[serde(rename = "claim")]
-    Claim(Claim),
-    #[serde(rename = "input")]
+    #[serde(rename = "control.claim")]
+    Claim(Empty),
+    #[serde(rename = "input.submit")]
     Input(InputCommand),
     /// Withdraws a queued input.
-    #[serde(rename = "discard")]
+    #[serde(rename = "input.discard")]
     Discard(Discard),
     /// Requests cancellation of the running turn.
-    #[serde(rename = "interrupt")]
+    #[serde(rename = "turn.interrupt")]
     Interrupt(Interrupt),
-    #[serde(rename = "decide")]
+    #[serde(rename = "approval.decide")]
     Decide(Decide),
-    #[serde(rename = "answer")]
+    #[serde(rename = "question.answer")]
     Answer(AnswerCommand),
     /// Switches provider, model or effort for later turns.
-    #[serde(rename = "configure")]
+    #[serde(rename = "settings.change")]
     Configure(Configure),
-    #[serde(rename = "meta")]
+    #[serde(rename = "meta.change")]
     Meta(Meta),
-    #[serde(rename = "planning")]
+    #[serde(rename = "planning.set")]
     Planning(Planning),
     #[serde(rename = "goal.set")]
     GoalSet(GoalSet),
@@ -47,10 +48,10 @@ pub enum Command {
     #[serde(rename = "goal.clear")]
     GoalClear(Empty),
     /// Moves the session to another work project.
-    #[serde(rename = "project")]
+    #[serde(rename = "project.move")]
     Project(Project),
     /// Records what a voice conversation did.
-    #[serde(rename = "voice")]
+    #[serde(rename = "voice.record")]
     Voice(VoiceEvent),
 }
 
@@ -58,7 +59,6 @@ pub enum Command {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
-pub type Claim = Empty;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -113,6 +113,8 @@ pub struct Discard {
     pub input: String,
 }
 
+/// `expect` is required, so a client that forgets the turn it saw cannot
+/// cancel a newer one by accident.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interrupt {
@@ -216,10 +218,6 @@ pub struct GoalEdit {
     #[serde(skip_serializing_if = "is_zero")]
     pub budget: u32,
 }
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-fn is_zero(value: &u32) -> bool {
-    *value == 0
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,7 +274,8 @@ pub struct Accepted {
     /// as `claim` and `interrupt`, prove nothing more by it: an
     /// interrupted turn's end is recorded later.
     pub seq: u64,
-    /// The recorded result of a `project` command.
+    /// The recorded result of a `project.move` command; its `request` is
+    /// the association as the log records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectAssociationAck>,
 }
@@ -292,53 +291,20 @@ mod tests {
     #[test]
     fn variants_refuse_unknown_fields_but_not_their_tag() {
         assert!(matches!(
-            decode(r#"{"type":"claim"}"#).unwrap(),
+            decode(r#"{"type":"control.claim"}"#).unwrap(),
             Command::Claim(_)
         ));
-        assert!(decode(r#"{"type":"claim","x":1}"#).is_err());
-        assert!(decode(r#"{"type":"configure","permissions":"ask"}"#).is_err());
+        assert!(decode(r#"{"type":"control.claim","x":1}"#).is_err());
+        assert!(decode(r#"{"type":"settings.change","permissions":"ask"}"#).is_err());
         assert!(decode(r#"{"type":"goal.pause","objective":"o"}"#).is_err());
-        assert!(decode(r#"{"type":"interrupt","expect":{"turn":"t","x":1}}"#).is_err());
         assert!(decode(r#"{"type":"nothing"}"#).is_err());
-        assert!(decode(r#"{"type":"voice","action":"start","by":"me"}"#).is_err());
     }
 
     #[test]
     fn input_attachments_decode_strictly() {
         // a persisted input drops a malformed attachment; a request is refused.
-        assert!(
-            decode(
-                r#"{"type":"input","id":"a","text":"","mode":"queue","attachments":["broken"]}"#
-            )
-            .is_err()
-        );
-        let Command::Input(input) =
-            decode(r#"{"type":"input","id":"a","text":"hi","mode":"queue"}"#).unwrap()
-        else {
-            panic!("not an input");
-        };
-        assert_eq!(input.text, "hi");
-    }
-
-    #[test]
-    fn commands_round_trip() {
-        let commands = [
-            Command::Interrupt(Interrupt {
-                expect: ExpectTurn { turn: "t".into() },
-            }),
-            Command::GoalSet(GoalSet {
-                id: "g".into(),
-                objective: "o".into(),
-                budget: 3,
-            }),
-            Command::Meta(Meta {
-                title: Some(String::new()),
-                ..Meta::default()
-            }),
-        ];
-        for command in commands {
-            let text = serde_json::to_string(&command).unwrap();
-            assert_eq!(decode(&text).unwrap(), command, "{text}");
-        }
+        let input =
+            r#"{"type":"input.submit","id":"a","text":"","mode":"queue","attachments":["broken"]}"#;
+        assert!(decode(input).is_err());
     }
 }

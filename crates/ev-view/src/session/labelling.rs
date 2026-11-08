@@ -286,7 +286,7 @@ mod tests {
         let body = requests[1].split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
-            serde_json::json!({"type": "meta", "title": "", "expect": {"title": {"text": "test", "client": "viewer", "time": null}}})
+            serde_json::json!({"type": "meta.change", "title": "", "expect": {"title": {"text": "test", "client": "viewer", "time": null}}})
         );
         view.update(&mut cx, |v, cx| {
             assert!(!v.refreshing_label);

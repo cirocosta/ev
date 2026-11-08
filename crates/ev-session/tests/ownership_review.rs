@@ -153,7 +153,7 @@ fn auditor_panic_cannot_leave_worker_liveness_claimed() {
     session
         .goal(
             "review",
-            json!({"action":"set","objective":"complete fixture"}),
+            json!({"id":ev_session::new_id(),"action":"set","objective":"complete fixture"}),
         )
         .unwrap();
     wait(|| entered.load(Ordering::Acquire));

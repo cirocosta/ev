@@ -23,9 +23,8 @@ impl Client {
         input: &Input,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(ev_protocol::command::Command::Input(input.into()))
-            .map_err(|e| Error::Decode(e.to_string()))?;
-        self.child_command(session, &body, timeout)
+        let input = ev_protocol::command::Command::Input(input.into());
+        self.command_within(&child_path(session, "commands")?, &input, timeout)
     }
     pub fn child_decide(
         &self,
@@ -33,9 +32,11 @@ impl Client {
         decision: &Decision,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(crate::decide(decision))
-            .map_err(|e| Error::Decode(e.to_string()))?;
-        self.child_command(session, &body, timeout)
+        self.command_within(
+            &child_path(session, "commands")?,
+            &crate::decide(decision),
+            timeout,
+        )
     }
     pub fn child_interrupt(
         &self,
@@ -43,23 +44,11 @@ impl Client {
         turn: &str,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(crate::interrupt(turn))
-            .map_err(|e| Error::Decode(e.to_string()))?;
-        self.child_command(session, &body, timeout)
-    }
-    fn child_command(
-        &self,
-        session: &str,
-        command: &Value,
-        timeout: Duration,
-    ) -> Result<(), Error> {
-        self.child_json(
-            "POST",
+        self.command_within(
             &child_path(session, "commands")?,
-            Some(command),
+            &crate::interrupt(turn),
             timeout,
         )
-        .map(drop)
     }
     /// Returns complete durable frames even when a deadline interrupts replay.
     /// A caller must reach the live boundary before acting on transient state.

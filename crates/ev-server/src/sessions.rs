@@ -147,14 +147,7 @@ pub(crate) fn command(call: &Call) -> Reply {
             session.set_meta_if_title(client, change, expected)?;
         }
         Command::Planning(planning) => session.planning(client, planning.enabled)?,
-        Command::GoalSet(goal) => {
-            if goal.id.is_empty() {
-                return Err(ServerError::invalid(
-                    "a goal needs the id the client chose, so a repeat starts no second goal",
-                ));
-            }
-            session.goal(client, goal_change("set", &goal)?)?;
-        }
+        Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
         Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
         Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
         Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,

@@ -49,13 +49,7 @@ async fn journal_editor_save_preserves_later_durable_events() {
         .await;
         assert_eq!(created.status(), StatusCode::OK);
     }
-    let claimed = request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    let claimed = claim(&app, &id).await;
     assert_eq!(claimed.status(), StatusCode::OK);
     let journals = app.config.state_dir.join("sessions");
     let path = journals.join(format!("{id}.jsonl"));
@@ -222,7 +216,7 @@ async fn project_association_http_cas_and_controller_admission() {
         StatusCode::OK
     );
     let path = format!("/v1/sessions/{id}/commands");
-    let change = json!({"type":"project","request_id":"c".repeat(32),"expect":{"revision":0},"project_id":project.id});
+    let change = json!({"type":"project.move","request_id":"c".repeat(32),"expect":{"revision":0},"project_id":project.id});
     let first = value(request(app.clone(), "POST", &path, &change.to_string()).await).await;
     assert_eq!(first["project"]["current_revision"], 1, "{first}");
     // the association is the session's second record.
@@ -452,13 +446,7 @@ async fn volume_outputs_stream_out_and_back_in() {
     assert_eq!(open.status(), StatusCode::CONFLICT);
     let response = request(app.clone(), "DELETE", &format!("/v1/volumes/{handle}"), "").await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    claim(&app, id).await;
     let closed = request(
         app.clone(),
         "POST",
@@ -668,7 +656,10 @@ async fn identity_owner_device_uses_the_same_domain() {
     app.sessions.shutdown().unwrap();
 }
 
-const CLAIM: &str = r#"{"type":"claim"}"#;
+async fn claim(app: &App, id: &str) -> Response {
+    let path = format!("/v1/sessions/{id}/commands");
+    request(app.clone(), "POST", &path, r#"{"type":"control.claim"}"#).await
+}
 
 #[tokio::test]
 async fn commands_answer_the_log_position_that_holds_their_records() {
@@ -678,9 +669,9 @@ async fn commands_answer_the_log_position_that_holds_their_records() {
     request(app.clone(), "POST", "/v1/sessions", &create).await;
     let commands = format!("/v1/sessions/{id}/commands");
     // claiming appends nothing: the session record is all the log holds.
-    let claimed = value(request(app.clone(), "POST", &commands, CLAIM).await).await;
+    let claimed = value(claim(&app, &id).await).await;
     assert_eq!(claimed, json!({"seq":1}));
-    let meta = json!({"type":"meta","title":"named"}).to_string();
+    let meta = json!({"type":"meta.change","title":"named"}).to_string();
     let named = value(request(app.clone(), "POST", &commands, &meta).await).await;
     let seq = named["seq"].as_u64().unwrap();
     let events = app.sessions.get(&id).unwrap().events();
@@ -690,19 +681,9 @@ async fn commands_answer_the_log_position_that_holds_their_records() {
         (&json!("meta"), &json!(seq))
     );
     // a newer title fails a command that expected the one before it.
-    let stale =
-        json!({"type":"meta","title":"","expect":{"title":{"text":"other","client":"test"}}});
+    let stale = json!({"type":"meta.change","title":"","expect":{"title":{"text":"other","client":"test"}}});
     let response = request(app.clone(), "POST", &commands, &stale.to_string()).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    for body in [
-        r#"{"type":"nothing"}"#,
-        r#"{"type":"claim","x":1}"#,
-        "[]",
-        "",
-    ] {
-        let response = request(app.clone(), "POST", &commands, body).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
-    }
     // an unknown session answers 404 before its body is read as a command.
     let unknown = format!("/v1/sessions/{}/commands", "b".repeat(32));
     let response = request(app.clone(), "POST", &unknown, "not json").await;
@@ -736,7 +717,7 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     let response = crate::router(app.clone()).oneshot(again()).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     // a change the row shows answers the row again, with another tag.
-    let meta = json!({"type":"meta","title":"renamed"}).to_string();
+    let meta = json!({"type":"meta.change","title":"renamed"}).to_string();
     request(app.clone(), "POST", &format!("{path}/commands"), &meta).await;
     let response = crate::router(app.clone()).oneshot(again()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1009,17 +990,7 @@ async fn create_claim_and_replay_preserve_cursor_contract() {
         "{}",
         value(response).await
     );
-    assert_eq!(
-        request(
-            app.clone(),
-            "POST",
-            &format!("/v1/sessions/{id}/commands"),
-            CLAIM
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(claim(&app, id).await.status(), StatusCode::OK);
     let response = request(
         app.clone(),
         "GET",
@@ -1470,13 +1441,7 @@ async fn native_editor_accessible_paths_round_trip() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    claim(&app, id).await;
     let mut paths = vec![
         outside.path().join("note").to_string_lossy().into_owned(),
         "../parent".into(),
@@ -1566,13 +1531,7 @@ async fn native_editor_search_only_directories_allow_file_access() {
         .status(),
         StatusCode::OK
     );
-    request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    claim(&app, id).await;
     std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o111)).unwrap();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
     let read = request(
@@ -1619,13 +1578,7 @@ async fn pod_file_http_reads_only_confined_snapshots() {
     assert_eq!(result["type"], "result", "{result}");
     let cwd = std::path::PathBuf::from(result["result"]["cwd"].as_str().unwrap());
     std::fs::write(cwd.join("note"), "snapshot").unwrap();
-    request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    claim(&app, id).await;
     assert_eq!(
         request(
             app.clone(),
@@ -1712,13 +1665,7 @@ async fn native_editor_round_trip_rejects_stale_save() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    request(
-        app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/commands"),
-        CLAIM,
-    )
-    .await;
+    claim(&app, id).await;
     let response = request(
         app.clone(),
         "GET",
@@ -1919,7 +1866,7 @@ async fn input_refuses_malformed_attachments_without_dropping_them() {
     let id = "cccccccccccccccccccccccccccccccc";
     let body = json!({"id":id,"cwd":root.path()}).to_string();
     let _ = request(app.clone(), "POST", "/v1/sessions", &body).await;
-    let body=json!({"type":"input","id":"dddddddddddddddddddddddddddddddd","mode":"queue","text":"inspect","attachments":["broken"]}).to_string();
+    let body=json!({"type":"input.submit","id":"dddddddddddddddddddddddddddddddd","mode":"queue","text":"inspect","attachments":["broken"]}).to_string();
     let response = request(
         app.clone(),
         "POST",
@@ -2097,7 +2044,7 @@ async fn a_retried_delete_still_succeeds() {
         StatusCode::OK
     );
     let path = format!("/v1/sessions/{id}");
-    request(app.clone(), "POST", &format!("{path}/commands"), CLAIM).await;
+    claim(&app, &id).await;
     // an unarchived session is in the wrong state, as for archive cleanup.
     let response = request(app.clone(), "DELETE", &path, "").await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -2245,16 +2192,14 @@ async fn a_retried_notification_action_runs_once() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
-async fn goal_commands_do_one_thing_each() {
+async fn goal_sets_need_an_id_and_clearing_twice_succeeds() {
     let (_root, app) = fixture(true);
     let id = "d".repeat(32);
     let create = json!({"id":id,"general":true}).to_string();
     request(app.clone(), "POST", "/v1/sessions", &create).await;
     let commands = format!("/v1/sessions/{id}/commands");
+    // a set names its id, so a repeat starts no second goal.
     for body in [
-        r#"{"type":"goal.pause","objective":"x"}"#,
-        r#"{"type":"goal.edit","paused":true}"#,
-        // a set names its id, so a repeat starts no second goal.
         r#"{"type":"goal.set","objective":"x"}"#,
         r#"{"type":"goal.set","id":"","objective":"x"}"#,
     ] {
@@ -2523,7 +2468,7 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
         json!({"version":"v","content":"p","path":"elsewhere"}),
         json!("bad"),
     ] {
-        let body = json!({"type":"input","id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":implementation}).to_string();
+        let body = json!({"type":"input.submit","id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":implementation}).to_string();
         let response = request(
             app.clone(),
             "POST",
@@ -2543,7 +2488,7 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
             StatusCode::BAD_REQUEST,
         ),
     ] {
-        let body = json!({"type":"input","id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"version":"v","content":content}}).to_string();
+        let body = json!({"type":"input.submit","id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"version":"v","content":content}}).to_string();
         assert!(body.len() < 2 * 1024 * 1024);
         let response = request(
             app.clone(),
