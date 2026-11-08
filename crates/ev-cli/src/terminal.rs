@@ -40,6 +40,11 @@ use ev_protocol::{
 use crate::app::{App, Located};
 use crate::{Error, Result, args::Args};
 
+// the server will repeat a refusal, so retrying the same input cannot help.
+fn definitive_refusal(error: &Error) -> bool {
+    matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+}
+
 struct Raw;
 impl Raw {
     fn enter() -> io::Result<Self> {
@@ -535,8 +540,7 @@ impl<'a> Ui<'a> {
                     .is_none_or(|input| input.implementation.is_none())
                 {
                     self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
-                } else if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
-                {
+                } else if definitive_refusal(error) {
                     self.retry_input = None;
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
                 } else {
@@ -554,8 +558,7 @@ impl<'a> Ui<'a> {
             }
             Failure::Input(input) if !self.state.seen(&input.id) => {
                 // a refusal is final and already said: the line did not arrive.
-                if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
-                {
+                if definitive_refusal(error) {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
                 }
                 if self.draft.is_empty() {
