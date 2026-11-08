@@ -1,7 +1,10 @@
 //! Bounded runs of the programs that drive instances, such as `kubectl`:
 //! their output has a limit, and a run that stops making progress is killed.
 use super::{Error, Result};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,7 +43,8 @@ pub(crate) fn run_within(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = spawn(&mut command).map_err(|error| {
         Error(format!(
             "cannot run {}: {error}; install it on the server",
@@ -106,6 +110,8 @@ pub(crate) fn run_within(
             }
         };
         watchdog.stop();
+        // a descendant may hold the pipes after the command exits.
+        kill_group(&mut locked(&child));
         (output.join(), errors.join(), written, status)
     });
     let status = status?;
@@ -135,7 +141,8 @@ pub(crate) fn stream(
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = spawn(&mut command)?;
     let mut stdout = child
         .stdout
@@ -155,10 +162,12 @@ pub(crate) fn stream(
     drop(watchdog);
     if consumed.is_err() {
         // whatever the instance still sends is not wanted.
-        let _ = locked(&child).kill();
+        kill_group(&mut locked(&child));
     }
     drop(stdout);
-    let status = wait_for(&mut locked(&child), Duration::from_secs(30))?;
+    let status = wait_for(&mut locked(&child), Duration::from_secs(30));
+    kill_group(&mut locked(&child));
+    let status = status?;
     let errors = errors.join().unwrap_or_default();
     consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
     if !status.success() {
@@ -239,7 +248,7 @@ impl Watchdog {
                     let late = activity.start.elapsed() > limit;
                     if late || activity.idle() > IDLE {
                         fired.store(late, Ordering::Release);
-                        let _ = locked(&child).kill();
+                        kill_group(&mut locked(&child));
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -266,6 +275,16 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Kill `child` and the process group it leads, whose other members may
+/// hold its pipes. Once the leader is reaped its id names the group only
+/// while a member lives; the SSH runner accepts the same narrow reuse.
+fn kill_group(child: &mut Child) {
+    if let Ok(id) = i32::try_from(child.id()) {
+        let _ = killpg(Pid::from_raw(id), Signal::SIGKILL);
+    }
+    let _ = child.kill();
 }
 
 /// The shared child, even if a thread panicked while holding it.
@@ -350,6 +369,23 @@ mod tests {
         let error = run_within(command, None, Duration::from_millis(200)).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(error.0, "sh did not finish in 0s");
+    }
+
+    #[test]
+    fn a_descendant_holding_the_pipes_does_not_outlive_the_limit() {
+        // the shell exits at once, or is killed at the limit, while its
+        // background child keeps the output pipes open.
+        for (script, expected) in [
+            ("sleep 30 & exit 7", "sh failed"),
+            ("sleep 30 & wait", "sh did not finish in 0s"),
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let started = Instant::now();
+            let error = run_within(command, None, Duration::from_millis(200)).unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+            assert_eq!(error.0, expected);
+        }
     }
 
     #[test]
