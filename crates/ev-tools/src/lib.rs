@@ -1226,6 +1226,49 @@ mod tests {
         assert_eq!((facts.matches, facts.files, facts.limited), (49, 1, true));
     }
     #[test]
+    fn an_unreadable_explicit_root_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let blocked = directory.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("needle.txt"), "needle").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&blocked).is_ok() {
+            // a privileged account reads it anyway.
+            return;
+        }
+        let results = [
+            run(
+                &tools,
+                "grep_files",
+                json!({"query":"needle","path":"blocked"}),
+            ),
+            run(
+                &tools,
+                "glob_files",
+                json!({"pattern":"**/*","path":"blocked"}),
+            ),
+        ];
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        for result in results {
+            assert!(result.failed, "{}", result.text);
+            assert!(result.text.contains("blocked"), "{}", result.text);
+        }
+    }
+    #[test]
+    fn the_largest_search_limit_still_finds_a_match() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("one.txt"), "needle").unwrap();
+        let result = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","limit":u64::MAX}),
+        );
+        assert_eq!(result.text, "one.txt:1: needle");
+    }
+    #[test]
     fn search_honors_repository_ignore_files_but_not_explicit_paths() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());

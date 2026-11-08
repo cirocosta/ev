@@ -466,7 +466,7 @@ fn collect(
     };
     let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
     let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
-        for found in match_all(pending, workers, limit + 1, &matching)? {
+        for found in match_all(pending, workers, limit.saturating_add(1), &matching)? {
             if !found.is_empty() && lines.len() < limit {
                 facts.files += 1;
             }
@@ -563,15 +563,20 @@ fn search_root(directory: &Path, given: &str) -> Result<PathBuf> {
     let root = resolve(directory, given);
     let given = if given.is_empty() { "." } else { given };
     let named = |error: std::io::Error| ToolError(format!("{given}: {error}"));
-    if fs::symlink_metadata(&root)
-        .map_err(named)?
-        .file_type()
-        .is_symlink()
-    {
-        fs::canonicalize(&root).map_err(named)
+    let mut kind = fs::symlink_metadata(&root).map_err(named)?.file_type();
+    let root = if kind.is_symlink() {
+        let target = fs::canonicalize(&root).map_err(named)?;
+        kind = fs::metadata(&target).map_err(named)?.file_type();
+        target
     } else {
-        Ok(root)
+        root
+    };
+    // the walk skips an unreadable directory, which for the root would
+    // answer as an empty tree.
+    if kind.is_dir() {
+        fs::read_dir(&root).map_err(named)?;
     }
+    Ok(root)
 }
 /// Visit files under `root` in name order, honoring the repository's ignore
 /// files as Git does, but not hidden files, symlinks, or private trees.
