@@ -578,6 +578,39 @@ fn search_root(directory: &Path, given: &str) -> Result<PathBuf> {
     }
     Ok(root)
 }
+/// Whether the repository's ignore rules above `root` leave it out: it is
+/// ignored itself, as by `out/`, or its contents are, by a rule that names
+/// a path, as `logs/*` does. A root named explicitly is then searched
+/// without those rules. A rule naming no path, as an allowlist's `*`,
+/// filters every directory alike and stays.
+fn ignored_by_parents(root: &Path) -> bool {
+    let Some(repository) = root
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".git").exists())
+    else {
+        return false;
+    };
+    let mut rules = ignore::gitignore::GitignoreBuilder::new(repository);
+    rules.add(repository.join(".git/info/exclude"));
+    let Ok(below) = root.strip_prefix(repository) else {
+        return false;
+    };
+    let mut dir = repository.to_path_buf();
+    rules.add(dir.join(".gitignore"));
+    for part in below.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        rules.add(dir.join(".gitignore"));
+    }
+    let Ok(rules) = rules.build() else {
+        return false;
+    };
+    rules.matched_path_or_any_parents(root, true).is_ignore()
+        || matches!(
+            rules.matched(root.join("ev-probe"), false),
+            ignore::Match::Ignore(rule) if rule.original().contains('/')
+        )
+}
 /// Visit files under `root` in name order, honoring the repository's ignore
 /// files as Git does, but not hidden files, symlinks, or private trees.
 fn walk(
@@ -588,6 +621,7 @@ fn walk(
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
         .git_global(false)
+        .parents(!ignored_by_parents(root))
         .follow_links(false)
         .sort_by_file_name(std::ffi::OsStr::cmp)
         .filter_entry(|entry| {

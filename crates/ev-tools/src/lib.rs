@@ -1432,6 +1432,43 @@ mod tests {
         assert_eq!(result.text, "one.txt:1: needle");
     }
     #[test]
+    fn an_explicit_root_ignored_by_a_rule_over_its_contents_is_searched() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = directory.path();
+        let tools = set(ws);
+        fs::create_dir(ws.join(".git")).unwrap();
+        fs::write(ws.join(".gitignore"), "logs/*\nout/\n").unwrap();
+        fs::create_dir_all(ws.join("logs")).unwrap();
+        fs::write(ws.join("logs/a.txt"), "needle").unwrap();
+        fs::create_dir_all(ws.join("out/out")).unwrap();
+        fs::write(ws.join("out/h.txt"), "needle").unwrap();
+        fs::write(ws.join("out/out/h.txt"), "needle").unwrap();
+        let grep =
+            |path: &str| run(&tools, "grep_files", json!({"query":"needle","path":path})).text;
+        assert_eq!(grep("logs"), "a.txt:1: needle");
+        assert_eq!(grep("out"), "h.txt:1: needle\nout/h.txt:1: needle");
+        // the workspace search still leaves them out.
+        assert_eq!(grep(""), "no matches");
+    }
+    #[test]
+    fn an_allowlist_keeps_filtering_an_explicit_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let ws = directory.path();
+        let tools = set(ws);
+        fs::create_dir(ws.join(".git")).unwrap();
+        // everything is ignored except files with a dot and directories.
+        fs::write(ws.join(".gitignore"), "*\n!*.*\n!*/\n").unwrap();
+        fs::create_dir_all(ws.join("build")).unwrap();
+        fs::write(ws.join("build/binary"), "needle").unwrap();
+        fs::write(ws.join("build/main.rs"), "needle").unwrap();
+        let found = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"build"}),
+        );
+        assert_eq!(found.text, "main.rs:1: needle");
+    }
+    #[test]
     fn search_honors_repository_ignore_files_but_not_explicit_paths() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
