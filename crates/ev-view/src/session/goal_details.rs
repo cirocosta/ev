@@ -44,7 +44,6 @@ impl SessionView {
     ) {
         if event.keystroke.key == "escape"
             && !self.composer_hidden()
-            && self.dictation.is_none()
             && (self.goal_details.menu.is_some() || self.goal_reader_open())
         {
             if self.goal_details.menu.is_some() {
