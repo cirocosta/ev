@@ -814,6 +814,62 @@ fn shell_exit_codes_close_terminal_and_restore_session_focus() {
     }
 }
 
+#[ev_gui::test]
+fn background_terminal_exit_preserves_session_keyboard_focus(cx: &mut TestAppContext) {
+    use ev_gui::Focusable as _;
+
+    let key: Key = ("mac".into(), format!("{:032x}", 5));
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root.select_tab(&key, cx);
+        root
+    });
+    let surface = root.update(cx, |root, cx| {
+        let surface = root
+            .workbench
+            .open_terminal(&key, "background-terminal".into());
+        root.select_tab(&key, cx);
+        root.focus_composer(cx);
+        surface
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        window.draw(cx).clear();
+        let editor = root
+            .read(cx)
+            .session
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .composer_editor();
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+    root.update(cx, |root, cx| {
+        root.terminal_ended(&surface, Some(ev_view_terminal::Ending::Code(130)), cx);
+        assert_eq!(root.workbench.focused, Some(Surface::Session(key.clone())));
+        assert!(
+            !root
+                .workbench
+                .columns
+                .iter()
+                .any(|column| column.tabs.contains(&surface))
+        );
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        window.draw(cx).clear();
+        let editor = root
+            .read(cx)
+            .session
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .composer_editor();
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+}
+
 #[test]
 fn signal_exit_keeps_terminal_open() {
     let mut cx = TestAppContext::single();
