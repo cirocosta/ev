@@ -243,7 +243,6 @@ pub(crate) fn label(call: &Call) -> Reply {
     )?))
 }
 pub(crate) fn verdicts(call: &Call) -> Reply {
-    session(call)?;
     Ok(json_response(
         json!({"verdicts":call.app.background.verdicts(call.param(0))?}),
     ))

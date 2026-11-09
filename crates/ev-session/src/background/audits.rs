@@ -88,7 +88,9 @@ impl Background {
         Ok(())
     }
     pub fn verdicts(&self, id: &str) -> Result<Vec<Value>> {
-        self.manager.get(id)?;
+        // the verdicts are kept apart from the session: knowing that it
+        // exists must not load it.
+        self.manager.listed(id)?;
         Ok(self
             .results
             .get("jev", id)
