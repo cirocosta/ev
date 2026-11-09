@@ -2,6 +2,147 @@
 use super::*;
 
 #[test]
+fn a_review_without_summary_is_recorded_and_delivered_once() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let mut sent = input("");
+    sent.review = Some(ev_protocol::Review {
+        summary: String::new(),
+        comments: vec![ev_protocol::Comment {
+            kind: ev_protocol::COMMENT_TEXT.into(),
+            anchor: "text:turn:0:0".into(),
+            location: "Your previous answer".into(),
+            quote: "original claim".into(),
+            comment: "Please correct this claim".into(),
+            ..Default::default()
+        }],
+    });
+    session.submit("client", sent.clone()).unwrap();
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count(),
+        1
+    );
+    done(&session);
+    let requests = script.requests();
+    assert!(requests[0].messages.iter().any(|m| m.role == "user"
+        && m.text.contains("Please correct this claim")
+        && m.text.contains("original claim")));
+    session.submit("client", sent).unwrap();
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn review_comment() -> ev_protocol::Comment {
+    ev_protocol::Comment {
+        kind: ev_protocol::COMMENT_TEXT.into(),
+        comment: "Please correct this claim".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn review_summary_is_canonical_and_old_summary_only_retries_are_accepted() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let mut sent = input("historical raw summary");
+    sent.review = Some(ev_protocol::Review {
+        summary: "Review summary".into(),
+        comments: vec![review_comment()],
+    });
+    append_event(&session, "input", "input", json!(sent));
+    session.submit("client", sent.clone()).unwrap();
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count(),
+        1
+    );
+    sent.review.as_mut().unwrap().comments[0].comment = "Changed comment".into();
+    assert_eq!(
+        session.submit("client", sent).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_summary_and_comments_reach_the_provider() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let mut sent = input("not the canonical summary");
+    sent.review = Some(ev_protocol::Review {
+        summary: "Review summary".into(),
+        comments: vec![review_comment()],
+    });
+    session.submit("client", sent.clone()).unwrap();
+    done(&session);
+    assert!(
+        script.requests()[0]
+            .messages
+            .iter()
+            .any(|m| m.role == "user"
+                && m.text.contains("Review summary")
+                && m.text.contains("Please correct this claim")
+                && !m.text.contains("not the canonical summary"))
+    );
+    session.submit("client", sent).unwrap();
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_or_oversized_rendered_reviews_are_rejected_before_recording() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let mut sent = input("");
+    sent.review = Some(ev_protocol::Review::default());
+    assert_eq!(
+        session.submit("client", sent.clone()).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    let comment = ev_protocol::Comment {
+        quote: "q".repeat(8192),
+        comment: "c".repeat(8192),
+        suggestion: "s".repeat(8192),
+        ..review_comment()
+    };
+    let review = ev_protocol::Review {
+        comments: vec![comment; 50],
+        ..Default::default()
+    };
+    assert!(review.check().is_ok());
+    sent.review = Some(review);
+    assert_eq!(
+        session.submit("client", sent).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    assert!(!session.events().iter().any(|e| e["type"] == "input"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_retried_image_input_succeeds_and_changed_metadata_conflicts() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
@@ -37,7 +178,7 @@ fn reusing_an_input_id_with_different_review_or_resume_conflicts() {
     let mut changed = sent.clone();
     changed.review = Some(ev_protocol::Review {
         summary: "new review".into(),
-        ..Default::default()
+        comments: vec![review_comment()],
     });
     assert_eq!(
         session.submit("client", changed).unwrap_err().code,

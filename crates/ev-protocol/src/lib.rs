@@ -29,6 +29,7 @@ pub mod provider_metrics;
 mod directory;
 mod event;
 mod goal;
+mod review;
 mod shell_lifecycle;
 mod shells;
 pub use shell_lifecycle::*;
