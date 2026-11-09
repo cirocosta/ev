@@ -281,7 +281,7 @@ fn open(root: &str, path: &str, directory: bool) -> Result<File, ServerError> {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK
         };
         let next =
-            rustix::fs::openat(&file, *part, flags, Mode::empty()).map_err(std::io::Error::from)?;
+            rustix::fs::openat(&file, *part, flags, Mode::empty()).map_err(ServerError::path)?;
         file = File::from(next);
     }
     Ok(file)

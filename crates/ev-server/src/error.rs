@@ -54,21 +54,25 @@ impl fmt::Display for ServerError {
     }
 }
 impl std::error::Error for ServerError {}
-/// A failure the caller's path caused is the caller's to fix; only the
-/// rest is a server fault.
 impl From<std::io::Error> for ServerError {
     fn from(e: std::io::Error) -> Self {
-        use std::io::ErrorKind;
-        match e.kind() {
-            ErrorKind::NotFound => Self::not_found("no such file or directory"),
-            ErrorKind::PermissionDenied => Self::forbidden("permission denied"),
-            ErrorKind::NotADirectory | ErrorKind::IsADirectory => {
-                Self::invalid("the path names another kind of file")
-            }
-            _ if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
-                Self::invalid("the path crosses a symbolic link")
-            }
-            _ => Self::internal(e.to_string()),
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Self::not_found("no such file or directory");
+        }
+        Self::internal(e.to_string())
+    }
+}
+impl ServerError {
+    /// The failure to open a path the caller named. What the path itself
+    /// caused is the caller's to fix, so it is no server fault; the same
+    /// failure on the server's own files stays one.
+    pub(crate) fn path(errno: rustix::io::Errno) -> Self {
+        use rustix::io::Errno;
+        match errno {
+            Errno::ACCESS => Self::forbidden("permission denied"),
+            Errno::NOTDIR | Errno::ISDIR => Self::invalid("the path names another kind of file"),
+            Errno::LOOP => Self::invalid("the path crosses a symbolic link"),
+            errno => std::io::Error::from(errno).into(),
         }
     }
 }
