@@ -7,13 +7,13 @@ first for connections, identity, errors, retries, and stream formats.
 
 ## Reading the tables
 
-Paths are relative to `/v1` and cover all 91 routes of API version 8 (the
+Paths are relative to `/v1` and cover every route of API version 9 (the
 version `GET /info` reports) in [routes.rs](../crates/ev-server/src/routes.rs).
 Braces in the Purpose column list JSON body fields, not all required.
 
 A session is one unit of agent work; the server owns it, and it outlives
 every client. Exactly one client, the controller, controls it at a time;
-others observe. Use `POST /sessions/{id}/claim` to take control.
+others observe. Send a `control.claim` command to take control.
 
 | Access | Meaning |
 | --- | --- |
@@ -68,6 +68,7 @@ tools in an isolated place, a pod; read [Remote machines and pods](remote.md).
 | --- | --- | --- |
 | `GET /sessions` | client | List summaries; `ETag` with matching `If-None-Match` returns 304 Not Modified. |
 | `POST /sessions` | client | Create `{id, cwd, general, project_id, env, provider, model, effort, permissions, parent}`. |
+| `GET /sessions/{id}` | client | Read one session's summary, the same object `GET /sessions` lists, without loading the session or reading the others; `ETag` as for the listing. |
 | `DELETE /sessions/{id}` | client | Permanently delete an archived session; an open session returns 409 `conflict`. A remaining child, a session linked to or working in the archived session's managed workspace (the Git checkout ev provisions from a Git input), or a session working in the archived session's volume (a server-owned directory holding the session's files; read [Volumes](volumes.md)) returns 400 `invalid`; delete dependents first. Deleting an absent session succeeds. |
 
 `cwd` must name an existing absolute directory after `~` expansion; empty
@@ -82,57 +83,20 @@ ID of a session with a managed workspace, a volume, or a fork.
 
 The following paths start with `/sessions/{id}`. Invalid session IDs return
 400 `invalid`, and unknown sessions return 404 `not_found`, except for the
-idempotent deletion route above.
+idempotent deletion route above. These routes act on the session itself;
+[session commands](http-api-commands.md) steer it while it runs.
 
 | Route | Access | Purpose |
 | --- | --- | --- |
 | `GET /events?after=N` | client | Replay (send the events so far) and follow the live event stream; see [Session events](http-api.md#session-events). |
-| `POST /claim` | client | Take control; the server ignores the body. |
-| `POST /inputs` | ctl | Submit `{id, text, mode, review, attachments, voice, resume, implementation}`; `mode` is required: `steer` delivers input into a running turn; `queue` holds it until that turn ends. Either can start a turn when none runs. Other values return 400 `invalid`. Text has a 1 MiB ceiling, or 16 KiB with `voice` (human transcript `voice.human`: 8 KiB); `voice.request` requires 1 to 256 bytes. At most 8 attachments; invalid voice metadata returns 400 `invalid`. |
-| `DELETE /inputs/{input}` | ctl | Withdraw a queued input; already delivered or withdrawn succeeds. |
-| `POST /interrupt` | ctl | Cancel the running turn (one model turn from input to final reply). Requires `{turn}`; empty cancels whichever runs, otherwise a mismatch returns 409 `conflict`. |
-| `PUT /approvals/{approval}` | ctl | Decide `{approved, reason}` for a pending tool call. |
-| `PUT /questions/{question}` | ctl | Answer the questions the model asked with the `ask` tool: `{answers}`, one reply per question and an empty `reason`, or withdraw with empty `answers` and a nonblank `{reason}`; other combinations return 400 `invalid`. |
-| `PATCH /settings` | ctl | Change `{provider, model, effort}` for later turns. |
-| `PATCH /meta` | ctl | Change `{title, description, if_title}`. `title` holds at most 200 characters and `description` at most 16 KiB; longer values return 400 `invalid`. A non-null `if_title` must match the current title record `{text, client, time}` or the request returns 409 `conflict`. |
-| `PUT /planning` | ctl | Turn [Plan mode](ev-view/planning.md) on or off with `{enabled}`. In Plan mode the model drafts an implementation plan for review before it works. Changing the mode requires an idle session: an active turn, queued input, unfinished or undelivered child delegation, goal in `working` or `auditing` status, or pending file save returns 409 `conflict`. |
-| `PUT /goal` | ctl | Set a goal, an objective the model works toward until Jev, ev's judge, verifies it: `{id, objective, budget}`. `budget` counts turns, defaults to 8 when omitted or 0, and has a ceiling of 100. The trimmed objective must contain 1 byte to 16 KiB of UTF-8 text. Without a completion auditor (Jev, enabled by the Decisions role; see [Decisions in scripts](decide.md#enable-jev)), set and resume return 503 `unavailable`; the `goals` capability in `GET /info` reports whether one is configured. Plan mode must be off to set or resume a goal (409 `conflict`). |
-| `PATCH /goal` | ctl | Edit `{objective, budget}`, or pause or resume with `{paused}`; one operation per request. Resume needs a completion auditor (503 `unavailable`) and Plan mode off (409 `conflict`). |
-| `DELETE /goal` | ctl | Clear the goal. |
-| `PUT /project` | ctl | Move the session to project `project_id`: `{request_id, expected_revision, project_id}`. `expected_revision` is the current project association revision; a stale value returns 409 `conflict`. |
-| `POST /voice-events` | client | Record `{action, role, text}`; `action` is `start`, `end`, or `utterance`. An utterance needs role `user` or `assistant` and nonblank text; text has a 4 KiB ceiling. The server sets `by` to `X-Ev-Client`. |
-| `POST /close` | ctl | Archive; optional `{keep_workspace, force, review}`. |
+| `POST /commands` | client | Steer the session with one command, such as input, an interrupt, a decision, or a goal change; read [Session commands](http-api-commands.md). Each command states whether it checks control. |
+| `PUT /archive` | ctl | Archive the session: its turn stops and it accepts no more input. Optional `{keep_workspace, force, review}`. |
 | `DELETE /archive/workspace` | client | Release the resources of a completed archive; returns 409 `conflict` until the session is archived and the archive completes. |
-| `POST /fork` | client | Create `{id, seq}`: a fork, an independent continuation of this session (the origin) through the recorded message at nonzero sequence `seq`; returns the fork's info. Retrying with the same origin, `id`, and `seq` returns the existing fork. The target `id` must differ from the origin's (400 `invalid`) and must not name another creation request (409 `conflict`). It shares the origin's working directory, not an isolated copy of its files. Refuses an invalid boundary or a missing origin working directory with 400 `invalid`. A pod session's live files are in its pod, so forking one returns 409 `conflict` until its archive completes. A volume being copied or exported also returns 409 `conflict`; retry after the transfer finishes. |
+| `POST /forks` | client | Create `{id, seq}`: a fork, an independent continuation of this session (the origin) through the recorded message at nonzero sequence `seq`; returns the fork's info. Retrying with the same origin, `id`, and `seq` returns the existing fork. The target `id` must differ from the origin's (400 `invalid`) and must not name another creation request (409 `conflict`). It shares the origin's working directory, not an isolated copy of its files. Refuses an invalid boundary or a missing origin working directory with 400 `invalid`. A pod session's live files are in its pod, so forking one returns 409 `conflict` until its archive completes. A volume being copied or exported also returns 409 `conflict`; retry after the transfer finishes. |
 | `POST /coordination` | client | Server-to-server supervision of delegated child sessions across machines. Servers use it to reserve a child under the shared active-child budget, check that budget, read a child's identity or parent-child link, check task acceptance and outcome, list a root session's descendants, or resume supervision of a child. Body ceiling 64 KiB; see [Subagents](subagents.md). |
 | `POST /label` | client | Regenerate the session's summary label with the `background` role (see [Providers and settings](providers.md#connections-and-roles)); waits for that model call. |
 | `GET /verdicts` | client | Read Jev's verdicts on the session's turns; see [Decisions in scripts](decide.md). |
 | `GET /changes` | client | Read workspace changes made in the session. |
-
-For `POST /inputs`, valid ordinary input with blank text, no attachments,
-and no `voice` returns `{}` without action or a control check. Blank voice
-input returns 400 `invalid`; implementation input validates separately.
-
-An implementation input to `POST /inputs` hands off the saved plan from
-[Plan mode](ev-view/planning.md) to work. It carries the `implementation`
-object `{version, content, goal}`. Fields return 400 `invalid` unless:
-
-- `mode` is `"steer"`, and `text` is exactly `Implement the saved plan.`.
-- `version` is nonempty. The input has no review, voice, resume, or attachments.
-- Plan content is nonblank, has no NUL bytes, and fits in 256 KiB, or 16 KiB
-  when `goal` is `true`.
-
-For a new handoff (not a retry of the same input `id`), prerequisites return
-409 `conflict` unless:
-
-- `goal` is `true`, [Plan mode](ev-view/planning.md) is on, and `version` and
-  `content` match the presented, saved plan.
-- No active turn, queued inputs, unfinished or undelivered child delegations,
-  or active or paused goal remains.
-- The session has native file access (files on the server, not in a pod),
-  no pending save, and a completion auditor.
-
-A new handoff to an archived session returns 410 `closed`, not 409 `conflict`.
 
 Implementation: [sessions.rs](../crates/ev-server/src/sessions.rs),
 [lifecycle.rs](../crates/ev-session/src/lifecycle.rs),

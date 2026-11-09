@@ -91,7 +91,7 @@ sequenceDiagram
     end
     Viewer->>Store: Save the fork intent and request identity
     Store-->>Viewer: Saved
-    Viewer->>Server: POST /v1/sessions/{id}/fork
+    Viewer->>Server: POST /v1/sessions/{id}/forks
     Server-->>Viewer: New session
     opt First prompt or images
         Viewer->>Server: Copy selected images, then submit input to the fork
@@ -181,7 +181,7 @@ session bar.
 - A fork is not a file snapshot or a separate checkout. Check shared-file
   effects before running a different approach in parallel with the origin.
 - A valid message boundary does not guarantee server acceptance. The
-  refusal conditions for `POST /fork` belong to
+  refusal conditions for `POST /forks` belong to
   [HTTP API routes](../http-api-routes.md).
 
 Implementation: [lifecycle.rs](../../crates/ev-session/src/lifecycle.rs),

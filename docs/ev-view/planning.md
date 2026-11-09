@@ -212,10 +212,10 @@ before resuming. Read [Feed](feed.md) for its controls.
 
 Resuming does not reset the used-turn count. A goal that has exhausted its
 budget pauses again after the next audit that reports unfinished work.
-To give it more turns, raise its budget before resuming: send
-`PATCH /v1/sessions/{id}/goal` with a body such as `{"budget":16}` from
+To give it more turns, raise its budget before resuming: send a
+`goal.edit` command such as `{"type":"goal.edit","budget":16}` from
 the client that controls the session, as
-[HTTP API routes](../http-api-routes.md) describes;
+[Session commands](../http-api-commands.md) describes;
 [Reach the server](../http-api.md#reach-the-server) explains addresses and
 authentication. The ceiling is 100 turns. Neither the viewer nor the
 terminal client exposes budget editing.

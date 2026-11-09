@@ -69,7 +69,7 @@ where one client at a time controls a session; it is not authentication.
 
 ## Versions
 
-`GET /v1/info` reports `"api": 8`. The CLI, viewer, and other servers use
+`GET /v1/info` reports `"api": 9`. The CLI, viewer, and other servers use
 the `ev-client` crate. These clients and server discovery reject a different
 API version; local client errors name both versions. A session can delegate
 work to a child session on another machine ([Subagents](subagents.md)).
@@ -107,9 +107,8 @@ left behind.
 | Account rename | Startup refuses the changed binding. There is no migration command: restore the original account, or remove `server-identity.json` so the next start creates a new `owner_domain` pair, which ends identity continuity. |
 | Same-account processes | Any process running as the account can edit, copy, or remove the file. |
 
-In API version 8, `owner_domain` is optional. The `ev-client` crate treats
-a missing field as unavailable identity and rejects a null, incomplete, or
-malformed pair. It uses no hostname, URL, token, or session fallback.
+`owner_domain` is optional. The `ev-client` crate treats a missing field
+as unavailable identity and rejects a null, incomplete, or malformed pair. It uses no hostname, URL, token, or session fallback.
 Clients can ignore unknown response fields. Implementation:
 [identity.rs](../crates/ev-server/src/identity.rs) and
 [bodies.rs](../crates/ev-client/src/bodies.rs).
@@ -119,11 +118,11 @@ Clients can ignore unknown response fields. Implementation:
 | Request convention | Rule |
 | --- | --- |
 | Paths | Every request path starts with `/v1`. This page and [HTTP API routes](http-api-routes.md) leave that prefix out unless they write a path in full. Percent-encode each path parameter value: a value `a/b` becomes `a%2Fb`. File paths and skill locations use queries because URL clients collapse `.` and `..` path segments. |
-| Methods | `GET` reads, `POST` creates or acts, `PUT` replaces, `PATCH` changes selected fields, and `DELETE` removes. Wrong methods on known paths return 405 `invalid` with `Allow`. |
+| Methods | `GET` reads. `POST` creates in a collection, such as a session, a fork, or a [session command](http-api-commands.md); a few named actions also use it (`label`, `act`, `read`, `revert`, `pull`, `probe`, `coordination`, `shutdown`). `PUT` creates or replaces the resource the path names, `PATCH` changes selected fields, and `DELETE` removes. Wrong methods on known paths return 405 `invalid` with `Allow`. |
 | JSON | Bodies use JSON objects unless specified otherwise. Unknown top-level fields return 400 `invalid`. Many mutations return `{}`. |
 | Provider requests | Unknown fields and other decoding failures return 400 `invalid` with the fixed message "invalid provider settings request", without echoing a body that may contain keys. Implementation: [providers.rs](../crates/ev-server/src/providers.rs). |
 | Client-chosen IDs | Session, input, goal, and action-key IDs are 32-character lowercase hexadecimal strings. |
-| Preconditions | A body precondition prevents overwriting concurrent changes: file `version`, provider settings `revision`, catalog project `previous`, session project `expected_revision`, or title `if_title`. A mismatch returns 409 `conflict`; read current state before retrying. |
+| Preconditions | A body precondition prevents overwriting concurrent changes: file `version`, provider settings `revision`, catalog project `previous`, or a session command's `expect`. A mismatch returns 409 `conflict`; read current state before retrying. |
 
 Headers have a 10 s deadline. Buffered bodies have a 30 s deadline
 (408 `invalid`) and a size ceiling (413 `invalid`):
@@ -162,19 +161,22 @@ Failures return `{"error":"message","code":"code"}`. Branch on `code`.
 | 503, 504 | `unavailable` | unavailable dependency or filesystem; 504 for bounded reads such as Git status or the process table timing out |
 
 One client (the controller) controls a session at a time; the others observe.
-Routes marked `ctl` in [HTTP API routes](http-api-routes.md) return
-409 `not_controller` when another client has control. Any admitted client can
-act on an unclaimed session, and `POST /sessions/{id}/claim` takes control.
+Routes marked `ctl` in [HTTP API routes](http-api-routes.md), and commands
+marked `ctl` in [Session commands](http-api-commands.md), return
+409 `not_controller` when another client has control. Any admitted client
+can act on an unclaimed session; a `control.claim` command takes control.
+Clients steer a session with commands: `POST /sessions/{id}/commands` takes
+one JSON object whose `type` names the command and returns `{"seq": N}`, the
+length of the session's log once the server accepted it.
 
 ## Acceptance and retries
 
-Input submission and goal start return 200 when the server accepts work, not
-when a turn (from the model's input to its final reply) finishes.
+An `input.submit` or `goal.set` command returns 200 when the server accepts
+work, not when a turn (from the model's input to its final reply) finishes.
 `POST /ssh/operations` checks for, starts, or installs an ev server on a
-Secure Shell (SSH) host and returns 202 Accepted. Poll
-`GET /ssh/operations/{id}` for its outcome.
-`POST /sessions/{id}/interrupt` only requests cancellation; follow session
-events to see the turn end.
+Secure Shell (SSH) host and returns 202 Accepted; poll
+`GET /ssh/operations/{id}` for its outcome. A `turn.interrupt` command only
+requests cancellation; follow session events to see the turn end.
 
 A lost response does not prove failure. Retry the operations in the table
 with the same client-chosen IDs and body. Authorization, control, resource
@@ -185,15 +187,11 @@ resource between your attempts. Rely on the table's repeat behavior.
 | Operation | Repeat behavior |
 | --- | --- |
 | `POST /sessions` | returns the existing session when ID and creation fields match; it does not compare every setting |
-| `POST /sessions/{id}/inputs` | matching recorded input returns `{}` without another turn; changed content conflicts |
-| `POST /sessions/{id}/fork` | same target ID, source, and sequence return the fork |
-| `PUT /sessions/{id}/approvals/{a}`, `/questions/{q}` | matching recorded decision or answers succeed, subject to control checks |
-| `PUT /sessions/{id}/goal` | same ID, objective, and budget start no second goal |
+| `POST /sessions/{id}/forks` | same target ID, source, and sequence return the fork |
+| `POST /sessions/{id}/commands` | depends on the command; read [Repeating a command](http-api-commands.md#repeating-a-command) |
+| `PUT /sessions/{id}/archive` | succeeds for the controller if already archived |
 | `DELETE /sessions/{id}` | succeeds if already deleted |
-| `DELETE /sessions/{id}/inputs/{i}` | known delivered or discarded input succeeds; an unknown input is invalid |
-| `DELETE /sessions/{id}/goal` | succeeds if no goal exists or it is cleared |
 | `PUT /memory/proposals/{id}/decision` | same decision returns the proposal; opposite decision conflicts |
-| `PUT /sessions/{id}/project` | same `request_id` and request return an acknowledgment with current association state |
 | `POST /peers/{id}/mail` | recorded duplicate returns `"duplicate":true` |
 | `POST /notifications/{id}/act` | retained matching `key` returns `{}` after completing any pending action; only the latest 256 action records are retained |
 | `POST /ssh/operations` | same request returns the operation while its record is retained |
@@ -284,7 +282,7 @@ use `http://ADDR/v1/...`, and add `-H "Authorization: Bearer TOKEN"` with
 `TOKEN` read from the server's `$EV_STATE/server-token`. Stopping curl ends
 only the stream.
 `mode` is required here: `queue` waits for a running turn to end, while `steer`
-delivers into it. Read [HTTP API routes](http-api-routes.md) for other fields.
+delivers into it. Read [Session commands](http-api-commands.md) for other fields.
 
 ```sh
 SOCK="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
@@ -293,8 +291,8 @@ SESSION=$(openssl rand -hex 16) INPUT=$(openssl rand -hex 16)
 curl -sS --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
   -d "{\"id\":\"$SESSION\"}" http://localhost/v1/sessions &&
 curl -sS --fail-with-body --unix-socket "$SOCK" -H "$C" -H "$J" \
-  -d "{\"id\":\"$INPUT\",\"text\":\"Hello\",\"mode\":\"queue\"}" \
-  "http://localhost/v1/sessions/$SESSION/inputs" &&
+  -d "{\"type\":\"input.submit\",\"id\":\"$INPUT\",\"text\":\"Hello\",\"mode\":\"queue\"}" \
+  "http://localhost/v1/sessions/$SESSION/commands" &&
 curl -sSN --fail-with-body --unix-socket "$SOCK" -H "$C" \
   "http://localhost/v1/sessions/$SESSION/events?after=0"
 ```

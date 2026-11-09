@@ -75,6 +75,7 @@ mode lets the model compose tool calls in a bounded program.
 | --- | --- |
 | [HTTP API](http-api.md) | Reaching the server, identity, conventions, errors, and streams. |
 | [HTTP API routes](http-api-routes.md) | Every server route with its access rule and limits. |
+| [Session commands](http-api-commands.md) | Steering a running session: each command, its fields, preconditions, and repeat behavior. |
 
 ## Storage and microVMs
 
