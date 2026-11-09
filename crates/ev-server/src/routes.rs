@@ -102,7 +102,14 @@ impl Call {
             .map_or(Ok(0), |s| s.parse::<u64>())
             .map_err(|_| ServerError::invalid("after must be a sequence number"))
     }
-    /// Decodes the body as a JSON object with only `fields`.
+    /// Decodes the body as `T`, a request type that refuses the fields it
+    /// does not define.
+    pub fn json<T: DeserializeOwned>(&self) -> Result<T, ServerError> {
+        serde_json::from_slice(&self.body)
+            .map_err(|e| ServerError::invalid(format!("invalid request: {e}")))
+    }
+    /// Decodes the body as a JSON object with only `fields`: for a body
+    /// passed on as a `Value`, or a type that itself ignores unknown fields.
     pub fn decode<T: DeserializeOwned>(&self, fields: &[&str]) -> Result<T, ServerError> {
         let value: Value = serde_json::from_slice(&self.body)
             .map_err(|e| ServerError::invalid(format!("invalid request: {e}")))?;

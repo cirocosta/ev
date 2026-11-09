@@ -139,12 +139,13 @@ async fn upload_tar(
 /// local owner may ask.
 pub(crate) fn pull(call: &Call) -> Reply {
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Pull {
         machine: String,
         volume: String,
     }
     let app = call.app.clone();
-    let request: Pull = call.decode(&["machine", "volume"])?;
+    let request: Pull = call.json()?;
     ev_store::volume::check_handle(&request.volume)
         .map_err(|error| ServerError::invalid(error.to_string()))?;
     let targets = app.targets.clone();

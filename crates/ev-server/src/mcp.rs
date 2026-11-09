@@ -90,10 +90,11 @@ pub(crate) fn add(call: &Call) -> Reply {
 }
 pub(crate) fn enable(call: &Call) -> Reply {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Enable {
         enabled: bool,
     }
-    let request: Enable = call.decode(&["enabled"])?;
+    let request: Enable = call.json()?;
     config(call).enable(call.param(0), request.enabled)?;
     Ok(done())
 }
@@ -104,11 +105,12 @@ pub(crate) fn remove(call: &Call) -> Reply {
 /// Approves or rejects a project server's exact definition.
 pub(crate) fn trust(call: &Call) -> Reply {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Trust {
         fingerprint: String,
         approved: bool,
     }
-    let request: Trust = call.decode(&["fingerprint", "approved"])?;
+    let request: Trust = call.json()?;
     let decision = if request.approved {
         "approve"
     } else {

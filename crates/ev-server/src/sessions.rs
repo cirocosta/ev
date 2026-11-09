@@ -31,18 +31,7 @@ pub(crate) fn list(call: &Call) -> Reply {
 
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Create = call.decode(&[
-        "id",
-        "cwd",
-        "general",
-        "project_id",
-        "env",
-        "provider",
-        "model",
-        "effort",
-        "permissions",
-        "parent",
-    ])?;
+    let request: Create = call.json()?;
     let mut settings = app.providers.defaults()?;
     let catalog = app.providers.catalog()?;
     select_model(&mut settings, &catalog, &request.provider, &request.model)?;
@@ -196,7 +185,7 @@ pub(crate) fn archive(call: &Call) -> Reply {
     let request: Archive = if call.body.is_empty() {
         Archive::default()
     } else {
-        call.decode(&["keep_workspace", "force", "review"])?
+        call.json()?
     };
     let sessions = &call.app.sessions;
     if let Some(review) = request.review {
@@ -227,7 +216,7 @@ pub(crate) fn delete(call: &Call) -> Reply {
 }
 pub(crate) fn fork(call: &Call) -> Reply {
     session(call)?;
-    let request: Fork = call.decode(&["id", "seq"])?;
+    let request: Fork = call.json()?;
     Ok(json_response(
         call.app
             .sessions
@@ -347,7 +336,7 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Create {
     id: String,
     cwd: String,
@@ -361,12 +350,13 @@ struct Create {
     parent: Option<Parent>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Fork {
     id: String,
     seq: u64,
 }
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Archive {
     keep_workspace: bool,
     force: bool,

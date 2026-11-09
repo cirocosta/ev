@@ -206,7 +206,7 @@ async fn follow(app: App) -> Result<Response, ServerError> {
     ))
 }
 pub(crate) fn read(call: &Call) -> Reply {
-    let request: Read = call.decode(&["ids", "all"])?;
+    let request: Read = call.json()?;
     call.app
         .notifications
         .mark_read(&request.ids, request.all)?;
@@ -218,7 +218,7 @@ pub(crate) fn read(call: &Call) -> Reply {
 /// action are kept before the command runs, so a retry finishes it.
 pub(crate) fn act(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Act = call.decode(&["state", "action", "key", "claim"])?;
+    let request: Act = call.json()?;
     if !ev_session::valid_id(&request.key) {
         return Err(ServerError::invalid(
             "an action key is 32 lowercase hex characters",
@@ -334,12 +334,13 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
     Ok(())
 }
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Read {
     ids: Vec<String>,
     all: bool,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Act {
     state: String,
     action: String,

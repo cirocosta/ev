@@ -576,14 +576,14 @@ pub(crate) fn state(call: Call) -> Pending {
 pub(crate) fn control(call: Call) -> Pending {
     Box::pin(async move {
         #[derive(Default, serde::Deserialize)]
-        #[serde(default)]
+        #[serde(default, deny_unknown_fields)]
         struct Change {
             active: Option<bool>,
             muted: Option<bool>,
             machine: String,
             session: String,
         }
-        let change: Change = call.decode(&["active", "muted", "machine", "session"])?;
+        let change: Change = call.json()?;
         let action = match (change.active, change.muted) {
             (Some(true), None) => "start",
             (Some(false), None) => "stop",

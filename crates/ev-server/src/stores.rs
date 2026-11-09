@@ -43,10 +43,11 @@ pub(crate) fn put_project(call: &Call) -> Reply {
 }
 pub(crate) fn remove_project(call: &Call) -> Reply {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Delete {
         previous: ev_protocol::WorkProject,
     }
-    let request: Delete = call.decode(&["previous"])?;
+    let request: Delete = call.json()?;
     if request.previous.id != call.param(0) {
         return Err(ServerError::invalid("project id must match route"));
     }
@@ -190,7 +191,7 @@ pub(crate) fn proposals(call: &Call) -> Reply {
 pub(crate) fn decide_proposal(call: &Call) -> Reply {
     let app = &call.app;
     let id = call.param(0);
-    let request: Decision = call.decode(&["accept"])?;
+    let request: Decision = call.json()?;
     let proposal = app
         .memory
         .proposal(id)?
@@ -299,6 +300,7 @@ pub(crate) fn facts(call: &Call) -> Reply {
     ))
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Decision {
     accept: bool,
 }
