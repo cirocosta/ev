@@ -54,12 +54,22 @@ impl fmt::Display for ServerError {
     }
 }
 impl std::error::Error for ServerError {}
+/// A failure the caller's path caused is the caller's to fix; only the
+/// rest is a server fault.
 impl From<std::io::Error> for ServerError {
     fn from(e: std::io::Error) -> Self {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            return Self::not_found("no such file or directory");
+        use std::io::ErrorKind;
+        match e.kind() {
+            ErrorKind::NotFound => Self::not_found("no such file or directory"),
+            ErrorKind::PermissionDenied => Self::forbidden("permission denied"),
+            ErrorKind::NotADirectory | ErrorKind::IsADirectory => {
+                Self::invalid("the path names another kind of file")
+            }
+            _ if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+                Self::invalid("the path crosses a symbolic link")
+            }
+            _ => Self::internal(e.to_string()),
         }
-        Self::internal(e.to_string())
     }
 }
 /// A worker that panicked or was cancelled. The cause goes to the log:
@@ -109,13 +119,22 @@ impl From<ev_store::Error> for ServerError {
             ev_store::Error::NotFound(message) => Self::not_found(message),
             ev_store::Error::Invalid(message) => Self::invalid(message),
             ev_store::Error::Io(error) => error.into(),
-            error => Self::invalid(error.to_string()),
+            ev_store::Error::Cancelled => {
+                Self::new(StatusCode::BAD_REQUEST, "cancelled", error.to_string())
+            }
+            // what the server stored, not what the caller sent.
+            ev_store::Error::Json(_) => Self::internal(error.to_string()),
         }
     }
 }
+/// Discovery and the Tailscale daemon failing is no fault of the request.
 impl From<ev_remote::Error> for ServerError {
     fn from(error: ev_remote::Error) -> Self {
-        Self::invalid(error.to_string())
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            error.to_string(),
+        )
     }
 }
 impl From<ev_remote::ssh::Refusal> for ServerError {
@@ -124,7 +143,7 @@ impl From<ev_remote::ssh::Refusal> for ServerError {
             ev_remote::ssh::Refusal::Conflict => {
                 Self::conflict("the operation id was used for another request; use a new id")
             }
-            ev_remote::ssh::Refusal::Invalid(error) => error.into(),
+            ev_remote::ssh::Refusal::Invalid(error) => Self::invalid(error.to_string()),
         }
     }
 }

@@ -2337,6 +2337,10 @@ async fn missing_files_and_blobs_are_not_found() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
         assert_eq!(value(response).await["code"], "not_found", "{route}");
     }
+    // a path the caller got wrong is the caller's error, not a server fault.
+    std::os::unix::fs::symlink(root.path(), root.path().join("link")).unwrap();
+    let response = request(app.clone(), "GET", &format!("{path}/files?path=link"), "").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
