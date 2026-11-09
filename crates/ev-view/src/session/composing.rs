@@ -220,7 +220,7 @@ impl SessionView {
         };
         self.confirm = None;
         self.notice = None;
-        let id = self.send_id(&text, &attachments);
+        let id = self.send_id(&text, &attachments, review.as_ref());
         let input = Input {
             id,
             text,
@@ -293,12 +293,18 @@ impl SessionView {
 
     // a failed send keeps its id if its content is unchanged, so a request
     // that reached the server after all is not recorded twice.
-    fn send_id(&mut self, text: &str, attachments: &[ev_protocol::Attachment]) -> String {
+    fn send_id(
+        &mut self,
+        text: &str,
+        attachments: &[ev_protocol::Attachment],
+        review: Option<&ev_protocol::Review>,
+    ) -> String {
         match self.unsent.take() {
             Some(unsent)
                 if unsent.implementation.is_none()
                     && unsent.text == text
-                    && unsent.attachments == attachments =>
+                    && unsent.attachments == attachments
+                    && unsent.review.as_ref() == review =>
             {
                 unsent.id
             }
@@ -1042,6 +1048,34 @@ mod tests {
     use super::*;
     use ev_gui::AppContext as _;
     use serde_json::json;
+
+    #[ev_gui::test]
+    fn failed_review_reuses_id_only_when_comments_are_unchanged(cx: &mut ev_gui::TestAppContext) {
+        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
+        view.update(cx, |view, _| {
+            let review = ev_protocol::Review {
+                comments: vec![ev_protocol::Comment {
+                    kind: ev_protocol::COMMENT_TEXT.into(),
+                    comment: "original".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let failed = Input {
+                id: "failed-review".into(),
+                review: Some(review.clone()),
+                ..Default::default()
+            };
+            view.unsent = Some(failed.clone());
+            assert_eq!(view.send_id("", &[], Some(&review)), failed.id);
+            view.unsent = Some(failed.clone());
+            let mut edited = review;
+            edited.comments[0].comment = "edited".into();
+            assert_ne!(view.send_id("", &[], Some(&edited)), failed.id);
+            view.unsent = Some(failed.clone());
+            assert_ne!(view.send_id("", &[], None), failed.id);
+        });
+    }
 
     #[ev_gui::test]
     fn production_composers_align_and_compact_empty_footer_keeps_controls(

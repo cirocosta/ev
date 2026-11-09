@@ -1338,8 +1338,16 @@ impl Session {
                 "input must have nonempty text or an attachment and fit within 1 MB",
             ));
         }
+        if let Some(review) = &input.review {
+            review.check().map_err(SessionError::invalid)?;
+            input.text = review.text();
+        }
         // a voice delegation needs its text; acknowledging an empty one would lose it.
         voice::prepare_voice_input(&mut input)?;
+        // structured input expands into model text, so bound the final payload too.
+        if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
+            return Err(SessionError::invalid("rendered input must fit within 1 MB"));
+        }
         if input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
         }
@@ -2127,7 +2135,11 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         // an input the journal holds elsewhere, as one a goal queued.
         return Ok(());
     }
-    let recorded: Input = serde_json::from_value(recorded.clone())?;
+    let mut recorded: Input = serde_json::from_value(recorded.clone())?;
+    if input.review.is_some() && recorded.review == input.review {
+        // older servers recorded only the summary; review metadata is canonical.
+        recorded.text.clone_from(&input.text);
+    }
     if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",

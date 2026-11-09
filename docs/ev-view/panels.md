@@ -227,9 +227,9 @@ send and interrupt keys add or cancel it. **Suggest edit** adds a diff-line
 suggestion. Changes puts this input below the diff without closing the pane.
 See [comments.rs](../../crates/ev-view/src/comments.rs).
 
-Adding a comment saves a local draft, not a session message. Your next
-message sends the drafts as one review with that message as its summary.
-The server records the comments so every viewer can show them at their anchors.
+Adding a comment saves a local draft, not a session message. Your next message
+sends the drafts as one review, with an optional summary. The server records
+comments at their anchors and sends their text, quotes, and suggestions to the model.
 
 ```mermaid
 flowchart LR
