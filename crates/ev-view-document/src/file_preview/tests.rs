@@ -10,6 +10,121 @@ fn blocks(source: &str) -> Vec<Block> {
         .collect()
 }
 
+#[ev_gui::test]
+fn fragment_link_jumps_to_virtualized_heading(cx: &mut TestAppContext) {
+    let source = format!(
+        "[Jump](#snapshot-and-coverage)\n\n{}## Snapshot and coverage\n\n{}",
+        "padding\n\n".repeat(100),
+        "after\n\n".repeat(100)
+    );
+    let (preview, cx) = cx.add_window_view(|_, cx| FilePreview::new(source, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        window.draw(cx).clear();
+    });
+    let (from, to) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(0, 0).unwrap(),
+            selection.position_for_test(0, 3).unwrap(),
+        )
+    });
+    drag(cx, from, to);
+    settle(cx);
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.list.logical_scroll_top().item_ix, 0);
+    });
+    let first = cx.debug_bounds("preview-block-0").unwrap();
+    cx.simulate_click(first.origin + point(px(4.), px(12.)), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        assert_eq!(preview.read(cx).list.logical_scroll_top().item_ix, 101);
+    });
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[test]
+fn fragment_links_in_lists_and_tables_navigate_without_a_browser() {
+    for prefix in [
+        "- [Jump](#caf%C3%A9)\n\n",
+        "| [`Jump`](#caf%C3%A9) |\n|---|\n| value |\n\n",
+    ] {
+        let mut app = TestAppContext::single();
+        let source = format!(
+            "{prefix}{}## Café\n\n{}",
+            "padding\n\n".repeat(100),
+            "after\n\n".repeat(100)
+        );
+        let (preview, cx) = app.add_window_view(|_, cx| ready(&source, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let at = preview.read_with(cx, |preview, _| {
+            preview
+                .selection
+                .as_ref()
+                .unwrap()
+                .position_for_test(0, 1)
+                .unwrap()
+        });
+        cx.simulate_click(at, Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert_eq!(
+                preview.read(cx).list.logical_scroll_top().item_ix,
+                101,
+                "{prefix}"
+            );
+            assert!(preview.read(cx).focus.is_focused(window));
+        });
+        assert_eq!(cx.opened_url(), None);
+    }
+}
+
+#[ev_gui::test]
+fn missing_fragments_keep_position_and_empty_fragment_returns_to_top(cx: &mut TestAppContext) {
+    let source = format!("## Heading\n\n{}", "padding\n\n".repeat(100));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        window.draw(cx).clear();
+    });
+    preview.update(cx, |preview, _| {
+        preview.list.scroll_to(ev_gui::ListOffset {
+            item_ix: 30,
+            offset_in_item: px(0.),
+        });
+    });
+    let fragment = preview.read_with(cx, |preview, _| preview.fragment.clone());
+    for url in ["#missing", "#%FF", "#Heading"] {
+        cx.update(|window, cx| {
+            let before = preview.read(cx).list.logical_scroll_top();
+            fragment(url, window, cx);
+            let after = preview.read(cx).list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+    }
+    preview.update(cx, |preview, cx| {
+        search(preview, "padding", cx);
+        preview.prepare_find_reveal(cx);
+    });
+    cx.update(|window, cx| {
+        fragment("#", window, cx);
+        window.draw(cx).clear();
+        assert_eq!(preview.read(cx).list.logical_scroll_top().item_ix, 0);
+    });
+    settle(cx);
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.list.logical_scroll_top().item_ix, 0);
+    });
+}
+
 #[test]
 fn frontmatter_is_not_a_rule_or_setext_heading() {
     let result = blocks(
@@ -198,6 +313,7 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
         .into_iter()
         .map(|block| block.restore(highlights))
         .collect();
+    preview.anchors = anchors::index(&preview.blocks);
     preview.status = None;
     preview.list.reset(preview.blocks.len());
     preview.rebuild_find(cx);

@@ -12,6 +12,7 @@ use crate::{
     selection, theme,
 };
 
+mod anchors;
 mod find;
 mod modal;
 #[cfg(feature = "perf")]
@@ -26,6 +27,8 @@ mod tests;
 
 pub struct FilePreview {
     blocks: Vec<Block>,
+    anchors: std::collections::HashMap<String, usize>,
+    fragment: markdown::Fragment,
     find: find::Find,
     table_namespace: u64,
     find_document_focus: bool,
@@ -69,6 +72,7 @@ impl FilePreview {
                             .into_iter()
                             .map(|block| block.restore(highlights))
                             .collect();
+                        preview.anchors = anchors::index(&preview.blocks);
                         preview.status = preview
                             .blocks
                             .is_empty()
@@ -87,6 +91,8 @@ impl FilePreview {
         });
         Self {
             blocks: Vec::new(),
+            anchors: std::collections::HashMap::new(),
+            fragment: Self::fragment(cx),
             find: find::Find::default(),
             table_namespace: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -109,6 +115,32 @@ impl FilePreview {
             toggle: Self::toggle(cx),
             expand: Self::expand(cx),
         }
+    }
+
+    fn fragment(cx: &mut Context<Self>) -> markdown::Fragment {
+        let me = cx.weak_entity();
+        Rc::new(move |url, window, cx| {
+            let _ = me.update(cx, |preview, cx| {
+                let Some(slug) = anchors::decode(url) else {
+                    return;
+                };
+                let row = if slug.is_empty() {
+                    Some(0)
+                } else {
+                    preview.anchors.get(&slug).copied()
+                };
+                let Some(row) = row.filter(|row| *row < preview.blocks.len()) else {
+                    return;
+                };
+                preview.cancel_find_reveal();
+                preview.list.scroll_to(ev_gui::ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                });
+                preview.focus(window, cx);
+                cx.notify();
+            });
+        })
     }
 
     fn toggle(cx: &mut Context<Self>) -> markdown::Toggle {
@@ -226,6 +258,7 @@ impl Render for FilePreview {
         diagrams.highlights = Some(self.highlights.clone());
         diagrams.images = Some(self.images.clone());
         diagrams.expand = Some(self.expand.clone());
+        diagrams.fragment = Some(self.fragment.clone());
         let me = cx.entity().downgrade();
         let state = self.list.clone();
         let search = Some(self.find_decoration());

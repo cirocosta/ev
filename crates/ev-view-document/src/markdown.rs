@@ -91,7 +91,7 @@ pub struct Inline {
     /// Shared, so each frame hands it to its text element without a copy.
     pub text: SharedString,
     pub spans: Vec<(Range<usize>, Span)>,
-    /// Browser destinations, by the byte ranges of their words.
+    /// Browser or same-document fragment destinations, by their text byte ranges.
     pub links: Vec<(Range<usize>, String)>,
 }
 
@@ -755,7 +755,7 @@ impl Builder {
     fn open_link(&mut self, dest: &str) {
         let span = if dest.starts_with(EV) {
             dest.starts_with(REF).then_some(Span::Ref(self.at))
-        } else if browser_url(dest) {
+        } else if browser_url(dest) || dest.starts_with('#') {
             Some(Span::Link)
         } else if !dest.contains("://") && !dest.starts_with("mailto:") {
             Some(Span::Ref(self.at))
@@ -766,11 +766,11 @@ impl Builder {
             self.open_span(span);
         }
         let start = self.inline().text.len();
-        let url = browser_url(dest).then(|| dest.to_owned());
+        let url = (browser_url(dest) || dest.starts_with('#')).then(|| dest.to_owned());
         self.links.push((span, start, url));
     }
 
-    /// Closes a link; a browser link keeps its destination for clicks.
+    /// Closes a link; supported destinations retain their click targets.
     fn close_link(&mut self) {
         let Some((span, start, url)) = self.links.pop() else {
             return;
@@ -880,6 +880,8 @@ pub struct Diagrams {
     /// The message's refs, which the reader can see and open; `None`
     /// while it streams.
     pub refs: Option<Rc<Refs>>,
+    /// File previews own same-document scrolling; other Markdown has no target.
+    pub(crate) fragment: Option<Fragment>,
     /// The diagrams of the message, which share one scale; found when the
     /// message's blocks are drawn.
     group: Rc<[u64]>,
@@ -911,6 +913,7 @@ impl Diagrams {
             expand: None,
             expand_svg: None,
             refs: None,
+            fragment: None,
             group: Rc::new([]),
             selection: None,
             depth: 0,
@@ -1133,15 +1136,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             head,
             rows,
             widths,
-        } => table::render(
-            aligns,
-            head,
-            rows,
-            widths,
-            diagrams.selection.as_ref(),
-            diagrams.preview_width,
-            diagrams.preview_namespace,
-        ),
+        } => table::render(aligns, head, rows, widths, diagrams),
     }
 }
 
@@ -1527,7 +1522,12 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .clone()
         .map(|selection| (selection.join(), selection));
     let reveal = diagrams.reveal.clone();
-    let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
+    let clicks = clicks(
+        inline,
+        diagrams.refs.as_ref(),
+        diagrams.selection.as_ref(),
+        diagrams.fragment.as_ref(),
+    );
     if code.is_empty() {
         let text = StyledText::new(shared.clone()).with_highlights(highlights);
         let text = match reveal {
@@ -1657,8 +1657,11 @@ fn browser_url(url: &str) -> bool {
             .any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
+pub(crate) type Fragment = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 enum LinkTarget {
     Browser(String),
+    Fragment(String),
     Ref(usize),
 }
 
@@ -1671,6 +1674,7 @@ pub(super) struct Clicks {
     /// The refs whose runs show on hover.
     tips: Vec<(Range<usize>, usize)>,
     refs: Option<Rc<Refs>>,
+    fragment: Option<Fragment>,
     /// A drag that selects text ends in no click.
     selection: Option<Selection>,
 }
@@ -1680,6 +1684,7 @@ pub(super) fn clicks(
     inline: &Inline,
     refs: Option<&Rc<Refs>>,
     selection: Option<&Selection>,
+    fragment: Option<&Fragment>,
 ) -> Option<Clicks> {
     let named: Vec<_> = match refs {
         Some(refs) => ref_ranges(inline)
@@ -1694,13 +1699,24 @@ pub(super) fn clicks(
     let mut targets: Vec<_> = inline
         .links
         .iter()
-        .map(|(range, url)| (range.clone(), LinkTarget::Browser(url.clone())))
+        .filter_map(|(range, url)| {
+            let target = if url.starts_with('#') {
+                fragment?;
+                LinkTarget::Fragment(url.clone())
+            } else {
+                LinkTarget::Browser(url.clone())
+            };
+            Some((range.clone(), target))
+        })
         .chain(
             named
                 .iter()
                 .map(|(range, at)| (range.clone(), LinkTarget::Ref(*at))),
         )
         .collect();
+    if targets.is_empty() {
+        return None;
+    }
     targets.sort_by_key(|(range, _)| range.start);
     // the first ref's place and the destinations tell apart paragraphs
     // with the same text.
@@ -1718,6 +1734,7 @@ pub(super) fn clicks(
         targets,
         tips: named,
         refs: refs.cloned(),
+        fragment: fragment.cloned(),
         selection: selection.cloned(),
     })
 }
@@ -1731,6 +1748,7 @@ impl Clicks {
             targets,
             tips,
             refs,
+            fragment,
             selection,
         } = self;
         let open = refs.clone();
@@ -1741,6 +1759,11 @@ impl Clicks {
                 }
                 match &targets[ix] {
                     LinkTarget::Browser(url) => cx.open_url(url),
+                    LinkTarget::Fragment(url) => {
+                        if let Some(fragment) = &fragment {
+                            fragment(url, window, cx);
+                        }
+                    }
                     LinkTarget::Ref(at) => {
                         if let Some(refs) = &open {
                             (refs.open)(*at, window, cx);

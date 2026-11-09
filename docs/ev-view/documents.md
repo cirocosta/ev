@@ -26,7 +26,7 @@ preview preparation. See [Architecture](architecture.md) for crate boundaries.
 
 `parse` in [markdown.rs](../../crates/ev-view-document/src/markdown.rs)
 uses `pulldown-cmark` with tables and strikethrough. `Inline` holds text,
-styled byte ranges, and web or mail URLs keyed by the link text's byte range.
+styled byte ranges, and browser or fragment destinations keyed by link text's byte range.
 
 | Function | Used for | Behavior |
 | --- | --- | --- |
@@ -45,19 +45,19 @@ as checked by `ev_validate::fence_closed`.
 ### Links and references
 
 Only `http`, `https`, and `mailto` links without control characters go to
-your default browser or mail app (`browser_url`). A link to `ev:ref/...`
-becomes `Span::Ref`, a ref: a statement in the answer that the server links
-to its supporting shell run. A resolved ref shows the run's last output lines
-on hover; clicking opens the run ([refs.rs](../../crates/ev-view/src/refs.rs)).
-Unresolved references keep a faint underline but have no hover card or
-click action. Other `ev:` links show plain words.
+your default browser or mail app (`browser_url`). Links to `ev:ref/...`
+mark claims supported by shell runs: hover for output, click to open the run
+([refs.rs](../../crates/ev-view/src/refs.rs)). Unresolved refs are underlined
+but inactive; other `ev:` links show plain words.
 
-The viewer never sends relative links to the operating system. Only links
-the server marks as workspace file paths show **Open file in workspace**
-on hover and open at the marked line. Other relative links keep a faint
-underline but do nothing.
-[session/files.rs](../../crates/ev-view/src/session/files.rs) opens files;
-[drawing.rs](../../crates/ev-view/src/session/drawing.rs) builds their cards.
+File previews handle `#heading` links; conversations do not. IDs lowercase rendered
+text, keep letters/numbers/underscores/hyphens, replace spaces with hyphens, and
+suffix collisions with `-1`, `-2`, etc. This is close to GitHub, not exact Unicode
+compatibility. Percent-encoded UTF-8 decodes once; `#` returns to the top, and
+unknown IDs do nothing. Nested headings jump to their enclosing quote/list row.
+
+Relative links never reach the operating system. Only server-marked workspace paths show **Open file in workspace** and open at the marked line.
+[session/files.rs](../../crates/ev-view/src/session/files.rs) opens files; [drawing.rs](../../crates/ev-view/src/session/drawing.rs) builds their cards. Other relative links stay underlined but inactive.
 Dragging to select text does not also activate a link.
 
 ### HTML and frontmatter
