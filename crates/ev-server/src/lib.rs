@@ -222,11 +222,9 @@ where
     let background = app.background.clone();
     let background_result = tokio::task::spawn_blocking(move || background.shutdown())
         .await
-        .map_err(|error| ServerError::internal(error.to_string()))
+        .map_err(ServerError::from)
         .and_then(|result| result.map_err(Into::into));
-    let notices_result = notices
-        .await
-        .map_err(|error| ServerError::internal(error.to_string()));
+    let notices_result = notices.await.map_err(ServerError::from);
     let ssh = app.ssh.clone();
     let workers = app.workers.clone();
     let host_result = tokio::task::spawn_blocking(move || {
@@ -236,11 +234,11 @@ where
         }
     })
     .await
-    .map_err(|error| ServerError::internal(error.to_string()));
+    .map_err(ServerError::from);
     let sessions = app.sessions.clone();
     let sessions_result = tokio::task::spawn_blocking(move || sessions.shutdown())
         .await
-        .map_err(|error| ServerError::internal(error.to_string()))
+        .map_err(ServerError::from)
         .and_then(|result| result.map_err(Into::into));
     let mut listener_error = ended.and_then(|result| listener_result(result).err());
     while let Some(result) = listeners.join_next().await {
@@ -264,9 +262,7 @@ where
 fn listener_result(
     result: Result<std::io::Result<()>, tokio::task::JoinError>,
 ) -> Result<(), ServerError> {
-    result
-        .map_err(|error| ServerError::internal(error.to_string()))?
-        .map_err(Into::into)
+    result?.map_err(Into::into)
 }
 
 #[allow(clippy::too_many_lines)] // process composition is centralized here

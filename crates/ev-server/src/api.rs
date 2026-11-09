@@ -52,9 +52,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         stream,
     };
     match route.handler {
-        Handler::Blocking(handler) => tokio::task::spawn_blocking(move || handler(&call))
-            .await
-            .map_err(|e| ServerError::internal(e.to_string()))?,
+        Handler::Blocking(handler) => tokio::task::spawn_blocking(move || handler(&call)).await?,
         Handler::Async(handler) => handler(call).await,
     }
 }

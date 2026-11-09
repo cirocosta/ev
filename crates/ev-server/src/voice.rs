@@ -95,8 +95,7 @@ impl Service {
                     },
                 ))
             })
-            .await
-            .map_err(|e| ServerError::internal(e.to_string()))??;
+            .await??;
             realtime
                 .validate()
                 .map_err(|e| ServerError::invalid(e.to_string()))?;

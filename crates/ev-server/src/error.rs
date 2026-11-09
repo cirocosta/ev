@@ -62,6 +62,14 @@ impl From<std::io::Error> for ServerError {
         Self::internal(e.to_string())
     }
 }
+/// A worker that panicked or was cancelled. The cause goes to the log:
+/// a panic's text may name local paths, which a caller must not read.
+impl From<tokio::task::JoinError> for ServerError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        eprintln!("ev: request worker failed: {error}");
+        Self::internal("the request's worker failed; see the server log")
+    }
+}
 impl From<ev_session::SessionError> for ServerError {
     fn from(e: ev_session::SessionError) -> Self {
         use ev_session::ErrorCode;

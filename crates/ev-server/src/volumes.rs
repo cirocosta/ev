@@ -54,9 +54,7 @@ pub(crate) fn export(call: Call) -> Pending {
 async fn export_tar(app: App, handle: String) -> Result<Response, ServerError> {
     let manager = app.sessions.clone();
     let checked = handle.clone();
-    tokio::task::spawn_blocking(move || manager.exportable(&checked))
-        .await
-        .map_err(|e| ServerError::internal(e.to_string()))??;
+    tokio::task::spawn_blocking(move || manager.exportable(&checked)).await??;
     let (sender, receiver) = tokio::sync::mpsc::channel::<io::Result<Bytes>>(4);
     let manager = app.sessions.clone();
     tokio::task::spawn_blocking(move || {
@@ -131,8 +129,7 @@ async fn upload_tar(
         let labels = std::collections::BTreeMap::from([("origin".into(), "upload".into())]);
         manager.upload_volume(&handle, labels, archive)
     })
-    .await
-    .map_err(|e| ServerError::internal(e.to_string()))??;
+    .await??;
     Ok(json_response(json!(describe(&volume))))
 }
 

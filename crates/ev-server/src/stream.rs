@@ -33,16 +33,13 @@ impl Source {
 pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response, ServerError> {
     let sessions = app.sessions.clone();
     let attach_id = id.clone();
-    let attached = tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after))
-        .await
-        .map_err(|error| ServerError::internal(error.to_string()))??;
+    let attached =
+        tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after)).await??;
     Ok(follow(app, id, attached))
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
-    let mut watcher = tokio::task::spawn_blocking(move || store.watch(after))
-        .await
-        .map_err(|error| ServerError::internal(error.to_string()))??;
+    let mut watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
     let mut replay = std::mem::take(&mut watcher.replay)
         .into_iter()
         .map(|version| json!(version))

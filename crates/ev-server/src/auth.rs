@@ -34,8 +34,7 @@ pub(crate) async fn authenticate(
         return Err(unauthorized("missing or wrong token"));
     };
     tokio::task::spawn_blocking(move || owners.check(remote))
-        .await
-        .map_err(|e| ServerError::internal(e.to_string()))?
+        .await?
         .map_err(|_| unauthorized("caller is not a device of this server's owner"))?;
     Ok(Admission::OwnerDevice)
 }
