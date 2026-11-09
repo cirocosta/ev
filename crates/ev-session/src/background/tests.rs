@@ -725,6 +725,24 @@ fn panicking_background_provider_returns_without_waiting_for_timeout() {
 }
 
 #[test]
+fn a_deleted_sessions_companion_goes_on_the_next_pass() {
+    let (root, manager, background) = fixture(Script::default(), 10);
+    let id = new_id();
+    let directory = manager.config.directory.join("companions");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(format!("{}.jsonl", ev_protocol::companion_id(&id)));
+    fs::write(&path, b"").unwrap();
+    // queued without the slot, which a pass may hold through model calls.
+    let slot = lock(&background.slot);
+    background.remove_companion(&id).unwrap();
+    assert!(path.exists());
+    drop(slot);
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert!(!path.exists());
+    cleanup(root, manager, background);
+}
+
+#[test]
 fn already_audited_cold_session_is_not_loaded_by_periodic_tick() {
     let (root, manager, background, auditor) = audit_fixture(false);
     let id = new_id();

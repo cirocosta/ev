@@ -70,6 +70,8 @@ pub struct Background {
     /// When background runs started, for the hourly budget.
     runs: Mutex<Vec<Time>>,
     companions: Mutex<HashMap<String, Arc<Mutex<Companion>>>>,
+    /// Deleted sessions whose companions the next pass removes.
+    removals: Mutex<Vec<String>>,
     slot: Mutex<()>,
     stopped: AtomicBool,
     wake_version: AtomicU64,
@@ -101,6 +103,7 @@ impl Background {
             config,
             runs: Mutex::default(),
             companions: Mutex::default(),
+            removals: Mutex::default(),
             slot: Mutex::new(()),
             stopped: AtomicBool::new(false),
             wake_version: AtomicU64::new(0),
@@ -215,9 +218,17 @@ impl Background {
     }
     /// Removes the private observer journal after its root is deleted. The
     /// scheduler slot excludes an in-flight observer while resources close.
-    pub fn remove_companion(&self, id: &str, cancel: &AtomicBool) -> Result<()> {
+    /// Removes a deleted session's companion on the worker's next pass,
+    /// which it wakes for. The caller does not wait for the slot, which a
+    /// pass can hold through model calls.
+    pub fn remove_companion(&self, id: &str) -> Result<()> {
         validate_id(id)?;
-        let _slot = self.acquire(&self.slot, cancel)?;
+        lock(&self.removals).push(id.to_owned());
+        self.wake();
+        Ok(())
+    }
+    /// Closes and deletes the companion of `id`; the caller holds the slot.
+    fn discard_companion(&self, id: &str) -> Result<()> {
         let companion = lock(&self.companions).remove(id);
         if let Some(companion) = companion {
             lock(&companion).journal.close()?;
@@ -323,6 +334,11 @@ impl Background {
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         self.manager.resume_bug_reports()?;
         let _slot = self.acquire(&self.slot, cancel)?;
+        for id in std::mem::take(&mut *lock(&self.removals)) {
+            if let Err(error) = self.discard_companion(&id) {
+                eprintln!("ev: companion cleanup for session {id}: {error}");
+            }
+        }
         // the slot keeps observers out while unloaded sessions' companion
         // journals close; the next observation opens them again.
         {

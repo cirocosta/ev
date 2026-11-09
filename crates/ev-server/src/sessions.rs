@@ -221,7 +221,8 @@ pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
 pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
     call.app.sessions.delete(id)?;
-    remove_companion(&call.app, id);
+    // the delete has succeeded; the background removes the companion.
+    call.app.background.remove_companion(id)?;
     Ok(done())
 }
 pub(crate) fn fork(call: &Call) -> Reply {
@@ -344,19 +345,6 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
     let (_, root) = skill(call)?;
     let (data, mime) = crate::files::image(&root, call.query("path"))?;
     Ok(bytes_response(data, mime, "no-store"))
-}
-
-/// Removes a deleted session's companion once any background pass ends;
-/// the delete has already succeeded, so the response does not wait.
-fn remove_companion(app: &crate::App, id: &str) {
-    let background = app.background.clone();
-    let id = id.to_owned();
-    tokio::runtime::Handle::current().spawn_blocking(move || {
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        if let Err(error) = background.remove_companion(&id, &cancel) {
-            eprintln!("ev: companion cleanup for session {id}: {error}");
-        }
-    });
 }
 
 #[derive(Default, Deserialize)]
