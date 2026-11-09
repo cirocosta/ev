@@ -235,6 +235,17 @@ impl Host {
             .map_err(|error| Box::new(error) as Error)
     }
 }
+/// The `voice.record` command of an event a remote session records. The
+/// voice owner's event names its utterance too, which the command, strict
+/// about its fields, does not take.
+fn remote_voice(event: Value) -> Result<ev_protocol::command::VoiceEvent, Error> {
+    let voice: ev_protocol::Voice = serde_json::from_value(event)?;
+    Ok(ev_protocol::command::VoiceEvent {
+        action: voice.action,
+        role: voice.role,
+        text: voice.text,
+    })
+}
 impl VoiceHost for Host {
     fn context(&self, machine: &str, session: &str) -> Result<String, Error> {
         if let Some(client) = self.remote(machine, "voice-context")? {
@@ -284,7 +295,7 @@ impl VoiceHost for Host {
         if let Some(client) = self.remote(machine, client)? {
             client.record_voice_with_timeout(
                 session,
-                &serde_json::from_value(event)?,
+                &remote_voice(event)?,
                 Duration::from_secs(5),
             )?;
         } else {
@@ -301,7 +312,7 @@ impl VoiceHost for Host {
         timeout: Duration,
     ) -> Result<(), Error> {
         if let Some(client) = self.remote(machine, client)? {
-            client.record_voice_with_timeout(session, &serde_json::from_value(event)?, timeout)?;
+            client.record_voice_with_timeout(session, &remote_voice(event)?, timeout)?;
         } else {
             self.sessions.get(session)?.record_voice(client, event)?;
         }

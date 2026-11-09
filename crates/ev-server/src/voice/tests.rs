@@ -210,3 +210,16 @@ async fn internal_relay_resynchronizes_after_lag_and_keeps_forwarding() {
     drop(input);
     relay.await.unwrap();
 }
+
+#[test]
+fn remote_utterance_keeps_only_the_commands_fields() {
+    // the voice owner names each utterance; the command refuses fields it
+    // does not define, so a remote session would record no utterance.
+    let event =
+        serde_json::json!({"action":"utterance","role":"user","text":"hi","utterance_id":"u-1"});
+    let command = remote_voice(event).unwrap();
+    assert_eq!(
+        serde_json::to_value(command).unwrap(),
+        serde_json::json!({"action":"utterance","role":"user","text":"hi"})
+    );
+}
