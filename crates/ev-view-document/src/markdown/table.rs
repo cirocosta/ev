@@ -499,6 +499,7 @@ fn filled(
     color: Rgba,
     selection: Option<&crate::selection::Selection>,
     join: crate::selection::Join,
+    fragment: Option<&super::Fragment>,
 ) -> super::code_text::CodeText {
     let code = cell
         .spans
@@ -508,7 +509,7 @@ fn filled(
         .collect();
     let content = cell.text.clone();
     let text = cell_text(cell, content.clone(), base, color);
-    let clicks = super::clicks(cell, None, selection);
+    let clicks = super::clicks(cell, None, selection, fragment);
     // hold the cell's place in reading order: its element is built at layout.
     let selection =
         selection.map(|selection| (selection.reserve(content.clone(), join), selection.clone()));
@@ -551,10 +552,11 @@ pub(super) fn render(
     head: &[Inline],
     rows: &[Vec<Inline>],
     widths: &Widths,
-    selection: Option<&crate::selection::Selection>,
-    preview_width: Option<f32>,
-    preview_namespace: Option<u64>,
+    diagrams: &super::Diagrams,
 ) -> AnyElement {
+    let selection = diagrams.selection.as_ref();
+    let preview_width = diagrams.preview_width;
+    let preview_namespace = diagrams.preview_namespace;
     let key = preview_namespace
         .zip(selection.and_then(crate::selection::Selection::next_refill_index))
         .map_or_else(
@@ -606,7 +608,14 @@ pub(super) fn render(
                                 _ => (cell_div, TextAlign::Left),
                             };
                             let join = join(header, c).aligned(align);
-                            cell_div.child(filled(cell, base, color, selection, join))
+                            cell_div.child(filled(
+                                cell,
+                                base,
+                                color,
+                                selection,
+                                join,
+                                diagrams.fragment.as_ref(),
+                            ))
                         }),
                 ),
         )

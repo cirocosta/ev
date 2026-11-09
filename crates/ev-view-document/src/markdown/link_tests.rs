@@ -198,6 +198,8 @@ fn unsupported_link_schemes_never_launch(cx: &mut TestAppContext) {
         "ssh://example.com",
         "javascript:alert(1)",
         "ev:unknown",
+        "#heading",
+        "relative.md#heading",
     ] {
         let cx = document(cx, &format!("[documentation]({url})"), Diagrams::default());
         click(cx, 25., 32.);
