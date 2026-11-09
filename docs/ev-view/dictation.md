@@ -91,13 +91,13 @@ polling live in
 keycodes and modifiers, not the text of unrelated keystrokes. Dictation sends
 your recorded audio to ChatGPT's transcription service at `chatgpt.com`.
 
-Without a local signing identity, `make install` signs the app ad hoc (with
-no certificate) through [install.sh](../../packaging/macos/install.sh), using
-the bundle identifier `dev.ev.view`. macOS can then treat each rebuild as a
-different app and drop its permission grants. For a stable local signing
-identity, follow [macOS packaging](development.md#macos-packaging). Its
-`make signing-setup` step changes your login Keychain and code-signing trust.
-Ordinary builds do not create a certificate.
+Run `make signing-setup` once per macOS user account for stable local signing;
+see [macOS packaging](development.md#macos-packaging). Setup changes your login
+Keychain and code-signing trust. Later installs discover that identity across
+clones without per-checkout setup. If absent, `make install` signs ad hoc and
+warns; macOS can then drop permission grants after rebuilds. The bundle ID stays
+`dev.ev.view`. Ordinary builds never create certificates or change trust.
+`make dev-install` adds debug information but uses the same signing policy.
 
 If Accessibility shows ev enabled but the viewer still asks for access:
 

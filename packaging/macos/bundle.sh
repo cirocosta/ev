@@ -53,18 +53,10 @@ assemble_app() {
     codesign --verify --deep --strict --verbose=2 "$app"
 }
 
-# signing_identity ROOT: a configured identity must exist; none means ad hoc.
+# signing_identity ROOT: share local default discovery with development installs.
 signing_identity() {
-    case "${SIGN_IDENTITY-}" in
-    '' | -)
-        echo 'bundle: signing ad hoc; privacy grants may not survive an update' >&2
-        printf '%s' '-'
-        ;;
-    *)
-        "$1/packaging/macos/signing.sh" check "$SIGN_IDENTITY" ||
-            fail "configured signing identity is unavailable: $SIGN_IDENTITY"
-        ;;
-    esac
+    "$1/packaging/macos/signing.sh" resolve "${SIGN_IDENTITY-}" ||
+        fail 'could not resolve signing identity'
 }
 
 main() {

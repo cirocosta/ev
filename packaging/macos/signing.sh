@@ -1,5 +1,5 @@
 #!/bin/bash
-# reuse one local identity; never silently replace a key or fall back to ad-hoc.
+# reuse one local identity; never create keys or trust material during installs.
 set -euo pipefail
 
 name='ev Local Code Signing'
@@ -8,27 +8,42 @@ keychain="$HOME/Library/Keychains/login.keychain-db"
 security=${SECURITY:-/usr/bin/security}
 
 identity() {
-    "$security" find-identity -v -p codesigning | awk -v name="$1" '
+    local identities
+    identities=$("$security" find-identity -v -p codesigning) || return 3
+    printf '%s\n' "$identities" | awk -v name="$1" '
         { label=$0; sub(/^[^"]*"/, "", label); sub(/"[^"]*$/, "", label) }
         $2 == name || label == name { hash=$2; count++ }
-        END { if (count == 1) print hash; else exit 1 }'
+        END { if (count == 1) print hash; else exit (count == 0 ? 1 : 2) }'
 }
 
-if [[ ${1:-} == check ]]; then
-    # callers handle an empty or `-` identity themselves, so the warning for
-    # ad-hoc signing lives there.
-    # print the certificate hash, so a name shared by two certificates cannot
-    # pick one silently.
-    if ! hash=$(identity "${2:-$name}"); then
-        echo "No unique valid signing identity: ${2:-$name}" >&2
-        echo 'Run make signing-setup once, or supply SIGN_IDENTITY with an existing code-signing identity.' >&2
-        exit 1
+adhoc() {
+    echo 'warning: signing ad hoc; Accessibility and Microphone grants can be lost after a rebuild.' >&2
+    echo 'warning: run make signing-setup once on this Mac to keep them across installs.' >&2
+    printf '%s\n' '-'
+}
+
+if [[ ${1:-} == check || ${1:-} == resolve ]]; then
+    # an explicit dash opts out; an empty install setting discovers the default.
+    if [[ $1 == resolve && ${2:-} == - ]]; then
+        adhoc
+        exit 0
     fi
-    printf '%s\n' "$hash"
+    if hash=$(identity "${2:-$name}"); then
+        printf '%s\n' "$hash"
+    else
+        status=$?
+        if [[ $1 == resolve && -z ${2:-} && $status == 1 ]]; then
+            adhoc
+        else
+            echo "No unique valid signing identity: ${2:-$name} (lookup status $status)" >&2
+            echo 'Run make signing-setup once, or supply SIGN_IDENTITY with an existing code-signing identity.' >&2
+            exit 1
+        fi
+    fi
     exit 0
 fi
 if [[ ${1:-} != setup ]]; then
-    echo "usage: $0 setup | check [identity]" >&2
+    echo "usage: $0 setup | check [identity] | resolve [identity]" >&2
     exit 1
 fi
 

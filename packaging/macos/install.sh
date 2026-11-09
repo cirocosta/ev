@@ -47,21 +47,11 @@ cleanup() {
     if [ -n "$wrapper" ]; then rm -f "$wrapper"; fi
 }
 
-# signing_identity ROOT: the certificate to sign with. A configured identity must
-# exist before anything is replaced; without one, sign ad hoc and warn, so a plain
-# make install keeps working. The check prints the pinned certificate hash.
+# signing_identity ROOT: resolve a stable local default or an explicit override.
+# a missing default may sign ad hoc; an invalid override or lookup fails closed.
 signing_identity() {
-    case "${SIGN_IDENTITY-}" in
-    '' | -)
-        echo 'warning: signing ad hoc; Accessibility and Microphone grants can be lost after a rebuild.' >&2
-        echo 'warning: run make signing-setup once to keep them across installs.' >&2
-        printf '%s' '-'
-        ;;
-    *)
-        "$1/packaging/macos/signing.sh" check "$SIGN_IDENTITY" ||
-            die "configured signing identity is unavailable: $SIGN_IDENTITY"
-        ;;
-    esac
+    "$1/packaging/macos/signing.sh" resolve "${SIGN_IDENTITY-}" ||
+        die 'could not resolve signing identity'
 }
 
 # stage_app ROOT APP CLI: assemble and sign the bundle without touching the install.
