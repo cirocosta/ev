@@ -17,9 +17,9 @@ session's journal, the server's append-only durable record. For the agent's
 shell output in the session feed, read [Feed](feed.md).
 
 The terminal occupies a tab in the workbench, the viewer's columns and tabs.
-The header labels the shell **viewer-local**, shows its starting directory,
-and names the session's machine for both local and remote sessions. That
-machine name is context, not the shell's location.
+The bottom status line labels the shell **viewer-local**, shows its starting
+directory, and names the session's machine for both local and remote sessions.
+That machine name is context, not the shell's location.
 
 `Surface::Terminal` in
 [workbench.rs](../../crates/ev-view/src/root/workbench.rs) represents the tab;
@@ -243,9 +243,11 @@ shell or native font alignment.
 ## Pitfalls and invariants
 
 - Treat the terminal as local access to the viewer's machine, regardless of
-  the session machine named in its header or environment.
+  the session machine named in its status line or environment.
 - A terminal tab is not saved with the workbench. Reopening the viewer does
   not restore its shell; Ctrl-Backtick opens a new terminal.
-- After a shell exits, the grid keeps its last contents and the header
-  reports how it ended. Ctrl-Backtick selects another live terminal in the
-  column or starts a fresh one; it does not restart the exited process.
+- A shell exit with any numeric status closes its terminal tab. This includes
+  Ctrl-D after Ctrl-C, when the shell can return status 130. Signal terminations
+  keep the grid's last contents, with the outcome in the bottom status line.
+  Ctrl-Backtick selects another live terminal in the column or starts a fresh
+  one; it does not restart the exited process.

@@ -2,7 +2,7 @@
 //!
 //! A terminal is a surface, so it gets a tab in a column and the focus the
 //! workbench already tracks. Its shell belongs to the viewer, which is why it
-//! dies with the tab, and why the header says `viewer-local` and names the
+//! dies with the tab, and why the status line says `viewer-local` and names the
 //! session's machine beside it: a session on another machine is not where this
 //! shell runs.
 
@@ -109,9 +109,31 @@ impl Root {
             ("EV_SESSION_MACHINE".to_owned(), owner.0.clone()),
         ];
         let entity = cx.new(|cx| PaneTerminal::start(cx, origin, START, Metrics::default(), env));
+        let surface = Surface::Terminal {
+            owner: owner.clone(),
+            id: id.clone(),
+        };
+        cx.observe(&entity, move |root, terminal, cx| {
+            root.terminal_ended(&surface, terminal.read(cx).exit(), cx);
+        })
+        .detach();
         self.terminals.insert(id.clone(), entity);
         let surface = self.workbench.open_terminal(owner, id);
         self.activate_surface(&surface, cx);
+    }
+
+    pub(super) fn terminal_ended(
+        &mut self,
+        surface: &Surface,
+        ending: Option<ev_view_terminal::Ending>,
+        cx: &mut Context<Self>,
+    ) {
+        // EOF can return the last command's status, including 130 after Ctrl-C.
+        if matches!(ending, Some(ev_view_terminal::Ending::Code(_))) {
+            self.close_surface(surface, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Where a terminal opens: the session's directory when that session runs
@@ -199,7 +221,6 @@ impl Root {
             .capture_any_mouse_down(cx.listener(move |root, _, window, cx| {
                 root.select_surface(&select, window, cx);
             }))
-            .child(terminal_header(detail, note))
             .child(
                 div()
                     .flex()
@@ -248,6 +269,7 @@ impl Root {
                         terminal: terminal.clone(),
                     }),
             )
+            .child(terminal_status(detail, note))
             .into_any_element()
     }
 
@@ -260,8 +282,8 @@ impl Root {
     }
 }
 
-/// The line above a terminal: where it runs, and how its shell ended.
-fn terminal_header(detail: String, note: Option<String>) -> ev_gui::Div {
+/// The bottom status line: where it runs, and how its shell ended.
+fn terminal_status(detail: String, note: Option<String>) -> ev_gui::Div {
     div()
         .flex()
         .flex_none()
@@ -269,7 +291,7 @@ fn terminal_header(detail: String, note: Option<String>) -> ev_gui::Div {
         .gap_2()
         .h(px(24.))
         .px_3()
-        .border_b_1()
+        .border_t_1()
         .border_color(theme::border())
         .font_family(theme::MONO)
         .text_size(px(11.))

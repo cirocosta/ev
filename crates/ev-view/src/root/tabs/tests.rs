@@ -793,6 +793,44 @@ fn the_strip_and_a_lone_tab_never_split(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn shell_exit_codes_close_terminal_and_restore_session_focus() {
+    for code in [0, 1, 130] {
+        let mut cx = TestAppContext::single();
+        let root = tabs_root(&mut cx, 5..6);
+        root.update(&mut cx, |root, cx| {
+            let key = ("mac".into(), format!("{:032x}", 5));
+            root.select_tab(&key, cx);
+            let surface = root.workbench.open_terminal(&key, "test-terminal".into());
+            root.activate_surface(&surface, cx);
+            root.composer_focus = None;
+            root.terminal_ended(&surface, Some(ev_view_terminal::Ending::Code(code)), cx);
+            assert_eq!(
+                root.workbench.focused,
+                Some(Surface::Session(key)),
+                "exit {code}"
+            );
+            assert!(root.composer_focus.is_some());
+        });
+    }
+}
+
+#[test]
+fn signal_exit_keeps_terminal_open() {
+    let mut cx = TestAppContext::single();
+    let root = tabs_root(&mut cx, 5..6);
+    root.update(&mut cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        let surface = root.workbench.open_terminal(&key, "test-terminal".into());
+        root.activate_surface(&surface, cx);
+        for ending in [None, Some(ev_view_terminal::Ending::Signal)] {
+            root.terminal_ended(&surface, ending, cx);
+            assert_eq!(root.workbench.focused, Some(surface.clone()));
+        }
+    });
+}
+
+#[test]
 fn closing_terminal_returns_keyboard_focus_to_session() {
     let mut cx = TestAppContext::single();
     let root = tabs_root(&mut cx, 5..6);
