@@ -483,7 +483,10 @@ fn a_program_step_with_no_real_wait_never_starts() {
     assert!(!ran.exists());
     // nothing waits on the answer to a poll, so zero stays a plain check.
     let run = call("shell", json!({"command":"exit 4","yield_ms":100}));
-    assert!(!tools.execute_structured(&run, &off).0.failed);
+    let (result, _) = tools.execute_structured(&run, &off);
+    let started = result.facts.unwrap().shell.unwrap();
+    // a valid wait admits the shell; it does not promise completion within 100 ms.
+    assert_eq!(started.id, "sh1");
     let poll = call("shell", json!({"action":"poll","id":"sh1","yield_ms":0}));
     assert!(!tools.execute_structured(&poll, &off).0.failed);
 }
