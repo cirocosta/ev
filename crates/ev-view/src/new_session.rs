@@ -170,6 +170,9 @@ impl NewSession {
         let editor = session.read(cx).composer_editor();
         let send = session.read(cx).initial_send_focus();
         let git = GitForm::new(cx);
+        for field in git.editors() {
+            field.update(cx, |editor, _| editor.set_tab_stop(true));
+        }
         let directory = cx.new(|cx| {
             Editor::new("~/work/repo or absolute path (spaces allowed)", cx).single_line()
         });
@@ -834,6 +837,12 @@ impl NewSession {
     fn git_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         use crate::forms::{field, input};
         div()
+            .tab_group()
+            .capture_key_down(ev_view_ui::controls::plain_tab_navigation)
+            .capture_action(cx.listener(|_, _: &crate::editor::Complete, window, cx| {
+                window.focus_next();
+                cx.stop_propagation();
+            }))
             .px(px(theme::READING_INSET))
             .flex()
             .flex_col()
@@ -852,15 +861,20 @@ impl NewSession {
                     .gap_2()
                     .child(
                         button("add-git-copy", "Add copy")
+                            .tab_index(0)
+                            .focus(|button| button.border_color(theme::accent()))
                             .on_click(cx.listener(|this, _, _, cx| this.add_git(cx))),
                     )
-                    .child(button("cancel-git-copy", "Cancel").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.git.open = false;
-                            this.focus = Focus::Prompt;
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        button("cancel-git-copy", "Cancel")
+                            .tab_index(0)
+                            .focus(|button| button.border_color(theme::accent()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git.open = false;
+                                this.focus = Focus::Prompt;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -1590,6 +1604,47 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear();
             assert!(draft.read(cx).send.is_focused(window));
+        });
+    }
+
+    #[ev_gui::test]
+    fn git_form_tab_moves_between_fields(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft.git.open = true;
+            draft.focus = Focus::Git;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        for (key, index) in [("tab", 1), ("tab", 2), ("shift-tab", 1), ("shift-tab", 0)] {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                assert!(
+                    draft.read(cx).git.editors()[index]
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        }
+        // both actions participate in traversal, and Cancel works without a mouse.
+        for _ in 0..4 {
+            cx.simulate_keystrokes("tab");
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::KeyUp(ev_gui::KeyUpEvent {
+                    keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
+                }),
+                cx,
+            );
+            assert!(!draft.read(cx).git.open);
         });
     }
 
