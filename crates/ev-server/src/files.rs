@@ -146,8 +146,11 @@ pub(crate) fn all(root: &str) -> Result<Value, ServerError> {
             if tag == b"R " || deleted.contains(name) {
                 continue;
             }
-            let name = std::str::from_utf8(name)
-                .map_err(|_| ServerError::invalid("workspace contains a non-UTF-8 file name"))?;
+            // a name that is not UTF-8 cannot be asked for: left out, so
+            // that one such file does not fail the whole listing.
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
             if names.len() == MAX_PATHS {
                 truncated = true;
                 break;
@@ -161,7 +164,7 @@ pub(crate) fn all(root: &str) -> Result<Value, ServerError> {
     let root = open(root, "", true)?;
     let mut names = Vec::new();
     let mut truncated = false;
-    walk(&root, "", 0, &mut names, &mut truncated)?;
+    walk(&root, "", 0, &mut names, &mut truncated, &mut 0)?;
     Ok(json!({"files":names,"truncated":truncated}))
 }
 fn walk(
@@ -170,8 +173,11 @@ fn walk(
     depth: usize,
     names: &mut Vec<String>,
     truncated: &mut bool,
+    directories: &mut usize,
 ) -> Result<(), ServerError> {
-    if depth > 64 {
+    // files are bounded by count; a tree of empty directories has none.
+    *directories += 1;
+    if depth > 64 || *directories > MAX_PATHS {
         *truncated = true;
         return Ok(());
     }
@@ -194,7 +200,14 @@ fn walk(
             else {
                 continue;
             };
-            walk(&File::from(fd), &path, depth + 1, names, truncated)?;
+            walk(
+                &File::from(fd),
+                &path,
+                depth + 1,
+                names,
+                truncated,
+                directories,
+            )?;
         } else {
             names.push(path);
         }
@@ -206,10 +219,10 @@ fn directory(parent: &File) -> Result<Vec<(String, bool)>, ServerError> {
     let mut names = Vec::new();
     for entry in entries.take(MAX_PATHS + 1) {
         let entry = entry.map_err(std::io::Error::from)?;
-        let name = entry
-            .file_name()
-            .to_str()
-            .map_err(|_| ServerError::invalid("directory contains a non-UTF-8 file name"))?;
+        // as in `all`: a name that cannot be asked for is left out.
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
         if name == "." || name == ".." || name.eq_ignore_ascii_case(".git") {
             continue;
         }
