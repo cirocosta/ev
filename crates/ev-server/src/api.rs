@@ -10,6 +10,12 @@ use crate::auth::{Admission, authenticate};
 use crate::routes::{self, Call, Handler, Pending, Reply, done, json_response};
 use crate::{App, error::ServerError};
 
+/// How many blocking handlers run at once. Slow ones, such as an archive
+/// that removes a workspace, would otherwise take every thread of the
+/// runtime's blocking pool (512 by default), which streams, admission, and
+/// the sessions' own work also need.
+pub(crate) const BLOCKING_HANDLERS: usize = 256;
+
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;
 
@@ -61,7 +67,17 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         stream,
     };
     match route.handler {
-        Handler::Blocking(handler) => tokio::task::spawn_blocking(move || handler(&call)).await?,
+        Handler::Blocking(handler) => {
+            // waiting here holds no thread, and a caller that leaves
+            // while waiting never starts its work.
+            let permit = call.app.handlers.clone().acquire_owned().await;
+            tokio::task::spawn_blocking(move || {
+                // held until the work ends, even if the caller has left.
+                let _permit = permit;
+                handler(&call)
+            })
+            .await?
+        }
         Handler::Async(handler) => handler(call).await,
     }
 }

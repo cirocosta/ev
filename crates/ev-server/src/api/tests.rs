@@ -108,6 +108,22 @@ async fn journal_editor_save_preserves_later_durable_events() {
 }
 
 #[tokio::test]
+async fn blocking_handlers_wait_for_a_free_worker_and_shutdown_does_not() {
+    let (_root, app) = fixture(true);
+    let all = u32::try_from(BLOCKING_HANDLERS).unwrap();
+    let busy = app.handlers.clone().acquire_many_owned(all).await.unwrap();
+    let waiting = tokio::spawn(request(app.clone(), "GET", "/v1/sessions", ""));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished());
+    // a server whose workers are all busy can still be stopped.
+    let stopped = request(app.clone(), "POST", "/v1/shutdown", "").await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    drop(busy);
+    assert_eq!(waiting.await.unwrap().status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn every_local_route_refuses_a_network_caller() {
     // the table's access column is the whole defence: hold each row to it.
     let (_root, app) = fixture(false);

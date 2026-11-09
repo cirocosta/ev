@@ -133,6 +133,8 @@ struct Shared {
     voice: Arc<OnceLock<voice::Service>>,
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,
+    /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
+    handlers: Arc<tokio::sync::Semaphore>,
 }
 
 /// Runs until Ctrl-C, SIGTERM, shutdown API, or a listener fails.
@@ -462,6 +464,7 @@ fn make_app(
         name,
         targets,
         voice: Arc::new(OnceLock::new()),
+        handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
     };
     Ok(App {
         shared: Arc::new(shared),
