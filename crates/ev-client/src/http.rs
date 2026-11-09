@@ -473,27 +473,45 @@ impl<'a> Exchange<'a> {
             Some(addr) => (addr, "Accept-Encoding: gzip\r\n"),
             None => ("ev", "Connection: close\r\n"),
         };
+        // the head goes out in one write, with a small body behind it:
+        // written piece by piece, each piece was a system call, and over
+        // TCP without Nagle's algorithm a packet of its own.
+        let mut first = Vec::with_capacity(512);
         write!(
-            conn,
+            first,
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{extra}"
         )?;
         if let Some(tag) = unless {
-            write!(conn, "If-None-Match: {tag}\r\n")?;
+            write!(first, "If-None-Match: {tag}\r\n")?;
         }
         if let Some(body) = &body {
             write!(
-                conn,
+                first,
                 "Content-Type: {}\r\nContent-Length: {}\r\n",
                 body.content_type,
                 body.source.len()
             )?;
         }
-        conn.write_all(b"\r\n")?;
+        first.extend_from_slice(b"\r\n");
+        let mut sent = 0;
+        if let Some(Body {
+            source: Source::Bytes(bytes),
+            ..
+        }) = &body
+            && bytes.len() <= CHUNK
+        {
+            first.extend_from_slice(bytes);
+            sent = bytes.len();
+        }
+        conn.write_all(&first)?;
         if let Some(body) = body {
-            let mut written = 0;
+            let mut written = sent;
+            if sent > 0 {
+                (body.progress)(written);
+            }
             match body.source {
                 Source::Bytes(bytes) => {
-                    for chunk in bytes.chunks(CHUNK) {
+                    for chunk in bytes[sent..].chunks(CHUNK) {
                         conn.write_all(chunk)?;
                         written += chunk.len();
                         (body.progress)(written);
@@ -586,8 +604,10 @@ mod pool {
     use super::{Duration, Mutex, PoisonError, TcpStream, io};
     use std::time::SystemTime;
 
-    /// How long a connection waits idle for its next request.
-    const IDLE_FOR: Duration = Duration::from_secs(30);
+    /// How long a connection waits idle for its next request: less than
+    /// the 10 s after which the server closes one that sends no request,
+    /// so that a kept connection is one the server still holds.
+    const IDLE_FOR: Duration = Duration::from_secs(8);
     /// The most idle connections kept for one server.
     const PER_SERVER: usize = 4;
 
