@@ -332,13 +332,15 @@ impl Background {
     fn tick_scheduled(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
-        self.manager.resume_bug_reports()?;
+        let resumed = self.manager.resume_bug_reports();
         let _slot = self.acquire(&self.slot, cancel)?;
+        // before a failure above ends the pass: removals must not pile up.
         for id in std::mem::take(&mut *lock(&self.removals)) {
             if let Err(error) = self.discard_companion(&id) {
                 eprintln!("ev: companion cleanup for session {id}: {error}");
             }
         }
+        resumed?;
         // the slot keeps observers out while unloaded sessions' companion
         // journals close; the next observation opens them again.
         {

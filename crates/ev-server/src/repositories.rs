@@ -104,12 +104,17 @@ impl Cache {
                 .collect::<Vec<_>>()
         });
         let mut cache = self.origins().0;
-        // a listed directory is read again each `REFRESH`, so one not read
-        // for twice that long is no longer listed. evicting by count alone
-        // dropped origins the same listing still showed once it spanned
-        // more directories than the count, and read them again every time.
+        // evicting by count alone dropped origins the same listing still
+        // showed once it spanned more directories than the count, and read
+        // them again every time. an origin goes when these infos do not
+        // name its directory and nothing has read it for two periods.
         if cache.len() >= KEEP {
-            cache.retain(|_, (at, _)| at.elapsed() < REFRESH * 2);
+            let listed: HashSet<&str> = infos
+                .clone()
+                .filter_map(|info| info["cwd"].as_str())
+                .collect();
+            cache
+                .retain(|cwd, (at, _)| listed.contains(cwd.as_str()) || at.elapsed() < REFRESH * 2);
         }
         for (cwd, repo) in refreshed {
             if cache.len() >= LIMIT && !cache.contains_key(&cwd) {
