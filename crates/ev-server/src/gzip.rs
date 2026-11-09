@@ -4,7 +4,7 @@ use axum::{
     extract::Request,
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use flate2::{Compress, Compression, FlushCompress};
 use http_body::{Body as HttpBody, Frame};
@@ -15,6 +15,8 @@ use std::{
 };
 
 const COMPRESS_ABOVE: u64 = 1400;
+/// From this size, a buffered body is compressed on a blocking worker.
+const COMPRESS_APART: u64 = 256 << 10;
 /// The first empty data frame ends replay; live frames retain no compressor.
 #[derive(Clone, Copy)]
 pub(crate) struct ReplayStream;
@@ -77,10 +79,27 @@ pub(crate) async fn middleware(request: Request, next: Next) -> Response {
     } else {
         None
     };
-    parts.headers.remove(header::CONTENT_LENGTH);
     parts
         .headers
         .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    // a large body, such as a long listing, takes tens of milliseconds to
+    // compress: off the runtime, whose worker would run nothing else.
+    if !streaming && prefix.is_some_and(|prefix| prefix >= COMPRESS_APART) {
+        let compressed = match axum::body::to_bytes(body, usize::MAX).await {
+            Ok(bytes) => tokio::task::spawn_blocking(move || whole(&bytes))
+                .await
+                .ok(),
+            Err(_) => None,
+        };
+        let Some(Ok(compressed)) = compressed else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+        return Response::from_parts(parts, Body::from(compressed));
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(
         parts,
         Body::new(GzipBody::new(
@@ -89,6 +108,15 @@ pub(crate) async fn middleware(request: Request, next: Next) -> Response {
             first,
         )),
     )
+}
+
+/// `bytes` as one gzip member.
+fn whole(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    use io::Write as _;
+    let output = Vec::with_capacity(bytes.len() / 4);
+    let mut encoder = flate2::write::GzEncoder::new(output, Compression::fast());
+    encoder.write_all(bytes)?;
+    encoder.finish()
 }
 
 struct PrependBody {
@@ -349,6 +377,28 @@ mod tests {
             };
             assert_eq!(serde_json::from_slice::<String>(&bytes).unwrap(), text);
         }
+        // a body large enough to compress apart arrives whole, with its length.
+        let big = "large answer ".repeat(40_000);
+        let payload = big.clone();
+        let response = Router::new()
+            .route("/", get(move || async move { axum::Json(payload) }))
+            .layer(axum::middleware::from_fn(middleware))
+            .oneshot(
+                Request::builder()
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let length = response.headers()[header::CONTENT_LENGTH].clone();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(length.to_str().unwrap(), body.len().to_string());
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(body.as_ref())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(serde_json::from_slice::<String>(&decoded).unwrap(), big);
         let response = Router::new()
             .route("/", get(|| async { axum::Json("small") }))
             .layer(axum::middleware::from_fn(middleware))
