@@ -539,7 +539,7 @@ mod tests {
                 };
                 let body = if status != 200 {
                     json!({"error":"creation refused", "code":if status == 400 { "invalid" } else if status == 403 { "forbidden" } else if status == 410 { "closed" } else { "network" }}).to_string()
-                } else if request.contains("/fork ") {
+                } else if request.contains("/forks ") {
                     json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}).to_string()
                 } else if request.starts_with("GET ") {
                     "image bytes".into()
@@ -633,7 +633,7 @@ mod tests {
             );
             let requests = worker.join().unwrap();
             let retry = &requests[failed_step + 1..];
-            assert!(retry[0].0.contains("/source/fork "));
+            assert!(retry[0].0.contains("/source/forks "));
             assert!(
                 retry[1]
                     .0
@@ -736,7 +736,7 @@ mod tests {
             let requests = worker.join().unwrap();
             let forks: Vec<_> = requests
                 .iter()
-                .filter(|(path, _)| path.contains("/fork "))
+                .filter(|(path, _)| path.contains("/forks "))
                 .collect();
             assert_eq!(forks.len(), 2);
             assert_eq!(forks[0], forks[1]);
@@ -884,7 +884,7 @@ mod tests {
         cx.run_until_parked();
         let requests = worker.join().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[0].0.contains("/fork "));
+        assert!(requests[0].0.contains("/forks "));
         assert_eq!(requests[1].1["text"], "/goal literal edited prompt");
     }
 

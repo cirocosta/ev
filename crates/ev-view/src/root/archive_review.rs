@@ -668,9 +668,9 @@ pub(super) mod tests {
         assert_eq!(
             requests.try_iter().collect::<Vec<_>>(),
             vec![
-                format!("POST /v1/sessions/{}/close HTTP/1.1", leaf.1),
-                format!("POST /v1/sessions/{}/close HTTP/1.1", child.1),
-                "GET /v1/sessions HTTP/1.1".into(),
+                format!("PUT /v1/sessions/{}/archive HTTP/1.1", leaf.1),
+                format!("PUT /v1/sessions/{}/archive HTTP/1.1", child.1),
+                format!("GET /v1/sessions/{} HTTP/1.1", child.1),
             ]
         );
         view.update(cx, |v, _| {
@@ -684,8 +684,8 @@ pub(super) mod tests {
             requests.try_iter().collect::<Vec<_>>(),
             vec![
                 format!("POST /v1/sessions/{}/commands HTTP/1.1", child.1),
-                format!("POST /v1/sessions/{}/close HTTP/1.1", child.1),
-                format!("POST /v1/sessions/{}/close HTTP/1.1", key(5).1),
+                format!("PUT /v1/sessions/{}/archive HTTP/1.1", child.1),
+                format!("PUT /v1/sessions/{}/archive HTTP/1.1", key(5).1),
             ]
         );
         assert_eq!(bodies[5]["review"]["summary"], "Keep this tree");
@@ -1019,11 +1019,10 @@ pub(super) mod tests {
     #[test]
     fn uncertain_descendant_readback_retains_durable_archive_without_confirming_cleanup() {
         let mut stored = serde_json::to_value(serde_json::json!({"id":"a".repeat(32),"cwd":"/tmp","status":"closed","updated":"2026-10-23T12:00:00Z","archive":{"complete":true,"keep_workspace":false}})).unwrap();
-        // real list decoding supplies all legacy defaults just as a normal listing does.
         stored["title"] = serde_json::json!("");
         let (client, task) = stub(vec![
             (500, serde_json::json!({"error":"lost response"})),
-            (200, serde_json::json!([stored])),
+            (200, stored),
         ]);
         let target = Target {
             key: ("mac".into(), "a".repeat(32)),
