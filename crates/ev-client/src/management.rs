@@ -28,13 +28,19 @@ impl Client {
         self.command_within(session, &Command::Input(input.into()), timeout)
     }
 
-    /// Sends `command` to `session` once, within `timeout`.
+    /// Sends `command` to `session` once, within `timeout`. A malformed
+    /// session id fails here, before any request is made.
     pub(crate) fn command_within(
         &self,
         session: &str,
         command: &Command,
         timeout: std::time::Duration,
     ) -> Result<(), Error> {
+        if !ev_protocol::peer::valid_session(session) {
+            return Err(Error::Invalid(
+                "a session id is 32 lowercase hexadecimal characters".into(),
+            ));
+        }
         let body =
             serde_json::to_value(command).map_err(|error| Error::Invalid(error.to_string()))?;
         self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)
