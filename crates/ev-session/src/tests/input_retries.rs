@@ -131,7 +131,7 @@ fn invalid_or_oversized_rendered_reviews_are_rejected_before_recording() {
         comments: vec![comment; 50],
         ..Default::default()
     };
-    assert!(review.check().is_ok());
+    assert!(review.text().len() > ev_protocol::MAX_INPUT_TEXT);
     sent.review = Some(review);
     assert_eq!(
         session.submit("client", sent).unwrap_err().code,

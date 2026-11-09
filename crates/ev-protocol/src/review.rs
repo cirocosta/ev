@@ -20,6 +20,9 @@ impl Review {
                 .check()
                 .map_err(|error| format!("comment {}: {error}", index + 1))?;
         }
+        if self.text().len() > crate::MAX_INPUT_TEXT {
+            return Err("rendered review must fit within 1 MB".into());
+        }
         Ok(())
     }
 

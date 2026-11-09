@@ -165,6 +165,10 @@ impl SessionView {
     /// Sends what the box holds: now, into the running turn or as a new
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep submission and draft recovery together"
+    )]
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
         if self.initial_send(queue, cx) {
             return;
@@ -187,6 +191,15 @@ impl SessionView {
         let text = self.editor.read(cx).text().trim().to_string();
         // drafts go as a review, with the box as its summary.
         let review = self.review(&text);
+        if let Some(review) = &review
+            && let Err(error) = review.check()
+        {
+            self.notice = Some(format!(
+                "Cannot send review: {error}. Edit or delete the saved comments, or select a smaller range."
+            ));
+            cx.notify();
+            return;
+        }
         if text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
             return;
         }
@@ -1048,6 +1061,30 @@ mod tests {
     use super::*;
     use ev_gui::AppContext as _;
     use serde_json::json;
+
+    #[ev_gui::test]
+    fn invalid_saved_review_stays_available_for_deletion(cx: &mut ev_gui::TestAppContext) {
+        let view = cx.new(|cx| crate::session::test_view("test", "test", cx));
+        view.update(cx, |view, cx| {
+            view.reviewing.drafts = crate::review::Drafts::load_from(None);
+            view.reviewing.drafts.comments.push(ev_protocol::Comment {
+                kind: ev_protocol::COMMENT_DIFF.into(),
+                quote: "q".repeat(8193),
+                comment: "short comment".into(),
+                ..Default::default()
+            });
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("summary to keep", cx));
+            view.send(false, true, cx);
+            assert!(view.notice.as_deref().unwrap().contains("Edit or delete"));
+            assert!(view.submitting.is_none());
+            assert_eq!(view.sending, []);
+            assert_eq!(view.editor.read(cx).text(), "summary to keep");
+            assert_eq!(view.draft_count(), 1);
+            view.delete_comment(0, cx);
+            assert!(view.review("summary to keep").is_none());
+        });
+    }
 
     #[ev_gui::test]
     fn failed_review_reuses_id_only_when_comments_are_unchanged(cx: &mut ev_gui::TestAppContext) {

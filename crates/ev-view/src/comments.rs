@@ -310,6 +310,7 @@ pub struct Composer<'a> {
     pub can_suggest: bool,
     pub editing: bool,
     pub message_saved: bool,
+    pub notice: Option<&'a str>,
     pub height: f32,
     pub view: &'a Entity<SessionView>,
 }
@@ -377,6 +378,14 @@ impl Composer<'_> {
                         cx,
                     )),
             )
+            .children(self.notice.map(|notice| {
+                div()
+                    .debug_selector(|| "comment-notice".into())
+                    .mt_2()
+                    .text_sm()
+                    .text_color(theme::link())
+                    .child(notice.to_owned())
+            }))
             .child(self.actions(cx));
         let send = crate::shortcuts::hints::key("composer.send", cx).map_or_else(
             || "Click Add comment".to_string(),
