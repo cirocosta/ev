@@ -107,6 +107,33 @@ async fn journal_editor_save_preserves_later_durable_events() {
     );
 }
 
+// clients branch on these codes, so the mapping is part of the wire.
+#[tokio::test]
+async fn session_errors_preserve_http_status_and_wire_body() {
+    use ev_session::{ErrorCode, SessionError};
+    for (code, wire, status) in [
+        (ErrorCode::Cancelled, "cancelled", 400),
+        (ErrorCode::Closed, "closed", 410),
+        (ErrorCode::Conflict, "conflict", 409),
+        (ErrorCode::Cursor, "cursor", 409),
+        (ErrorCode::Forbidden, "forbidden", 403),
+        (ErrorCode::Invalid, "invalid", 400),
+        (ErrorCode::NotController, "not_controller", 409),
+        (ErrorCode::NotFound, "not_found", 404),
+        (ErrorCode::SavedUncertain, "saved_uncertain", 500),
+        (ErrorCode::Unavailable, "unavailable", 503),
+    ] {
+        let response =
+            ServerError::from(SessionError::new(code, "original diagnostic")).into_response();
+        assert_eq!(response.status().as_u16(), status, "{code:?}");
+        assert_eq!(
+            value(response).await,
+            json!({"code":wire,"error":"original diagnostic"}),
+            "{code:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn blocking_handlers_wait_for_a_free_worker_and_shutdown_does_not() {
     let (_root, app) = fixture(true);

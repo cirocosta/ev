@@ -105,6 +105,11 @@ impl Call {
     /// Decodes the body as `T`, a request type that refuses the fields it
     /// does not define.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, ServerError> {
+        // a struct also decodes from an array, by position; a request is
+        // an object.
+        if self.body.trim_ascii_start().first() != Some(&b'{') {
+            return Err(ServerError::invalid("request must be a JSON object"));
+        }
         serde_json::from_slice(&self.body)
             .map_err(|e| ServerError::invalid(format!("invalid request: {e}")))
     }

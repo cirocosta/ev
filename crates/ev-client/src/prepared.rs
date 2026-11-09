@@ -89,10 +89,15 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
                 code,
                 status,
             } => {
-                return Err(Error::Refused {
-                    status,
-                    code,
-                    text: message,
+                // a frame without a status carries no refusal to branch on.
+                return Err(if status == 0 {
+                    Error::Invalid(message)
+                } else {
+                    Error::Refused {
+                        status,
+                        code,
+                        text: message,
+                    }
                 });
             }
             Frame::Result { result } => return ready(result, id),
