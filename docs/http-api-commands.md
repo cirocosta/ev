@@ -58,8 +58,8 @@ read the current state before sending it again.
 
 ## Commands
 
-IDs are 32 lowercase hexadecimal characters that the client chooses. Fields
-in bold are required.
+The `id` of `input.submit` and of `goal.set` is 32 lowercase hexadecimal
+characters that the client chooses. Fields in bold are required.
 
 | `type` | Control | Fields | Effect |
 | --- | --- | --- | --- |
@@ -84,7 +84,8 @@ in bold are required.
 Decisions role; see [Decisions in scripts](decide.md#enable-jev)) and return
 503 `unavailable` without one. The `goals` capability in `GET /v1/info`
 reports whether one is configured. Plan mode must be off for both
-(409 `conflict`).
+(409 `conflict`). `goal.edit`, `goal.pause`, and `goal.resume` return
+409 `conflict` when the session has no goal.
 
 ## Input
 
@@ -122,12 +123,13 @@ A new handoff to an archived session returns 410 `closed`, not 409 `conflict`.
 
 A lost response does not prove that a command failed. Send the same command
 again, with the same client-chosen IDs and fields, when the table says a
-repeat is safe. Control, session state, and storage errors can still refuse
-a repeat.
+repeat is safe. Control, session state, storage errors, or a completion
+auditor removed meanwhile can still refuse a repeat.
 
 | Command | Repeat behavior |
 | --- | --- |
-| `control.claim`, `planning.set` | Changes nothing more. |
+| `control.claim` | Changes nothing more. |
+| `planning.set` | Changes nothing more while the session is idle; otherwise returns 409 `conflict`, as the first one would. |
 | `input.submit` | A matching recorded input starts no second turn; changed content under the same `id` returns 409 `conflict`. |
 | `input.discard` | Succeeds for an input already delivered or discarded; an unknown input returns 400 `invalid`. |
 | `approval.decide`, `question.answer` | Succeed when the recorded decision or answers match. |

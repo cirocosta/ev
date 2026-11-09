@@ -4,6 +4,11 @@
 //!
 //! Requests decode strictly: an unknown field is refused, unlike the
 //! persisted records some of these become, which decode leniently.
+//!
+//! The commands share three rules. One that creates something carries the
+//! `id` the client chose for it, which makes a repeat safe. One that must
+//! not overwrite a newer change carries `expect`, what the client last saw.
+//! All but `control.claim` and `voice.record` check session control.
 use serde::{Deserialize, Serialize};
 
 use crate::event::is_zero;

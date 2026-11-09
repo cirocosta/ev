@@ -131,7 +131,6 @@ impl SessionView {
             _ if value == GOAL_PAUSE => wire::Command::GoalPause(wire::Empty {}),
             _ if value == GOAL_RESUME => wire::Command::GoalResume(wire::Empty {}),
             _ if value == GOAL_CLEAR => wire::Command::GoalClear(wire::Empty {}),
-            // chosen once, so sending this set again starts no second goal.
             _ => wire::Command::GoalSet(wire::GoalSet {
                 id: ev_client::new_input_id(),
                 objective: value.trim().to_string(),

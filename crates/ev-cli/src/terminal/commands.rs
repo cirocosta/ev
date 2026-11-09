@@ -360,7 +360,6 @@ impl Ui<'_> {
             "pause" => Command::GoalPause(command::Empty {}),
             "resume" => Command::GoalResume(command::Empty {}),
             "clear" => Command::GoalClear(command::Empty {}),
-            // chosen once, so sending this set again starts no second goal.
             _ => Command::GoalSet(command::GoalSet {
                 id: ev_client::new_input_id(),
                 objective: objective.to_owned(),
