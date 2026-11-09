@@ -42,7 +42,7 @@ impl Cache {
     /// differ: once an origin is due, or now when some were left for a
     /// later one.
     pub fn refresh<'a>(&self, infos: impl Iterator<Item = &'a Value> + Clone) -> Option<Instant> {
-        let cache = self.origins().0;
+        let mut cache = self.origins().0;
         // borrowed: tens of thousands of sessions share a few cwds.
         let mut unique = HashSet::new();
         let mut due = infos
@@ -62,7 +62,15 @@ impl Cache {
         let deferred = due.len() > 16;
         due.truncate(16);
         // git runs unlocked: a slow one must not hold up the readers of
-        // other sessions' origins. two readers may read one cwd twice.
+        // other sessions' origins. a due origin counts as read from here,
+        // so the readers that arrive meanwhile show it as it was rather
+        // than each starting a git of their own.
+        let claimed = Instant::now();
+        for cwd in &due {
+            if let Some((at, _)) = cache.get_mut(cwd) {
+                *at = claimed;
+            }
+        }
         drop(cache);
         let handle = tokio::runtime::Handle::current();
         let refreshed = std::thread::scope(|scope| {
