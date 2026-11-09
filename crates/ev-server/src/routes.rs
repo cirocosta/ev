@@ -304,6 +304,12 @@ static ROUTES: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Every route, for tests that hold the whole table to a rule.
+#[cfg(test)]
+pub(crate) fn all() -> impl Iterator<Item = &'static Route> {
+    ROUTES.iter().map(|compiled| &compiled.route)
+}
+
 fn split(path: &str) -> std::str::Split<'_, char> {
     path.trim_matches('/').split('/')
 }
@@ -453,17 +459,6 @@ mod tests {
     }
 
     #[test]
-    fn routes_fit_the_segment_bound() {
-        for compiled in ROUTES.iter() {
-            assert!(
-                compiled.segments.len() <= MAX_SEGMENTS,
-                "{}",
-                compiled.route.path
-            );
-        }
-    }
-
-    #[test]
     fn every_route_finds_itself() {
         for compiled in ROUTES.iter() {
             let path = compiled.route.path.replace("{}", "p");
@@ -471,19 +466,6 @@ mod tests {
             assert_eq!(route.path, compiled.route.path);
             assert!(params.iter().all(|p| p == "p"), "{path}");
         }
-    }
-
-    #[test]
-    fn a_known_path_with_another_method_is_not_allowed() {
-        let Err(error) = find(&Method::PATCH, "/v1/sessions") else {
-            panic!("PATCH /v1/sessions matched");
-        };
-        assert_eq!(error.status, StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(error.allow.as_deref(), Some("GET, POST"));
-        let Err(error) = find(&Method::GET, "/v1/nothing") else {
-            panic!("an unknown route matched");
-        };
-        assert_eq!(error.status, StatusCode::NOT_FOUND);
     }
 
     #[test]

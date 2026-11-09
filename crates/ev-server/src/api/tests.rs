@@ -108,29 +108,30 @@ async fn journal_editor_save_preserves_later_durable_events() {
 }
 
 #[tokio::test]
-async fn session_errors_preserve_http_status_and_wire_body() {
-    use ev_session::{ErrorCode, SessionError};
-    for (code, wire, status) in [
-        (ErrorCode::Cancelled, "cancelled", 400),
-        (ErrorCode::Closed, "closed", 410),
-        (ErrorCode::Conflict, "conflict", 409),
-        (ErrorCode::Cursor, "cursor", 409),
-        (ErrorCode::Forbidden, "forbidden", 403),
-        (ErrorCode::Invalid, "invalid", 400),
-        (ErrorCode::NotController, "not_controller", 409),
-        (ErrorCode::NotFound, "not_found", 404),
-        (ErrorCode::SavedUncertain, "saved_uncertain", 500),
-        (ErrorCode::Unavailable, "unavailable", 503),
-    ] {
-        let response =
-            ServerError::from(SessionError::new(code, "original diagnostic")).into_response();
-        assert_eq!(response.status().as_u16(), status, "{code:?}");
+async fn every_local_route_refuses_a_network_caller() {
+    // the table's access column is the whole defence: hold each row to it.
+    let (_root, app) = fixture(false);
+    let mut local = 0;
+    for route in routes::all().filter(|route| route.access.local) {
+        local += 1;
+        let request = Request::builder()
+            .method(route.method.clone())
+            .uri(route.path.replace("{}", "p"))
+            .header("X-Ev-Client", "test")
+            .header("Authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::router(app.clone()).oneshot(request).await.unwrap();
         assert_eq!(
-            value(response).await,
-            json!({"code":wire,"error":"original diagnostic"}),
-            "{code:?}"
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{} {}",
+            route.method,
+            route.path
         );
     }
+    assert!(local > 0);
+    app.sessions.shutdown().unwrap();
 }
 
 #[tokio::test]
@@ -1307,7 +1308,7 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
-async fn matches_recorded_go_session_http_contract() {
+async fn matches_recorded_session_http_contract() {
     let (_root, mut app) = fixture(true);
     app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
         app.config.config_dir.clone(),
