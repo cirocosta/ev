@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 
 /// How long an origin stays cached before a listing reads it again.
 const REFRESH: Duration = Duration::from_secs(300);
+/// How many origins are kept before those no longer listed are dropped.
+const KEEP: usize = 1024;
+/// The most origins kept, whatever is listed.
+const LIMIT: usize = 1 << 16;
 
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<HashMap<String, (Instant, String)>>);
@@ -100,8 +104,15 @@ impl Cache {
                 .collect::<Vec<_>>()
         });
         let mut cache = self.origins().0;
+        // a listed directory is read again each `REFRESH`, so one not read
+        // for twice that long is no longer listed. evicting by count alone
+        // dropped origins the same listing still showed once it spanned
+        // more directories than the count, and read them again every time.
+        if cache.len() >= KEEP {
+            cache.retain(|_, (at, _)| at.elapsed() < REFRESH * 2);
+        }
         for (cwd, repo) in refreshed {
-            if cache.len() >= 1024 && !cache.contains_key(&cwd) {
+            if cache.len() >= LIMIT && !cache.contains_key(&cwd) {
                 let oldest = cache
                     .iter()
                     .min_by_key(|(_, (at, _))| *at)
