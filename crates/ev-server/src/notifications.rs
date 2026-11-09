@@ -132,7 +132,7 @@ pub(crate) fn refresh_all(app: &App) -> Children {
     children
 }
 /// Whether decisions are enabled; read once per batch of refreshes.
-fn decisions(app: &App) -> bool {
+pub(crate) fn decisions(app: &App) -> bool {
     app.providers
         .effective()
         .is_ok_and(|config| config.defaults.decisions.enabled)

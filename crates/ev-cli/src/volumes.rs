@@ -51,11 +51,11 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         // preserve the name of an already-recorded implicit input on retry,
         // including historical root layouts, without admitting new root inputs.
         let existing = if args.has("id") {
-            client
-                .list()?
-                .into_iter()
-                .find(|session| session.id == request.id)
-                .and_then(|session| session.volume)
+            match client.session(&request.id) {
+                Ok(session) => session.volume,
+                Err(error) if error.code() == Some("not_found") => None,
+                Err(error) => return Err(error.into()),
+            }
         } else {
             None
         };

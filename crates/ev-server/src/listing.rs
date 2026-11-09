@@ -1,4 +1,5 @@
 //! Derived audit decoration; session journals remain the source of session state.
+use crate::notifications::decisions;
 use crate::{App, error::ServerError};
 use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
@@ -62,24 +63,22 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
     let listed = kept.listed.as_ref().expect("a current listing");
     Ok((listed.body.clone(), listed.tag.clone()))
 }
-/// Session `id`'s row of the listing, and a strong tag of its bytes.
+/// Session `id`'s entry as the listing shows it, and a strong tag of its
+/// bytes. It describes that session alone, so reading one costs the same
+/// however many sessions there are, and the listing is left as it stands.
 pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
-    let kept = current(app)?;
-    let entry = kept
-        .entries
-        .get(id)
-        .ok_or_else(|| ServerError::not_found("no such session"))?;
-    Ok((
-        Bytes::copy_from_slice(&entry.bytes),
-        format!("\"{:016x}\"", entry.hash),
-    ))
+    let info = Arc::new(app.sessions.describe(id)?);
+    let decisions = decisions(app);
+    app.repositories.refresh(std::iter::once(&*info));
+    let repo = app.repositories.origins().of(&info).map(str::to_owned);
+    let now = chrono::Utc::now().fixed_offset();
+    let entry = decorate(app, &info, repo, 0, decisions, now, Instant::now())?;
+    let tag = format!("\"{:016x}\"", entry.hash);
+    Ok((Bytes::from(entry.bytes), tag))
 }
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
-    let decisions = app
-        .providers
-        .effective()
-        .is_ok_and(|config| config.defaults.decisions.enabled);
+    let decisions = decisions(app);
     // read before listing: a change after this moves the key again.
     let key = Key {
         sessions: app.sessions.listing_generation(),

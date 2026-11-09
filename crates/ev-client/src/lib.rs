@@ -481,6 +481,11 @@ impl Client {
         Ok(list.unwrap_or_default())
     }
 
+    /// One session as the listing shows it, without listing the others.
+    pub fn session(&self, id: &str) -> Result<SessionInfo, Error> {
+        self.get_json(&format!("{SESSIONS}/{}", escape(id)))
+    }
+
     /// Lists the sessions like `list`, keeping the answer in `last`, and
     /// answers `last` again when the server says nothing changed since:
     /// the same allocation, so a reader can tell it apart by its address.

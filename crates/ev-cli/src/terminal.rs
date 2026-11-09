@@ -1030,11 +1030,7 @@ impl<'a> Ui<'a> {
     fn report_shells(&self) {
         let report = self.reporter();
         self.action(Lane::Normal, move |client, id| {
-            let shells = client
-                .list()
-                .ok()
-                .and_then(|sessions| sessions.into_iter().find(|session| session.id == id))
-                .map_or(0, |session| session.shells);
+            let shells = client.session(&id).map_or(0, |session| session.shells);
             if let Some(line) = crate::app::shells_left(shells, "/close") {
                 report(Update::Print(line));
             }

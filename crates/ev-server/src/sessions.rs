@@ -108,15 +108,9 @@ pub(crate) fn events(call: Call) -> Pending {
     })
 }
 
-/// The session's row of the listing; it never loads the session.
+/// The session's entry of the listing; it never loads the session.
 pub(crate) fn show(call: &Call) -> Reply {
-    let id = call.param(0);
-    if !ev_session::valid_id(id) {
-        return Err(ServerError::invalid(
-            "session ids are 32 lowercase hex characters",
-        ));
-    }
-    let (body, tag) = crate::listing::row(&call.app, id)?;
+    let (body, tag) = crate::listing::row(&call.app, call.param(0))?;
     tagged_response(body, &tag, &call.headers)
 }
 

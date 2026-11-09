@@ -53,10 +53,7 @@ impl Target {
         let result = self.send(owner, review, force);
         // a failed response cannot tell whether approval reached the journal.
         let stored = if result.is_err() {
-            self.client
-                .list()
-                .ok()
-                .and_then(|sessions| sessions.into_iter().find(|s| s.id == self.key.1))
+            self.client.session(&self.key.1).ok()
         } else {
             None
         };
