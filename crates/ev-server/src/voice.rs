@@ -571,7 +571,7 @@ fn service(app: &App) -> &Service {
     app.voice.get_or_init(|| Service::new(app))
 }
 pub(crate) fn state(call: Call) -> Pending {
-    Box::pin(async move { Ok(json_response(json!(service(&call.app).state()))) })
+    Box::pin(async move { Ok(json_response(service(&call.app).state())) })
 }
 /// Starts or stops the voice, or mutes or unmutes it: one per request.
 pub(crate) fn control(call: Call) -> Pending {
@@ -602,9 +602,7 @@ pub(crate) fn control(call: Call) -> Pending {
             session: change.session,
         };
         let voice = service(&call.app);
-        Ok(json_response(json!(
-            voice.control(&call.client, control).await?
-        )))
+        Ok(json_response(voice.control(&call.client, control).await?))
     })
 }
 pub(crate) fn events(call: Call) -> Pending {

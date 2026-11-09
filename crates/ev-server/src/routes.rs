@@ -126,7 +126,8 @@ impl Call {
     }
 }
 
-pub(crate) fn json_response(value: Value) -> Response {
+/// A 200 with `value` as its JSON body, encoded once from the value itself.
+pub(crate) fn json_response(value: impl serde::Serialize) -> Response {
     axum::Json(value).into_response()
 }
 pub(crate) fn done() -> Response {

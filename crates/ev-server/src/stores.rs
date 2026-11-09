@@ -16,9 +16,7 @@ fn by(call: &Call) -> FactSource {
 }
 
 pub(crate) fn list_projects(call: &Call) -> Reply {
-    Ok(json_response(json!(
-        call.app.sessions.work_projects()?.list()?
-    )))
+    Ok(json_response(call.app.sessions.work_projects()?.list()?))
 }
 pub(crate) fn put_project(call: &Call) -> Reply {
     #[derive(Deserialize)]
@@ -39,7 +37,7 @@ pub(crate) fn put_project(call: &Call) -> Reply {
         .sessions
         .work_projects()?
         .put(request.definition.clone(), request.previous.as_ref())?;
-    Ok(json_response(json!(request.definition)))
+    Ok(json_response(request.definition))
 }
 pub(crate) fn remove_project(call: &Call) -> Reply {
     #[derive(Deserialize)]
@@ -79,9 +77,7 @@ pub(crate) fn add_fact(call: &Call) -> Reply {
         request["force"] = json!(force);
         return Ok(json_response(session.memory_add(&call.client, request)?));
     }
-    Ok(json_response(json!(
-        app.memory.add(draft, by(call), force)?.fact
-    )))
+    Ok(json_response(app.memory.add(draft, by(call), force)?.fact))
 }
 pub(crate) fn change_fact(call: &Call) -> Reply {
     let request: Value = call.decode(&[
@@ -150,7 +146,7 @@ fn change(call: &Call, mut request: Value) -> Reply {
         let version = ev_store::memory::apply(&fact, edit.clone(), by(call), now)?;
         let moved = owner.take_fact(&call.client, version)?;
         app.memory.change(id, edit, by(call))?;
-        return Ok(json_response(json!(moved)));
+        return Ok(json_response(moved));
     }
     let versions = if let Some(revert) = revert.filter(|v| !v.is_null()) {
         app.memory.revert(
@@ -162,12 +158,12 @@ fn change(call: &Call, mut request: Value) -> Reply {
     } else {
         app.memory.change(id, edit, by(call))?
     };
-    Ok(json_response(json!(
-        versions
+    Ok(json_response(
+        &versions
             .last()
             .ok_or_else(|| ServerError::internal("fact change recorded no version"))?
-            .fact
-    )))
+            .fact,
+    ))
 }
 pub(crate) fn fact_history(call: &Call) -> Reply {
     let app = &call.app;
@@ -204,7 +200,7 @@ pub(crate) fn decide_proposal(call: &Call) -> Reply {
             "rejected"
         };
         if proposal.status == decided {
-            return Ok(json_response(json!(proposal)));
+            return Ok(json_response(proposal));
         }
         return Err(ServerError::conflict(
             "the proposal was already decided the other way",
@@ -235,11 +231,11 @@ pub(crate) fn decide_proposal(call: &Call) -> Reply {
             )?;
         }
     }
-    Ok(json_response(json!(app.memory.decide(
+    Ok(json_response(app.memory.decide(
         id,
         request.accept,
-        &call.client
-    )?)))
+        &call.client,
+    )?))
 }
 pub(crate) fn digest(call: &Call) -> Reply {
     Ok(json_response(

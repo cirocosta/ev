@@ -120,9 +120,7 @@ pub(crate) fn machine(call: &Call) -> Reply {
     Ok(json_response(call.app.machine.report(&call.app)?))
 }
 pub(crate) fn machines(call: &Call) -> Reply {
-    Ok(json_response(json!(
-        call.app.targets.machines(refresh(call))?
-    )))
+    Ok(json_response(call.app.targets.machines(refresh(call))?))
 }
 pub(crate) fn compute(call: &Call) -> Reply {
     // checks reach the owner's clusters and machines, and the listing

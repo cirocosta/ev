@@ -36,9 +36,9 @@ pub(crate) fn list(call: &Call) -> Reply {
 }
 
 pub(crate) fn describe_one(call: &Call) -> Reply {
-    Ok(json_response(json!(describe(
-        &call.app.sessions.get_volume(call.param(0))?
-    ))))
+    Ok(json_response(describe(
+        &call.app.sessions.get_volume(call.param(0))?,
+    )))
 }
 pub(crate) fn destroy(call: &Call) -> Reply {
     call.app.sessions.destroy_volume(call.param(0))?;
@@ -130,7 +130,7 @@ async fn upload_tar(
         manager.upload_volume(&handle, labels, archive)
     })
     .await??;
-    Ok(json_response(json!(describe(&volume))))
+    Ok(json_response(describe(&volume)))
 }
 
 /// Copy a volume from another of the owner's machines, streaming it from that

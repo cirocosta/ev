@@ -3,24 +3,21 @@
 use std::collections::HashMap;
 
 use ev_protocol::peer::{MAX_PAGE, Mail};
-use serde_json::json;
 
 use crate::error::ServerError;
 use crate::routes::{Call, Reply, json_response};
 
 pub(crate) fn list(call: &Call) -> Reply {
     let (after, limit) = bounds(&call.query, 1)?;
-    Ok(json_response(json!(
-        call.app.sessions.peer_list(after, limit)?
-    )))
+    Ok(json_response(call.app.sessions.peer_list(after, limit)?))
 }
 pub(crate) fn page(call: &Call) -> Reply {
     let (after, limit) = bounds(&call.query, 0)?;
-    Ok(json_response(json!(call.app.sessions.peer_page(
+    Ok(json_response(call.app.sessions.peer_page(
         call.param(0),
         after,
-        limit
-    )?)))
+        limit,
+    )?))
 }
 pub(crate) fn mail(call: &Call) -> Reply {
     let mail: Mail = call.decode(&["id", "key", "from", "to", "text", "evidence"])?;
@@ -29,7 +26,7 @@ pub(crate) fn mail(call: &Call) -> Reply {
             "mail recipient does not match the route",
         ));
     }
-    Ok(json_response(json!(call.app.sessions.receive_mail(&mail)?)))
+    Ok(json_response(call.app.sessions.receive_mail(&mail)?))
 }
 
 fn bounds(query: &HashMap<String, String>, minimum: usize) -> Result<(u64, usize), ServerError> {
@@ -51,9 +48,9 @@ fn bounds(query: &HashMap<String, String>, minimum: usize) -> Result<(u64, usize
 pub(crate) fn coordinate(call: &Call) -> Reply {
     let request = call.decode(&["action", "child", "call", "task", "request", "member"])?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    Ok(json_response(json!(call.app.sessions.coordinate(
+    Ok(json_response(call.app.sessions.coordinate(
         call.param(0),
         request,
-        &cancel
-    )?)))
+        &cancel,
+    )?))
 }

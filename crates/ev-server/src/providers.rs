@@ -19,7 +19,7 @@ pub(crate) fn provider_metrics(call: &Call) -> Reply {
             ));
         }
     };
-    Ok(json_response(json!(ev_provider::metrics::snapshot(window))))
+    Ok(json_response(ev_provider::metrics::snapshot(window)))
 }
 pub(crate) fn provider_settings(call: &Call) -> Reply {
     let app = &call.app;

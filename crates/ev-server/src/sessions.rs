@@ -140,17 +140,17 @@ pub(crate) fn command(call: &Call) -> Reply {
                 call.app
                     .sessions
                     .associate_project(call.param(0), client, project.into())?;
-            return Ok(json_response(json!(Accepted {
+            return Ok(json_response(Accepted {
                 seq,
                 project: Some(ack),
-            })));
+            }));
         }
         Command::Voice(voice) => session.record_voice(client, encode(&voice)?)?,
     }
-    Ok(json_response(json!(Accepted {
+    Ok(json_response(Accepted {
         seq: session.last_seq(),
         project: None,
-    })))
+    }))
 }
 fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {
     let mut change = encode(fields)?;
