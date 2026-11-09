@@ -538,7 +538,7 @@ async fn identity_is_shared_and_not_client_attribution() {
     let mut network = app.clone();
     network.trusted = false;
     for token in ["secret", "rotated"] {
-        network.token = std::sync::Arc::new(token.into());
+        network.bearer = format!("Bearer {token}").into();
         let req = Request::builder()
             .uri("/v1/info")
             .header("Authorization", format!("Bearer {token}"))
@@ -559,12 +559,15 @@ async fn identity_is_shared_and_not_client_attribution() {
     let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer rotated"));
     assert_eq!(
-        authenticate(&network, &headers, None).unwrap(),
+        authenticate(&network, &headers, None).await.unwrap(),
         Admission::Bearer
     );
     headers.insert("Origin", HeaderValue::from_static("https://example.test"));
     assert_eq!(
-        authenticate(&network, &headers, None).unwrap_err().status,
+        authenticate(&network, &headers, None)
+            .await
+            .unwrap_err()
+            .status,
         StatusCode::FORBIDDEN
     );
     app.sessions.shutdown().unwrap();
@@ -631,14 +634,14 @@ async fn identity_owner_device_uses_the_same_domain() {
     let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
     assert_eq!(
-        authenticate(&app, &headers, Some(remote)).unwrap(),
+        authenticate(&app, &headers, Some(remote)).await.unwrap(),
         Admission::Bearer
     );
     headers.insert("Authorization", HeaderValue::from_static("Bearer wrong"));
-    assert!(authenticate(&app, &headers, None).is_err());
-    assert!(authenticate(&app, &headers, Some(remote)).is_err());
+    assert!(authenticate(&app, &headers, None).await.is_err());
+    assert!(authenticate(&app, &headers, Some(remote)).await.is_err());
     assert_eq!(
-        authenticate(&app, &headers, Some(remote)).unwrap(),
+        authenticate(&app, &headers, Some(remote)).await.unwrap(),
         Admission::OwnerDevice
     );
     let mut req = Request::builder()

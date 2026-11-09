@@ -96,7 +96,9 @@ struct App {
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,
     trusted: bool,
-    token: Arc<String>,
+    /// The `Authorization` value that admits a network caller; empty
+    /// when the server has no token.
+    bearer: Arc<str>,
 }
 
 /// Runs until Ctrl-C, SIGTERM, shutdown API, or a listener fails.
@@ -426,7 +428,11 @@ fn make_app(
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
         trusted: true,
-        token: Arc::new(token),
+        bearer: Arc::from(if token.is_empty() {
+            token
+        } else {
+            format!("Bearer {token}")
+        }),
         daemon,
         workers,
         admission: None,

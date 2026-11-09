@@ -18,19 +18,14 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
 }
 
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
-    // the trusted socket needs no credentials, so skip the blocking hop.
     let admission = if app.trusted {
         Admission::TrustedUnix
     } else {
-        let auth_app = app.clone();
-        let auth_headers = request.headers().clone();
         let remote = request
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|info| info.0);
-        tokio::task::spawn_blocking(move || authenticate(&auth_app, &auth_headers, remote))
-            .await
-            .map_err(|e| ServerError::internal(e.to_string()))??
+        authenticate(&app, request.headers(), remote).await?
     };
     let (head, body) = request.into_parts();
     let (route, params) = routes::find(&head.method, head.uri.path())?;

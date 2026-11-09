@@ -11,7 +11,10 @@ pub(crate) enum Admission {
     OwnerDevice,
 }
 
-pub(crate) fn authenticate(
+/// Admits a network request. A bearer of the token is admitted at once;
+/// only the owner-device check, which may ask the Tailscale daemon, takes
+/// a blocking hop.
+pub(crate) async fn authenticate(
     app: &App,
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
@@ -22,23 +25,17 @@ pub(crate) fn authenticate(
     let supplied = headers
         .get("Authorization")
         .map_or(&[][..], HeaderValue::as_bytes);
-    let expected = format!("Bearer {}", app.token);
-    if app.token.is_empty() || !bool::from(supplied.ct_eq(expected.as_bytes())) {
-        if let (Some(admission), Some(remote)) = (&app.admission, remote) {
-            admission.check(remote).map_err(|_| {
-                ServerError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "unauthorized",
-                    "caller is not a device of this server's owner",
-                )
-            })?;
-            return Ok(Admission::OwnerDevice);
-        }
-        return Err(ServerError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "missing or wrong token",
-        ));
+    if !app.bearer.is_empty() && bool::from(supplied.ct_eq(app.bearer.as_bytes())) {
+        return Ok(Admission::Bearer);
     }
-    Ok(Admission::Bearer)
+    let unauthorized =
+        |message| ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
+    let (Some(owners), Some(remote)) = (app.admission.clone(), remote) else {
+        return Err(unauthorized("missing or wrong token"));
+    };
+    tokio::task::spawn_blocking(move || owners.check(remote))
+        .await
+        .map_err(|e| ServerError::internal(e.to_string()))?
+        .map_err(|_| unauthorized("caller is not a device of this server's owner"))?;
+    Ok(Admission::OwnerDevice)
 }
