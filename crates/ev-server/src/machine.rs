@@ -13,7 +13,7 @@ impl Cache {
         let mut cache = self
             .0
             .lock()
-            .map_err(|_| ServerError::internal("machine report owner failed"))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, report)) = &*cache
             && at.elapsed() < Duration::from_secs(2)
         {

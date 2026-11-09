@@ -62,15 +62,24 @@ impl Service {
         }
     }
     pub fn state(&self) -> VoiceState {
-        self.state.lock().expect("voice service state").clone()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub fn subscribe(&self) -> (VoiceState, broadcast::Receiver<Value>) {
-        let state = self.state.lock().expect("voice service state");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let receiver = self.frames.subscribe();
         (state.clone(), receiver)
     }
     fn transition(&self, state: &VoiceState) {
-        let mut current = self.state.lock().expect("voice service state");
+        let mut current = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *current = state.clone();
         let _ = self.frames.send(json!({"type":"state","state":state}));
     }
@@ -192,7 +201,9 @@ async fn relay_frames(
         if frame["type"] == "state"
             && let Ok(next) = serde_json::from_value::<VoiceState>(frame["state"].clone())
         {
-            *state.lock().expect("voice service state") = next;
+            *state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
         }
         let _ = sender.send(frame);
     }
@@ -614,7 +625,13 @@ fn follow(app: App, voice: &Service) -> Response {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
                 _=ping.tick()=>json!({"type":"ping"}),
-                frame=subscriber.recv()=>match frame {Ok(frame)=>frame,Err(_)=>return},
+                frame=subscriber.recv()=>match frame {
+                    Ok(frame)=>frame,
+                    // a slow reader missed frames: it gets the state as it
+                    // is now and reads on, rather than a stream that ends.
+                    Err(broadcast::error::RecvError::Lagged(_))=>json!({"type":"state","state":service(&app).state()}),
+                    Err(broadcast::error::RecvError::Closed)=>return,
+                },
             };
             if !send(&sender, frame).await {
                 return;

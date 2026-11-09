@@ -326,6 +326,11 @@ fn git_status(root: &str, path: &str, entries: &[(String, bool)]) -> BTreeMap<St
         if record.len() < 4 {
             continue;
         }
+        // a rename or copy names its origin in a record of its own: taken
+        // here, before any path below is skipped, or it reads as a status.
+        if record[..2].contains(&b'R') || record[..2].contains(&b'C') {
+            let _ = records.next();
+        }
         let status = String::from_utf8_lossy(&record[..2]).trim().to_owned();
         let name = String::from_utf8_lossy(&record[3..]);
         // porcelain paths are repository-relative, even in a nested workspace.
@@ -351,9 +356,6 @@ fn git_status(root: &str, path: &str, entries: &[(String, bool)]) -> BTreeMap<St
         let first = relative.split('/').next().unwrap_or_default();
         if allowed.contains(first) {
             result.insert(first.to_owned(), status);
-        }
-        if record[..2].contains(&b'R') || record[..2].contains(&b'C') {
-            let _ = records.next();
         }
     }
     result

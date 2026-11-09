@@ -495,7 +495,7 @@ impl Presence {
         let mut state = self
             .state
             .lock()
-            .map_err(|_| ServerError::internal("machine presence owner failed"))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if generation <= state.generation {
             return Ok(());
         }
