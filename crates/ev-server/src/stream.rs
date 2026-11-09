@@ -331,15 +331,15 @@ pub(crate) fn prepared(
                     result=&mut worker=>{
                         let frame=match result {
                             Ok(Ok(result))=>json!({"type":"result","result":result}),
-                            Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code.as_str()}),
-                            Err(_)=>json!({"type":"error","message":"the worker failed","code":"unavailable"}),
+                            Ok(Err(error))=>failed(error),
+                            Err(error)=>failed(error),
                         };
                         if let Ok(bytes)=line(&frame){let _=send(&sender,bytes).await;}
                         return false;
                     },
                     ()=sender.closed()=>return true,
                     _=shutdown.changed()=>return true,
-                    ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"the work timed out; retry the same request","code":"unavailable"})},
+                    ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;failed(ev_session::SessionError::unavailable("the work timed out; retry the same request"))},
                     Some(message)=step.recv()=>json!({"type":"progress","message":message}),
                     _=heartbeat.tick()=>json!({"type":"ping"}),
                 };
@@ -362,6 +362,13 @@ pub(crate) fn prepared(
         }
     });
     ndjson(receiver)
+}
+/// The frame that ends a preparation stream in failure: the error an HTTP
+/// response would have carried, with its status, since the stream's own
+/// status was sent before the work began.
+fn failed(error: impl Into<ServerError>) -> Value {
+    let error = error.into();
+    json!({"type":"error","message":error.message,"code":error.code,"status":error.status.as_u16()})
 }
 /// An uncached NDJSON response carrying `receiver`'s frames.
 fn ndjson(receiver: tokio::sync::mpsc::Receiver<Result<Bytes, Infallible>>) -> Response {

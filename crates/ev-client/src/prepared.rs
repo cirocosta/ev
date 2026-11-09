@@ -14,9 +14,15 @@ enum Frame<T> {
         message: String,
     },
     Ping,
+    /// The refusal an HTTP response would have carried, had the stream
+    /// not already opened.
     Error {
         #[serde(default)]
         message: String,
+        #[serde(default)]
+        code: String,
+        #[serde(default)]
+        status: u16,
     },
     Result {
         result: Option<T>,
@@ -78,7 +84,17 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
         let message = match frame {
             Frame::Progress { message } => Some(message),
             Frame::Ping => None,
-            Frame::Error { message } => return Err(Error::Invalid(message)),
+            Frame::Error {
+                message,
+                code,
+                status,
+            } => {
+                return Err(Error::Refused {
+                    status,
+                    code,
+                    text: message,
+                });
+            }
             Frame::Result { result } => return ready(result, id),
         };
         if progress(message.as_deref()).is_break() {

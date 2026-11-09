@@ -264,7 +264,7 @@ voice have no cursor: reconnect for a fresh snapshot. All three ping every 15 s.
 into a [volume](volumes.md). Both this route and `POST /volumes/pull` return
 preparation streams: `progress` with `message`, `ping` every 5 s, then one
 terminal frame. Success is `result` with `result`; failure is `error` with
-`message` and `code`.
+`message`, `code`, and the `status` an HTTP error would have had.
 Session preparation times out after 20 min, and a pull after 1 h. Both check
 caller restrictions before streaming; pulls also validate the volume handle.
 Other validation errors arrive in-stream; read [Volumes](volumes.md).
