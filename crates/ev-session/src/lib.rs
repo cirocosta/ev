@@ -599,6 +599,15 @@ impl Manager {
         self.describe_kept(id)
             .unwrap_or_else(|| self.describe_folded(id))
     }
+    /// Session `id`'s entry of the listing, without listing the others.
+    /// Unlike [`Self::describe`], a damaged journal answers the row the
+    /// listing keeps for it.
+    pub fn listed(&self, id: &str) -> Result<Arc<Value>> {
+        match self.describe_kept_as(id, false, None) {
+            Some(summary) => summary,
+            None => self.describe_cold(id).map(|(_, summary)| summary),
+        }
+    }
     /// A loaded session's summary, or what is kept for the journal as it
     /// is now. `None` when only a fold can tell, without reading the
     /// journal's metadata when nothing is kept for it.
@@ -891,9 +900,11 @@ impl Manager {
         let updated: chrono::DateTime<chrono::Utc> =
             fs::symlink_metadata(&path)?.modified()?.into();
         eprintln!("ev: session {id} has a damaged journal: {error}");
+        // with its watchers, as every later description of the row shows.
         let row = Arc::new(
             json!({"id":id,"cwd":"","status":"closed","title":"Damaged journal",
-            "updated":updated,"damaged":error.to_string()}),
+            "updated":updated,"damaged":error.to_string(),
+            "watchers":self.dormancy.watchers(id)}),
         );
         self.summaries()
             .map

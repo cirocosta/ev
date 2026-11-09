@@ -2387,6 +2387,13 @@ async fn a_damaged_journal_fails_no_listing() {
         "not a record\n",
     )
     .unwrap();
+    // read alone, before any listing kept its row, it answers that row.
+    let alone = request(app.clone(), "GET", &format!("/v1/sessions/{id}"), "").await;
+    assert_eq!(alone.status(), StatusCode::OK);
+    let alone = value(alone).await;
+    assert!(alone["damaged"].is_string(), "{alone}");
+    let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
+    assert_eq!(listed[0], alone);
     for path in [
         "/v1/sessions",
         "/v1/activity",

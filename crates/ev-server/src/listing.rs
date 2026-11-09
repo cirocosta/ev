@@ -67,7 +67,7 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
 /// bytes. It describes that session alone, so reading one costs the same
 /// however many sessions there are, and the listing is left as it stands.
 pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
-    let info = Arc::new(app.sessions.describe(id)?);
+    let info = app.sessions.listed(id)?;
     let decisions = decisions(app);
     app.repositories.refresh(std::iter::once(&*info));
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
