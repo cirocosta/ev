@@ -223,8 +223,8 @@
   },
   {
     "name": "close",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/close",
+    "method": "PUT",
+    "path": "/v1/sessions/22222222222222222222222222222222/archive",
     "body": {},
     "client": "owner",
     "status": 200,
@@ -232,8 +232,8 @@
   },
   {
     "name": "close_retry",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/close",
+    "method": "PUT",
+    "path": "/v1/sessions/22222222222222222222222222222222/archive",
     "body": {},
     "client": "owner",
     "status": 200,

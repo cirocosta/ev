@@ -354,7 +354,7 @@ impl Client {
             seq: u64,
         }
         self.send(
-            &format!("/v1/sessions/{}/fork", escape(source)),
+            &format!("/v1/sessions/{}/forks", escape(source)),
             &Body { id, seq },
         )
     }
@@ -371,12 +371,16 @@ impl Client {
         if let Some(review) = &close.review {
             review.validate().map_err(|e| Error::Invalid(e.into()))?;
         }
-        self.post_bytes_waiting(
-            &format!("/v1/sessions/{session}/close"),
-            &encode(close)?,
-            CLOSE,
-        )
-        .map(drop)
+        let path = format!("/v1/sessions/{}/archive", escape(session));
+        let bytes = encode(close)?;
+        let body = http::Body {
+            content_type: "application/json",
+            source: http::Source::Bytes(&bytes),
+            progress: &mut |_| {},
+        };
+        let wait = (CLOSE, CLOSE);
+        let response = http::request(&self.endpoint, "PUT", &path, &self.id, Some(body), wait)?;
+        answer(response, &path).map(drop)
     }
 
     /// Confirms teardown already committed by archive, preserving its decisions.
@@ -597,16 +601,7 @@ impl Client {
     }
 
     fn post_bytes(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
-        self.post_bytes_waiting(path, body, HEAD_TIMEOUT)
-    }
-
-    fn post_bytes_waiting(
-        &self,
-        path: &str,
-        body: &[u8],
-        wait: Duration,
-    ) -> Result<Vec<u8>, Error> {
-        let response = http::post(&self.endpoint, path, &self.id, body, wait)?;
+        let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
         answer(response, path)
     }
 

@@ -291,7 +291,7 @@ fn fork_posts_exact_boundary_without_claiming_control() {
         .unwrap();
     assert_eq!(info.id, "target");
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/source%2F1/fork HTTP/1.1\r\n"));
+    assert!(head.starts_with("POST /v1/sessions/source%2F1/forks HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
@@ -481,7 +481,7 @@ fn archive_posts_explicit_keep_and_force_without_claiming_control() {
         )
         .unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
@@ -536,7 +536,7 @@ fn reviewed_archive_initial_request_never_keeps_or_forces_workspace() {
         )
         .unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
@@ -588,7 +588,7 @@ fn archive_discard_requires_explicit_force() {
         )
         .unwrap();
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
     assert!(
         head.to_ascii_lowercase()
             .contains("x-ev-client: viewer\r\n")
@@ -1034,7 +1034,7 @@ fn plain_close_posts_the_default_disposition() {
     client.close("owner", &crate::Close::default()).unwrap();
     let requests = task.join().unwrap();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
+    assert!(requests[0].0.starts_with("PUT /v1/sessions/owner/archive "));
     assert_eq!(
         requests[0].1,
         serde_json::json!({"keep_workspace": false, "force": false})

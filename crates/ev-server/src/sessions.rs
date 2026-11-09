@@ -197,10 +197,11 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
     session.configure(&call.client, change)?;
     Ok(())
 }
-pub(crate) fn close(call: &Call) -> Reply {
+/// Archives the session: its turn stops and it takes no more input.
+pub(crate) fn archive(call: &Call) -> Reply {
     session(call)?;
-    let request: Close = if call.body.is_empty() {
-        Close::default()
+    let request: Archive = if call.body.is_empty() {
+        Archive::default()
     } else {
         call.decode(&["keep_workspace", "force", "review"])?
     };
@@ -386,7 +387,7 @@ struct Fork {
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Close {
+struct Archive {
     keep_workspace: bool,
     force: bool,
     review: Option<Value>,

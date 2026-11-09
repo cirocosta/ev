@@ -104,7 +104,7 @@ pub struct Archive {
     pub complete: bool,
 }
 
-/// `POST /v1/sessions/ID/close`: the default removes an ev-managed owner
+/// `PUT /v1/sessions/ID/archive`: the default removes an ev-managed owner
 /// workspace without a review.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Close {

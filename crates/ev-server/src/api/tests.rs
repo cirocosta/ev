@@ -449,8 +449,8 @@ async fn volume_outputs_stream_out_and_back_in() {
     claim(&app, id).await;
     let closed = request(
         app.clone(),
-        "POST",
-        &format!("/v1/sessions/{id}/close"),
+        "PUT",
+        &format!("/v1/sessions/{id}/archive"),
         "{}",
     )
     .await;
@@ -1533,8 +1533,8 @@ async fn pod_file_http_reads_only_confined_snapshots() {
     assert_eq!(
         request(
             app.clone(),
-            "POST",
-            &format!("/v1/sessions/{id}/close"),
+            "PUT",
+            &format!("/v1/sessions/{id}/archive"),
             "{}"
         )
         .await
@@ -2001,7 +2001,7 @@ async fn a_retried_delete_still_succeeds() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(value(response).await["code"], "conflict");
     assert_eq!(
-        request(app.clone(), "POST", &format!("{path}/close"), "")
+        request(app.clone(), "PUT", &format!("{path}/archive"), "")
             .await
             .status(),
         StatusCode::OK
