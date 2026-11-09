@@ -20,6 +20,7 @@ fs2 = "0.4"
 flate2 = "1"
 crc32fast = "1"
 http-body = "1"
+http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 tower = { version = "0.5", features = ["util"] }
@@ -45,7 +46,6 @@ perf = ["ev-session/perf", "dep:mimalloc"]
 sysctl = "0.7.1"
 
 [dev-dependencies]
-http-body-util = "0.1"
 tempfile = "3"
 # a paused clock reaches stream heartbeats without waiting for them.
 tokio = { version = "1", features = ["test-util"] }

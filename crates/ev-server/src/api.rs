@@ -7,8 +7,11 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::auth::{Admission, authenticate};
-use crate::routes::{self, Call, Handler, Reply, done, json_response};
+use crate::routes::{self, Call, Handler, Pending, Reply, done, json_response};
 use crate::{App, error::ServerError};
+
+/// The longest client name a request may carry.
+const MAX_CLIENT: usize = 256;
 
 pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
     match execute(app, request).await {
@@ -29,12 +32,18 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     };
     let (head, body) = request.into_parts();
     let (route, params) = routes::find(&head.method, head.uri.path())?;
-    let client = head
-        .headers
-        .get("X-Ev-Client")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
+    // sessions record the client's name and send it to every follower.
+    let client = match head.headers.get("X-Ev-Client") {
+        None => String::new(),
+        Some(name) => name
+            .to_str()
+            .ok()
+            .filter(|name| name.len() <= MAX_CLIENT)
+            .ok_or_else(|| {
+                ServerError::invalid("X-Ev-Client takes at most 256 visible ASCII characters")
+            })?
+            .to_owned(),
+    };
     routes::admit(&app, admission, route, &client)?;
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
         url::form_urlencoded::parse(query.as_bytes())
@@ -80,10 +89,13 @@ pub(crate) fn info(call: &Call) -> Reply {
         "host":app.host.report(&app.config.cwd,&app.config.state_dir,app.sessions.loaded_counts()),
     })))
 }
-#[allow(clippy::unnecessary_wraps)] // every route handler has this type
-pub(crate) fn shutdown(call: &Call) -> Reply {
-    call.app.shutdown.send_replace(true);
-    Ok(done())
+/// Stops the server. It runs on the runtime, so a server whose blocking
+/// workers are all busy can still be told to stop.
+pub(crate) fn shutdown(call: Call) -> Pending {
+    Box::pin(async move {
+        call.app.shutdown.send_replace(true);
+        Ok(done())
+    })
 }
 fn refresh(call: &Call) -> bool {
     matches!(call.query("refresh"), "true" | "1")

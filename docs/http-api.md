@@ -42,14 +42,15 @@ file privately from 32 random bytes if missing. The token works on both TCP
 and Tailscale listeners. Without `--listen`, the server loads no token, so
 only owner devices can connect over Tailscale, even if a token file exists.
 
-Network checks run in order: a nonempty `Origin` header, used by browsers,
-gets 403 `forbidden`; otherwise an exact bearer token admits the request.
+Network checks run in order: a browser request, which carries a nonempty
+`Origin` header or a `Sec-Fetch-Site` header, gets 403 `forbidden`;
+otherwise an exact bearer token admits the request.
 Failing that, Tailscale admits owner devices and caches success for 60 s.
 Other requests get 401 `unauthorized`, even for `GET /v1/info`.
 
 ```mermaid
 flowchart TD
-    N["Network request"] --> O{"Nonempty Origin?"}
+    N["Network request"] --> O{"Origin or Sec-Fetch-Site?"}
     O -->|yes| F["403 forbidden"]
     O -->|no| B{"Exact Bearer TOKEN?"}
     B -->|yes| A["Admitted, untrusted"]
@@ -58,9 +59,9 @@ flowchart TD
     T -->|no| U["401 unauthorized"]
 ```
 
-Send a stable, nonempty `X-Ev-Client` header. Every route except
-`GET /v1/info` and `POST /v1/shutdown` requires it, returning 400 `invalid`
-when absent. It names the client for [session control](#errors-and-control),
+Send a stable, nonempty `X-Ev-Client` header of at most 256 visible ASCII
+characters. Every route except `GET /v1/info` and `POST /v1/shutdown`
+requires it, returning 400 `invalid` when absent or malformed. It names the client for [session control](#errors-and-control),
 where one client at a time controls a session; it is not authentication.
 `POST /v1/shutdown` requires the Unix socket. Implementation:
 [lib.rs](../crates/ev-server/src/lib.rs),

@@ -562,14 +562,27 @@ async fn identity_is_shared_and_not_client_attribution() {
         authenticate(&network, &headers, None).await.unwrap(),
         Admission::Bearer
     );
-    headers.insert("Origin", HeaderValue::from_static("https://example.test"));
-    assert_eq!(
-        authenticate(&network, &headers, None)
-            .await
-            .unwrap_err()
-            .status,
-        StatusCode::FORBIDDEN
-    );
+    // a browser marks its requests, with an origin or without one.
+    for mark in ["Origin", "Sec-Fetch-Site"] {
+        let mut headers = headers.clone();
+        headers.insert(mark, HeaderValue::from_static("https://example.test"));
+        assert_eq!(
+            authenticate(&network, &headers, None)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN,
+            "{mark}"
+        );
+    }
+    // a client's name is recorded and broadcast, so it is bounded.
+    let long = Request::builder()
+        .uri("/v1/sessions")
+        .header("X-Ev-Client", "c".repeat(257))
+        .body(Body::empty())
+        .unwrap();
+    let response = crate::router(app.clone()).oneshot(long).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
 }
 

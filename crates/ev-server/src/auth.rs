@@ -19,7 +19,11 @@ pub(crate) async fn authenticate(
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
 ) -> Result<Admission, ServerError> {
-    if headers.get("Origin").is_some_and(|h| !h.is_empty()) {
+    // a page that rebinds its name to this address makes same-origin
+    // requests, which carry no `Origin`; browsers still mark those.
+    if headers.get("Origin").is_some_and(|h| !h.is_empty())
+        || headers.contains_key("Sec-Fetch-Site")
+    {
         return Err(ServerError::forbidden("browser requests are refused"));
     }
     let supplied = headers

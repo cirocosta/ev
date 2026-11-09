@@ -198,7 +198,7 @@ fn table() -> Vec<Route> {
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
-        route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Blocking(api::shutdown)),
+        route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Async(api::shutdown)),
         route(M::GET, "/v1/models", CLIENT, Empty, Blocking(providers::models)),
         route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(providers::provider_metrics)),
         route(M::GET, "/v1/providers/settings", CLIENT, Empty, Blocking(providers::provider_settings)),
@@ -408,12 +408,17 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
             "request body timed out",
         )
     })?
-    .map_err(|_| {
-        ServerError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid",
-            "request body exceeds its size limit",
-        )
+    .map_err(|error| {
+        // a body cut short or badly framed is not one that is too large.
+        if error.into_inner().is::<http_body_util::LengthLimitError>() {
+            ServerError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "invalid",
+                "request body exceeds its size limit",
+            )
+        } else {
+            ServerError::invalid("request body could not be read")
+        }
     })?;
     Ok((bytes, None))
 }
