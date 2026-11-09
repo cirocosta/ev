@@ -77,7 +77,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         "sessions_directory":app.config.state_dir.join("sessions"),
         "owner_domain":app.owner_domain,
         "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-        "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
+        "host":app.host.report(&app.config.cwd,&app.config.state_dir,app.sessions.loaded_counts()),
     })))
 }
 #[allow(clippy::unnecessary_wraps)] // every route handler has this type

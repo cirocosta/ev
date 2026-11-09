@@ -16,7 +16,7 @@ struct State {
     checkouts: Option<(Instant, Value)>,
 }
 impl Cache {
-    pub fn report(&self, cwd: &Path, state_dir: &Path, infos: &[Value]) -> Value {
+    pub fn report(&self, cwd: &Path, state_dir: &Path, loaded: ev_session::Loaded) -> Value {
         let mut state = self
             .0
             .lock()
@@ -52,18 +52,9 @@ impl Cache {
             .checkouts
             .as_ref()
             .map_or_else(|| json!([]), |(_, value)| value.clone());
-        let (mut running, mut approval, mut idle, mut shells) = (0_u64, 0_u64, 0_u64, 0_u64);
-        for info in infos {
-            match info["status"].as_str() {
-                Some("running") => running += 1,
-                Some("approval" | "question") => approval += 1,
-                Some("idle") => idle += 1,
-                _ => continue,
-            }
-            shells = shells.saturating_add(info["shells"].as_u64().unwrap_or(0));
-        }
-        report["sessions"] = json!({"running":running,"approval":approval,"idle":idle});
-        report["shells"] = json!(shells);
+        report["sessions"] =
+            json!({"running":loaded.running,"approval":loaded.waiting,"idle":loaded.idle});
+        report["shells"] = json!(loaded.shells);
         report
     }
 }
@@ -327,12 +318,12 @@ mod tests {
         let report = cache.report(
             root.path(),
             root.path(),
-            &[
-                json!({"status":"running","shells":2}),
-                json!({"status":"question"}),
-                json!({"status":"idle"}),
-                json!({"status":"closed","shells":10}),
-            ],
+            ev_session::Loaded {
+                running: 1,
+                waiting: 1,
+                idle: 1,
+                shells: 2,
+            },
         );
         assert_eq!(
             report["sessions"],
@@ -364,14 +355,14 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let state_path = state.path().to_owned();
         let cache = Cache::default();
-        let first = cache.report(cwd.path(), &state_path, &[]);
+        let first = cache.report(cwd.path(), &state_path, ev_session::Loaded::default());
         assert_eq!(first["disk"]["path"], json!(state_path));
         assert!(first["disk"]["total"].as_u64().unwrap() > 0);
         drop(state);
-        let cached = cache.report(cwd.path(), &state_path, &[]);
+        let cached = cache.report(cwd.path(), &state_path, ev_session::Loaded::default());
         assert_eq!(cached["disk"], first["disk"]);
         cache.0.lock().unwrap().health = None;
-        let failed = cache.report(cwd.path(), &state_path, &[]);
+        let failed = cache.report(cwd.path(), &state_path, ev_session::Loaded::default());
         assert!(failed.get("disk").is_none());
         let host: ev_client::Host = serde_json::from_value(failed).unwrap();
         assert!(host.disk.is_none());

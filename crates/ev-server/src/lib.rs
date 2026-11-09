@@ -405,9 +405,9 @@ fn make_app(
         host_owner.report(
             &host_config.cwd,
             &host_config.state_dir,
-            &loaded
+            loaded
                 .upgrade()
-                .map_or_else(Vec::new, |sessions| sessions.loaded_infos()),
+                .map_or_else(Default::default, |sessions| sessions.loaded_counts()),
         )
     }));
     let results = Arc::new(ev_store::routine::Store::new(

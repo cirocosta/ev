@@ -137,6 +137,16 @@ impl Config {
     }
 }
 
+/// How many loaded sessions run, wait for a person, or idle, and how
+/// many shells those run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Loaded {
+    pub running: u64,
+    pub waiting: u64,
+    pub idle: u64,
+    pub shells: u64,
+}
+
 #[derive(Clone)]
 pub struct Manager(Arc<ManagerState>);
 impl std::ops::Deref for Manager {
@@ -936,6 +946,25 @@ impl Manager {
             .insert(id.to_owned(), (stamp(&metadata), summary));
         summaries.changed = true;
     }
+    /// Counts the loaded sessions by what they are doing, with the shells
+    /// they run, without copying their summaries.
+    pub fn loaded_counts(&self) -> Loaded {
+        let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        let mut counts = Loaded::default();
+        for session in loaded {
+            let counted = session.with_summary(|summary| match text(summary, "status") {
+                "running" => Some(&mut counts.running),
+                "approval" | "question" => Some(&mut counts.waiting),
+                "idle" => Some(&mut counts.idle),
+                _ => None,
+            });
+            if let Some(count) = counted {
+                *count += 1;
+                counts.shells += session.shells().iter().filter(|s| s.running).count() as u64;
+            }
+        }
+        counts
+    }
     pub fn loaded_infos(&self) -> Vec<Value> {
         let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
         loaded.into_iter().map(|session| session.info()).collect()
@@ -1237,14 +1266,21 @@ impl Session {
         info["shells"] = json!(shells);
         info
     }
-    /// The summary of `info` without its running `shells`, reused while
-    /// its version stands.
+    /// The summary of `info` without its running `shells`.
     fn summary(&self) -> Value {
+        self.with_summary(Value::clone)
+    }
+    /// Reads the summary, which is reused while its version stands, so a
+    /// reader that needs one field copies none of it.
+    fn with_summary<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
         let current = self.summary_version.load(Ordering::Acquire);
-        if let Some((version, summary)) = &*lock(&self.summary)
-            && *version == current
         {
-            return summary.clone();
+            let kept = lock(&self.summary);
+            if let Some((version, summary)) = &*kept
+                && *version == current
+            {
+                return read(summary);
+            }
         }
         let owner = lock(&self.inner);
         // changes bump the version under `inner`, so this one is exact.
@@ -1257,11 +1293,12 @@ impl Session {
             owner.auditing,
         );
         drop(owner);
+        let answer = read(&summary);
         let mut kept = lock(&self.summary);
         if kept.as_ref().is_none_or(|(kept, _)| *kept < version) {
-            *kept = Some((version, summary.clone()));
+            *kept = Some((version, summary));
         }
-        summary
+        answer
     }
     /// Note a change `summarize` shows; call it under `inner`, after the
     /// change.
