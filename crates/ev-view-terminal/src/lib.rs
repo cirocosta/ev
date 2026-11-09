@@ -218,7 +218,10 @@ impl Terminal {
                 self.write(reply.as_bytes());
             }
             Signal::ChildExit(code) => {
-                self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
+                // the generic exit notification follows the child's real status.
+                if self.exit.is_none() || code.is_some() {
+                    self.exit = Some(code.map_or(Ending::Signal, Ending::Code));
+                }
                 // the loop has stopped, so a keypress would only fill a queue
                 // nobody reads. a new terminal can start where this one was.
                 self.session = None;
@@ -229,7 +232,7 @@ impl Terminal {
         }
     }
 
-    /// where this terminal runs, as the one line its header shows.
+    /// where this terminal runs, as the one line its status bar shows.
     pub fn detail(&self) -> &str {
         &self.detail
     }
@@ -616,6 +619,35 @@ mod tests {
                 terminal: self.0.clone(),
             })
         }
+    }
+
+    #[ev_gui::test]
+    fn generic_exit_preserves_child_status(cx: &mut TestAppContext) {
+        let terminal = cx.new(|cx| {
+            let (signals, _) = async_channel::unbounded();
+            let size = Size::new(80, 24);
+            Terminal::new(
+                cx,
+                Origin {
+                    session_machine: String::new(),
+                    directory: PathBuf::from("/tmp"),
+                },
+                Screen::new(size, Proxy { signals }),
+                size,
+                Metrics::default(),
+            )
+        });
+        terminal.update(cx, |terminal, cx| {
+            for code in [0, 1, 127] {
+                terminal.exit = None;
+                terminal.apply(Signal::ChildExit(Some(code)), cx);
+                terminal.apply(Signal::ChildExit(None), cx);
+                assert_eq!(terminal.exit(), Some(Ending::Code(code)));
+            }
+            terminal.exit = None;
+            terminal.apply(Signal::ChildExit(None), cx);
+            assert_eq!(terminal.exit(), Some(Ending::Signal));
+        });
     }
 
     #[ev_gui::test]
