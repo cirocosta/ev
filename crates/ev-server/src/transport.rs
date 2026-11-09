@@ -30,6 +30,12 @@ fn configure_local(stream: &impl AsFd) {
     let _ = socket2::SockRef::from(stream).set_send_buffer_size(LOCAL_SEND_BUFFER);
 }
 
+fn configure_network(stream: &impl AsFd) {
+    // a stream's frames are small writes: held back by Nagle's algorithm,
+    // each waits for the peer's delayed acknowledgement of the one before.
+    let _ = socket2::SockRef::from(stream).set_tcp_nodelay(true);
+}
+
 /// A stalled socket has a write deadline; idle streams have no running timer.
 struct WriteDeadline<T> {
     inner: T,
@@ -145,7 +151,7 @@ where
             (stream,peer)=listener.accept()=>{
                 let router=router.clone();
                 let peer=address(peer);
-                if peer.is_none() {configure_local(&stream);}
+                if peer.is_none() {configure_local(&stream);} else {configure_network(&stream);}
                 let mut shutdown=stop.clone();
                 connections.spawn(async move {
                     let service=service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
@@ -156,7 +162,7 @@ where
                     });
                     let mut builder=http1::Builder::new();
                     builder.timer(TokioTimer::new()).header_read_timeout(header_timeout);
-                    let connection=builder.serve_connection(TokioIo::new(WriteDeadline::new(stream,WRITE_TIMEOUT)),service).with_upgrades();
+                    let connection=builder.serve_connection(TokioIo::new(WriteDeadline::new(stream,WRITE_TIMEOUT)),service);
                     tokio::pin!(connection);
                     if *shutdown.borrow() { return; }
                     tokio::select! {
