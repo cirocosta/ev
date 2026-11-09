@@ -638,7 +638,7 @@ mod tests {
             )
         });
         terminal.update(cx, |terminal, cx| {
-            for code in [0, 1, 127] {
+            for code in [0, 1, 127, 130] {
                 terminal.exit = None;
                 terminal.apply(Signal::ChildExit(Some(code)), cx);
                 terminal.apply(Signal::ChildExit(None), cx);
