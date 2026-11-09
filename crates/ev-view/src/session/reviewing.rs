@@ -120,6 +120,7 @@ impl SessionView {
                 editing: comment.editing.is_some(),
                 message_saved: !self.editor.read(cx).text().is_empty()
                     || !self.attaching.pending.is_empty(),
+                notice: self.notice.as_deref(),
                 height: f32::from(self.surface_size(window).height),
                 view,
             }
@@ -266,6 +267,7 @@ impl SessionView {
                 .full
                 .insert(super::Key::top(composing.spot.entry, composing.spot.item));
         }
+        self.notice = None;
         self.reviewing.composing = Some(composing);
         self.reviewing
             .comment_editor
@@ -321,12 +323,20 @@ impl SessionView {
             comment,
             suggestion,
         };
+        let mut proposed = self.review("").unwrap_or_default();
         match composing.editing {
-            Some(index) if index < self.reviewing.drafts.comments.len() => {
-                self.reviewing.drafts.comments[index] = draft;
-            }
-            _ => self.reviewing.drafts.comments.push(draft),
+            Some(index) if index < proposed.comments.len() => proposed.comments[index] = draft,
+            _ => proposed.comments.push(draft),
         }
+        if let Err(error) = proposed.check() {
+            self.notice = Some(format!(
+                "Cannot save review: {error}. Shorten the comment or select a smaller range; remove drafts if the review is full."
+            ));
+            cx.notify();
+            return;
+        }
+        self.notice = None;
+        self.reviewing.drafts.comments = proposed.comments;
         self.save_drafts(cx);
         self.cancel_comment(cx);
     }
@@ -444,6 +454,49 @@ fn focus(editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<SessionV
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[ev_gui::test]
+    fn oversized_review_quote_stays_in_the_editor_without_saving(cx: &mut ev_gui::TestAppContext) {
+        let view = cx.new(|cx| {
+            let mut view = crate::session::test_view("test", "test", cx);
+            view.reviewing.drafts = review::Drafts::load_from(None);
+            view.apply(crate::session::batch(crate::session::diff_events(3, 2)), cx);
+            view
+        });
+        view.update(cx, |view, cx| {
+            view.reviewing.composing = Some(Composing {
+                spot: Spot {
+                    entry: 0,
+                    item: 0,
+                    part: Part::Line(5),
+                },
+                from: None,
+                editing: None,
+                kind: ev_protocol::COMMENT_DIFF,
+                location: "large diff".into(),
+                quote: "q".repeat(8193),
+                net_path: Some("file.rs".into()),
+            });
+            view.reviewing
+                .comment_editor
+                .update(cx, |editor, cx| editor.set_text("short comment", cx));
+            view.add_comment(cx);
+            assert!(
+                view.reviewing.drafts.comments.is_empty(),
+                "must not save an unsendable draft"
+            );
+            assert!(view.reviewing.composing.is_some());
+            assert_eq!(
+                view.reviewing.comment_editor.read(cx).text(),
+                "short comment"
+            );
+            assert!(view.notice.as_deref().unwrap().contains("8192"));
+            view.reviewing.composing.as_mut().unwrap().quote = "small quote".into();
+            view.add_comment(cx);
+            assert_eq!(view.reviewing.drafts.comments.len(), 1);
+            assert!(view.reviewing.composing.is_none());
+        });
+    }
 
     #[test]
     fn a_comment_card_measures_only_its_row() {
