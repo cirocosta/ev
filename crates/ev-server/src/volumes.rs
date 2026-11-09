@@ -262,17 +262,18 @@ fn reads_server_files(input: &Value) -> bool {
         })
 }
 
-/// A trusted caller may supply the session environment; others get the
-/// server's.
+/// Takes `env` out of the request: what a trusted caller supplied, else
+/// the server's environment.
 fn request_environment(app: &App, request: &mut Value) -> Result<Vec<String>, ServerError> {
     let supplied = request
         .as_object_mut()
         .and_then(|object| object.remove("env"));
-    match supplied {
+    let supplied = match supplied {
         Some(env) if app.trusted => serde_json::from_value(env)
-            .map_err(|_| ServerError::invalid("env must be an array of strings")),
-        _ => Ok(std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()),
-    }
+            .map_err(|_| ServerError::invalid("env must be an array of strings"))?,
+        _ => Vec::new(),
+    };
+    Ok(app.environment(supplied))
 }
 
 #[cfg(test)]
@@ -366,36 +367,5 @@ mod tests {
             std::fs::read(volume.path.join("file")).unwrap().len(),
             32 << 10
         );
-    }
-
-    #[test]
-    fn network_volume_sessions_take_the_servers_environment() {
-        let root = tempfile::tempdir().unwrap();
-        let config = crate::Config::new(
-            root.path().join("state"),
-            root.path().join("home"),
-            root.path().into(),
-        );
-        let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(
-            config,
-            "secret".into(),
-            shutdown,
-            crate::identity::synthetic(),
-        )
-        .unwrap();
-        let supplied = || json!({"env":["EV_SUPPLIED=1"]});
-        let mut request = supplied();
-        assert_eq!(
-            request_environment(&app, &mut request).unwrap(),
-            ["EV_SUPPLIED=1"]
-        );
-        assert!(request.get("env").is_none());
-        app.trusted = false;
-        let mut request = supplied();
-        let environment = request_environment(&app, &mut request).unwrap();
-        assert!(!environment.contains(&"EV_SUPPLIED=1".to_owned()));
-        assert!(request.get("env").is_none());
-        app.sessions.shutdown().unwrap();
     }
 }

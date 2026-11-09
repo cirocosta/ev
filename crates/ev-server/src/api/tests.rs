@@ -1296,7 +1296,7 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
 #[tokio::test]
 async fn matches_recorded_go_session_http_contract() {
     let (_root, mut app) = fixture(true);
-    app.providers = std::sync::Arc::new(ev_provider::config::Store::new(
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
         app.config.config_dir.clone(),
         app.config.config_dir.join("codex"),
         std::collections::BTreeMap::new(),

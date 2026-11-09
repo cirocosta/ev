@@ -83,7 +83,7 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
     config.runtime = Some(Arc::new(Script::default()));
     let manager = Arc::new(ev_session::Manager::open(config).unwrap());
     let _owner = Owner(manager.clone());
-    app.sessions = manager.clone();
+    app.shared_mut().sessions = manager.clone();
     let id = ev_session::new_id();
     manager
         .create(

@@ -70,8 +70,47 @@ impl Config {
     }
 }
 
+/// A request's view of the server: what all requests share, and how the
+/// listener it arrived on admits callers. Cloning it costs three counts,
+/// however much the server holds.
 #[derive(Clone)]
 struct App {
+    shared: Arc<Shared>,
+    /// Whether the listener is the Unix socket, whose callers are trusted.
+    trusted: bool,
+    /// Recognizes the owner's devices on the Tailscale listener.
+    admission: Option<Arc<ev_remote::discovery::Admission>>,
+    /// The `Authorization` value that admits a network caller; empty
+    /// when the server has no token.
+    bearer: Arc<str>,
+}
+impl std::ops::Deref for App {
+    type Target = Shared;
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+impl App {
+    /// The environment of a new session: the one a trusted caller
+    /// supplies, else the server's. A network caller cannot set one.
+    fn environment(&self, supplied: Vec<String>) -> Vec<String> {
+        if self.trusted && !supplied.is_empty() {
+            supplied
+        } else {
+            std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
+        }
+    }
+}
+#[cfg(test)]
+impl App {
+    /// The shared state of an app no listener holds yet, to replace a part.
+    fn shared_mut(&mut self) -> &mut Shared {
+        Arc::get_mut(&mut self.shared).expect("an app not yet shared")
+    }
+}
+
+/// The server's parts, composed once at startup.
+struct Shared {
     config: Arc<Config>,
     sessions: Arc<ev_session::Manager>,
     providers: Arc<ev_provider::config::Store>,
@@ -89,16 +128,11 @@ struct App {
     ssh: Arc<ev_remote::ssh::Onboarding>,
     daemon: Arc<ev_remote::tailnet::Daemon>,
     workers: Arc<OnceLock<ev_remote::ssh::WorkerPool>>,
-    admission: Option<Arc<ev_remote::discovery::Admission>>,
     name: Arc<OnceLock<String>>,
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,
-    trusted: bool,
-    /// The `Authorization` value that admits a network caller; empty
-    /// when the server has no token.
-    bearer: Arc<str>,
 }
 
 /// Runs until Ctrl-C, SIGTERM, shutdown API, or a listener fails.
@@ -405,7 +439,7 @@ fn make_app(
             ..ev_session::BackgroundConfig::default()
         },
     );
-    Ok(App {
+    let shared = Shared {
         owner_domain,
         config,
         sessions,
@@ -423,18 +457,21 @@ fn make_app(
         listing: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
+        daemon,
+        workers,
+        name,
+        targets,
+        voice: Arc::new(OnceLock::new()),
+    };
+    Ok(App {
+        shared: Arc::new(shared),
         trusted: true,
+        admission: None,
         bearer: Arc::from(if token.is_empty() {
             token
         } else {
             format!("Bearer {token}")
         }),
-        daemon,
-        workers,
-        admission: None,
-        name,
-        targets,
-        voice: Arc::new(OnceLock::new()),
     })
 }
 
@@ -590,6 +627,26 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn network_callers_create_sessions_with_the_servers_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = watch::channel(false);
+        let mut app = make_app(config, "secret".into(), shutdown, identity::synthetic()).unwrap();
+        let supplied = vec!["EV_SUPPLIED=1".to_owned()];
+        assert_eq!(app.environment(supplied.clone()), supplied);
+        app.trusted = false;
+        assert!(
+            !app.environment(supplied)
+                .contains(&"EV_SUPPLIED=1".to_owned())
+        );
+        app.sessions.shutdown().unwrap();
+    }
 
     #[tokio::test]
     async fn an_overlong_socket_path_names_its_remedy() {

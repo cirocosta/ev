@@ -62,7 +62,7 @@ pub(crate) fn create(call: &Call) -> Reply {
     } else {
         expand_home(&request.cwd)?
     };
-    let environment = environment(app, request.env);
+    let environment = app.environment(request.env);
     let session = if request.general {
         if !request.cwd.is_empty() || request.parent.is_some() {
             return Err(ServerError::invalid(
@@ -88,16 +88,6 @@ pub(crate) fn create(call: &Call) -> Reply {
             .create(&request.id, &cwd, environment, settings, request.parent)?
     };
     Ok(json_response(session.info()))
-}
-
-/// The environment of a new session: the one a trusted caller supplies,
-/// else the server's. A network caller cannot set one.
-fn environment(app: &crate::App, supplied: Vec<String>) -> Vec<String> {
-    if app.trusted && !supplied.is_empty() {
-        supplied
-    } else {
-        std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
-    }
 }
 
 pub(crate) fn events(call: Call) -> Pending {
@@ -440,32 +430,4 @@ pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
         .join(path.strip_prefix("~/").unwrap_or(""))
         .to_string_lossy()
         .into_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn network_callers_create_sessions_with_the_servers_environment() {
-        let root = tempfile::tempdir().unwrap();
-        let config = crate::Config::new(
-            root.path().join("state"),
-            root.path().join("home"),
-            root.path().into(),
-        );
-        let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(
-            config,
-            "secret".into(),
-            shutdown,
-            crate::identity::synthetic(),
-        )
-        .unwrap();
-        let supplied = vec!["EV_SUPPLIED=1".to_owned()];
-        assert_eq!(environment(&app, supplied.clone()), supplied);
-        app.trusted = false;
-        assert!(!environment(&app, supplied).contains(&"EV_SUPPLIED=1".to_owned()));
-        app.sessions.shutdown().unwrap();
-    }
 }
