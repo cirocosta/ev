@@ -1,6 +1,7 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
 use ev_client::{Client, Create, SessionInfo};
-use ev_protocol::{Answer, Change, Decision, GoalChange, Input, Question};
+use ev_protocol::command::{self, Command};
+use ev_protocol::{Answer, Change, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
@@ -355,22 +356,19 @@ impl Ui<'_> {
 
     fn change_goal(&self, text: &str) {
         let objective = text.trim_start_matches("/goal").trim();
-        let change = if matches!(objective, "pause" | "resume" | "clear") {
-            GoalChange {
-                id: self.goal.clone(),
-                action: objective.to_owned(),
-                ..GoalChange::default()
-            }
-        } else {
-            GoalChange {
+        let command = match objective {
+            "pause" => Command::GoalPause(command::Empty {}),
+            "resume" => Command::GoalResume(command::Empty {}),
+            "clear" => Command::GoalClear(command::Empty {}),
+            // chosen once, so sending this set again starts no second goal.
+            _ => Command::GoalSet(command::GoalSet {
                 id: ev_client::new_input_id(),
-                action: "set".into(),
                 objective: objective.to_owned(),
-                ..GoalChange::default()
-            }
+                budget: 0,
+            }),
         };
         self.action(Lane::Normal, move |client, id| {
-            no_session(client.goal(&id, &change))
+            no_session(client.command(&id, &command).map(drop))
         });
     }
 

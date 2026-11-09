@@ -164,7 +164,6 @@ struct Ui<'a> {
     question: Option<Question>,
     replies: Vec<Reply>,
     turn: String,
-    goal: String,
     planning: bool,
     settings: ev_protocol::Settings,
     // a /provider not yet back as an event: the /model after it goes with it.
@@ -335,10 +334,6 @@ impl<'a> Ui<'a> {
             app,
             client,
             turn: session.turn.clone(),
-            goal: session
-                .goal
-                .as_ref()
-                .map_or(String::new(), |goal| goal.id.clone()),
             session,
             args,
             draft: Draft::default(),
@@ -754,10 +749,6 @@ impl<'a> Ui<'a> {
         self.implementation_pending = false;
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
-        self.goal = session
-            .goal
-            .as_ref()
-            .map_or(String::new(), |goal| goal.id.clone());
         self.session = session;
         self.settings = ev_protocol::Settings::default();
         self.sent_provider = None;
@@ -943,13 +934,6 @@ impl<'a> Ui<'a> {
             "planning" => {
                 if let Some(planning) = event.planning {
                     self.planning_changed(planning.enabled)?;
-                }
-            }
-            "goal" => {
-                if let Some(goal) = event.goal
-                    && !goal.id.is_empty()
-                {
-                    self.goal = goal.id;
                 }
             }
             "close" => {

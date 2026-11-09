@@ -891,7 +891,7 @@ mod identity_tests {
         use super::Info;
         use serde_json::json;
         assert!(
-            serde_json::from_value::<Info>(json!({"api":8}))
+            serde_json::from_value::<Info>(json!({"api":9}))
                 .unwrap()
                 .owner_domain
                 .is_none()
@@ -903,17 +903,17 @@ mod identity_tests {
             json!({"server_id":"A".repeat(32),"account_id":"b".repeat(32)}),
         ] {
             assert!(
-                serde_json::from_value::<Info>(json!({"api":8,"owner_domain":domain})).is_err()
+                serde_json::from_value::<Info>(json!({"api":9,"owner_domain":domain})).is_err()
             );
         }
-        let info = json!({"api":8,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
+        let info = json!({"api":9,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
         assert!(
             serde_json::from_value::<Info>(info.clone())
                 .unwrap()
                 .owner_domain
                 .is_some()
         );
-        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 8);
+        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 9);
     }
 }
 
@@ -1158,48 +1158,6 @@ fn session_changes_are_commands() {
     assert_eq!(
         requests[8].1,
         serde_json::json!({"type":"planning.set","enabled":true})
-    );
-}
-
-#[test]
-fn goal_changes_map_onto_goal_commands() {
-    let (client, task) = server(vec!["{}".into(); 5]);
-    let goal = |action: &str| ev_protocol::GoalChange {
-        id: if action == "set" {
-            "g".repeat(32)
-        } else {
-            String::new()
-        },
-        action: action.into(),
-        objective: if action == "set" {
-            "o".into()
-        } else {
-            String::new()
-        },
-        ..ev_protocol::GoalChange::default()
-    };
-    for action in ["set", "edit", "pause", "resume", "clear"] {
-        client.goal("s", &goal(action)).unwrap();
-    }
-    let requests = task.join().unwrap();
-    // the caller's id goes as it is, so a resent set starts no second goal.
-    assert_eq!(
-        requests[0].1,
-        serde_json::json!({"type":"goal.set","id":"g".repeat(32),"objective":"o"})
-    );
-    let kinds: Vec<_> = requests
-        .iter()
-        .map(|(_, body)| body["type"].clone())
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            "goal.set",
-            "goal.edit",
-            "goal.pause",
-            "goal.resume",
-            "goal.clear"
-        ]
     );
 }
 

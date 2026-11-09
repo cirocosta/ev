@@ -268,6 +268,7 @@ pub struct VoiceEvent {
 
 /// The answer to an accepted command.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Accepted {
     /// The session log's length when the command was accepted. Every
     /// record the command appended is at or before it, so a follower whose
@@ -277,7 +278,7 @@ pub struct Accepted {
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectAssociationAck>,
 }
 

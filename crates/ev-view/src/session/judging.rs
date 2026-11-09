@@ -3,7 +3,7 @@
 use ev_client::Client;
 use ev_gui::{AnyElement, Context, Div, Entity, IntoElement, ParentElement, Styled, Window, div};
 use ev_protocol::{
-    Entry, GOAL_CLEAR, GOAL_CLEARED, GOAL_EDIT, GOAL_PAUSE, GOAL_RESUME, GOAL_SET, VERDICT_VERIFIED,
+    Entry, GOAL_CLEAR, GOAL_CLEARED, GOAL_EDIT, GOAL_PAUSE, GOAL_RESUME, VERDICT_VERIFIED,
 };
 
 use super::rows::Row;
@@ -122,30 +122,26 @@ impl SessionView {
 
     /// Sends a change of the goal: set, edit, pause, resume, or clear.
     pub(super) fn change_goal(&mut self, value: &str, claim: bool, draft: Option<u64>) {
-        let change = match value.split_once(' ') {
-            Some((GOAL_EDIT, objective)) => ev_protocol::GoalChange {
-                action: GOAL_EDIT.into(),
+        use ev_protocol::command as wire;
+        let command = match value.split_once(' ') {
+            Some((GOAL_EDIT, objective)) => wire::Command::GoalEdit(wire::GoalEdit {
                 objective: objective.trim().to_string(),
-                ..ev_protocol::GoalChange::default()
-            },
-            _ if matches!(value, GOAL_PAUSE | GOAL_RESUME | GOAL_CLEAR) => {
-                ev_protocol::GoalChange {
-                    action: value.to_string(),
-                    ..ev_protocol::GoalChange::default()
-                }
-            }
+                budget: 0,
+            }),
+            _ if value == GOAL_PAUSE => wire::Command::GoalPause(wire::Empty {}),
+            _ if value == GOAL_RESUME => wire::Command::GoalResume(wire::Empty {}),
+            _ if value == GOAL_CLEAR => wire::Command::GoalClear(wire::Empty {}),
             // chosen once, so sending this set again starts no second goal.
-            _ => ev_protocol::GoalChange {
+            _ => wire::Command::GoalSet(wire::GoalSet {
                 id: ev_client::new_input_id(),
-                action: GOAL_SET.into(),
                 objective: value.trim().to_string(),
-                ..ev_protocol::GoalChange::default()
-            },
+                budget: 0,
+            }),
         };
         self.run_draft(
             claim,
             draft,
-            move |client, id| client.goal(id, &change),
+            move |client, id| client.command(id, &command).map(drop),
             |view, result, cx| {
                 if let Err(err) = result {
                     view.failed("change the goal", &err);

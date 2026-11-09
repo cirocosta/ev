@@ -226,9 +226,17 @@ impl Client {
     }
 
     /// Sends `command` to `session` with the default deadline, once, and
-    /// answers the body of its acceptance.
-    fn command(&self, session: &str, command: &Command) -> Result<Vec<u8>, Error> {
-        self.exchange("POST", &commands(session), command)
+    /// answers its acceptance. A command the methods here do not wrap,
+    /// such as a `goal.*` one, goes through this.
+    pub fn command(&self, session: &str, command: &Command) -> Result<command::Accepted, Error> {
+        let path = commands(session);
+        decode(&path, &self.exchange("POST", &path, command)?)
+    }
+
+    /// Sends `command` like [`Self::command`], for a caller that needs
+    /// only to know it was accepted.
+    fn accepted(&self, session: &str, command: &Command) -> Result<(), Error> {
+        self.exchange("POST", &commands(session), command).map(drop)
     }
 
     /// POSTs a request that is safe to repeat, again after a transport error
@@ -254,7 +262,7 @@ impl Client {
         let discard = command::Discard {
             input: input.to_owned(),
         };
-        self.command(session, &Command::Discard(discard)).map(drop)
+        self.accepted(session, &Command::Discard(discard))
     }
 
     /// Switches the model or the effort from the next turn on.
@@ -264,8 +272,7 @@ impl Client {
             model: change.model.clone(),
             effort: change.effort.clone(),
         };
-        self.command(session, &Command::Configure(configure))
-            .map(drop)
+        self.accepted(session, &Command::Configure(configure))
     }
 
     /// Changes organizational grouping with session-controller admission.
@@ -275,12 +282,7 @@ impl Client {
         session: &str,
         request: &ev_protocol::ProjectAssociation,
     ) -> Result<ev_protocol::ProjectAssociationAck, Error> {
-        let path = commands(session);
-        let accepted: command::Accepted = decode(
-            &path,
-            &self.command(session, &Command::Project(request.into()))?,
-        )?;
-        accepted
+        self.command(session, &Command::Project(request.into()))?
             .project
             .ok_or_else(|| Error::Decode("a project command answered no result".into()))
     }
@@ -288,8 +290,7 @@ impl Client {
     /// Sets a session's title or description: `None` keeps a field and an
     /// empty one clears it, unless a newer title than `expect` replaced it.
     pub fn set_meta(&self, session: &str, meta: &command::Meta) -> Result<(), Error> {
-        self.command(session, &Command::Meta(meta.clone()))
-            .map(drop)
+        self.accepted(session, &Command::Meta(meta.clone()))
     }
 
     /// Regenerates the AI title and summary without changing personal
@@ -394,39 +395,18 @@ impl Client {
 
     /// Stops a turn, if it still runs.
     pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
-        self.command(session, &interrupt(turn)).map(drop)
+        self.accepted(session, &interrupt(turn))
     }
 
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        self.command(session, &decide(decision)).map(drop)
-    }
-
-    /// Sets, edits, pauses, resumes, or clears the session's goal. A set
-    /// needs the id the caller chose, so sending it again starts no second
-    /// goal.
-    pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
-        let (objective, budget) = (change.objective.clone(), change.budget);
-        let command = match change.action.as_str() {
-            "set" => Command::GoalSet(command::GoalSet {
-                id: change.id.clone(),
-                objective,
-                budget,
-            }),
-            "edit" => Command::GoalEdit(command::GoalEdit { objective, budget }),
-            "pause" => Command::GoalPause(command::Empty {}),
-            "resume" => Command::GoalResume(command::Empty {}),
-            "clear" => Command::GoalClear(command::Empty {}),
-            action => return Err(Error::Invalid(format!("unknown goal action {action:?}"))),
-        };
-        self.command(session, &command).map(drop)
+        self.accepted(session, &decide(decision))
     }
 
     /// Changes planning mode without sending input or creating the document.
     pub fn set_planning(&self, session: &str, enabled: bool) -> Result<(), Error> {
         let planning = command::Planning { enabled };
-        self.command(session, &Command::Planning(planning))
-            .map(drop)
+        self.accepted(session, &Command::Planning(planning))
     }
 
     /// Answers a question, if it still waits.
@@ -436,7 +416,7 @@ impl Client {
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
         };
-        self.command(session, &Command::Answer(answer)).map(drop)
+        self.accepted(session, &Command::Answer(answer))
     }
 
     /// Uploads an image to a session, for an input to name, and answers
