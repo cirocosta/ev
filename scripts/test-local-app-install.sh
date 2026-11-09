@@ -29,6 +29,10 @@ fi
 exec "$TEST_REAL_MKTEMP" "$@"
 EOF
     set_platform Darwin
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '     0 valid identities found\n'
+EOF
     cat >"$work/commands/codesign" <<'EOF'
 #!/bin/sh
 [ "${FAIL_SIGN-}" != 1 ] || exit 1
@@ -67,7 +71,9 @@ EOF
 
 test_default_darwin_install() {
     : >"$work/codesign-args"
-    (cd "$work/source" && make -s install)
+    (cd "$work/source" && make -s install) 2>"$work/install-stderr"
+    grep -Fq 'warning: signing ad hoc' "$work/install-stderr"
+    grep -Fq 'make signing-setup once on this Mac' "$work/install-stderr"
     [ -x "$APPDIR/ev.app/Contents/MacOS/ev-view" ]
     grep -Fx "$APPDIR/ev.app" "$work/registration"
     # an unconfigured identity signs ad hoc, and the viewer keeps the bundle id.
@@ -106,6 +112,58 @@ EOF
     fi
     [ "$(cat "$apps/ev.app/Contents/Resources/previous")" = previous ]
     echo 'PASS a missing configured signing identity fails before replacing the app'
+}
+
+test_automatic_signing_identity() {
+    local apps="$work/apps automatic"
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '  1) AAAA1111 "ev Local Code Signing"\n     1 valid identities found\n'
+EOF
+    : >"$work/codesign-args"
+    (cd "$work/source" && SIGN_IDENTITY= APPDIR="$apps" make -s local-app-install)
+    grep -Fq -- '--sign AAAA1111 --identifier dev.ev.view ' "$work/codesign-args"
+    echo 'PASS a fresh checkout discovers the stable local signing identity'
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+exit 5
+EOF
+    : >"$work/codesign-args"
+    (cd "$work/source" && APPDIR="$apps" make -s local-app-install SIGN_IDENTITY=-)
+    grep -Fq -- '--force --sign - --identifier dev.ev.view ' "$work/codesign-args"
+    echo 'PASS explicit ad-hoc signing overrides automatic discovery'
+    printf previous >"$apps/ev.app/Contents/Resources/previous"
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '  1) AAAA1111 "ev Local Code Signing"\n  2) BBBB2222 "ev Local Code Signing"\n     2 valid identities found\n'
+EOF
+    if (cd "$work/source" && SIGN_IDENTITY= APPDIR="$apps" make -s local-app-install); then
+        echo 'FAIL ambiguous default signing identity was accepted' >&2
+        exit 1
+    fi
+    [ "$(cat "$apps/ev.app/Contents/Resources/previous")" = previous ]
+    echo 'PASS ambiguous default identity preserves the previous app'
+    printf 'SIGN_IDENTITY := AAAA1111\n' >"$work/source/.signing.local.mk"
+    : >"$work/codesign-args"
+    (cd "$work/source" && APPDIR="$apps" make -s local-app-install)
+    grep -Fq -- '--sign AAAA1111 --identifier dev.ev.view ' "$work/codesign-args"
+    rm "$work/source/.signing.local.mk"
+    echo 'PASS a checkout fingerprint pin overrides ambiguous default names'
+    printf previous >"$apps/ev.app/Contents/Resources/previous"
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+exit 5
+EOF
+    if (cd "$work/source" && SIGN_IDENTITY= APPDIR="$apps" make -s local-app-install); then
+        echo 'FAIL keychain lookup failure fell back to ad-hoc signing' >&2
+        exit 1
+    fi
+    [ "$(cat "$apps/ev.app/Contents/Resources/previous")" = previous ]
+    echo 'PASS keychain lookup failure preserves the previous app'
+    cat >"$work/commands/security" <<'EOF'
+#!/bin/sh
+printf '     0 valid identities found\n'
+EOF
 }
 
 test_gui_wrapper() {
@@ -192,13 +250,14 @@ main() {
     export TEST_REAL_MKTEMP
     write_fixtures
     export TEST_ROOT=$work PATH="$work/commands:$PATH" BINDIR="$work/bin with 'quote" APPDIR="$work/apps with 'quote" VIEW_BIN="$work/viewer"
-    export CARGO_TARGET_DIR="$work/build cache"
+    export CARGO_TARGET_DIR="$work/build cache" SECURITY="$work/commands/security" SIGN_IDENTITY=
     test_default_darwin_install
     test_gui_wrapper
     test_foreground_commands
     test_bundle_launcher
     test_failed_install_preserves_previous
     test_signing_identity
+    test_automatic_signing_identity
     test_cli_only
     test_literal_appdir
 }

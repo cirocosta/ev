@@ -5,9 +5,9 @@
 
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
-# a stable local identity keeps Accessibility and Microphone grants across
-# rebuilds. Without one, app installs sign ad hoc and macOS may ask again;
-# packaging/macos/signing.sh setup writes this file.
+# installs discover the stable local identity in Keychain across checkouts.
+# signing-setup creates it once per macOS user and pins it here for this checkout.
+# an explicit SIGN_IDENTITY overrides discovery; '-' opts into ad-hoc signing.
 -include .signing.local.mk
 SIGN_IDENTITY ?=
 CARGO_TARGET_DIR ?= target

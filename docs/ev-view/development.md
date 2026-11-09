@@ -286,14 +286,14 @@ needs `linux-amd64/ev`, `linux-arm64/ev`, `darwin-amd64/ev`, and
 `darwin-arm64/ev`. [scripts/install.sh](../../scripts/install.sh) checks the
 artifacts; the bundle stores workers under `Contents/Resources/ev-workers`.
 
-`SIGN_IDENTITY` selects the signing identity. `make signing-setup` configures
-one in the ignored `.signing.local.mk`. A configured identity must exist:
-`bundle.sh` and [macos/install.sh](../../packaging/macos/install.sh), the app
-installer run by `make install` on macOS, reject an unavailable identity
-before replacing their app artifacts. With no identity configured, both
-sign ad hoc and warn. A stable identity keeps Accessibility and Microphone
-grants across rebuilds; ad-hoc signing can require new grants. Read
-[Permissions](dictation.md#permissions) in Dictation before testing them.
+Run `make signing-setup` once per macOS user account to create a stable local
+identity. Installs discover `ev Local Code Signing` in Keychain across clones;
+no per-checkout setup is needed. The ignored `.signing.local.mk` optionally pins
+its fingerprint. `SIGN_IDENTITY` selects an explicit name or fingerprint, and
+`SIGN_IDENTITY=-` forces ad-hoc signing. A missing default signs ad hoc with a
+warning; ambiguous defaults, failed lookups, and invalid overrides stop the
+install. Stable signing preserves privacy grants across rebuilds; see
+[Permissions](dictation.md#permissions). Setup changes Keychain and trust.
 
 `MACOS_VERSION` sets the three-part numeric bundle version (default `0.1.0`);
 `MACOS_BUILD` sets a positive integer build number (default `1`). The bundle
