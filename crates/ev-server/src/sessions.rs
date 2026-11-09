@@ -126,15 +126,24 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => session.submit(client, input.into())?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
-        Command::Interrupt(interrupt) => session.interrupt(client, &interrupt.expect.turn)?,
+        Command::Interrupt(interrupt) => {
+            let turn = interrupt.expect.map(|expect| expect.turn);
+            if turn.as_deref() == Some("") {
+                return Err(ServerError::invalid(
+                    "expect.turn names a turn; omit expect to interrupt whichever runs",
+                ));
+            }
+            session.interrupt(client, turn.as_deref().unwrap_or_default())?;
+        }
         Command::Decide(decision) => session.decide(client, decision.into())?,
         Command::Answer(answer) => session.answer(client, answer.into())?,
         Command::Configure(change) => configure(call, &session, change)?,
         Command::Meta(meta) => {
+            // the session names the client.
             let change = MetaChange {
                 title: meta.title,
                 description: meta.description,
-                client: client.to_owned(),
+                ..MetaChange::default()
             };
             let expected = meta.expect.as_ref().map(|expect| &expect.title);
             session.set_meta_if_title(client, change, expected)?;

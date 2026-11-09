@@ -635,11 +635,11 @@ fn decide(decision: &Decision) -> Command {
     })
 }
 fn interrupt(turn: &str) -> Command {
-    Command::Interrupt(command::Interrupt {
-        expect: command::ExpectTurn {
-            turn: turn.to_owned(),
-        },
-    })
+    // no turn to name interrupts whichever runs.
+    let expect = (!turn.is_empty()).then(|| command::ExpectTurn {
+        turn: turn.to_owned(),
+    });
+    Command::Interrupt(command::Interrupt { expect })
 }
 
 /// The body of a response of status 200, else the refusal it carries.

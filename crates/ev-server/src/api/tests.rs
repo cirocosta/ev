@@ -672,6 +672,13 @@ async fn commands_check_their_preconditions_after_the_session() {
     let stale = json!({"type":"meta.change","title":"","expect":{"title":{"text":"other","client":"test"}}});
     let response = request(app.clone(), "POST", &commands, &stale.to_string()).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
+    // an interrupt names its turn or none: an empty one is no precondition.
+    let empty = json!({"type":"turn.interrupt","expect":{"turn":""}}).to_string();
+    let response = request(app.clone(), "POST", &commands, &empty).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let any = r#"{"type":"turn.interrupt"}"#;
+    let response = request(app.clone(), "POST", &commands, any).await;
+    assert_eq!(response.status(), StatusCode::OK);
     // an unknown session answers 404 before its body is read as a command.
     let unknown = format!("/v1/sessions/{}/commands", "b".repeat(32));
     let response = request(app.clone(), "POST", &unknown, "not json").await;

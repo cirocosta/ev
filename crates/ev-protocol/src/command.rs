@@ -113,14 +113,15 @@ pub struct Discard {
     pub input: String,
 }
 
-/// `expect` is required, so a client that forgets the turn it saw cannot
-/// cancel a newer one by accident.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Without `expect`, whichever turn runs is cancelled.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interrupt {
-    pub expect: ExpectTurn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectTurn>,
 }
-/// The turn the client saw running; empty accepts whichever runs.
+/// The turn the client saw running, so that a late interrupt cannot
+/// cancel a newer one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectTurn {
