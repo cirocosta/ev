@@ -147,13 +147,14 @@ impl Service {
             let relay = tokio::spawn(relay_frames(receiver, sender, state, move || {
                 relay_owner.state()
             }));
-            let result = owner
+            // kept before the start is awaited: a caller that leaves then
+            // drops this future, and a later stop must still find the owner.
+            let running = current.insert(Running { owner, relay });
+            running
+                .owner
                 .control(client, control)
                 .await
-                .map_err(|e| ServerError::invalid(e.to_string()));
-            *current = Some(Running { owner, relay });
-            let state = result?;
-            Ok(state)
+                .map_err(|e| ServerError::invalid(e.to_string()))
         } else {
             if control.action == "stop" {
                 self.generation.fetch_add(1, Ordering::AcqRel);
