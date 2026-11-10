@@ -715,6 +715,8 @@ impl Manager {
             }
             owner.stopping = true;
             owner.subscribers.clear();
+            // the summary kept with the delete still counts them.
+            session.summary_changed();
         }
         if let Some(service) = &self.config.bugs {
             service.cancel_session(id)?;
