@@ -345,7 +345,10 @@ async fn connection<S>(
                             "stale terminal attachment; input was not admitted".to_owned(),
                         );
                     }
-                    if let Err(error) = handle.input(command) {
+                    // a report is not input: it is neither queued nor refused.
+                    if let wire::Input::Seen(revision) = command.input {
+                        handle.seen(revision);
+                    } else if let Err(error) = handle.input(command) {
                         return Some(error);
                     }
                 }

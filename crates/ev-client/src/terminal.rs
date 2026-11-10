@@ -63,6 +63,14 @@ impl Inflate {
         }
     }
 }
+/// The newest revision the viewer took, for the writer to report. Only the
+/// newest matters, so reports take no place in the input queue: a stalled
+/// uplink cannot fill it with them and turn a key away.
+#[derive(Default)]
+struct Seen {
+    revision: AtomicU64,
+    changed: tokio::sync::Notify,
+}
 struct Pending {
     bytes: Vec<u8>,
     charge: usize,
@@ -169,13 +177,12 @@ impl Client {
         };
         let endpoint = self.endpoint.clone();
         let stopping = cancel.clone();
-        let seen = input.clone();
         crate::http::runtime()?.spawn(async move {
             tokio::select! {
                 ()=stopping.cancelled()=>{},
                 result=async {
                     let (stream,deflate)=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
-                    exchange(stream,incoming,&frames,attachment,&seen,Inflate::new(deflate),LIVENESS).await
+                    exchange(stream,incoming,&frames,attachment,Inflate::new(deflate),LIVENESS).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
         });
@@ -310,11 +317,14 @@ async fn connect_with(
         .map(|(ws, response)| (ws, response.headers().contains_key(wire::DEFLATE_HEADER)))
         .map_err(|e| format!("terminal WebSocket: {e}"))
 }
-/// Writes queued input in order, and a ping whenever a third of `liveness`
-/// passes, so a healthy path always has something to answer.
+/// Writes queued input in order, the newest revision the viewer took, and
+/// a ping whenever a third of `liveness` passes, so a healthy path always
+/// has something to answer.
 async fn send_input(
     writer: &mut futures_util::stream::SplitSink<Socket, Message>,
     incoming: &mut mpsc::Receiver<Pending>,
+    seen: &Seen,
+    attachment: &AtomicU64,
     liveness: std::time::Duration,
 ) -> Result<(), String> {
     let mut ping = tokio::time::interval(liveness / 3);
@@ -325,6 +335,23 @@ async fn send_input(
                 Some(pending) => pending,
                 None => return Ok(()),
             },
+            () = seen.changed.notified() => {
+                // a report carries no sequence: it is not input, and the
+                // owner only keeps the newest.
+                let report = wire::Command {
+                    attachment: attachment.load(Ordering::Acquire),
+                    sequence: 0,
+                    input: Input::Seen(seen.revision.load(Ordering::Acquire)),
+                };
+                if let Ok(bytes) = report.encode() {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        writer.send(Message::Binary(bytes.into())),
+                    )
+                    .await;
+                }
+                continue;
+            }
             _ = ping.tick() => {
                 // a ping that cannot be written is the reader's to report.
                 let _ = tokio::time::timeout(
@@ -353,12 +380,12 @@ async fn exchange(
     mut incoming: mpsc::Receiver<Pending>,
     frames: &async_channel::Sender<Result<Frame, String>>,
     attachment: Arc<AtomicU64>,
-    seen: &TerminalInput,
     mut inflate: Inflate,
     liveness: std::time::Duration,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = ws.split();
-    let write = send_input(&mut writer, &mut incoming, liveness);
+    let seen = Seen::default();
+    let write = send_input(&mut writer, &mut incoming, &seen, &attachment, liveness);
     let read = async {
         loop {
             let Ok(message) = tokio::time::timeout(liveness, reader.next()).await else {
@@ -405,10 +432,10 @@ async fn exchange(
                         .map_err(|_| "terminal viewer detached".to_owned())?;
                     // reported once the viewer has room for it, so a viewer
                     // that falls behind slows the owner instead of queueing
-                    // states. A report lost to a full input queue is covered
-                    // by the next one.
+                    // states.
                     if let Some(revision) = revision {
-                        let _ = seen.send(Input::Seen(revision));
+                        seen.revision.store(revision, Ordering::Release);
+                        seen.changed.notify_one();
                     }
                 }
                 Message::Ping(_) | Message::Pong(_) => {}
@@ -727,24 +754,18 @@ mod tests {
                 }
                 drop(server);
             });
-            let (sender, incoming) = mpsc::channel(2);
-            let seen = TerminalInput {
-                sender,
-                attachment: Arc::new(AtomicU64::new(1)),
-                sequence: Arc::default(),
-                budget: Arc::default(),
-                order: Arc::default(),
-            };
+            let (_sender, incoming) = mpsc::channel(2);
             let (frames, _receiver) = async_channel::bounded(1);
-            let liveness = std::time::Duration::from_millis(150);
+            // generous for the answering peer, so a slow scheduler between a
+            // ping and its pong is not mistaken for silence.
+            let liveness = std::time::Duration::from_millis(if answering { 1500 } else { 150 });
             let result = tokio::time::timeout(
-                liveness * 4,
+                liveness * 2,
                 exchange(
                     ws,
                     incoming,
                     &frames,
                     Arc::new(AtomicU64::new(1)),
-                    &seen,
                     Inflate::new(false),
                     liveness,
                 ),
@@ -757,6 +778,93 @@ mod tests {
             }
             peer.abort();
         }
+    }
+    #[tokio::test]
+    async fn the_newest_state_taken_is_reported_outside_the_input_queue() {
+        use tokio_tungstenite::{MaybeTlsStream, tungstenite::protocol::Role};
+        let state = |revision| {
+            Frame::State(wire::State {
+                attachment: 7,
+                epoch: 1,
+                revision,
+                base: revision - 1,
+                size: wire::Size {
+                    cols: 8,
+                    rows: 1,
+                    cell_width: 8,
+                    cell_height: 16,
+                },
+                history_drop: 0,
+                history_add: Vec::new(),
+                live: vec![1],
+                rows: Vec::new(),
+                cursor: wire::Cursor {
+                    row: 0,
+                    col: 0,
+                    shape: 1,
+                },
+                title: String::new(),
+                reverse: false,
+                colors: Vec::new(),
+            })
+            .encode()
+            .unwrap()
+        };
+        let (client, server) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(
+            MaybeTlsStream::Plain(Box::new(client) as Box<dyn Io>),
+            Role::Client,
+            None,
+        )
+        .await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        // an input queue with no room left: a report must not need any.
+        let (sender, incoming) = mpsc::channel(1);
+        let budget = Arc::new(AtomicUsize::new(1));
+        let _full = sender.try_reserve().unwrap();
+        let (frames, receiver) = async_channel::bounded(8);
+        let attachment = Arc::new(AtomicU64::new(0));
+        let task = tokio::spawn({
+            let attachment = attachment.clone();
+            async move {
+                exchange(
+                    ws,
+                    incoming,
+                    &frames,
+                    attachment,
+                    Inflate::new(false),
+                    LIVENESS,
+                )
+                .await
+            }
+        });
+        for revision in 1..=3 {
+            server
+                .send(Message::Binary(state(revision).into()))
+                .await
+                .unwrap();
+        }
+        let mut reported = 0;
+        while reported < 3 {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(5), server.next())
+                .await
+                .expect("the viewer reports what it took")
+                .unwrap()
+                .unwrap();
+            let Message::Binary(bytes) = message else {
+                continue;
+            };
+            let command = wire::Command::decode(&bytes).unwrap();
+            let Input::Seen(revision) = command.input else {
+                panic!("{command:?}")
+            };
+            assert_eq!((command.attachment, command.sequence), (7, 0));
+            assert!(revision > reported, "reports only move forward");
+            reported = revision;
+        }
+        assert_eq!(receiver.len(), 3);
+        assert_eq!(budget.load(Ordering::Acquire), 1);
+        task.abort();
     }
     #[tokio::test]
     async fn review_decoded_final_refusal_survives_write_failure_and_ui_backpressure() {
@@ -787,21 +895,12 @@ mod tests {
             }))
             .await
             .unwrap();
-        let (unused, _reports) = mpsc::channel(1);
-        let seen = TerminalInput {
-            sender: unused,
-            attachment: Arc::new(AtomicU64::new(1)),
-            sequence: Arc::default(),
-            budget: Arc::default(),
-            order: Arc::default(),
-        };
         let task = tokio::spawn(async move {
             exchange(
                 ws,
                 incoming,
                 &frames,
                 Arc::new(AtomicU64::new(1)),
-                &seen,
                 Inflate::new(false),
                 LIVENESS,
             )

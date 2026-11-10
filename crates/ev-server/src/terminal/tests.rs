@@ -277,6 +277,61 @@ fn close_before_create_fences_even_an_unknown_identity() {
     assert!(manager.handle(&id).is_err());
 }
 
+/// A shell that exited keeps its screen, its scrollback and its status for a
+/// viewer that attaches later, all of it delivered at the viewer's pace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer() {
+    let (root, app) = fixture_with("seq 1 3000; exit 7");
+    let path = root.path().join("e.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(crate::transport::serve(
+        listener,
+        crate::router(app.clone()),
+        app.shutdown.subscribe(),
+        |_| None,
+    ));
+    let client = Client::new(Endpoint::Socket(path), "terminal-test");
+    let id = "9".repeat(32);
+    let c = client.clone();
+    let request = create(&id);
+    tokio::task::spawn_blocking(move || c.create_terminal(&request))
+        .await
+        .unwrap()
+        .unwrap();
+    let handle = app.terminals.handle(&id).unwrap();
+    while !handle.exited.load(std::sync::atomic::Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let connection = client.attach_terminal(&id).unwrap();
+    let (mut history, mut states) = (0, 0);
+    let code = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match connection.frames.recv().await.unwrap().unwrap() {
+                wire::Frame::State(state) => {
+                    states += 1;
+                    // the baseline is the screen alone; the rest follows.
+                    assert!(states > 1 || state.history_add.is_empty());
+                    history += state.history_add.len();
+                }
+                wire::Frame::Exit { code } => break code,
+                wire::Frame::Error(error) => panic!("{error}"),
+                wire::Frame::Ack { .. } => {}
+            }
+        }
+    })
+    .await
+    .expect("the status follows the scrollback without waiting on a deadline");
+    assert_eq!(code, Some(7));
+    assert!(history >= 2900, "{history} rows of 3000 lines arrived");
+    drop(connection);
+    app.shutdown.send_replace(true);
+    app.terminals.shutdown();
+    app.terminals.tasks.close();
+    app.terminals.tasks.wait().await;
+    server.await.unwrap().unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
 /// Causal loopback/PTY observer timing, not native presentation or WAN FPS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "opt-in local PTY/WebSocket latency and payload counters"]

@@ -68,11 +68,7 @@ impl Projection {
         let mut additions = Vec::new();
         // history is immutable except its newest row's continuation. The retained
         // newest anchor locates prefix eviction and suffix addition without a scan.
-        let anchor = self
-            .history
-            .back()
-            .and_then(|id| screen.row_index(*id))
-            .filter(|i| *i >= first && *i < history_len);
+        let anchor = self.anchor(screen);
         let mut forgotten = Vec::new();
         let begin = if full || (anchor.is_none() && !self.history.is_empty()) {
             self.reconciliations += 1;
@@ -112,16 +108,28 @@ impl Projection {
         }
         (drop, additions)
     }
-    /// The history rows the viewer lacks: those behind the newest row it
-    /// holds, or all of them once that row is evicted.
-    fn pending_history(&self, screen: &Screen) -> usize {
+    /// Where the newest history row the viewer holds is in the screen's
+    /// history, while the screen still retains it within the replicated rows.
+    fn anchor(&self, screen: &Screen) -> Option<usize> {
         let history_len = screen.history_len();
         let first = history_len.saturating_sub(wire::MAX_ROWS);
         self.history
             .back()
             .and_then(|id| screen.row_index(*id))
             .filter(|index| *index >= first && *index < history_len)
-            .map_or(history_len - first, |index| history_len - index - 1)
+    }
+    /// Whether more history would extend what the viewer holds, not replace it.
+    pub fn anchored(&self, screen: &Screen) -> bool {
+        self.history.is_empty() || self.anchor(screen).is_some()
+    }
+    /// The history rows the viewer lacks: those behind the newest row it
+    /// holds, or all of them once that row is evicted.
+    fn pending_history(&self, screen: &Screen) -> usize {
+        let history_len = screen.history_len();
+        self.anchor(screen)
+            .map_or(history_len.min(wire::MAX_ROWS), |index| {
+                history_len - index - 1
+            })
     }
     /// The next state. It carries the visible rows as they are now and at
     /// most [`HISTORY_CHUNK`] rows of history: all of an ordinary scroll, or

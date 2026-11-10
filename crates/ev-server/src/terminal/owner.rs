@@ -47,6 +47,10 @@ const UNSEEN: usize = 64;
 const UNSEEN_LIMIT: Duration = Duration::from_secs(5);
 /// how long a low round trip is believed after it was last measured.
 const ROUND_TRIP_WINDOW: Duration = Duration::from_secs(10);
+/// how long output must have stopped before history the viewer no longer
+/// extends is sent again from its start. During a flood the reader catches
+/// up with the PTY between writes; those gaps are not the end of it.
+const SETTLE: Duration = Duration::from_millis(20);
 /// how long synchronized output may withhold a state.
 const HOLD: Duration = Duration::from_millis(150);
 #[derive(Default)]
@@ -169,8 +173,17 @@ pub(super) struct Handle {
     budget: Arc<Budget>,
     pub closed: AtomicBool,
     pub exited: AtomicBool,
+    /// the newest revision the current viewer reported taking. Only the
+    /// newest matters, so reports never wait in the command queue behind
+    /// keys, and never count against it.
+    seen: std::sync::atomic::AtomicU64,
 }
 impl Handle {
+    /// The viewer of `attachment` took every state up to `revision`.
+    pub fn seen(&self, revision: u64) {
+        self.seen.fetch_max(revision, Ordering::AcqRel);
+        self.kick();
+    }
     fn kick(&self) {
         let _ = (&self.wake).write(&[1]);
     }
@@ -241,6 +254,7 @@ pub(super) fn spawn_with_shell(
         budget: Arc::default(),
         closed: AtomicBool::new(false),
         exited: AtomicBool::new(false),
+        seen: std::sync::atomic::AtomicU64::new(0),
     });
     let owner = handle.clone();
     let (ready, started) = mpsc::sync_channel(1);
@@ -307,6 +321,8 @@ struct Engine {
     frames: (u32, Instant),
     /// when a state last carried backlogged history.
     history: Instant,
+    /// when the shell last wrote anything.
+    output: Instant,
     /// the states the viewer has not reported seeing: revision, and when sent.
     unseen: VecDeque<(u64, Instant)>,
     /// how long the viewer's path takes to report a state when nothing queues.
@@ -358,6 +374,7 @@ impl Engine {
             hold: None,
             frames: (FRAME_BURST, Instant::now()),
             history: Instant::now(),
+            output: Instant::now(),
             unseen: VecDeque::new(),
             round_trip: RoundTrip::default(),
             window: None,
@@ -386,6 +403,7 @@ impl Engine {
             self.hold = None;
         }
         self.dirty = true;
+        self.output = Instant::now();
         Ok(used)
     }
     fn attach(&mut self, answer: oneshot::Sender<Result<Attachment, String>>) {
@@ -480,9 +498,10 @@ impl Engine {
                 self.dirty = true;
                 Vec::new()
             }
+            // reports reach the owner through its handle, not this queue.
             Input::Seen(revision) => {
                 self.seen(revision);
-                Vec::new()
+                return Ok(());
             }
         };
         if bytes.len() > credit.bytes {
@@ -571,8 +590,15 @@ impl Engine {
         if !(self.dirty || self.projection.behind) {
             return;
         }
-        let history = !self.dirty || self.history.elapsed() >= HISTORY;
-        if self.viewer.is_none() || self.congested() || (!force && self.wait().is_some()) {
+        // the frame interval paces what a reader watches. History alone is a
+        // transfer nobody watches, and the viewer's reports already pace it.
+        let screen = self.dirty;
+        let history = self.history_due(force);
+        if !screen && !history {
+            return;
+        }
+        if self.viewer.is_none() || self.congested() || (!force && screen && self.wait().is_some())
+        {
             return;
         }
         let Some(viewer) = &self.viewer else {
@@ -604,11 +630,26 @@ impl Engine {
         if viewer.enqueue(bytes, true).is_ok() {
             self.dirty = false;
             self.baseline = false;
-            self.frames.0 = self.frames.0.saturating_sub(1);
+            if screen {
+                self.frames.0 = self.frames.0.saturating_sub(1);
+            }
             self.unseen.push_back((revision, Instant::now()));
             if history {
                 self.history = Instant::now();
             }
+        }
+    }
+    /// Whether the next state may carry backlogged history. One that extends
+    /// what the viewer holds may: every 250 ms while the screen changes, at
+    /// once while it is still. Once output has evicted the viewer's newest
+    /// row, any chunk would be evicted before the next, so the backlog
+    /// starts over only when output has settled.
+    fn history_due(&self, force: bool) -> bool {
+        let anchored = self.projection.anchored(self.parser.screen());
+        if self.dirty {
+            anchored && self.history.elapsed() >= HISTORY
+        } else {
+            force || anchored || self.output.elapsed() >= SETTLE
         }
     }
     /// How long until this terminal can publish with no further output: a
@@ -622,7 +663,13 @@ impl Engine {
         {
             return None;
         }
-        Some(self.wait().unwrap_or_default())
+        if self.dirty {
+            Some(self.wait().unwrap_or_default())
+        } else if self.history_due(false) {
+            Some(Duration::ZERO)
+        } else {
+            Some(SETTLE.saturating_sub(self.output.elapsed()))
+        }
     }
     /// How long a pending state must still wait: for synchronized output to
     /// end, and for the frame interval to allow another. `None` is now.
@@ -710,6 +757,7 @@ fn run(
                 Err(_) => break,
             }
         }
+        engine.seen(owner.seen.load(Ordering::Acquire));
         if let Err(error) = engine.write(pty) {
             if error.raw_os_error() != Some(nix::libc::EIO) {
                 return Err(error.to_string());
@@ -846,8 +894,9 @@ fn finish(
                 Err(_) => break,
             }
         }
-        // as many states as the viewer may have outstanding: the screen, then
-        // the history it still lacks, before the final frame.
+        // an exited terminal still owes its viewer the last screen and the
+        // history it lacks, at the pace the viewer's reports allow.
+        engine.seen(owner.seen.load(Ordering::Acquire));
         engine.publish(true);
         engine.publish(true);
         if !engine.dirty
@@ -863,7 +912,14 @@ fn finish(
             engine.dirty = false;
         }
         let mut fds = [PollFd::new(wake.as_fd(), PollFlags::POLLIN)];
-        let timeout = nix::poll::PollTimeout::NONE;
+        // reports and sent frames wake this; the deadline only covers a
+        // viewer that stopped reporting, whose unseen states then expire.
+        let owed = engine.viewer.is_some() && (engine.dirty || engine.projection.behind);
+        let timeout = if owed {
+            1000u16.into()
+        } else {
+            nix::poll::PollTimeout::NONE
+        };
         match poll(&mut fds, timeout) {
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
@@ -1233,27 +1289,80 @@ mod tests {
         pty.cleanup();
         assert!(pty.exited().unwrap().is_some());
     }
-    /// The rows a viewer holds, by the retention rule its replica applies.
+    /// What a viewer holds, with the checks its replica makes before it takes
+    /// a state: the contract every state must meet, or the viewer asks for a
+    /// baseline again.
     #[derive(Default)]
     struct Replica {
+        epoch: u64,
+        revision: u64,
         history: VecDeque<u64>,
         live: Vec<u64>,
         rows: std::collections::HashSet<u64>,
     }
     impl Replica {
         fn apply(&mut self, state: &wire::State) {
-            if state.base == 0 {
-                *self = Self::default();
+            use std::collections::HashSet;
+            let reset = state.base == 0;
+            assert!(state.revision > state.base);
+            assert!(
+                reset || (self.revision == state.base && self.epoch == state.epoch),
+                "a patch on {} of epoch {} reached a viewer at {} of epoch {}",
+                state.base,
+                state.epoch,
+                self.revision,
+                self.epoch
+            );
+            assert_eq!(state.live.len(), usize::from(state.size.rows));
+            assert!(!reset || !state.colors.is_empty());
+            let drop = if reset {
+                self.history.len()
+            } else {
+                state.history_drop as usize
+            };
+            assert!(drop <= self.history.len(), "dropped more than is held");
+            assert!(self.history.len() - drop + state.history_add.len() <= wire::MAX_ROWS);
+            let kept: HashSet<_> = if reset {
+                HashSet::new()
+            } else {
+                self.history.iter().skip(drop).copied().collect()
+            };
+            let additions: HashSet<_> = state.history_add.iter().copied().collect();
+            let live: HashSet<_> = state.live.iter().copied().collect();
+            assert_eq!(
+                additions.len(),
+                state.history_add.len(),
+                "a row added twice"
+            );
+            assert_eq!(live.len(), state.live.len(), "a row shown twice");
+            assert!(!additions.contains(&0) && !live.contains(&0));
+            assert!(additions.is_disjoint(&kept) && additions.is_disjoint(&live));
+            assert!(live.is_disjoint(&kept), "a visible row is also history");
+            let changed: HashSet<_> = state.rows.iter().map(|row| row.id).collect();
+            assert_eq!(changed.len(), state.rows.len(), "a row sent twice");
+            for id in &changed {
+                assert!(
+                    kept.contains(id) || live.contains(id) || additions.contains(id),
+                    "row {id} was sent but is nowhere on the viewer"
+                );
             }
-            self.history.drain(..state.history_drop as usize);
+            if reset || self.epoch != state.epoch {
+                self.rows.clear();
+            }
+            for id in additions.iter().chain(&live) {
+                assert!(
+                    changed.contains(id) || self.rows.contains(id),
+                    "row {id} is named but was never sent"
+                );
+            }
+            self.history.drain(..drop);
             self.history.extend(&state.history_add);
             self.live.clone_from(&state.live);
-            self.rows.extend(state.rows.iter().map(|row| row.id));
-            let named: std::collections::HashSet<_> =
-                self.history.iter().chain(&self.live).copied().collect();
-            assert_eq!(named.len(), self.history.len() + self.live.len());
-            assert!(named.is_subset(&self.rows), "a named row was never sent");
-            self.rows.retain(|id| named.contains(id));
+            self.rows.extend(changed);
+            self.rows
+                .retain(|id| kept.contains(id) || live.contains(id) || additions.contains(id));
+            self.epoch = state.epoch;
+            self.revision = state.revision;
         }
     }
     fn advance(e: &mut Engine, viewer: &mut Replica, baseline: bool, history: bool) -> wire::State {
@@ -1302,6 +1411,62 @@ mod tests {
         assert_eq!(added, before + 1201);
         assert_eq!(viewer.history.len(), before + 1201);
     }
+    #[test]
+    fn every_state_meets_the_replica_through_floods_evictions_and_resets() {
+        // the default history holds more rows than a viewer replicates; the
+        // small one evicts by bytes, under the newest row the viewer holds.
+        for (budget, seed) in [(1 << 20, 1u64), (1 << 20, 7), (4096, 3), (4096, 11)] {
+            let mut e = engine();
+            e.parser.set_history_bytes(budget);
+            let mut viewer = Replica::default();
+            let mut random = seed;
+            let mut next = move |bound: u64| {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (random >> 33) % bound
+            };
+            let mut wide = false;
+            for turn in 0..400 {
+                match next(12) {
+                    0 => feed(&mut e, b"\x1b[3J"),
+                    1 => feed(&mut e, b"\x1b[?1049hfull screen"),
+                    2 => feed(&mut e, b"\x1b[?1049l"),
+                    3 => {
+                        wide = !wide;
+                        let (rows, cols) = if wide { (5, 30) } else { (3, 20) };
+                        e.parser
+                            .resize(fux_vt::Size::new(rows, cols).unwrap())
+                            .unwrap();
+                        e.size.rows = rows;
+                        e.size.cols = cols;
+                        e.projection.reset();
+                    }
+                    kind => {
+                        let lines = [1, 2, 40, 300, 900, 6000][usize::try_from(kind % 6).unwrap()];
+                        feed(&mut e, format!("turn {turn}\r\n").repeat(lines).as_bytes());
+                    }
+                }
+                advance(&mut e, &mut viewer, next(40) == 0, next(3) == 0);
+            }
+            while e.projection.behind {
+                advance(&mut e, &mut viewer, false, true);
+            }
+            let screen = e.parser.screen();
+            assert_eq!(
+                viewer.history.len(),
+                screen.history_len().min(wire::MAX_ROWS),
+                "seed {seed}"
+            );
+            // what the viewer ends with is what a new viewer would be sent.
+            let mut fresh = Replica::default();
+            advance(&mut e, &mut fresh, true, true);
+            while e.projection.behind {
+                advance(&mut e, &mut fresh, false, true);
+            }
+            assert_eq!(fresh.history.len(), viewer.history.len(), "seed {seed}");
+        }
+    }
     #[tokio::test]
     async fn sustained_output_is_held_to_the_frame_interval_but_an_echo_is_not() {
         let mut e = engine();
@@ -1310,13 +1475,26 @@ mod tests {
         let mut attachment = recv.await.unwrap().unwrap();
         let mut states = 0;
         let start = Instant::now();
+        // a viewer that keeps up, so only the frame interval holds states back.
+        let take = |e: &mut Engine, attachment: &mut Attachment| {
+            let mut taken = 0;
+            while let Ok(output) = attachment.frames.try_recv() {
+                if let Frame::State(state) = Frame::decode(&output.bytes).unwrap() {
+                    e.seen(state.revision);
+                    taken += 1;
+                }
+            }
+            taken
+        };
         for turn in 0..10_000 {
             feed(&mut e, format!("\rturn {turn}").as_bytes());
             e.publish(false);
-            while attachment.frames.try_recv().is_ok() {
-                states += 1;
-            }
+            states += take(&mut e, &mut attachment);
         }
+        // the loop may end on the turn that published.
+        feed(&mut e, b"\rowed");
+        e.publish(false);
+        states += take(&mut e, &mut attachment);
         // the allowance of a quiet terminal, then one state per interval.
         let steady = start.elapsed().as_nanos() / FRAME.as_nanos();
         assert!(states >= 2, "{states}");
@@ -1377,8 +1555,10 @@ mod tests {
             e.dirty && e.due().is_none(),
             "the newest screen waits for a report"
         );
-        // far later than the round trip the baseline measured: states queue.
-        std::thread::sleep(Duration::from_millis(30));
+        // far later than the round trip the baseline measured, however long
+        // a busy machine made that: states queue.
+        let least = e.round_trip.least().unwrap();
+        std::thread::sleep(least * 2 + FRAME * 2 + Duration::from_millis(20));
         e.seen(flight[0]);
         assert_eq!(e.window, Some(WINDOW));
         e.publish(true);
@@ -1494,6 +1674,7 @@ mod tests {
             budget: Arc::default(),
             closed: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            seen: std::sync::atomic::AtomicU64::new(0),
         };
         let mut fds = [PollFd::new(reader.as_fd(), PollFlags::POLLIN)];
         assert_eq!(poll(&mut fds, 0u16).unwrap(), 0);
@@ -1792,6 +1973,7 @@ mod tests {
             budget: Arc::default(),
             closed: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            seen: std::sync::atomic::AtomicU64::new(0),
         });
         let mut e = engine();
         let mut baseline = state(&mut e, true);
@@ -1870,6 +2052,7 @@ mod tests {
             budget: Arc::default(),
             closed: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            seen: std::sync::atomic::AtomicU64::new(0),
         });
         // an attachment with no output to send: only the ping moves it.
         let (_sender, frames) = channel::channel(2);
@@ -1911,6 +2094,7 @@ mod tests {
                 budget: Arc::default(),
                 closed: AtomicBool::new(false),
                 exited: AtomicBool::new(false),
+                seen: std::sync::atomic::AtomicU64::new(0),
             });
             let _credit = if full_commands {
                 let (send, _recv) = oneshot::channel();
