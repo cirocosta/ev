@@ -76,13 +76,12 @@ and a withheld state goes out after 1 ms without output.
 
 A state carries the visible rows and at most 256 rows of history. A larger
 backlog, after a reattachment, a resize or output that scrolls faster than a
-reader follows, reaches the viewer oldest first over later states, which the
-frame interval does not hold back. While the screen is still they follow at
-once; while it changes, one chunk every 250 ms, and only if it extends what
-the viewer holds. Once output has evicted the viewer's newest row the backlog
-starts over after 20 ms without output. A baseline with a backlog carries the
-screen alone, so it paints before the scrollback arrives. Scrolling back
-meanwhile can show older history.
+reader follows, reaches the viewer oldest first in states of its own, which
+the frame interval does not hold back and which never carry a changed screen.
+They follow at once while they extend what the viewer holds. Once output has
+evicted the viewer's newest row the backlog starts over after 20 ms without
+output. A baseline with a backlog carries the screen alone, so it paints
+before the scrollback arrives. Scrolling back meanwhile can show older history.
 
 The viewer reports the newest state it has taken, outside the input queue and
 without a sequence. The owner keeps a window of unreported states: it grows
