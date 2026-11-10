@@ -45,7 +45,7 @@ impl Targets {
                 .map_err(client_error);
         }
         let target = self
-            .machines(false)?
+            .reachable(false)?
             .into_iter()
             .find(|target| target.named(machine))
             .ok_or_else(|| {
@@ -72,15 +72,9 @@ impl Targets {
             "selected machine has no reachable ev server",
         ))
     }
+    /// The machines, each with what a listing shows of it.
     pub fn machines(&self, refresh: bool) -> Result<Vec<Server>, ServerError> {
-        let (generation, mut machines) = if self.local_name().is_empty() {
-            (0, Vec::new())
-        } else {
-            self.discovery.snapshot(refresh)?
-        };
-        if generation > 0 {
-            self.presence.observe(generation, &machines)?;
-        }
+        let mut machines = self.reachable(refresh)?;
         for machine in machines.iter_mut().filter(|machine| machine.self_) {
             machine.build.clone_from(&self.config.build);
             machine.host = Some(
@@ -89,17 +83,25 @@ impl Targets {
                     .map_or_else(|| serde_json::json!({}), |host| host()),
             );
         }
+        Ok(machines)
+    }
+    /// The machines by name and address alone. Resolving one, as each
+    /// operation on a remote child does, needs no report of this host,
+    /// which visits every loaded session.
+    fn reachable(&self, refresh: bool) -> Result<Vec<Server>, ServerError> {
+        let (generation, mut machines) = if self.local_name().is_empty() {
+            (0, Vec::new())
+        } else {
+            self.discovery.snapshot(refresh)?
+        };
+        if generation > 0 {
+            self.presence.observe(generation, &machines)?;
+        }
         if machines.is_empty() {
             machines.push(Server {
                 name: "local".into(),
                 online: true,
                 self_: true,
-                build: self.config.build.clone(),
-                host: Some(
-                    self.host
-                        .get()
-                        .map_or_else(|| serde_json::json!({}), |host| host()),
-                ),
                 ..Server::default()
             });
         }
