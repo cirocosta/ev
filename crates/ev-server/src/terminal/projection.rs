@@ -24,8 +24,6 @@ pub(super) struct Projection {
     colors: Vec<u32>,
     /// whether the viewer still lacks history rows the screen retains.
     pub behind: bool,
-    pub projected_rows: u64,
-    pub reconciliations: u64,
 }
 impl Projection {
     pub fn reset(&mut self) {
@@ -45,7 +43,6 @@ impl Projection {
         }
         let id = self.id(row.id());
         self.versions.insert(row.id(), signature);
-        self.projected_rows += 1;
         changed.push(project(row, id));
     }
     fn forget(&mut self, id: RowId, live: &HashSet<RowId>) {
@@ -71,7 +68,6 @@ impl Projection {
         let anchor = self.anchor(screen);
         let mut forgotten = Vec::new();
         let begin = if full || (anchor.is_none() && !self.history.is_empty()) {
-            self.reconciliations += 1;
             drop = self.history.len();
             let old = std::mem::take(&mut self.history);
             self.history_set.clear();

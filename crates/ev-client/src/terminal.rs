@@ -416,9 +416,6 @@ async fn exchange(
                             attachment.store(state.attachment, Ordering::Release);
                             revision = Some(state.revision);
                         }
-                        // nothing reads an input acknowledgement; do not
-                        // wake the viewer for one.
-                        Frame::Ack { .. } => continue,
                         Frame::Exit { .. } | Frame::Error(_) => {}
                     }
                     if matches!(frame, Frame::Exit { .. } | Frame::Error(_)) {
@@ -595,13 +592,7 @@ mod tests {
                 if mode == 0 {
                     let mut ws = accepted.unwrap();
                     ws.send(Message::Binary(
-                        Frame::Ack {
-                            attachment: 1,
-                            sequence: 2,
-                        }
-                        .encode()
-                        .unwrap()
-                        .into(),
+                        Frame::Exit { code: None }.encode().unwrap().into(),
                     ))
                     .unwrap();
                 } else {
@@ -867,7 +858,7 @@ mod tests {
         task.abort();
     }
     #[tokio::test]
-    async fn review_decoded_final_refusal_survives_write_failure_and_ui_backpressure() {
+    async fn decoded_final_refusal_survives_write_failure_and_ui_backpressure() {
         use tokio_tungstenite::{MaybeTlsStream, tungstenite::protocol::Role};
         let (client, server) = tokio::io::duplex(128);
         let ws = WebSocketStream::from_raw_socket(
@@ -888,13 +879,7 @@ mod tests {
             .await
             .unwrap();
         let (frames, receiver) = async_channel::bounded(1);
-        frames
-            .send(Ok(Frame::Ack {
-                attachment: 1,
-                sequence: 0,
-            }))
-            .await
-            .unwrap();
+        frames.send(Ok(Frame::Exit { code: None })).await.unwrap();
         let task = tokio::spawn(async move {
             exchange(
                 ws,

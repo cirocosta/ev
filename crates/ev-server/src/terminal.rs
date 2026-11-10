@@ -16,7 +16,7 @@ use ev_protocol::terminal::{self as wire};
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex},
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -58,14 +58,32 @@ struct Registry {
     stopped: bool,
     closing: HashSet<String>,
 }
-#[derive(Default)]
+/// the most terminals starting, retained or closing at once.
+const TERMINALS: usize = 32;
+/// the most closed identities remembered, so a delayed creation of one
+/// cannot start a shell nobody holds.
+const CLOSED: usize = 4096;
+/// the most attachments at once, across all terminals.
+const ATTACHMENTS: usize = 128;
+
 pub(crate) struct Manager {
     registry: Mutex<Registry>,
     started: Condvar,
     pub tasks: tokio_util::task::TaskTracker,
-    attachments: OnceLock<Arc<tokio::sync::Semaphore>>,
-    #[cfg(test)]
+    attachments: Arc<tokio::sync::Semaphore>,
+    /// what runs in place of the login shell: tests must not run a profile.
     shell: Option<(String, Vec<String>)>,
+}
+impl Default for Manager {
+    fn default() -> Self {
+        Self {
+            registry: Mutex::default(),
+            started: Condvar::new(),
+            tasks: tokio_util::task::TaskTracker::new(),
+            attachments: Arc::new(tokio::sync::Semaphore::new(ATTACHMENTS)),
+            shell: None,
+        }
+    }
 }
 impl Manager {
     fn create(&self, request: wire::Create, cwd: String) -> Result<wire::Info, ServerError> {
@@ -92,8 +110,9 @@ impl Manager {
                     "terminal was closed; create a new terminal id",
                 ));
             }
-            if registry.resources.len() + registry.starting.len() + registry.closing.len() >= 32
-                || registry.closed.len() >= 4096
+            if registry.resources.len() + registry.starting.len() + registry.closing.len()
+                >= TERMINALS
+                || registry.closed.len() >= CLOSED
             {
                 return Err(ServerError::conflict("terminal resource limit reached"));
             }
@@ -103,15 +122,12 @@ impl Manager {
                 ));
             }
         }
-        #[cfg(test)]
-        let started = owner::spawn_with_shell(
+        let started = owner::spawn(
             cwd.clone(),
             request.session.clone(),
             request.size,
             self.shell.clone(),
         );
-        #[cfg(not(test))]
-        let started = owner::spawn(cwd.clone(), request.session.clone(), request.size);
         let mut registry = self.registry.lock().unwrap();
         let (handle, task) = match started {
             Ok(started) => started,
@@ -160,7 +176,7 @@ impl Manager {
             let mut registry = self.registry.lock().unwrap();
             // close-before-create is a fence too: a pending HTTP create may not
             // have reached owner admission when the reader closes its new tab.
-            if registry.closed.len() >= 4096
+            if registry.closed.len() >= CLOSED
                 && !registry.closed.contains(id)
                 && !registry.resources.contains_key(id)
                 && !registry.starting.contains(id)
@@ -266,7 +282,6 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             .app
             .terminals
             .attachments
-            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(128)))
             .clone()
             .try_acquire_owned()
             .map_err(|_| ServerError::conflict("terminal attachment limit reached"))?;
@@ -274,26 +289,17 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             .upgrade
             .take()
             .ok_or_else(|| ServerError::invalid("terminal requires an HTTP/1 upgrade"))?;
-        let stop = call.app.shutdown.subscribe();
+        let mut stop = call.app.shutdown.subscribe();
         call.app.terminals.tasks.spawn(async move {
-        let _permit=permit;
-        let mut stop=stop;
-        if *stop.borrow() {return;}
-        tokio::select!{
-            _=stop.changed()=>{},
-            ()=async {
-                let Ok(Ok(io))=tokio::time::timeout(std::time::Duration::from_secs(5),upgrade).await else{return;};
-                let config=WebSocketConfig::default().max_message_size(Some(wire::MAX_INPUT+64)).max_frame_size(Some(wire::MAX_INPUT+64)).write_buffer_size(0).max_write_buffer_size(wire::MAX_FRAME+1024);
-                let mut ws=WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io),Role::Server,Some(config)).await;
-                // only a completed upgrade may fence a healthy controller.
-                let mut deflate=Deflate::new(deflate);
-                match handle.attach().await {
-                    Ok(attachment)=>connection(ws,handle,attachment,deflate).await,
-                    Err(error)=>{if let Ok(bytes)=wire::Frame::Error(error).encode().map_err(drop).and_then(|bytes|deflate.frame(bytes).map_err(drop)){let _=tokio::time::timeout(std::time::Duration::from_secs(2),ws.send(Message::Binary(bytes.into()))).await;}},
-                }
-            }=>{},
-        }
-    });
+            let _permit = permit;
+            if *stop.borrow() {
+                return;
+            }
+            tokio::select! {
+                _ = stop.changed() => {}
+                () = attached(upgrade, handle, Deflate::new(deflate)) => {}
+            }
+        });
         let (head, ()) = handshake.into_parts();
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
@@ -306,6 +312,38 @@ pub(crate) fn attach(mut call: Call) -> Pending {
         }
         Ok(response)
     })
+}
+/// One attachment, from its upgrade to its end. Only a completed upgrade
+/// takes control, so a failed one never fences a healthy controller.
+async fn attached(
+    upgrade: hyper::upgrade::OnUpgrade,
+    handle: Arc<owner::Handle>,
+    mut deflate: Deflate,
+) {
+    let limit = std::time::Duration::from_secs(5);
+    let Ok(Ok(io)) = tokio::time::timeout(limit, upgrade).await else {
+        return;
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(wire::MAX_INPUT + 64))
+        .max_frame_size(Some(wire::MAX_INPUT + 64))
+        .write_buffer_size(0)
+        .max_write_buffer_size(wire::MAX_FRAME + 1024);
+    let io = hyper_util::rt::TokioIo::new(io);
+    let mut ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
+    match handle.attach().await {
+        Ok(attachment) => connection(ws, handle, attachment, deflate).await,
+        Err(error) => {
+            let Ok(Ok(bytes)) = wire::Frame::Error(error)
+                .encode()
+                .map(|bytes| deflate.frame(bytes))
+            else {
+                return;
+            };
+            let sent = ws.send(Message::Binary(bytes.into()));
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sent).await;
+        }
+    }
 }
 async fn connection<S>(
     ws: WebSocketStream<S>,
@@ -327,7 +365,7 @@ async fn connection<S>(
             // release byte credit after the whole WS send, then wake the owner
             // for quiet final output that was coalesced under backpressure.
             drop(output);
-            handle.frame_sent();
+            handle.wake();
             if sent.is_err() {
                 break;
             }

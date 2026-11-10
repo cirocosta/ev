@@ -218,7 +218,6 @@ impl Root {
                             Ok(wire::Frame::Error(error)) | Err(error) => {
                                 terminal.failed(error, cx);
                             }
-                            Ok(wire::Frame::Ack { .. }) => {}
                         })
                         .is_err()
                     {
@@ -603,7 +602,6 @@ mod tests {
                                 ev_view_terminal::Ending::Code,
                             ));
                         }
-                        Ok(Ok(wire::Frame::Ack { .. })) => {}
                         Ok(Ok(wire::Frame::Error(error)) | Err(error)) => panic!("{what}: {error}"),
                         Err(error) => {
                             panic!("{error} while waiting for {what}:\n{}", self.text())
@@ -692,7 +690,7 @@ mod tests {
         );
     }
     #[ev_gui::test]
-    fn review_disconnected_new_terminal_does_not_leave_a_phantom_tab(cx: &mut TestAppContext) {
+    fn disconnected_new_terminal_does_not_leave_a_phantom_tab(cx: &mut TestAppContext) {
         let root = cx.new(|cx| fixture::root(Seen::new(fixture::at(150)), cx));
         root.update(cx, |root, cx| {
             let owner = ("mac".into(), format!("{:032x}", 5));
@@ -714,9 +712,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_printable_keys_use_native_context_and_composition_commits_once(
-        cx: &mut TestAppContext,
-    ) {
+    fn printable_keys_use_native_context_and_composition_commits_once(cx: &mut TestAppContext) {
         use ev_gui::EntityInputHandler as _;
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = sent.clone();
@@ -795,7 +791,7 @@ mod tests {
         assert_eq!(&sent.borrow()[2..], ["key:c", "key:x", "key:up"]);
     }
     #[ev_gui::test]
-    fn review_ime_partial_utf16_replacement_keeps_surrounding_text(cx: &mut TestAppContext) {
+    fn ime_partial_utf16_replacement_keeps_surrounding_text(cx: &mut TestAppContext) {
         use ev_gui::EntityInputHandler as _;
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = sent.clone();
@@ -848,7 +844,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_reconnect_focuses_replacement_but_does_not_steal_navigation(cx: &mut TestAppContext) {
+    fn reconnect_focuses_replacement_but_does_not_steal_navigation(cx: &mut TestAppContext) {
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));

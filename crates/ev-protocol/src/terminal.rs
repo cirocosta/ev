@@ -135,7 +135,6 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     State(State),
-    Ack { attachment: u64, sequence: u64 },
     Exit { code: Option<i32> },
     Error(String),
 }
@@ -357,21 +356,13 @@ impl Frame {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Write(vec![VERSION]);
         match self {
-            Self::Ack {
-                attachment,
-                sequence,
-            } => {
-                w.byte(1);
-                w.long(*attachment);
-                w.long(*sequence);
-            }
             Self::Exit { code } => {
-                w.byte(2);
+                w.byte(1);
                 w.byte(u8::from(code.is_some()));
                 w.int(code.unwrap_or_default().cast_unsigned());
             }
             Self::Error(t) => {
-                w.byte(3);
+                w.byte(2);
                 w.text(t)?;
             }
             Self::State(s) => {
@@ -429,18 +420,14 @@ impl Frame {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut r = reader(bytes)?;
         let frame = match r.byte()? {
-            1 => Self::Ack {
-                attachment: r.long()?,
-                sequence: r.long()?,
-            },
-            2 => {
+            1 => {
                 let some = r.bool()?;
                 let code = r.int()?.cast_signed();
                 Self::Exit {
                     code: some.then_some(code),
                 }
             }
-            3 => Self::Error(r.text(4096)?),
+            2 => Self::Error(r.text(4096)?),
             0 => {
                 let attachment = r.long()?;
                 let epoch = r.long()?;
@@ -627,7 +614,7 @@ mod tests {
             let bytes = vec![255; len];
             assert!(Frame::decode(&bytes).is_err());
         }
-        let mut bytes = vec![VERSION, 3];
+        let mut bytes = vec![VERSION, 2];
         bytes.extend(u32::MAX.to_le_bytes());
         assert!(Frame::decode(&bytes).is_err());
         assert!(Frame::decode(&vec![0; MAX_FRAME + 1]).is_err());

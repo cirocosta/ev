@@ -43,6 +43,36 @@ fn fixture_with(script: &str) -> (tempfile::TempDir, crate::App) {
         .unwrap();
     (root, app)
 }
+type Served = tokio::task::JoinHandle<std::io::Result<()>>;
+/// Serves `app` on a socket in `root` and creates the terminal `request`.
+async fn served(root: &tempfile::TempDir, app: &crate::App, request: Create) -> (Client, Served) {
+    let path = root.path().join("t.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(crate::transport::serve(
+        listener,
+        crate::router(app.clone()),
+        app.shutdown.subscribe(),
+        |_| None,
+    ));
+    let client = Client::new(Endpoint::Socket(path), "terminal-test");
+    let creating = client.clone();
+    tokio::task::spawn_blocking(move || creating.create_terminal(&request))
+        .await
+        .unwrap()
+        .unwrap();
+    (client, server)
+}
+/// Ends the terminals, then the listeners that served them.
+async fn stop(app: crate::App, servers: impl IntoIterator<Item = Served>) {
+    app.shutdown.send_replace(true);
+    app.terminals.shutdown();
+    app.terminals.tasks.close();
+    app.terminals.tasks.wait().await;
+    for server in servers {
+        server.await.unwrap().unwrap();
+    }
+    app.sessions.shutdown().unwrap();
+}
 fn create(id: &str) -> Create {
     Create {
         id: id.into(),
@@ -163,14 +193,7 @@ async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
         assert!(error.contains("404"), "{error}");
         assert!(app.terminals.handle(&id).is_err());
     }
-    app.shutdown.send_replace(true);
-    app.terminals.shutdown();
-    app.terminals.tasks.close();
-    app.terminals.tasks.wait().await;
-    for task in [local, trusted, network] {
-        task.await.unwrap().unwrap();
-    }
-    app.sessions.shutdown().unwrap();
+    stop(app, [local, trusted, network]).await;
 }
 #[tokio::test]
 async fn terminal_authentication_precedes_body_and_upgrade_admission() {
@@ -282,22 +305,9 @@ fn close_before_create_fences_even_an_unknown_identity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer() {
     let (root, app) = fixture_with("seq 1 3000; exit 7");
-    let path = root.path().join("e.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let server = tokio::spawn(crate::transport::serve(
-        listener,
-        crate::router(app.clone()),
-        app.shutdown.subscribe(),
-        |_| None,
-    ));
-    let client = Client::new(Endpoint::Socket(path), "terminal-test");
     let id = "9".repeat(32);
-    let c = client.clone();
     let request = create(&id);
-    tokio::task::spawn_blocking(move || c.create_terminal(&request))
-        .await
-        .unwrap()
-        .unwrap();
+    let (client, server) = served(&root, &app, request).await;
     let handle = app.terminals.handle(&id).unwrap();
     while !handle.exited.load(std::sync::atomic::Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -315,7 +325,6 @@ async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer
                 }
                 wire::Frame::Exit { code } => break code,
                 wire::Frame::Error(error) => panic!("{error}"),
-                wire::Frame::Ack { .. } => {}
             }
         }
     })
@@ -324,12 +333,7 @@ async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer
     assert_eq!(code, Some(7));
     assert!(history >= 2900, "{history} rows of 3000 lines arrived");
     drop(connection);
-    app.shutdown.send_replace(true);
-    app.terminals.shutdown();
-    app.terminals.tasks.close();
-    app.terminals.tasks.wait().await;
-    server.await.unwrap().unwrap();
-    app.sessions.shutdown().unwrap();
+    stop(app, [server]).await;
 }
 
 /// Causal loopback/PTY observer timing, not native presentation or WAN FPS.
@@ -337,22 +341,9 @@ async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer
 #[ignore = "opt-in local PTY/WebSocket latency and payload counters"]
 async fn terminal_loopback_perf() {
     let (root, app) = fixture();
-    let path = root.path().join("p.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let server = tokio::spawn(crate::transport::serve(
-        listener,
-        crate::router(app.clone()),
-        app.shutdown.subscribe(),
-        |_| None,
-    ));
-    let client = Client::new(Endpoint::Socket(path), "terminal-perf");
     let id = "4".repeat(32);
-    let c = client.clone();
     let request = create(&id);
-    tokio::task::spawn_blocking(move || c.create_terminal(&request))
-        .await
-        .unwrap()
-        .unwrap();
+    let (client, server) = served(&root, &app, request).await;
     let connection = client.attach_terminal(&id).unwrap();
     until_text(&connection, "READY").await;
     let mut times = Vec::new();
@@ -431,12 +422,7 @@ async fn terminal_loopback_perf() {
         bursts[10], bursts[19], bursts[19]
     );
     drop(connection);
-    app.shutdown.send_replace(true);
-    app.terminals.shutdown();
-    app.terminals.tasks.close();
-    app.terminals.tasks.wait().await;
-    server.await.unwrap().unwrap();
-    app.sessions.shutdown().unwrap();
+    stop(app, [server]).await;
 }
 
 #[test]
@@ -468,10 +454,7 @@ async fn attachment_admission_is_bounded_without_fencing_existing_owner() {
         .unwrap();
     let handle = app.terminals.handle(&id).unwrap();
     let old = handle.attach().await.unwrap();
-    let semaphore = app
-        .terminals
-        .attachments
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(128)));
+    let semaphore = &app.terminals.attachments;
     let permits: Vec<_> = (0..128)
         .map(|_| semaphore.clone().try_acquire_owned().unwrap())
         .collect();
@@ -538,24 +521,11 @@ async fn terminal_flood_perf() {
         let (root, app) = fixture_with(&format!(
             "stty -echo; printf READY; read line; {script}; printf DONE-FLOOD; read line"
         ));
-        let path = root.path().join("p.sock");
-        let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(crate::transport::serve(
-            listener,
-            crate::router(app.clone()),
-            app.shutdown.subscribe(),
-            |_| None,
-        ));
-        let client = Client::new(Endpoint::Socket(path), "terminal-perf");
         let id = "6".repeat(32);
-        let c = client.clone();
         let mut request = create(&id);
         request.size.cols = 180;
         request.size.rows = 50;
-        tokio::task::spawn_blocking(move || c.create_terminal(&request))
-            .await
-            .unwrap()
-            .unwrap();
+        let (client, server) = served(&root, &app, request).await;
         let connection = client.attach_terminal(&id).unwrap();
         until_text(&connection, "READY").await;
         let start = std::time::Instant::now();
@@ -596,12 +566,7 @@ async fn terminal_flood_perf() {
             gap.as_millis(),
         );
         drop(connection);
-        app.shutdown.send_replace(true);
-        app.terminals.shutdown();
-        app.terminals.tasks.close();
-        app.terminals.tasks.wait().await;
-        server.await.unwrap().unwrap();
-        app.sessions.shutdown().unwrap();
+        stop(app, [server]).await;
     }
 }
 
@@ -773,11 +738,6 @@ async fn terminal_link_perf() {
             start.elapsed().as_millis()
         );
         drop(connection);
-        app.shutdown.send_replace(true);
-        app.terminals.shutdown();
-        app.terminals.tasks.close();
-        app.terminals.tasks.wait().await;
-        server.await.unwrap().unwrap();
-        app.sessions.shutdown().unwrap();
+        stop(app, [server]).await;
     }
 }
