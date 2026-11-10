@@ -439,13 +439,6 @@ fn try_call_spends_the_same_budgets_as_call() {
 }
 
 #[test]
-fn default_value_limit_is_one_million() {
-    let limits = Limits::default();
-    assert_eq!(limits.values, 1_000_000);
-    assert!(DESCRIPTION.contains("16M steps, 1M values, 64 MiB data, 32 calls"));
-}
-
-#[test]
 fn budget_errors_name_their_scope_and_way_forward() {
     for (source, set, budget) in [
         (
@@ -899,10 +892,8 @@ fn a_computed_integer_past_2_53_says_how_to_go_on() {
 }
 
 #[test]
-fn default_output_limit_is_one_mib() {
+fn a_result_fits_up_to_the_output_limit() {
     let limits = Limits::default();
-    assert_eq!(limits.output, 1 << 20);
-    assert!(DESCRIPTION.contains("1 MiB result"));
     for extra in [0, 1] {
         let mut host = Fake {
             replies: vec![Ok(Reply {

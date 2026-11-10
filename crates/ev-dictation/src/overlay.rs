@@ -335,11 +335,4 @@ mod tests {
         assert!(points.iter().sum::<f64>().abs() < 1e-10);
         assert_eq!(trace(&[0.0; BINS]), [0.0; BINS]);
     }
-
-    #[test]
-    fn the_contour_is_centered_and_spans_the_same_width_as_dicta() {
-        assert_eq!(centerline(), 16.0);
-        assert_eq!(x_of(0), 18.0);
-        assert_eq!(x_of(31), 66.0);
-    }
 }

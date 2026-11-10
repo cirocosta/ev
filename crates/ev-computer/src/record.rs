@@ -724,6 +724,8 @@ mod tests {
 
     #[test]
     fn parser_matches_the_probe_observed_layout() {
+        // the fixture's tkhd reports the probe's bogus 0.0/0.25 pair; the
+        // stsd values must win.
         assert_probe_fields(&parse_metadata(&fixture::observed_mov()));
     }
 
@@ -760,13 +762,6 @@ mod tests {
     fn parser_reports_unparsed_fields_for_a_truncated_file() {
         let truncated = fixture::observed_mov()[..20].to_vec();
         assert_eq!(parse_metadata(&truncated), Mp4Metadata::default());
-    }
-
-    #[test]
-    fn parser_ignores_tkhd_dimensions() {
-        // the fixture's tkhd reports the probe's bogus 0.0/0.25 pair; the
-        // stsd values must win.
-        assert_probe_fields(&parse_metadata(&fixture::observed_mov()));
     }
 
     #[test]
