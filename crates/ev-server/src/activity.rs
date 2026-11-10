@@ -1,6 +1,6 @@
 //! Activity spans: a cache tracked incrementally from session journals.
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(test)]
 use std::fs::File;
 #[cfg(test)]
@@ -20,7 +20,47 @@ use crate::error::ServerError;
 const MAX_JOURNAL: u64 = 66 << 20;
 
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<String, Cached>>);
+pub(crate) struct Cache(Mutex<HashMap<String, Cached>>, Mutex<Summaries>);
+/// What a pass reads of each summary, by the address of the summary it
+/// holds, and the number of the last pass. A pass over thousands of
+/// sessions at rest then reads no summary again: their fields are a
+/// cache miss each, and a time to parse.
+#[derive(Default)]
+struct Summaries {
+    pass: u64,
+    read: HashMap<usize, Seen>,
+}
+struct Seen {
+    #[expect(dead_code, reason = "held for its address, which keys the entry")]
+    summary: Arc<Value>,
+    /// The last pass that listed it.
+    pass: u64,
+    /// The session's id, if it has a valid one.
+    id: Option<String>,
+    /// When it last changed, if it is idle or closed.
+    rested: Option<Time>,
+    seq: u64,
+    created: String,
+}
+impl Seen {
+    fn of(info: &Arc<Value>) -> Self {
+        Self {
+            summary: info.clone(),
+            pass: 0,
+            id: info
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| ev_session::valid_id(id))
+                .map(str::to_owned),
+            rested: matches!(info["status"].as_str(), Some("idle" | "closed"))
+                .then(|| info["updated"].as_str())
+                .flatten()
+                .and_then(|time| Time::parse_from_rfc3339(time).ok()),
+            seq: info["last_seq"].as_u64().unwrap_or(0),
+            created: info["created"].as_str().unwrap_or_default().to_owned(),
+        }
+    }
+}
 /// One journal tracked through `offset`, the end of its last complete
 /// record.
 struct Cached {
@@ -28,6 +68,8 @@ struct Cached {
     offset: u64,
     /// The listing's `last_seq` and `created` when it was last read.
     listed: (u64, String),
+    /// The last pass that listed its session.
+    pass: u64,
     tracker: Tracker,
     /// When the last span ended; `None` while one is open.
     quiet: Option<Time>,
@@ -57,30 +99,31 @@ impl Cache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut summaries = self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        summaries.pass += 1;
+        let pass = summaries.pass;
         let mut results = Vec::new();
-        let mut listed = HashSet::with_capacity(infos.len());
         for info in infos {
-            let Some(id) = info.get("id").and_then(Value::as_str) else {
+            let read = summaries
+                .read
+                .entry(Arc::as_ptr(info) as usize)
+                .or_insert_with(|| Seen::of(info));
+            read.pass = pass;
+            let Some(id) = read.id.as_deref() else {
                 continue;
             };
-            if !ev_session::valid_id(id) {
-                continue;
-            }
-            listed.insert(id);
             // a session at rest since before `since` did nothing in it:
             // its journal is not read to learn that. after a restart this
             // spares reading every old journal for the first request. a
             // span its journal never closed shows only once it is tracked.
-            let rested = matches!(info["status"].as_str(), Some("idle" | "closed"))
-                && info["updated"]
-                    .as_str()
-                    .and_then(|time| Time::parse_from_rfc3339(time).ok())
-                    .is_some_and(|updated| updated <= since);
+            let rested = read.rested.is_some_and(|updated| updated <= since);
             if rested && !cache.contains_key(id) {
                 continue;
             }
-            let seq = info["last_seq"].as_u64().unwrap_or(0);
-            let created = info["created"].as_str().unwrap_or_default();
+            let (seq, created) = (read.seq, read.created.as_str());
             // the listing names no record past those tracked. a journal that
             // fails to read is left out, not the whole answer.
             if cache
@@ -91,9 +134,10 @@ impl Cache {
                 cache.remove(id);
                 continue;
             }
-            let Some(entry) = cache.get(id) else {
+            let Some(entry) = cache.get_mut(id) else {
                 continue;
             };
+            entry.pass = pass;
             if entry.quiet.is_some_and(|quiet| quiet <= since) {
                 continue;
             }
@@ -111,7 +155,11 @@ impl Cache {
                 results.push(info);
             }
         }
-        cache.retain(|id, _| listed.contains(id.as_str()));
+        // a session that left the listing leaves nothing behind.
+        cache.retain(|_, entry| entry.pass == pass);
+        if summaries.read.len() != infos.len() {
+            summaries.read.retain(|_, read| read.pass == pass);
+        }
         results
     }
 }
@@ -144,6 +192,7 @@ fn refresh(
         file: identity,
         offset: 0,
         listed: (0, String::new()),
+        pass: 0,
         tracker: Tracker::default(),
         quiet: None,
     });
@@ -153,6 +202,7 @@ fn refresh(
             file: identity,
             offset: 0,
             listed: (0, String::new()),
+            pass: 0,
             tracker: Tracker::default(),
             quiet: None,
         };
