@@ -56,7 +56,10 @@ impl Pty {
         unsafe {
             command.pre_exec(|| {
                 setsid().map_err(|error| io::Error::from_raw_os_error(error as i32))?;
-                if nix::libc::ioctl(0, nix::libc::TIOCSCTTY.into(), 0) < 0 {
+                // the request is narrower than `ioctl` takes on macOS only.
+                #[allow(clippy::useless_conversion)]
+                let request = nix::libc::TIOCSCTTY.into();
+                if nix::libc::ioctl(0, request, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
