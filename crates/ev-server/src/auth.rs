@@ -11,9 +11,9 @@ pub(crate) enum Admission {
     OwnerDevice,
 }
 
-/// Admits a network request. A bearer of the token is admitted at once;
-/// only the owner-device check, which may ask the Tailscale daemon, takes
-/// a blocking hop.
+/// Admits a network request. A bearer of the token and a device checked
+/// within the last minute are admitted at once; only asking the Tailscale
+/// daemon takes a blocking hop.
 pub(crate) async fn authenticate(
     app: &App,
     headers: &HeaderMap,
@@ -37,8 +37,12 @@ pub(crate) async fn authenticate(
     let (Some(owners), Some(remote)) = (app.admission.clone(), remote) else {
         return Err(unauthorized("missing or wrong token"));
     };
-    tokio::task::spawn_blocking(move || owners.check(remote))
-        .await?
-        .map_err(|_| unauthorized("caller is not a device of this server's owner"))?;
+    // a device admitted a moment ago needs no hop: only asking the
+    // daemon blocks.
+    if !owners.admitted(remote) {
+        tokio::task::spawn_blocking(move || owners.check(remote))
+            .await?
+            .map_err(|_| unauthorized("caller is not a device of this server's owner"))?;
+    }
     Ok(Admission::OwnerDevice)
 }

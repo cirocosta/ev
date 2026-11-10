@@ -272,18 +272,17 @@ pub struct Admission {
 }
 
 impl Admission {
-    pub fn check(&self, remote: SocketAddr) -> Result<(), Error> {
-        {
-            let seen = self
-                .seen
-                .lock()
-                .map_err(|_| Error("owner cache lock poisoned".into()))?;
-            if seen
-                .get(&remote.ip())
+    /// Whether `remote` was admitted within the last minute: answered
+    /// from memory, without asking the daemon.
+    pub fn admitted(&self, remote: SocketAddr) -> bool {
+        self.seen.lock().is_ok_and(|seen| {
+            seen.get(&remote.ip())
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-            {
-                return Ok(());
-            }
+        })
+    }
+    pub fn check(&self, remote: SocketAddr) -> Result<(), Error> {
+        if self.admitted(remote) {
+            return Ok(());
         }
         let caller = self.daemon.who_is(&remote.to_string())?;
         if self.owner == 0 || caller.user != self.owner {
