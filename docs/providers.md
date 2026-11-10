@@ -48,7 +48,13 @@ flowchart LR
 A `chat` connection requires a `base_url`. The URL must use HTTPS, or
 HTTP to `localhost` or a loopback address, and must not contain a user
 name, password, query, or fragment. No other adapter accepts a
-`base_url`.
+`base_url`. ev sends requests to `<base_url>/chat/completions`.
+
+The `claude` adapter differs from the others. ev starts Claude Code for
+each turn, and Claude Code runs its own tools (Read, Edit, Write, Bash,
+search). ev records the conversation and decides each tool permission,
+but the ev tools are not available in such a session: no `memory`,
+`subagent`, or `decide` tool, no skills tool, and no MCP servers.
 
 ### Built-in connections
 
@@ -117,6 +123,115 @@ connection; select credentials again`. A key can be at most 32 KiB.
 `codex` and `claude` connections refuse a key with `use the external
 subscription CLI login`.
 
+## Set up a provider
+
+Do each setup on the machine that runs the ev server, as the account
+that runs it. The steps that call the HTTP API use this helper, which
+talks to the server's Unix socket and needs `curl` and `jq`. Run one
+`ev` command first so that the server is running.
+
+```sh
+sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+api() { curl -sS --unix-socket "$sock" -H 'X-Ev-Client: setup' "$@"; }
+```
+
+To see what the server thinks of each connection's credentials:
+
+```sh
+api http://localhost/v1/providers/settings |
+  jq '.providers[] | {id, auth_configured, auth_source, problem}'
+```
+
+### Codex login
+
+1. Install the Codex CLI and run `codex login`.
+2. Run `ev "say hello"`. No ev configuration is needed.
+
+ev does not refresh the login. When a turn fails with `expired or
+rejected Codex CLI login; run codex login`, sign in again with the
+Codex CLI.
+
+### Claude Code
+
+1. Install Claude Code so that the `claude` executable is on `PATH`.
+2. Run `claude auth login`.
+3. Run `ev --provider claude "say hello"`.
+
+ev cannot see the Claude Code login, so the status listing always shows
+the `claude` connection with `auth_configured` `false` and the problem
+`use claude auth status to check the external CLI login`. That entry is
+not a failure. When `claude` cannot start, the turn fails with `start
+Claude Code: install claude, run claude auth login, and check the
+session directory`.
+
+### An API-key provider
+
+For the built-in `openrouter` connection, either export the key in the
+server's environment:
+
+```sh
+export OPENROUTER_API_KEY=...   # your key
+ev restart
+ev --provider openrouter "say hello"
+```
+
+or save the key in the configuration directory. A saved key works for
+any connection that takes one, and it survives a restart:
+
+```sh
+revision=$(api http://localhost/v1/providers/settings | jq -r .revision)
+read -rs key   # type or paste the key, then press Enter
+jq -n --arg r "$revision" --arg k "$key" '{revision: $r, source: "key", key: $k}' |
+  api -X PUT --data @- http://localhost/v1/providers/openrouter/credentials
+```
+
+`ev restart` refuses while sessions are working, with `the local server
+has active work; finish it or use ev restart --force`. `--model` accepts
+any model ID that the provider serves, whether or not the connection
+lists it.
+
+### A local Chat Completions server
+
+The server must accept `POST <base_url>/chat/completions` with
+`"stream": true`, answer with a `text/event-stream` body, and support
+tool calls, because every session sends tool definitions.
+
+1. Add a `chat` connection. This writes `providers.json`:
+
+   ```sh
+   api http://localhost/v1/providers/settings |
+     jq '{revision, config: (.config | .connections += [{
+       id: "local", name: "Local server", adapter: "chat",
+       base_url: "http://127.0.0.1:8080/v1", models: ["my-model"]}])}' |
+     api -X PUT --data @- http://localhost/v1/providers/settings
+   ```
+
+2. Save a key. ev requires one for every `chat` connection and sends it
+   as a bearer token, so save any nonempty text when your server needs
+   no key. Step 1 changed the revision, so read it again:
+
+   ```sh
+   revision=$(api http://localhost/v1/providers/settings | jq -r .revision)
+   jq -n --arg r "$revision" '{revision: $r, source: "key", key: "unused"}' |
+     api -X PUT --data @- http://localhost/v1/providers/local/credentials
+   ```
+
+3. Run `ev --provider local "say hello"`.
+
+ev assumes a context window of 128,000 tokens for a model it does not
+know. When your model's window is smaller, state it in
+`~/.ev/models-local.json`, or long sessions overflow the window before
+ev compacts them (see [Model metadata
+overrides](#model-metadata-overrides)):
+
+```json
+[{"id": "my-model", "context_tokens": 32768}]
+```
+
+To make a connection the default for new sessions, assign it to the
+`work` role in the viewer under **Settings > Defaults**, or with `PUT
+/v1/providers/defaults` (see [HTTP routes](#http-routes)).
+
 ## Choose a provider, model, and effort for a session
 
 Commands that start a session accept three flags:
@@ -134,6 +249,18 @@ unknown ID fails with `unknown provider connection`.
 `GET /v1/models` lists the connections that can run sessions, with their
 models and effort levels: `low`, `medium`, `high` for a `claude`
 connection, and `minimal`, `low`, `medium`, `high` for the others.
+
+What the effort does depends on the adapter:
+
+- `codex` sends it to the service as the reasoning effort. An empty
+  effort leaves the choice to the service.
+- `claude` requires one of `low`, `medium`, `high`, `xhigh`, or `max`.
+  An empty effort or `minimal` fails the turn with `select explicit
+  Claude effort: low, medium, high, xhigh, or max`. The `--effort` flag
+  accepts `xhigh` and `max`; a role assignment in `providers.json` does
+  not.
+- `openrouter`, `chat`, and `router` do not send the effort to the
+  provider.
 
 In an interactive terminal session, `/provider [NAME [MODEL]]`,
 `/model [ID]`, and `/effort [LEVEL]` change the running session. Without
@@ -228,7 +355,9 @@ assignments without changing `providers.json`.
 any other connection) each hold a JSON array of objects with `id`,
 `context_tokens`, `vision`, and `auto_compact_tokens`. They override
 or supply a model's context window, vision support, and automatic
-compaction threshold.
+compaction threshold. Compaction is the step that replaces the old part
+of a long conversation with a summary. A file that is not valid JSON is
+ignored without an error.
 [catalog.rs](../crates/ev-provider/src/catalog.rs) has the built-in
 values and the rules that combine them.
 
@@ -236,7 +365,12 @@ values and the rules that combine them.
 
 `settings.json` is one JSON object for settings that are not about
 providers. The provider code ignores it: a `provider` key here has no
-effect.
+effect. Each reader takes its own keys and ignores the others.
+
+Keep the file valid JSON. When it is not, `ev serve` without a
+`--tailscale` flag refuses to start with `invalid settings JSON`, and
+the session tools that reach other sessions fail with `cannot load
+session approvals from <path>`.
 
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |
@@ -257,6 +391,7 @@ the route answers only over the server's Unix socket.
 | Route | Caller | Purpose |
 | --- | --- | --- |
 | `GET /v1/models` | Any client | Connections that can run sessions, with models and efforts |
+| `GET /v1/providers/metrics?window=15m` | Any client | Request metrics per connection over the last `15m` (default) or `1h` |
 | `GET /v1/providers/settings` | Any client | Saved settings, effective role assignments, credential status of each connection, active overrides, and a `revision` |
 | `PUT /v1/providers/settings` | Local | Replace the whole file. Body: `{"revision", "config"}` |
 | `PUT /v1/providers/defaults` | Any client | Replace the role assignments. Body: `{"revision", "defaults"}` |
