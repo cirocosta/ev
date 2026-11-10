@@ -67,6 +67,8 @@ impl Spot {
 /// The ids of turns and calls, so that anchors find their items.
 #[derive(Default)]
 pub struct Index {
+    /// Each turn's entry, and the items in it that anchors do not count:
+    /// none in most turns, so nothing is allocated for them.
     turns: HashMap<String, (usize, Vec<usize>)>,
     calls: HashMap<String, (usize, usize)>,
 }
@@ -76,16 +78,16 @@ impl Index {
         let mut index = Self::default();
         for (entry, e) in t.entries.iter().enumerate() {
             let Entry::Turn(turn) = e else { continue };
-            let mut ordinals = Vec::new();
+            let mut skipped = Vec::new();
             for (item, i) in turn.items.iter().enumerate() {
-                if review_item(i) {
-                    ordinals.push(item);
+                if !review_item(i) {
+                    skipped.push(item);
                 }
                 if let Item::Tool(tool) = i {
                     index.calls.insert(tool.call.id.clone(), (entry, item));
                 }
             }
-            index.turns.insert(turn.id.clone(), (entry, ordinals));
+            index.turns.insert(turn.id.clone(), (entry, skipped));
         }
         index
     }
@@ -152,8 +154,15 @@ pub fn resolve(index: &Index, anchor: &str) -> Option<(Spot, Option<usize>)> {
     let rest: Vec<&str> = parts.collect();
     let call = || index.calls.get(id).copied();
     let turn = |ordinal: &str| {
-        let (entry, items) = index.turns.get(id)?;
-        Some((*entry, *items.get(number(ordinal)?)?))
+        let (entry, skipped) = index.turns.get(id)?;
+        // the ordinal counts the items before it that anchors count.
+        let mut item = number(ordinal)?;
+        for skipped in skipped {
+            if *skipped <= item {
+                item += 1;
+            }
+        }
+        Some((*entry, item))
     };
     let spot = |(entry, item), part| Spot { entry, item, part };
     match (kind, rest.as_slice()) {
