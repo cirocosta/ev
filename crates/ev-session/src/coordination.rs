@@ -473,7 +473,9 @@ impl crate::Manager {
         // a loaded session's state is the fold of its committed lines:
         // folding them again cost a launch the whole journal of its parent.
         // one deleted, broken, or mid-write answers from its lines below.
+        // a cancelled request answers as the fold below does.
         if !matches!(&request, Request::Members {})
+            && !cancel.load(Ordering::Acquire)
             && let Some(session) = self.loaded(id)
         {
             let owner = crate::lock(&session.inner);
