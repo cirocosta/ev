@@ -115,7 +115,7 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
 /// index of their children.
 pub(crate) fn refresh_all(app: &App) -> Children {
     let mut children = Children::default();
-    if let Ok(sessions) = app.sessions.list() {
+    if let Ok(sessions) = app.sessions.list_shared() {
         for info in &sessions {
             children.remember(info);
         }

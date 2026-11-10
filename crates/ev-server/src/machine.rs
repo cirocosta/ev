@@ -20,7 +20,8 @@ impl Cache {
             return Ok(report.clone());
         }
         let started = Instant::now();
-        let infos = app.sessions.list()?;
+        // read in place: an owned listing copies every summary.
+        let infos = app.sessions.list_shared()?;
         let loaded = app.sessions.loaded_shells();
         let groups = loaded
             .values()
@@ -47,7 +48,7 @@ impl Cache {
             }).collect::<Vec<_>>();
             sessions.push(json!({"id":id,"title":info["title"],"cwd":info["cwd"],"status":info["status"],"shells":shells}));
         }
-        let projects = projects(&infos);
+        let projects = projects(infos.iter().map(|info| &**info));
         let timeout = Duration::from_secs(2).saturating_sub(started.elapsed());
         let runtime = tokio::runtime::Handle::current();
         let projects = std::thread::scope(|scope| {
@@ -133,7 +134,7 @@ fn parse_status(bytes: &[u8]) -> Value {
 fn command_line(command: &str) -> &str {
     &command[..command.floor_char_boundary(200)]
 }
-fn projects(infos: &[Value]) -> Vec<(String, usize, usize)> {
+fn projects<'a>(infos: impl Iterator<Item = &'a Value>) -> Vec<(String, usize, usize)> {
     let mut projects = Vec::<(String, usize, usize)>::new();
     let mut positions = HashMap::new();
     for info in infos {
@@ -170,7 +171,7 @@ mod tests {
             .collect::<Vec<_>>();
         infos.push(json!({"cwd":"/20","status":"approval"}));
         infos.push(json!({"cwd":"/19","status":"question"}));
-        let result = projects(&infos);
+        let result = projects(infos.iter());
         assert_eq!(result.len(), 16);
         assert_eq!(result[0], ("/20".into(), 2, 1));
         assert_eq!(result[1], ("/19".into(), 2, 1));
