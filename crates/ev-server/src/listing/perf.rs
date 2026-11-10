@@ -588,6 +588,7 @@ fn bench_server_listing_scale() {
         let app = app(&root);
         let body = get(&rt, &app);
         println!("-- {sessions}: body {} KB", body.len() / 1024);
+        client_decode(sessions, &body, budget);
         let samples = perf::repeat(1, 5, budget, || {
             let timer = Timer::start();
             black_box(get(&rt, &app));
@@ -624,6 +625,23 @@ fn bench_server_listing_scale() {
         println!("-- {sessions}: rss {rss} KB");
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// What a viewer pays to decode the listing on a poll that changed.
+fn client_decode(sessions: u64, body: &[u8], budget: Duration) {
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let decoded: Vec<ev_client::SessionInfo> = serde_json::from_slice(body).unwrap();
+        black_box(decoded);
+        timer.stop()
+    });
+    perf::report(
+        "listing.scale",
+        &format!("{sessions} client decode"),
+        sessions,
+        body.len() as u64,
+        &samples,
+    );
 }
 
 /// Polls with the last tag while one session changes between them, as
