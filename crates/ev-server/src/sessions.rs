@@ -188,22 +188,40 @@ pub(crate) fn archive(call: &Call) -> Reply {
         call.json()?
     };
     let sessions = &call.app.sessions;
-    if let Some(review) = request.review {
-        sessions.archive_reviewed(call.param(0), &call.client, review, request.force)?;
+    let archived = if let Some(review) = request.review {
+        sessions.archive_reviewed(call.param(0), &call.client, review, request.force)
     } else {
         sessions.archive(
             call.param(0),
             &call.client,
             request.keep_workspace,
             request.force,
-        )?;
-    }
-    call.app.terminals.close_session(call.param(0));
+        )
+    };
+    // an archive can close the session and then fail to remove its
+    // workspace: the shells end with the session either way.
+    close_terminals_if_closed(call);
+    archived?;
     Ok(done())
+}
+/// Closes the session's terminals once it is closed: their shells would
+/// run on in a directory that may be gone.
+fn close_terminals_if_closed(call: &Call) {
+    let id = call.param(0);
+    if call
+        .app
+        .sessions
+        .listed(id)
+        .is_ok_and(|info| info["status"] == "closed")
+    {
+        call.app.terminals.close_session(id);
+    }
 }
 /// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
     session(call)?;
+    // a shell still in the workspace can keep its teardown from finishing.
+    close_terminals_if_closed(call);
     call.app.sessions.confirm_archive_cleanup(call.param(0))?;
     Ok(done())
 }

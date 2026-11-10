@@ -302,6 +302,10 @@ fn info(resource: &Resource) -> wire::Info {
 pub(crate) fn create(call: &Call) -> Reply {
     let request: wire::Create = call.decode(&["id", "session", "size"])?;
     let session = call.app.sessions.get(&request.session)?;
+    // an archived session's terminals closed with it; it takes no new one.
+    if session.info()["status"] == "closed" {
+        return Err(ev_session::SessionError::closed().into());
+    }
     session.verify_workspace()?;
     let info = call.app.terminals.create(request, session.cwd())?;
     Ok(json_response(
