@@ -116,7 +116,13 @@ fn change(call: &Call, mut request: Value) -> Reply {
         .unwrap_or_default();
     if !session.is_empty() {
         let owner = app.sessions.get(&session)?;
-        if owner.memory_facts(true).iter().any(|fact| fact.id == id) {
+        // a fact that moved out of the session leaves a copy behind that
+        // only says where it went: the store holds the one to change.
+        if owner
+            .memory_facts(true)
+            .iter()
+            .any(|fact| fact.id == id && fact.level == "session")
+        {
             return Ok(json_response(owner.memory_change(
                 &call.client,
                 id,
