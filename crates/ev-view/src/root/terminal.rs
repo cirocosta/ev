@@ -523,6 +523,174 @@ mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
     use ev_gui::TestAppContext;
+    /// A real server's terminal through the client into the viewer's own
+    /// replica: every state the owner sends must be one the replica accepts,
+    /// whatever a login shell and its programs print. Start a scratch server
+    /// as CONTRIBUTING describes, create a session in it, then run with
+    /// `EV_STATE` set to its state directory and `EV_TERMINAL_LIVE` to the
+    /// session id.
+    #[test]
+    #[ignore = "needs a scratch server: set EV_STATE and EV_TERMINAL_LIVE=<session id>"]
+    #[allow(clippy::too_many_lines)] // one terminal's life, in order
+    fn live_terminal_states_are_all_accepted_by_the_replica() {
+        use ev_view_terminal::screen::Screen;
+        use std::time::{Duration, Instant};
+        struct Live {
+            connection: ev_client::TerminalConnection,
+            frames: std::sync::mpsc::Receiver<Result<wire::Frame, String>>,
+            screen: Screen,
+            states: usize,
+            bytes: usize,
+            exit: Option<ev_view_terminal::Ending>,
+        }
+        impl Live {
+            fn attach(client: &ev_client::Client, id: &str, size: Size) -> Self {
+                let connection = client.attach_terminal(id).unwrap();
+                // a plain channel has the timeout the frame channel lacks.
+                let (send, frames) = std::sync::mpsc::channel();
+                let source = connection.frames.clone();
+                std::thread::spawn(move || {
+                    while let Ok(frame) = source.recv_blocking() {
+                        if send.send(frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+                Self {
+                    connection,
+                    frames,
+                    screen: Screen::new(size),
+                    states: 0,
+                    bytes: 0,
+                    exit: None,
+                }
+            }
+            fn text(&self) -> String {
+                let rows = self.screen.snapshot().rows;
+                rows.iter()
+                    .map(|row| row.runs.iter().map(|run| run.text.as_str()).collect())
+                    .collect::<Vec<String>>()
+                    .join("\n")
+            }
+            fn history(&self) -> usize {
+                self.screen.scroll(i32::MAX);
+                let rows = self.screen.display_offset();
+                self.screen.scroll_to_bottom();
+                rows
+            }
+            /// Applies frames until `done` holds; panics on a rejected state.
+            fn until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) -> Duration {
+                let start = Instant::now();
+                while !done(self) {
+                    let left = Duration::from_secs(20)
+                        .checked_sub(start.elapsed())
+                        .unwrap_or_else(|| {
+                            panic!("timed out waiting for {what}:\n{}", self.text())
+                        });
+                    match self.frames.recv_timeout(left) {
+                        Ok(Ok(wire::Frame::State(state))) => {
+                            self.states += 1;
+                            self.bytes += wire::Frame::State(state.clone()).encode().unwrap().len();
+                            let revision = (state.base, state.revision);
+                            assert!(
+                                self.screen.apply(presentation(state)),
+                                "the replica rejected state {revision:?} while waiting for {what}"
+                            );
+                        }
+                        Ok(Ok(wire::Frame::Exit { code })) => {
+                            self.exit = Some(code.map_or(
+                                ev_view_terminal::Ending::Signal,
+                                ev_view_terminal::Ending::Code,
+                            ));
+                        }
+                        Ok(Ok(wire::Frame::Ack { .. })) => {}
+                        Ok(Ok(wire::Frame::Error(error)) | Err(error)) => panic!("{what}: {error}"),
+                        Err(error) => {
+                            panic!("{error} while waiting for {what}:\n{}", self.text())
+                        }
+                    }
+                }
+                start.elapsed()
+            }
+            fn send(&self, text: &str) {
+                self.connection
+                    .input
+                    .send(wire::Input::Text(text.into()))
+                    .unwrap();
+            }
+        }
+        let session = std::env::var("EV_TERMINAL_LIVE").expect("EV_TERMINAL_LIVE=<session id>");
+        let state = std::env::var("EV_STATE").expect("EV_STATE=<scratch state directory>");
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Socket(PathBuf::from(state).join("ev.sock")),
+            "terminal-live",
+        );
+        let id = ev_client::new_input_id();
+        let size = Size::new(120, 40);
+        let info = client
+            .create_terminal(&wire::Create {
+                id: id.clone(),
+                session,
+                size: wire_size(size, (8, 18)),
+            })
+            .unwrap();
+        let mut live = Live::attach(&client, &id, size);
+        live.until("the first screen", |live| live.states > 0);
+        live.send("printf 'LIVE-%s\\n' ok\n");
+        let echo = live.until("an echo", |live| live.text().contains("LIVE-ok"));
+        // more lines than the scrollback holds, far faster than they can be read.
+        live.send("seq 1 30000\n");
+        let flood = live.until("the end of a flood", |live| {
+            live.text().lines().any(|line| line.trim() == "30000")
+        });
+        let backlog = live.until("the scrollback after a flood", |live| {
+            live.history() >= 4000
+        });
+        let (states, bytes) = (live.states, live.bytes);
+        live.send("printf '\\033[?1049hALT-%s' SCREEN; sleep 0.3; printf '\\033[?1049l'; echo BACK-$((1+1))\n");
+        live.until("the alternate screen", |live| {
+            live.text().contains("ALT-SCREEN")
+        });
+        assert_eq!(live.history(), 0, "the alternate screen has no scrollback");
+        live.until("the main screen again", |live| {
+            live.text().contains("BACK-2")
+        });
+        live.until("the scrollback after the alternate screen", |live| {
+            live.history() >= 4000
+        });
+        let smaller = Size::new(100, 30);
+        live.connection
+            .input
+            .send(wire::Input::Resize(wire_size(smaller, (8, 18))))
+            .unwrap();
+        live.until("a resize", |live| live.screen.size() == smaller);
+        live.send("echo RESIZED-$((2+2))\n");
+        live.until("output after a resize", |live| {
+            live.text().contains("RESIZED-4")
+        });
+        live.until("the scrollback after a resize", |live| {
+            live.history() >= 4000
+        });
+        // a second viewer of the same shell starts from nothing.
+        drop(live);
+        let mut live = Live::attach(&client, &id, smaller);
+        let first = live.until("a reattached screen", |live| {
+            live.text().contains("RESIZED-4")
+        });
+        let complete = live.until("a reattached scrollback", |live| live.history() >= 4000);
+        live.send("exit\n");
+        live.until("the shell's exit", |live| live.exit.is_some());
+        assert_eq!(live.exit, Some(ev_view_terminal::Ending::Code(0)));
+        client.close_terminal(&id).unwrap();
+        assert!(
+            client.terminal_info(&id).is_err(),
+            "closed terminals are gone"
+        );
+        println!(
+            "terminal-live in {}: echo={echo:?} flood={flood:?} backlog={backlog:?} ({states} states, {bytes} bytes); reattach first={first:?} complete={complete:?}",
+            info.cwd
+        );
+    }
     #[ev_gui::test]
     fn review_disconnected_new_terminal_does_not_leave_a_phantom_tab(cx: &mut TestAppContext) {
         let root = cx.new(|cx| fixture::root(Seen::new(fixture::at(150)), cx));

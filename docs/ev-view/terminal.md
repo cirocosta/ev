@@ -76,23 +76,22 @@ and a withheld state goes out after 1 ms without output.
 
 A state carries the visible rows and at most 256 rows of history. A larger
 backlog, after a reattachment, a resize or output that scrolls faster than a
-reader follows, reaches the viewer oldest first over later states: at once
-while the screen is still, every 250 ms while it changes. A baseline with such
-a backlog carries the screen alone, so it paints before the scrollback arrives.
-Scrolling back meanwhile can show older history.
+reader follows, reaches the viewer oldest first over later states, which the
+frame interval does not hold back. While the screen is still they follow at
+once; while it changes, one chunk every 250 ms, and only if it extends what
+the viewer holds. Once output has evicted the viewer's newest row the backlog
+starts over after 20 ms without output. A baseline with a backlog carries the
+screen alone, so it paints before the scrollback arrives. Scrolling back
+meanwhile can show older history.
 
-The viewer reports each state it takes. The owner keeps a window of unreported
-states: it grows while reports arrive within the path's least recent round
-trip, halves when one is late, and never falls below two. A slow link thus
-gets the newest screen at the rate it can carry instead of a queue of stale
-ones; history is held to the same window. A state unreported for 5 s no
-longer counts, so a viewer that reports nothing is slowed, not stopped.
-
-Authenticated binary WebSockets use the existing HTTP listener. A baseline carries
-retained history, visible row identities, cursor, title and colors. Later patches
-name their required base revision and carry only changed rows and history boundary
-changes. A missing base requests resynchronization. Pending state is coalesced
-before dependent patches are built; slow sockets cannot block PTY parsing.
+The viewer reports the newest state it has taken, outside the input queue and
+without a sequence. The owner keeps a window of unreported states: it grows
+while reports arrive within the path's least recent round trip, halves when
+one is late, and never falls below two. A slow link thus gets the newest
+screen at the rate it can carry instead of a queue of stale ones; history is
+held to the same window. A state unreported for 5 s no longer counts, so a
+viewer that reports nothing is slowed, not stopped. An exited terminal still
+delivers its screen, its scrollback and then its status at that pace.
 
 A viewer on a saved HTTP(S) origin sends `X-Ev-Terminal-Deflate`; a server that
 answers with the same header sends every frame through one raw deflate stream,
@@ -228,7 +227,14 @@ cargo test -p ev-view a_saved_workbench_preserves_exact_terminal_identity
 ```
 
 The server tests use scratch cwd and explicit fixture shells, not personal login
-profiles or providers. The ignored `terminal_loopback_perf` test measures local
+profiles or providers. One opt-in check does use a login shell: with a scratch
+server running ([Contributing](../../CONTRIBUTING.md#build-and-scratch-verification))
+and a session created in it, `EV_STATE=<its state> EV_TERMINAL_LIVE=<session id>
+cargo test -p ev-view live_terminal -- --ignored --nocapture` drives a real
+terminal through a flood, the alternate screen, a resize, a reattachment and
+its exit, and fails if the viewer's replica rejects any state. The ignored
+`terminal_flood_perf` and `terminal_link_perf` server tests time sustained
+output locally and over a delayed, rate-limited relay. The ignored `terminal_loopback_perf` test measures local
 PTY/WebSocket input-to-identifiable-render-state latency and payload counters.
 It is not native presentation, WAN latency or FPS. Native renderer cases named
 `terminal.*` use production mono 13 px / 18 px typography;
