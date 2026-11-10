@@ -99,10 +99,17 @@ keeps its first line. `&&`, `||` and pipelines stay in the preview, and
 a trailing `&` ends its statement, so the next statement follows after a
 space rather than a `; `. Supported forms summarize: a standalone loop,
 conditional or function definition with a one-line header shows that
-header and an ellipsis, and a heredoc shows only the invoking command. A
-script with more statements ends with `+N more`, which is never cut; a
-body cut to fit the line ends with an ellipsis, before that count when
-both appear. A multiline header or body that the preview cannot read
+header and an ellipsis, and a heredoc shows only the invoking command.
+A single foreground `python` or `python3` command using `-` and one quoted
+stdin heredoc instead shows `python3 · embedded script` (or `python`),
+retaining the optional `-u` and `-B` flags when each appears once. The
+quoted delimiter must contain only letters, digits or underscores. Other
+options, arguments, redirects, operators and unquoted delimiters keep the
+usual structural preview. This label describes the syntax, not the script's
+purpose or execution. A script with more statements ends with `+N more`,
+which is never cut; a body cut to fit the line ends with an ellipsis,
+before that count when both appear. A multiline header or body that the
+preview cannot read
 with confidence falls back rather than joining lines: a standalone
 `for f in a b` with `do … done` below it, or `if true` with `then … fi`
 below it, keeps the first-line fallback. In the terminal surface title,

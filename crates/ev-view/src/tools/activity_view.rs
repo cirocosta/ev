@@ -394,6 +394,13 @@ mod tests {
             "cargo fmt --check; cargo test -p ev-session"
         );
         assert_eq!(shell_hint(&shell("set -euo pipefail")), "set -euo pipefail");
+        let command = "python3 - <<'PY'\nprint('synthetic heredoc')\nPY";
+        let call = shell(command);
+        assert_eq!(shell_hint(&call), "python3 · embedded script");
+        assert_eq!(argument(&call, "command"), command);
+        let remote = shell("ssh xps \"python3 - <<'PY'\"");
+        assert_eq!(shell_host(&remote), Some("xps"));
+        assert_eq!(shell_hint(&remote), "python3 - <<'PY'");
     }
 
     #[test]
