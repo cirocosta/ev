@@ -69,6 +69,14 @@ detached. Its loop bounds reads, writes, partial-write credit and parser work.
 Synchronized output continues parsing and answering queries; display withholding
 expires after 150 ms rather than stopping the PTY.
 
+The owner gathers up to 64 KiB of ready output per turn and paces what it
+publishes. A quiet terminal may publish 32 states at once, so an echo or a
+command's output is never delayed; sustained output earns one state per 8 ms,
+and a withheld state goes out after 1 ms without output. When more than 256
+history rows changed since the last state, the state carries only the visible
+rows and the scrollback follows at most every 250 ms and when output stops.
+Scrolling back during such a flood can show older history until then.
+
 Authenticated binary WebSockets use the existing HTTP listener. A baseline carries
 retained history, visible row identities, cursor, title and colors. Later patches
 name their required base revision and carry only changed rows and history boundary

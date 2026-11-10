@@ -3,6 +3,10 @@ use ev_protocol::terminal as wire;
 use fux_vt::{Color, Mode, Row, RowId, Screen};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+/// the most history rows a state carries without regard to when history was
+/// last sent: ordinary scrolling, well under one frame of a flood.
+const DEFERRED_HISTORY: usize = 256;
+
 #[derive(Default)]
 pub(super) struct Projection {
     ids: HashMap<RowId, u64>,
@@ -17,6 +21,8 @@ pub(super) struct Projection {
     alternate: bool,
     reset: bool,
     colors: Vec<u32>,
+    /// whether the viewer's history lags the screen's, after a deferred change.
+    pub behind: bool,
     pub projected_rows: u64,
     pub reconciliations: u64,
 }
@@ -88,19 +94,37 @@ impl Projection {
         } else {
             first
         };
-        for index in begin..history_len {
-            if let Some(row) = screen.rows().nth(index) {
-                self.history.push_back(row.id());
-                self.history_set.insert(row.id());
-                additions.push(self.id(row.id()));
-                self.row(row, changed);
-            }
+        // one pass: indexing each addition would walk the rows once per row.
+        for row in screen
+            .rows()
+            .skip(begin)
+            .take(history_len.saturating_sub(begin))
+        {
+            self.history.push_back(row.id());
+            self.history_set.insert(row.id());
+            additions.push(self.id(row.id()));
+            self.row(row, changed);
         }
         for id in forgotten {
             self.forget(id, live_set);
         }
         (drop, additions)
     }
+    /// The history rows the viewer lacks: those behind the newest row it
+    /// holds, or all of them once that row is evicted.
+    fn pending_history(&self, screen: &Screen) -> usize {
+        let history_len = screen.history_len();
+        let first = history_len.saturating_sub(wire::MAX_ROWS);
+        self.history
+            .back()
+            .and_then(|id| screen.row_index(*id))
+            .filter(|index| *index >= first && *index < history_len)
+            .map_or(history_len - first, |index| history_len - index - 1)
+    }
+    /// The next state. With `history` unset, a history change larger than
+    /// [`DEFERRED_HISTORY`] rows is left for a later state: output that
+    /// scrolls faster than the viewer can read would otherwise resend the
+    /// whole scrollback in every frame.
     pub fn state(
         &mut self,
         screen: &Screen,
@@ -108,6 +132,7 @@ impl Projection {
         attachment: u64,
         title: &str,
         baseline: bool,
+        history: bool,
     ) -> wire::State {
         let alternate = screen.mode(Mode::AlternateScreen);
         let reset = self.reset || self.epoch == 0 || alternate != self.alternate;
@@ -137,7 +162,12 @@ impl Projection {
         let mut changed = Vec::new();
         let live: Vec<_> = screen.rows().skip(history_len).map(|r| r.id()).collect();
         let live_set: HashSet<_> = live.iter().copied().collect();
-        let (drop, additions) = self.reconcile_history(screen, full, &live_set, &mut changed);
+        self.behind = !(full || history || self.pending_history(screen) <= DEFERRED_HISTORY);
+        let (drop, additions) = if self.behind {
+            (0, Vec::new())
+        } else {
+            self.reconcile_history(screen, full, &live_set, &mut changed)
+        };
         for row in screen.rows().skip(history_len) {
             self.row(row, &mut changed);
         }

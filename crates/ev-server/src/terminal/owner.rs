@@ -22,6 +22,25 @@ use tokio::sync::{mpsc as channel, oneshot};
 const USER_BYTES: usize = 128 << 10;
 const TOTAL_BYTES: usize = 256 << 10;
 const READ_BYTES: usize = 16 << 10;
+/// the output one turn gathers before parsing. macOS returns about a kilobyte
+/// per PTY read, so a turn per read would pay a poll for every fragment.
+const BURST_BYTES: usize = 64 << 10;
+/// the steady interval between states of continuous output: one refresh of a
+/// 120 Hz display. Faster states would only be drawn over before they show.
+const FRAME: Duration = Duration::from_millis(8);
+/// the states a quiet terminal may publish at once, so neither an echo nor
+/// a command's output, which arrives as a run of short writes, waits for
+/// the frame interval. Only sustained output is held to it.
+const FRAME_BURST: u32 = 32;
+/// how long output must pause before a withheld state is sent regardless of
+/// the frame interval: the end of a command's output is not a flood.
+const QUIET: Duration = Duration::from_millis(1);
+/// the least time between two wholesale history changes. Output that scrolls
+/// past faster than this sends the visible rows each frame and the scrollback
+/// at this interval, and once more when it stops.
+const HISTORY: Duration = Duration::from_millis(250);
+/// how long synchronized output may withhold a state.
+const HOLD: Duration = Duration::from_millis(150);
 #[derive(Default)]
 struct Budget(AtomicUsize);
 struct Credit {
@@ -242,6 +261,10 @@ struct Engine {
     dirty: bool,
     baseline: bool,
     hold: Option<Instant>,
+    /// the states that may be published now, and when that was last counted.
+    frames: (u32, Instant),
+    /// when the viewer's history last matched the screen's.
+    history: Instant,
 }
 impl Engine {
     fn new(size: wire::Size, budget: Arc<Budget>) -> io::Result<Self> {
@@ -281,6 +304,8 @@ impl Engine {
             dirty: true,
             baseline: true,
             hold: None,
+            frames: (FRAME_BURST, Instant::now()),
+            history: Instant::now(),
         })
     }
     fn parse(&mut self, bytes: &[u8]) -> Result<usize, String> {
@@ -441,14 +466,12 @@ impl Engine {
             }
             return;
         }
-        if !self.dirty {
+        // a deferred history change is owed even when the screen is unchanged.
+        let history = force || self.history.elapsed() >= HISTORY;
+        if !(self.dirty || self.projection.behind && history) {
             return;
         }
-        if !force
-            && self
-                .hold
-                .is_some_and(|start| start.elapsed() < Duration::from_millis(150))
-        {
+        if self.viewer.is_none() || (!force && self.wait().is_some()) {
             return;
         }
         let Some(viewer) = &self.viewer else {
@@ -472,6 +495,7 @@ impl Engine {
             self.attachment,
             &self.title,
             self.baseline,
+            history,
         ));
         let Ok(bytes) = frame.encode() else {
             self.fault = Some("terminal render frame exceeded its bound".into());
@@ -481,7 +505,47 @@ impl Engine {
         if viewer.enqueue(bytes, true).is_ok() {
             self.dirty = false;
             self.baseline = false;
+            self.frames.0 = self.frames.0.saturating_sub(1);
+            if !self.projection.behind {
+                self.history = Instant::now();
+            }
         }
+    }
+    /// How long until this terminal has something to publish with no further
+    /// output: a withheld state, or the history a flood left behind.
+    fn due(&mut self) -> Option<Duration> {
+        self.viewer.as_ref()?;
+        if self.dirty {
+            return self.wait();
+        }
+        self.projection
+            .behind
+            .then(|| HISTORY.saturating_sub(self.history.elapsed()))
+    }
+    /// How long a pending state must still wait: for synchronized output to
+    /// end, and for the frame interval to allow another. `None` is now.
+    fn wait(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        let (frames, counted) = &mut self.frames;
+        let earned = now.saturating_duration_since(*counted).as_nanos() / FRAME.as_nanos();
+        if earned > 0 {
+            *frames = frames
+                .saturating_add(u32::try_from(earned).unwrap_or(FRAME_BURST))
+                .min(FRAME_BURST);
+            // a full allowance starts counting afresh; a partial one keeps
+            // its phase so the steady rate is exact.
+            *counted = if *frames == FRAME_BURST {
+                now
+            } else {
+                *counted + FRAME * u32::try_from(earned).unwrap_or(1)
+            };
+        }
+        let frame =
+            (*frames == 0).then(|| FRAME.saturating_sub(now.saturating_duration_since(*counted)));
+        let hold = self
+            .hold
+            .and_then(|start| HOLD.checked_sub(now.saturating_duration_since(start)));
+        hold.max(frame).filter(|left| !left.is_zero())
     }
     fn write(&mut self, pty: &mut Pty) -> io::Result<()> {
         let mut remaining = READ_BYTES;
@@ -559,30 +623,35 @@ fn run(
             engine.queue.clear();
         }
         if input.is_empty() && !engine.parser.has_work_left() {
-            match pty.read(&mut buffer) {
-                Ok(0) => {
-                    drained = true;
-                }
-                Ok(n) => {
-                    drained = false;
-                    if ended.is_some() {
-                        final_bytes += n;
-                        if final_bytes > 64 << 10 {
-                            return Err("terminal final output exceeded bounded drain".into());
-                        }
-                    }
-                    input.extend_from_slice(&buffer[..n]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if ended.is_some() {
+            while input.len() < BURST_BYTES {
+                match pty.read(&mut buffer) {
+                    Ok(0) => {
                         drained = true;
+                        break;
                     }
+                    Ok(n) => {
+                        drained = false;
+                        if ended.is_some() {
+                            final_bytes += n;
+                            if final_bytes > 64 << 10 {
+                                return Err("terminal final output exceeded bounded drain".into());
+                            }
+                        }
+                        input.extend_from_slice(&buffer[..n]);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if ended.is_some() {
+                            drained = true;
+                        }
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => {
+                        drained = true;
+                        break;
+                    }
+                    Err(e) => return Err(e.to_string()),
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => {
-                    drained = true;
-                }
-                Err(e) => return Err(e.to_string()),
             }
         }
         engine.publish(false);
@@ -603,7 +672,8 @@ fn run(
             engine.publish(true);
             return Ok(status.code());
         }
-        if drained && ended.is_none() {
+        // output gathered before the slave closed is parsed before this wait.
+        if drained && ended.is_none() && input.is_empty() && !engine.parser.has_work_left() {
             let mut fds = [PollFd::new(wake.as_fd(), PollFlags::POLLIN)];
             match poll(&mut fds, 25u16) {
                 Ok(_) => {}
@@ -622,24 +692,29 @@ fn run(
             PollFd::new(wake.as_fd(), PollFlags::POLLIN),
         ];
         let busy = !input.is_empty() || engine.parser.has_work_left();
+        let due = if busy { None } else { engine.due() };
+        // a state withheld for the frame interval goes out as soon as output
+        // pauses; synchronized output and deferred history wait in full.
+        let pausing = due.is_some() && engine.dirty && engine.hold.is_none();
         let timeout = if busy {
             nix::poll::PollTimeout::ZERO
-        } else if engine.dirty
-            && engine.viewer.is_some()
-            && let Some(start) = engine
-                .hold
-                .filter(|start| start.elapsed() < Duration::from_millis(150))
-        {
-            let left = Duration::from_millis(150).saturating_sub(start.elapsed());
-            u16::try_from(left.as_millis().saturating_add(1))
-                .unwrap_or(150)
-                .into()
+        } else if let Some(left) = due {
+            // poll counts whole milliseconds: round a deadline up, but not
+            // the pause, which is already the least it can wait.
+            let left = if pausing && left > QUIET {
+                QUIET
+            } else {
+                left + Duration::from_millis(1)
+            };
+            u16::try_from(left.as_millis()).unwrap_or(250).into()
         } else {
             // PTY/commands/capacity changes wake immediately. This deadline
             // only reaps shells whose quiet descendants retain the slave.
             1000u16.into()
         };
         match poll(&mut fds, timeout) {
+            // nothing arrived while a state waited: the output has paused.
+            Ok(0) if pausing => engine.frames.0 = engine.frames.0.max(1),
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
             Err(error) => return Err(error.to_string()),
@@ -776,6 +851,7 @@ mod tests {
             1,
             &engine.title,
             baseline,
+            true,
         )
     }
     #[test]
@@ -1049,6 +1125,102 @@ mod tests {
         }
         pty.cleanup();
         assert!(pty.exited().unwrap().is_some());
+    }
+    /// The rows a viewer holds, by the retention rule its replica applies.
+    #[derive(Default)]
+    struct Replica {
+        history: VecDeque<u64>,
+        live: Vec<u64>,
+        rows: std::collections::HashSet<u64>,
+    }
+    impl Replica {
+        fn apply(&mut self, state: &wire::State) {
+            if state.base == 0 {
+                *self = Self::default();
+            }
+            self.history.drain(..state.history_drop as usize);
+            self.history.extend(&state.history_add);
+            self.live.clone_from(&state.live);
+            self.rows.extend(state.rows.iter().map(|row| row.id));
+            let named: std::collections::HashSet<_> =
+                self.history.iter().chain(&self.live).copied().collect();
+            assert_eq!(named.len(), self.history.len() + self.live.len());
+            assert!(named.is_subset(&self.rows), "a named row was never sent");
+            self.rows.retain(|id| named.contains(id));
+        }
+    }
+    #[test]
+    fn a_flood_defers_history_without_naming_a_row_the_viewer_lacks() {
+        let mut e = engine();
+        let mut viewer = Replica::default();
+        let mut next = |e: &mut Engine, history| {
+            let state = e
+                .projection
+                .state(e.parser.screen(), e.size, 1, &e.title, false, history);
+            viewer.apply(&state);
+            state
+        };
+        feed(&mut e, b"first\r\nsecond\r\nthird\r\nfourth\r\n");
+        let before = next(&mut e, false).history_add.len();
+        assert!(before > 0, "ordinary scrolling is sent with its state");
+        assert!(!e.projection.behind);
+        for round in 0..3 {
+            feed(&mut e, format!("flood-{round}\r\n").repeat(400).as_bytes());
+            let state = next(&mut e, false);
+            assert!(state.history_add.is_empty() && state.history_drop == 0);
+            assert!(e.projection.behind);
+            assert!(state.rows.len() <= usize::from(e.size.rows));
+        }
+        let state = next(&mut e, true);
+        assert!(!e.projection.behind);
+        // only what scrolled past since the viewer's newest history row.
+        assert_eq!((state.history_drop, state.history_add.len()), (0, 1200));
+        feed(&mut e, b"after\r\n");
+        let state = next(&mut e, false);
+        assert_eq!(state.history_add.len(), 1);
+        assert!(!e.projection.behind);
+    }
+    #[tokio::test]
+    async fn sustained_output_is_held_to_the_frame_interval_but_an_echo_is_not() {
+        let mut e = engine();
+        let (send, recv) = oneshot::channel();
+        e.attach(send);
+        let mut attachment = recv.await.unwrap().unwrap();
+        let mut states = 0;
+        let start = Instant::now();
+        for turn in 0..10_000 {
+            feed(&mut e, format!("\rturn {turn}").as_bytes());
+            e.publish(false);
+            while attachment.frames.try_recv().is_ok() {
+                states += 1;
+            }
+        }
+        // the allowance of a quiet terminal, then one state per interval.
+        let steady = start.elapsed().as_nanos() / FRAME.as_nanos();
+        assert!(states >= 2, "{states}");
+        assert!(
+            states <= 1 + FRAME_BURST as usize + usize::try_from(steady).unwrap() + 1,
+            "{states} states in {:?}",
+            start.elapsed()
+        );
+        assert!(e.dirty && e.due().is_some(), "the last state is still owed");
+        std::thread::sleep(FRAME * 2);
+        feed(&mut e, b"\recho");
+        e.publish(false);
+        let output = attachment
+            .frames
+            .try_recv()
+            .expect("a quiet terminal publishes at once");
+        let Frame::State(state) = Frame::decode(&output.bytes).unwrap() else {
+            panic!()
+        };
+        assert!(
+            state
+                .rows
+                .iter()
+                .flat_map(|r| &r.runs)
+                .any(|r| r.text.contains("echo"))
+        );
     }
     #[tokio::test]
     async fn slow_viewer_coalesces_before_patch_construction_without_blocking_parser() {
