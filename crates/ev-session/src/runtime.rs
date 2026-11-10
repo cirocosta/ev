@@ -1221,15 +1221,11 @@ impl Session {
                 if owner.subscribers.is_empty() {
                     return;
                 }
-                let turn = owner.state.turn.clone().unwrap_or_default();
-                self.broadcast(
-                    &mut owner,
-                    frame(
-                        "text",
-                        "text",
-                        json!({"turn":turn,"offset":offset,"delta":delta}),
-                    ),
-                );
+                // moved in: `json!` would copy both strings.
+                let mut text = json!({"offset":offset});
+                text["turn"] = owner.state.turn.clone().unwrap_or_default().into();
+                text["delta"] = delta.into();
+                self.broadcast(&mut owner, frame("text", "text", text));
             }
         }
     }
