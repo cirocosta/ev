@@ -288,6 +288,8 @@ impl Manager {
             json!(origin),
         )?;
         self.publish_branch(source, target, &events)?;
+        // publishing removed its stage from the sessions directory.
+        self.directory_changed();
         let fork = self.load_locked(target)?;
         self.record_fork_created(source, target, &fork)?;
         Ok(fork)

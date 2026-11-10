@@ -567,6 +567,7 @@ impl Manager {
         if journal.is_empty() {
             drop(journal);
             fs::remove_file(self.path(id))?;
+            self.journal_changed(id, false);
             return Err(SessionError::not_found());
         }
         // a session unloaded while idle keeps the environment it had.
@@ -647,6 +648,10 @@ impl Manager {
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
+        // a listing between the two lines above stamps anew and lists the
+        // session unloaded; one after a delete and a create of this id may
+        // still hold the session that went. either row is described again.
+        self.mark(id);
         self.generation.fetch_add(1, Ordering::Release);
         self.release_parked(id);
     }
@@ -921,6 +926,8 @@ impl Manager {
         // and its session's locks.
         if let Some(snapshot) = snapshot {
             snapshot.write(&self.config.directory);
+            // the write renames a file in the sessions directory.
+            self.directory_changed();
         }
         Ok((ids, described))
     }
@@ -973,6 +980,21 @@ impl Manager {
             .collect();
         ids.sort();
         Ok(ids)
+    }
+    /// Note that this manager changed the sessions directory without
+    /// adding or removing a journal, as when it writes the kept summaries:
+    /// the kept ids stand for the directory as it is now, rather than be
+    /// read again at the next listing.
+    pub(crate) fn directory_changed(&self) {
+        let mut kept = lock(&self.ids);
+        let modified = fs::metadata(&self.config.directory).and_then(|m| m.modified());
+        match (kept.as_mut(), modified) {
+            (Some(held), Ok(modified)) => {
+                held.modified = modified;
+                held.settled = false;
+            }
+            _ => *kept = None,
+        }
     }
     /// Note that this manager created (`exists`) or removed the journal
     /// of `id`, so the kept ids follow without another read of the
