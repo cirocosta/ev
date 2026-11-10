@@ -5,6 +5,11 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 fn fixture() -> (tempfile::TempDir, crate::App) {
+    fixture_with(
+        "stty -echo; printf READY; while IFS= read -r line; do printf 'RESPONSE:%s\\r\\n' \"$line\"; done",
+    )
+}
+fn fixture_with(script: &str) -> (tempfile::TempDir, crate::App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
         root.path().join("state"),
@@ -21,7 +26,7 @@ fn fixture() -> (tempfile::TempDir, crate::App) {
     .unwrap();
     app.trusted = true;
     let mut terminals = Manager::default();
-    terminals.shell=Some(("/bin/sh".into(),vec!["-c".into(),"stty -echo; printf READY; while IFS= read -r line; do printf 'RESPONSE:%s\\r\\n' \"$line\"; done".into()]));
+    terminals.shell = Some(("/bin/sh".into(), vec!["-c".into(), script.into()]));
     app.shared_mut().terminals = Arc::new(terminals);
     let id = "a".repeat(32);
     app.sessions
@@ -300,6 +305,9 @@ async fn terminal_loopback_perf() {
     let mut rows = 0usize;
     let mut states = 0usize;
     for index in 0..220 {
+        // a reader types far slower than a frame; back-to-back samples would
+        // time the flood pacing, not an echo.
+        tokio::time::sleep(Duration::from_millis(20)).await;
         let marker = format!("sample-{index:04}");
         let expected = format!("RESPONSE:{marker}");
         let start = std::time::Instant::now();
@@ -349,6 +357,9 @@ async fn terminal_loopback_perf() {
     let mut bursts = Vec::new();
     for burst in 0..20 {
         use std::fmt::Write as _;
+        // commands a reader runs are spaced out; without a gap this would
+        // time sustained output instead.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let mut payload = String::new();
         for index in 0..16 {
             writeln!(payload, "burst-{burst:02}-{index:02}").unwrap();
@@ -429,4 +440,112 @@ async fn attachment_admission_is_bounded_without_fencing_existing_owner() {
     drop(permits);
     app.terminals.shutdown();
     app.sessions.shutdown().unwrap();
+}
+
+/// Output flood through the whole PTY/parser/WebSocket/client path. The paced
+/// reader stands in for a viewer that takes one state per display refresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "opt-in local PTY/WebSocket flood throughput and payload counters"]
+async fn terminal_flood_perf() {
+    // the bound: the same output with no viewer attached, so only the PTY
+    // and the parser work.
+    {
+        let (_root, app) = fixture_with("seq 1 1500000");
+        let id = "7".repeat(32);
+        let mut request = create(&id);
+        request.size.cols = 180;
+        request.size.rows = 50;
+        let start = std::time::Instant::now();
+        app.terminals
+            .create(request, std::env::temp_dir().to_string_lossy().into_owned())
+            .unwrap();
+        let handle = app.terminals.handle(&id).unwrap();
+        while !handle.exited.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        println!("terminal-flood detached: {}ms", start.elapsed().as_millis());
+        app.terminals.shutdown();
+        app.sessions.shutdown().unwrap();
+    }
+    for (name, script, pace) in [
+        ("plain", "seq 1 1500000", None),
+        (
+            "plain-120hz",
+            "seq 1 1500000",
+            Some(Duration::from_micros(8_333)),
+        ),
+        (
+            "styled",
+            "awk 'BEGIN{for(i=0;i<300000;i++)printf \"\\033[3%dm%07d \\033[1;4%dmword\\033[0m tail text %d\\n\",i%8,i,i%7,i}'",
+            None,
+        ),
+    ] {
+        let (root, app) = fixture_with(&format!(
+            "stty -echo; printf READY; read line; {script}; printf DONE-FLOOD; read line"
+        ));
+        let path = root.path().join("p.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(crate::transport::serve(
+            listener,
+            crate::router(app.clone()),
+            app.shutdown.subscribe(),
+            |_| None,
+        ));
+        let client = Client::new(Endpoint::Socket(path), "terminal-perf");
+        let id = "6".repeat(32);
+        let c = client.clone();
+        let mut request = create(&id);
+        request.size.cols = 180;
+        request.size.rows = 50;
+        tokio::task::spawn_blocking(move || c.create_terminal(&request))
+            .await
+            .unwrap()
+            .unwrap();
+        let connection = client.attach_terminal(&id).unwrap();
+        until_text(&connection, "READY").await;
+        let start = std::time::Instant::now();
+        connection.input.send(Input::Text("\n".into())).unwrap();
+        let (mut states, mut bytes, mut rows, mut gap) = (0usize, 0usize, 0usize, Duration::ZERO);
+        let mut last = start;
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let frame = connection.frames.recv().await.unwrap().unwrap();
+                let wire::Frame::State(state) = frame else {
+                    continue;
+                };
+                states += 1;
+                rows += state.rows.len();
+                gap = gap.max(last.elapsed());
+                last = std::time::Instant::now();
+                let done = state
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.runs)
+                    .any(|r| r.text.contains("DONE-FLOOD"));
+                bytes += wire::Frame::State(state).encode().unwrap().len();
+                if done {
+                    break;
+                }
+                if let Some(pace) = pace {
+                    tokio::time::sleep(pace).await;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        println!(
+            "terminal-flood {name}: {}ms states={states} ({}/s) state-bytes={bytes} rows={rows} longest-gap={}ms",
+            elapsed.as_millis(),
+            states as u128 * 1000 / elapsed.as_millis().max(1),
+            gap.as_millis(),
+        );
+        drop(connection);
+        app.shutdown.send_replace(true);
+        app.terminals.shutdown();
+        app.terminals.tasks.close();
+        app.terminals.tasks.wait().await;
+        server.await.unwrap().unwrap();
+        app.sessions.shutdown().unwrap();
+    }
 }
