@@ -133,9 +133,7 @@ pub(crate) fn refresh_all(app: &App) -> Children {
 }
 /// Whether decisions are enabled; read once per batch of refreshes.
 pub(crate) fn decisions(app: &App) -> bool {
-    app.providers
-        .effective()
-        .is_ok_and(|config| config.defaults.decisions.enabled)
+    app.providers.decisions_enabled()
 }
 fn refresh(app: &App, info: &Value, enabled: bool) -> Result<(), ServerError> {
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default();

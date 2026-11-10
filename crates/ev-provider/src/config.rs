@@ -44,6 +44,12 @@ fn parsed(path: &Path, stamp: Stamp) -> Option<(Config, String)> {
     let hit = cache.get(path).filter(|hit| hit.stamp == stamp)?;
     Some((hit.config.clone(), hit.revision.clone()))
 }
+/// Reads the settings kept for `path` in place, while its stamp stands.
+fn peek<T>(path: &Path, stamp: Stamp, read: impl FnOnce(&Config) -> T) -> Option<T> {
+    let cache = PARSED.lock().ok()?;
+    let hit = cache.get(path).filter(|hit| hit.stamp == stamp)?;
+    Some(read(&hit.config))
+}
 fn remember(path: &Path, stamp: Stamp, config: &Config, revision: &str) {
     let Ok(mut cache) = PARSED.lock() else {
         return;
@@ -90,12 +96,15 @@ impl Store {
     /// The built-in settings and their revision; `seed` is pure, so they
     /// are serialized, checked, and hashed once per process.
     fn seeded() -> Result<(Config, String), Error> {
+        Self::seeded_kept().cloned()
+    }
+    fn seeded_kept() -> Result<&'static (Config, String), Error> {
         static SEEDED: OnceLock<(Config, String)> = OnceLock::new();
         if let Some(seeded) = SEEDED.get() {
-            return Ok(seeded.clone());
+            return Ok(seeded);
         }
         let parsed = Self::parse(&serde_json::to_vec(&seed())?)?;
-        Ok(SEEDED.get_or_init(|| parsed).clone())
+        Ok(SEEDED.get_or_init(|| parsed))
     }
     fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
         let config: Config = serde_json::from_slice(bytes).map_err(|_| {
@@ -111,6 +120,32 @@ impl Store {
             validate(&c)?;
         }
         Ok(c)
+    }
+    /// Whether the decisions role is on, as [`Self::effective`] says it.
+    /// Listings ask on every request, so while no override applies the
+    /// kept settings are read in place rather than copied.
+    pub fn decisions_enabled(&self) -> bool {
+        let overridden = ["EV_PROVIDER", "EV_MODEL", "EV_EFFORT", "EV_ROUTINES"]
+            .iter()
+            .any(|name| self.environment.get(*name).is_some_and(|v| !v.is_empty()));
+        if !overridden {
+            let path = self.home.join("providers.json");
+            let kept = match private_stamp(&path) {
+                Ok(stamp) => peek(&path, stamp, |c| c.defaults.decisions.enabled),
+                // no file: the built-in settings apply.
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Self::seeded_kept()
+                        .ok()
+                        .map(|(c, _)| c.defaults.decisions.enabled)
+                }
+                Err(_) => None,
+            };
+            if let Some(enabled) = kept {
+                return enabled;
+            }
+        }
+        self.effective()
+            .is_ok_and(|config| config.defaults.decisions.enabled)
     }
     pub fn connection(&self, id: &str) -> Result<Connection, Error> {
         self.config()?
