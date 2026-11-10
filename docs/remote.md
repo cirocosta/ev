@@ -20,6 +20,26 @@ ev --pod desktop-linux "run the tests"        # tools in a Docker container
 The second command assumes that the server's settings list a pool named
 `desktop-linux`; see [Compute pools](#compute-pools).
 
+With `--remote`, your client talks to the other server directly. Your
+local server only finds the machines and keeps the SSH connections:
+
+```mermaid
+flowchart LR
+    C["ev on your machine"]
+    L["your local server"]
+    R["server started with --listen"]
+    T["server on a tailnet machine"]
+    W["server on an SSH worker"]
+    C -->|"asks for the machines"| L
+    C -->|"HTTP with a token"| R
+    C -->|"HTTP over Tailscale"| T
+    C -->|"socket forwarded over SSH"| W
+```
+
+A session on another server uses that server's settings, provider
+credentials, and files, not yours. Your shell's environment variables are
+not sent to it.
+
 ## Remote servers
 
 A remote server is an ev server that you reach over HTTP with a token.
@@ -55,16 +75,31 @@ proxy that adds TLS.**
    ev sessions --remote buildbox
    ```
 
+A remote session cannot see your files. Without `--cwd`, it works in the
+directory where the remote server was started. Pass `--cwd` with an
+absolute path on that machine, or give the session inputs with `--input`
+(see [Volumes](volumes.md)).
+
+`ev sessions --remote buildbox` is the check: it prints the sessions, or
+nothing, when the profile works. Failures name the profile:
+
+| Message contains | Cause |
+| --- | --- |
+| `missing or wrong token` | The token is not the one in the remote `server-token` file. |
+| `server API N is incompatible with API M` | The two machines run different ev builds. Install the same build on both. |
+| `no default remote is configured` | You passed `--remote default` and no profile is the default. |
+
 | Command | Effect |
 | --- | --- |
 | `ev remote add NAME --url URL --token-stdin [--default]` | Saves or replaces a profile. The first profile becomes the default. |
 | `ev remote list` | Prints each profile's name and URL; `*` marks the default. |
-| `ev remote remove NAME` | Deletes a profile. |
+| `ev remote remove NAME` | Deletes a profile. If it was the default, no profile is the default afterward. |
 
 The URL must be an `http` or `https` origin without credentials, a path, a
 query, or a fragment. A name cannot be `local`, contain whitespace, or
-start with `vm:`. Profiles are stored with their tokens in `remotes.json`
-in your local state directory, with mode `0600`.
+start with `vm:`. The token is 1 to 4096 bytes of printable ASCII without
+spaces. Profiles are stored with their tokens in `remotes.json` in your
+local state directory, with mode `0600`.
 
 `--remote` resolves its value in this order:
 
@@ -76,6 +111,9 @@ in your local state directory, with mode `0600`.
 | a profile name | That profile |
 | any other name | The machine of that name from `ev machines` |
 
+A name that matches nothing fails with `no machine "NAME"; ev machines
+lists them`.
+
 ## Machines on your tailnet
 
 [Tailscale](https://tailscale.com) is a private network (a tailnet)
@@ -85,11 +123,17 @@ port from 7448 to 7457. This is on by default. Turn it off with
 `ev serve --tailscale=false` or `"tailscale": false` in
 `~/.ev/settings.json`.
 
-This listener needs no token. For each new caller address, the server asks
-the local Tailscale daemon who the caller is, and admits it only when the
-caller's Tailscale user is the user that owns the server's machine. Devices
-of other users on the same tailnet are refused with `caller is not a device
-of this server's owner`.
+The server binds this listener once, when it starts. If Tailscale was not
+running then, or the machine has no Tailscale user as its owner, there is
+no listener until you restart the server (`ev restart`).
+
+This listener needs no token. The server asks the local Tailscale daemon
+who each caller is, remembers the answer for an address for 60 seconds,
+and admits the caller only when its Tailscale user is the user that owns
+the server's machine. Devices of other users on the same tailnet are
+refused with `caller is not a device of this server's owner`. If the
+server also has a `--listen` token, a caller that sends that token is
+admitted here too.
 
 Your local server finds the others: it probes the same ten ports on every
 online machine of the tailnet, except iOS and Android devices, and keeps
@@ -100,7 +144,10 @@ ev machines                    # name, system, build, and address
 ev --remote studio "run the benchmarks"
 ```
 
-`--remote` accepts a machine's short name or its full DNS name.
+`--remote` takes the name in the first column, which is the first label of
+the machine's DNS name. A machine with an empty address column runs no
+reachable ev server of the same API version: check that Tailscale and ev
+run there, under the same Tailscale user.
 
 ### SSH workers
 
@@ -117,35 +164,65 @@ A machine that you can reach only over SSH can also appear in
 
 | Field | Meaning |
 | --- | --- |
-| `name` | 1 to 64 lowercase letters, digits, `_`, or `-`; shown as `ssh:NAME`. |
+| `name` | 1 to 64 lowercase letters, digits, `_`, or `-`, starting with a letter or digit, and not `local`; shown as `ssh:NAME`. |
 | `host` | An alias from your SSH configuration, or `user@host`. |
-| `socket` | Absolute path of the ev server's socket on that machine. |
+| `socket` | Absolute path of the ev server's socket on that machine: `ev.sock` in its state directory. |
 | `config` | Optional absolute path of an SSH configuration file. |
 
-Your server keeps an SSH connection that forwards a private local socket
-to that socket, and reconnects when it drops. At most 32 workers are
-allowed. The connection runs in batch mode and refuses unknown host keys,
-so the host must already be in your `known_hosts`. The desktop viewer can
-check a host and start or install ev on it for you.
+Before you add a worker:
+
+- An ev server of the same API version runs on that machine. A command
+  that needs the server, such as `ev sessions`, starts one.
+- `ssh HOST` logs in without a prompt. The connection runs in batch mode,
+  so use a key from your agent or an `IdentityFile`.
+- The host key is in your `known_hosts`. ev refuses unknown and changed
+  host keys; run `ssh HOST` once to record it.
+
+Your server reads the setting again every second, so you do not restart
+it. It keeps an SSH connection that forwards a private local socket to the
+remote socket, and reconnects when it drops. At most 32 workers are
+allowed. The desktop viewer can check a host and start or install ev on it
+for you.
+
+```sh
+ev machines                    # ssh:lab appears with a socket path
+ev --remote ssh:lab "run the tests"
+```
+
+Use the full `ssh:NAME` with `--remote`. A worker with an empty address
+column is not connected: either SSH cannot log in, or no compatible ev
+server answers on `socket`.
 
 **An SSH worker reaches the remote server through its Unix socket, so that
 server treats your sessions as local callers, with no restrictions.**
 
 ## What a network caller cannot do
 
-A server trusts callers on its Unix socket. Callers that arrive with a
-token or over Tailscale are network callers, and the server refuses these
-requests from them:
+A server has up to three listeners, and each admits different callers:
 
-- `dir:` inputs, and `git:` inputs that name a local path or `file://` URL.
-- Pods in a pool that the server's settings do not list.
+| Listener | Who is admitted | Trust |
+| --- | --- | --- |
+| Unix socket `ev.sock` in the state directory, mode `0600` | Any process of the server's account, including an SSH worker connection and a microVM host | Local caller |
+| `--listen ADDR` | Any caller that sends the token | Network caller |
+| Tailscale address | Devices of the Tailscale user that owns the machine | Network caller |
+
+A network caller can start sessions, and those sessions run commands as
+the server's account in any directory that account can reach. The server
+refuses only these requests from a network caller:
+
+- `dir:` inputs, and `git:` inputs that name a local path or `file://` URL:
+  `directory and local repository inputs are only for the server's own
+  machine`.
+- Pods in a pool that the server's settings do not list: `list NAME under
+  compute in the server's settings to run pods there`.
 - Environment variables for a new session; it gets the server's own.
 - `ev compute --remote NAME` and `ev volumes pull --remote NAME` against
-  that server, and changes to its provider credentials. These answer
+  that server, its list of machines, stopping it, and changes to its
+  provider credentials, provider settings, and MCP servers. These answer
   `perform this operation on the executing machine`.
 
 Requests that carry browser headers (`Origin` or `Sec-Fetch-Site`) are
-refused on every network listener.
+refused on every network listener with `browser requests are refused`.
 
 ## Pods
 
@@ -155,10 +232,11 @@ pod, a Docker container, or a directory on a machine reached over SSH.
 
 ```mermaid
 flowchart LR
-    S["ev server: journal, model, approvals"] -->|"tool calls"| W["ev worker in the pod"]
-    V["session volume"] -->|"copied in at start"| P["pod workspace"]
-    P -->|"copied back after each turn and at close"| V
-    W --- P
+    C["ev on your machine"] -->|"session API"| S["ev server: journal, model calls, approvals"]
+    S -->|"kubectl exec, docker exec, or ssh"| W["ev worker in the pod"]
+    W -->|"runs shell and file tools"| P["pod workspace"]
+    V["session volume on the server"] -->|"copied in at start"| P
+    P -->|"copied back after a turn and at close"| V
 ```
 
 These tools run in the pod: `shell`, `experiment`, `read_file`,
@@ -176,7 +254,7 @@ ev pod SESSION_ID                                   # open a shell in the pod
 | --- | --- |
 | `--pod POOL` | Run the tools in the named pool. A caller on the server's own machine can also name a kubeconfig context that settings do not list. |
 | `--on POOL` | Same as `--pod POOL`. |
-| `--on KEY=VALUE[,KEY=VALUE]` | Use the first listed pool, by name, whose labels have every value. At most 32 labels. |
+| `--on KEY=VALUE[,KEY=VALUE]` | Use the first listed pool, by name, whose labels have every value. At most 32 labels. If that pool then fails, the session does not move to the next match. |
 | `--image IMAGE` | The image to run, in place of the pool's. Only valid with `--pod` or `--on`. |
 
 A pod session always works in a [volume](volumes.md). Without `--input`,
@@ -189,19 +267,27 @@ from a Dockerfile.
 The server drives each provider through a program on its own machine:
 `kubectl`, `docker`, or `ssh`. It places a static Linux `ev`, the worker,
 in the instance and talks to it over that program's exec channel. Nothing
-is published on the network, and any image with a shell works.
+is published on the network, and any image with `sh` and the usual core
+utilities works. To use another program, set `EV_KUBECTL`, `EV_DOCKER`, or
+`EV_SSH` in the server's environment.
 
 | Provider | Instance | Isolation that ev sets |
 | --- | --- | --- |
 | `kubernetes` | Pod `ev-SESSION_ID` in namespace `ev`, which ev creates if it is missing | No service account token, no privilege escalation, `NET_RAW` dropped, default seccomp profile, CPU, memory, and disk limits |
-| `docker` | Container `ev-SESSION_ID` on a Docker context | `no-new-privileges`, `NET_RAW` dropped, CPU and memory limits, no host directory mounted |
+| `docker` | Container `ev-SESSION_ID` on a Docker context | `no-new-privileges`, `NET_RAW` dropped, CPU and memory limits with no extra swap, no host directory mounted. `disk` is not enforced. |
 | `ssh` | Directory `~/.cache/ev/pods/ev-SESSION_ID` on the machine | None |
 
 **An `ssh` pool shares the remote account with everything else there:
 nothing isolates the session from the account's other files and processes,
 and CPU and memory limits are not enforced. A container or pod is not a
 security boundary against a hostile image or cluster either; ev applies
-the settings above and no more.**
+the settings above and no more. It does not restrict the pod's network,
+and the process runs as the image's default user, which is often root.**
+
+ev does not copy the server's environment, provider credentials, or SSH
+keys into a pod. The pod gets the pool's `env`, and the Git `user.name`
+and `user.email` of the server's account, so that commits made in the pod
+have an author.
 
 ### Life of a pod
 
@@ -250,12 +336,32 @@ A pool is a named place where a server runs pods. Pools are entries under
 | `namespace` | `ev` | Kubernetes only. |
 | `image` | `buildpack-deps:stable` | Image the pod runs. |
 | `cpu`, `memory`, `disk` | `2`, `4Gi`, `20Gi` | Limits, as Kubernetes quantities. |
-| `mounts` | none | Path in the pod to an existing claim (Kubernetes) or volume (Docker). |
+| `mounts` | none | Absolute path in the pod to the name of an existing claim (Kubernetes) or volume (Docker). Not for `ssh`. |
 | `env` | none | Environment variables of the pod. |
 | `spec` | none | Kubernetes placement fields: `affinity`, `imagePullSecrets`, `nodeSelector`, `priorityClassName`, `runtimeClassName`, `schedulerName`, `tolerations`, `topologySpreadConstraints`. |
 | `idle` | never | Idle time before the pod is deleted, such as `90s`, `30m`, or `2h`. |
-| `labels` | none | What `--on KEY=VALUE` matches. ev adds `provider`, `pool`, and `os=linux`. |
+| `labels` | none | What `--on KEY=VALUE` matches. ev adds `provider`, `pool`, and `os=linux`; you cannot set `provider`, `pool`, or keys that start with `ev.`. `arch` must be `amd64` or `arm64`. |
 | `explicit` | `false` | When `true`, only a request that names the pool can use it. |
+
+Unknown fields are refused. The server reads the settings for each
+request, so a new pool needs no restart.
+
+### Set up a pool
+
+Each provider needs the [worker bundle](#worker-bundles) on the server and
+the following on the server's machine. The account that runs the server
+runs these programs, with its own configuration and credentials.
+
+| Provider | Needs | Common failures |
+| --- | --- | --- |
+| `docker` | The `docker` program, and a Docker context of the pool's `context` name whose engine answers `docker version`. | `cannot reach docker context NAME: ...; contexts: ...` lists the contexts that exist. `pulling IMAGE failed: ...` gives Docker's last line. A pull may take up to 30 minutes. |
+| `kubernetes` | The `kubectl` program, and a kubeconfig context of that name that may create, read, exec into, and delete pods in the namespace. ev creates the namespace only if it is missing, which needs that permission too. | `cannot reach context NAME: ...; contexts: ...`. `pod NAME cannot start: ErrImagePull: ...` for an image the cluster cannot pull. `pod NAME did not start in time` after 10 minutes. |
+| `ssh` | A Linux machine with `setsid`, `nohup`, `tr`, `flock`, and `grep`; a login without a prompt; the host key in `known_hosts`; a login shell that prints nothing when it is not interactive. | `cannot log in to HOST over SSH: ...`. `cannot reach HOST over SSH: ...; ev never accepts an unknown or changed host key`. `HOST has no flock; ssh pods need setsid, nohup, tr, flock, and grep`. `the login shell on HOST prints "..." before every command`. |
+
+For example, to add an `ssh` pool on the machine `lab-box`, add
+`"lab": {"provider": "ssh", "context": "lab-box"}` under `compute`, run
+`ev compute --refresh`, and start a session with `ev --pod lab "..."` once
+the status is `ok`.
 
 `ev compute` lists the pools and checks each one:
 
