@@ -218,32 +218,66 @@ fn journal_ids_are_kept_while_the_directory_stands() {
             .set_modified(time)
             .unwrap();
     };
-    // a directory that just changed is read each time.
+    let aged = |manager: &Manager, by: Duration| {
+        let mut kept = lock(&manager.ids);
+        let kept = kept.as_mut().unwrap();
+        kept.read = Instant::now().checked_sub(by).unwrap();
+        kept.settled
+    };
+    // ids read from a directory that just changed stand, unsettled, for
+    // two seconds past their read.
     let first = manager.journal_ids().unwrap();
     assert_eq!(*first, *std::slice::from_ref(&id));
+    assert!(Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
+    assert!(!aged(&manager, RACY));
     assert!(!Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
-    // one that stood a while is read once.
+    // ids read from one that stood a while stand for a minute.
     stand(Duration::from_secs(10));
     let kept = manager.journal_ids().unwrap();
+    assert!(aged(&manager, RACY));
     assert!(Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
-    // a new journal moves its time: the ids are read again.
+    assert!(aged(&manager, RESTAMP_EVERY));
+    assert!(!Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
+    // a journal another process adds moves the directory's time: the ids
+    // are read again.
     let other = new_id();
     fs::copy(
         directory.join(format!("{id}.jsonl")),
         directory.join(format!("{other}.jsonl")),
     )
     .unwrap();
-    let mut both = vec![id, other];
+    let mut both = vec![id.clone(), other.clone()];
     both.sort();
     assert_eq!(*manager.journal_ids().unwrap(), both);
-    // and kept ids are read again once summaries are stamped again.
+    // a session this manager creates or deletes is in the kept ids
+    // without another read, and unsettles them.
     stand(Duration::from_secs(10));
-    let kept = manager.journal_ids().unwrap();
-    assert!(Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
-    if let Some((_, read, _)) = lock(&manager.ids).as_mut() {
-        *read = Instant::now().checked_sub(RESTAMP_EVERY).unwrap();
+    manager.journal_ids().unwrap();
+    assert!(aged(&manager, Duration::ZERO));
+    let created = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let created = text(&created.info(), "id").to_owned();
+    let read = lock(&manager.ids).as_ref().unwrap().read;
+    let mut all = vec![id, other, created.clone()];
+    all.sort();
+    assert_eq!(*manager.journal_ids().unwrap(), all);
+    manager.archive(&created, "client", false, false).unwrap();
+    manager.delete(&created).unwrap();
+    all.retain(|id| *id != created);
+    assert_eq!(*manager.journal_ids().unwrap(), all);
+    {
+        let kept = lock(&manager.ids);
+        let kept = kept.as_ref().unwrap();
+        assert_eq!(kept.read, read, "the directory was read again");
+        assert!(!kept.settled);
     }
-    assert!(!Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

@@ -476,6 +476,7 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         let journal = Journal::create(&self.path(id))?;
+        self.journal_changed(id, true);
         let session = Session::new(self, journal, environment);
         {
             let mut owner = lock(&session.inner);
@@ -802,14 +803,14 @@ impl Manager {
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Arc<[String]>, Summaries)> {
+    fn describe_journals(&self) -> Result<(Arc<Vec<String>>, Summaries)> {
         let (ids, described) = self.describe_journals_with(false)?;
         let described = described.into_iter().map(|d| d.map(|(summary, _)| summary));
         Ok((ids, described.collect()))
     }
     /// [`Self::describe_journals`], sharing nothing from the last listing
     /// when `fresh`.
-    fn describe_journals_with(&self, fresh: bool) -> Result<(Arc<[String]>, Described)> {
+    fn describe_journals_with(&self, fresh: bool) -> Result<(Arc<Vec<String>>, Described)> {
         let ids = self.journal_ids()?;
         let mut listing = lock(&self.listing);
         let started = Instant::now();
@@ -845,17 +846,38 @@ impl Manager {
     /// thousands of entries takes milliseconds, and a directory's
     /// modification time moves when an entry is added, removed, or
     /// renamed, not when a journal grows: the ids last read stand while
-    /// it does, for as long as kept summaries stand unstamped.
-    pub(crate) fn journal_ids(&self) -> Result<Arc<[String]>> {
+    /// it does. Ids read from a directory at rest stand as long as kept
+    /// summaries stand unstamped. Ids read soon after a change, or
+    /// changed since by [`Self::journal_changed`], stand two seconds past
+    /// their read: a coarse file clock gives a change within a tick of
+    /// the last one the same time, so a journal another process wrote in
+    /// that tick shows at the next read.
+    pub(crate) fn journal_ids(&self) -> Result<Arc<Vec<String>>> {
         let modified = fs::metadata(&self.config.directory)?.modified()?;
         let mut kept = lock(&self.ids);
-        if let Some((at, read, ids)) = &*kept
-            && *at == modified
-            && read.elapsed() < RESTAMP_EVERY
+        if let Some(kept) = &*kept
+            && kept.modified == modified
+            && kept.read.elapsed() < if kept.settled { RESTAMP_EVERY } else { RACY }
         {
-            return Ok(ids.clone());
+            #[cfg(test)]
+            assert_eq!(
+                *kept.ids,
+                self.read_journal_ids()?,
+                "the kept journal ids differ from the directory"
+            );
+            return Ok(kept.ids.clone());
         }
         let began = std::time::SystemTime::now();
+        let ids = Arc::new(self.read_journal_ids()?);
+        *kept = Some(KeptIds {
+            modified,
+            read: Instant::now(),
+            settled: began.duration_since(modified).is_ok_and(|age| age >= RACY),
+            ids: ids.clone(),
+        });
+        Ok(ids)
+    }
+    fn read_journal_ids(&self) -> Result<Vec<String>> {
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
             .filter_map(std::result::Result::ok)
             .filter_map(|entry| {
@@ -868,14 +890,34 @@ impl Manager {
             })
             .collect();
         ids.sort();
-        let ids: Arc<[String]> = ids.into();
-        // a coarse file clock gives a change within a tick of the last one
-        // the same time: ids read that soon after a change are not kept.
-        *kept = began
-            .duration_since(modified)
-            .is_ok_and(|age| age >= RACY)
-            .then(|| (modified, Instant::now(), ids.clone()));
         Ok(ids)
+    }
+    /// Note that this manager created (`exists`) or removed the journal
+    /// of `id`, so the kept ids follow without another read of the
+    /// directory: while sessions come and go, every listing read all of
+    /// it, 40% of a listing of thousands. Call it once the directory
+    /// holds the change.
+    pub(crate) fn journal_changed(&self, id: &str, exists: bool) {
+        let mut kept = lock(&self.ids);
+        let Some(held) = kept.as_mut() else {
+            return;
+        };
+        let Ok(modified) = fs::metadata(&self.config.directory).and_then(|m| m.modified()) else {
+            *kept = None;
+            return;
+        };
+        let ids = Arc::make_mut(&mut held.ids);
+        match (ids.binary_search_by(|kept| kept.as_str().cmp(id)), exists) {
+            (Err(at), true) => ids.insert(at, id.to_owned()),
+            (Ok(at), false) => {
+                ids.remove(at);
+            }
+            _ => {}
+        }
+        // whatever else changed the directory since shows at the next
+        // read, at most two seconds after the last.
+        held.modified = modified;
+        held.settled = false;
     }
     /// Describe sessions in `ids` order. Kept summaries are served on this
     /// thread; the rest fold their journals on a few threads, since a fold
@@ -2463,7 +2505,16 @@ fn watched(mut summary: Arc<Value>, watchers: usize) -> Arc<Value> {
 const RESTAMP_EVERY: Duration = Duration::from_secs(60);
 /// A directory's journal ids, with its modification time when they were
 /// read and when that was.
-type KeptIds = (std::time::SystemTime, Instant, Arc<[String]>);
+struct KeptIds {
+    /// The directory's modification time the ids stand for.
+    modified: std::time::SystemTime,
+    /// When the directory was last read.
+    read: Instant,
+    /// Whether the directory had stood [`RACY`] when it was read and no
+    /// change was applied since.
+    settled: bool,
+    ids: Arc<Vec<String>>,
+}
 /// How long a directory must have stood before its entries are kept by
 /// its modification time.
 const RACY: Duration = Duration::from_secs(2);

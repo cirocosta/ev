@@ -423,6 +423,7 @@ impl Manager {
             return Err(error.into());
         }
         fs::File::open(&self.config.directory)?.sync_all()?;
+        self.journal_changed(target, true);
         // listed even if loading it fails.
         self.generation.fetch_add(1, Ordering::Release);
         Ok(())
@@ -742,6 +743,7 @@ impl Manager {
         }
         fs::remove_file(self.path(id))?;
         fs::File::open(&self.config.directory)?.sync_all()?;
+        self.journal_changed(id, false);
         lock(&self.sessions).remove(id);
         self.generation.fetch_add(1, Ordering::Release);
         // viewers waiting for a change attach again, and find it gone.
