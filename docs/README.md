@@ -23,6 +23,7 @@ flowchart LR
 | [Getting started](getting-started.md) | The concepts, the server, a first terminal session, and scripted use. |
 | [Sessions](sessions.md) | A session's life from the command line: start, inputs, list, resume, close, delete. |
 | [Model providers and settings](providers.md) | How the server picks a provider and model, credentials, and the configuration files. |
+| [Context](context.md) | What the model receives: instruction files such as `AGENTS.md`, compaction, and token usage. |
 | [Session tools](tools.md) | Every tool the model can call, approvals, shell processes, skills, code mode, and the browser. |
 | [Subagents](subagents.md) | Child sessions, their shared budget, and how sessions read and message each other. |
 | [MCP servers](mcp.md) | External tools through the Model Context Protocol: definitions, trust, and sign-in. |
