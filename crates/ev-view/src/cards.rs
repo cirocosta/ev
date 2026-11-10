@@ -27,7 +27,7 @@ mod program;
 mod program_tests;
 mod sessions;
 use crate::icons::{self, Icon};
-use crate::session::{Key, SessionView};
+use crate::session::{Key, SessionView, ToolCache};
 use crate::theme;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 pub use layer::layer;
@@ -575,7 +575,13 @@ fn call_text(name: &str, verb: impl Into<SharedString>, hint: String, color: ev_
 
 /// Commands lead with their preview, not a generic action. The original stays in
 /// the expanded body and remains the source for quoting.
-fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
+fn activity_text(
+    tool: &ToolCallItem,
+    key: Option<Key>,
+    cwd: &str,
+    color: ev_gui::Rgba,
+    views: &ToolCache,
+) -> Div {
     if tool.call.name == "ask" {
         return div()
             .flex()
@@ -622,7 +628,12 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
                     .text_xs()
                     .text_color(colors::target(theme::faint()))
                     .debug_selector(|| "activity-command-preview".into())
-                    .child(tools::shell_hint(&tool.call)),
+                    // a call without its own key is shown uncached, never
+                    // cached under an unrelated group key.
+                    .child(key.map_or_else(
+                        || tools::shell_hint(&tool.call).into(),
+                        |key| views.shell_hint(key, &tool.call),
+                    )),
             )
             .children(host.map(|host| {
                 div()
@@ -734,6 +745,7 @@ fn activity_label(
     cwd: &str,
     (color, expanded): (ev_gui::Rgba, bool),
     (machine, delegation): (&str, Option<&ev_protocol::DelegationState>),
+    views: &ToolCache,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if let Some(label) = agent_label(key, tool, color, (machine, delegation), view) {
@@ -742,7 +754,7 @@ fn activity_label(
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
         call_text("memory", "Removed memory", String::new(), color)
     } else {
-        activity_text(tool, cwd, color)
+        activity_text(tool, Some(key), cwd, color, views)
     };
     let label = text.flex_1().debug_selector(|| "activity-title".into());
     if tool.call.name != "read_file" {
@@ -910,6 +922,7 @@ pub fn tool(
     tool: &ToolCallItem,
     (status, body, listing, shown): (&Status, &Body, Option<Listing<'_>>, Shown),
     (machine, cwd, delegation): (&str, &str, Option<&ev_protocol::DelegationState>),
+    views: &ToolCache,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if let Body::Program(program) = body {
@@ -960,7 +973,7 @@ pub fn tool(
                     .into_any_element()
             } else {
                 let scope = (machine, delegation);
-                activity_label(key, tool, cwd, (color, expanded), scope, view)
+                activity_label(key, tool, cwd, (color, expanded), scope, views, view)
             },
         )
         .children(details(tools::details(&tool.call, result)));
@@ -1554,10 +1567,12 @@ pub fn activity(
     row: usize,
     key: Key,
     calls: &[&ToolCallItem],
+    last_key: Option<Key>,
     cwd: &str,
     open: bool,
     (running, failed): (bool, usize),
     thinking: usize,
+    views: &ToolCache,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
@@ -1600,7 +1615,7 @@ pub fn activity(
                 .ml_2()
                 .min_w_0()
                 .debug_selector(|| "activity-command-preview".into())
-                .child(activity_text(call, cwd, theme::faint())),
+                .child(activity_text(call, last_key, cwd, theme::faint(), views)),
         )
     } else {
         line.child(

@@ -66,10 +66,12 @@ impl SessionView {
             ix,
             key,
             &summary.calls,
+            summary.last,
             self.cwd_for(key),
             self.feed_search.is_some() || !self.folds.activities.contains(&key),
             (summary.live, summary.failed),
             summary.thinking,
+            &self.tool_views,
             view,
         )
     }
@@ -722,6 +724,7 @@ impl SessionView {
             tool,
             (status, body, listing, shown),
             (machine, self.cwd_for(key), delegation),
+            &self.tool_views,
             view,
         );
         let attachments = tool.result.as_ref().and_then(|r| r.attachments.as_deref());

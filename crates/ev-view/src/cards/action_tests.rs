@@ -57,6 +57,7 @@ impl Render for NarrowAction {
                     },
                 ),
                 ("test", "/work", None),
+                &ToolCache::default(),
                 &self.view,
             ))
     }

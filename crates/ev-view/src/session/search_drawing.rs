@@ -321,6 +321,7 @@ impl SessionView {
                 &self.transcript.state.session.cwd,
                 tools::agent_delegation(tool, &self.shown_transcript(key).state.delegations),
             ),
+            &self.tool_views,
             view,
         );
         let text: ev_gui::SharedString = excerpt.text.to_string().into();

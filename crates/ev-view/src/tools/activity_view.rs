@@ -13,7 +13,8 @@ pub fn shell_host(call: &ToolCall) -> Option<&str> {
 /// This must not be used for quotes; use the command body for the full command.
 pub fn shell_hint(call: &ToolCall) -> String {
     if let Some((_, command)) = remote(call) {
-        return shell_preview(command, false);
+        // the payload runs on the remote host: this row never parses it.
+        return legacy_preview(command, false);
     }
     if matches!(call.name.as_str(), "shell" | "experiment")
         && matches!(argument(call, "action"), "" | "run")
@@ -23,8 +24,16 @@ pub fn shell_hint(call: &ToolCall) -> String {
     display_atom(&hint(call))
 }
 
-// borrow the first line and suffix until the final sanitized display string.
+// a local script previews its operations; anything else keeps the first-line
+// preview this row used before structural summaries existed.
 fn shell_preview(text: &str, one_line: bool) -> String {
+    if let Some(preview) = crate::shell::preview(text) {
+        return preview.to_string();
+    }
+    legacy_preview(text, one_line)
+}
+
+fn legacy_preview(text: &str, one_line: bool) -> String {
     let (text, suffix) = if one_line {
         match text.trim().split_once('\n') {
             Some((first, _)) => (first.trim_end(), " ..."),
@@ -341,7 +350,12 @@ mod tests {
         ] {
             let call = shell(command);
             assert_eq!(shell_host(&call), None, "{command}");
-            assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command}");
+            // the local script may still summarize structurally, but never as a host.
+            let expected = match command {
+                "ssh xps\necho local" => "ssh xps; echo local".to_string(),
+                _ => display_atom(&hint(&call)),
+            };
+            assert_eq!(shell_hint(&call), expected, "{command}");
             assert!(
                 matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
             );
@@ -352,22 +366,59 @@ mod tests {
     }
 
     #[test]
-    fn shell_previews_preserve_first_line_suffix_and_sanitization() {
-        for command in [
-            "",
-            "   ",
-            "pwd",
-            "  pwd  \nnext",
-            "\n pwd \n",
-            "echo\tvalue\nnext",
-            "echo \u{202e}value\u{001b}",
-            &"é".repeat(120),
-            &format!("{}\nnext", "x".repeat(95)),
+    fn recognized_ssh_payloads_keep_their_legacy_preview() {
+        // the payload runs on the remote host: this row never parses it.
+        for (command, payload) in [
+            ("ssh xps 'set -e; cargo test'", "set -e; cargo test"),
+            (
+                "ssh xps 'if true; then echo yes; fi'",
+                "if true; then echo yes; fi",
+            ),
+            (
+                "ssh -o BatchMode=yes xps 'for f in a b; do echo $f; done'",
+                "for f in a b; do echo $f; done",
+            ),
         ] {
+            let call = shell(command);
+            assert_eq!(shell_host(&call), Some("xps"), "{command}");
+            assert_eq!(shell_hint(&call), payload, "{command}");
+        }
+    }
+
+    #[test]
+    fn shell_previews_summarize_operations_not_setup_lines() {
+        assert_eq!(
+            shell_hint(&shell(
+                "set -e\ncargo fmt --check\ncargo test -p ev-session"
+            )),
+            "cargo fmt --check; cargo test -p ev-session"
+        );
+        assert_eq!(shell_hint(&shell("set -euo pipefail")), "set -euo pipefail");
+    }
+
+    #[test]
+    fn shell_previews_preserve_first_line_suffix_and_sanitization() {
+        // inputs that cannot be summarized faithfully keep the legacy first-line
+        // preview and its truncation marker.
+        for command in ["", "   ", "  pwd  ", "echo \u{202e}value\u{001b}"] {
             let call = shell(command);
             assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command:?}");
         }
-        for command in [" pwd ", "echo\tvalue", &"é".repeat(120)] {
+        // a faithful but long script summarizes and marks where it is cut.
+        let long = "é".repeat(120);
+        let cut = format!("{} …", "é".repeat(94));
+        assert_eq!(shell_hint(&shell(&long)), cut);
+        assert_eq!(shell_preview(&long, false), cut);
+        // parsed scripts separate their statements instead of marking a line cut.
+        assert_eq!(shell_hint(&shell("  pwd  \nnext")), "pwd; next");
+        assert_eq!(shell_hint(&shell("\n pwd \n")), "pwd");
+        assert_eq!(shell_hint(&shell("echo\tvalue\nnext")), "echo value; next");
+        // a multiline script that cannot be summarized still marks its cut.
+        assert_eq!(
+            shell_hint(&shell("echo \"unterminated\nnext")),
+            "echo \"unterminated ..."
+        );
+        for command in [" pwd ", "echo\tvalue"] {
             assert_eq!(shell_preview(command, false), display_atom(command));
         }
     }

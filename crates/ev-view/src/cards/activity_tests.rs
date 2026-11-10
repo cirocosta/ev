@@ -67,6 +67,7 @@ impl Render for ChildNavigation {
                 },
             ),
             ("test", "/work", None),
+            &ToolCache::default(),
             &self.view,
         ))
     }
@@ -236,6 +237,7 @@ impl Render for WaitNavigation {
                 },
             ),
             ("test", "/work", self.1.as_ref()),
+            &ToolCache::default(),
             &self.0,
         ))
     }
@@ -468,6 +470,7 @@ struct Activity {
 }
 
 impl Render for Activity {
+    #[allow(clippy::too_many_lines)] // one fixture covers every activity shape.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let command = format!(
             "ssh -o BatchMode=yes tokyo 'printf {}'",
@@ -499,9 +502,21 @@ impl Render for Activity {
                     },
                 ),
                 ("test", "/work", None),
+                &ToolCache::default(),
                 &self.view,
             ),
-            Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
+            Kind::Thinking => activity(
+                0,
+                key(0),
+                &[],
+                None,
+                "/work",
+                true,
+                (true, 0),
+                1,
+                &ToolCache::default(),
+                &self.view,
+            ),
             Kind::Unified
             | Kind::ToolsOnly
             | Kind::ThinkingAfterTools
@@ -525,10 +540,12 @@ impl Render for Activity {
                     0,
                     key(0),
                     &[&first, &tool],
+                    None,
                     "/work",
                     open,
                     status,
                     thinking,
+                    &ToolCache::default(),
                     &self.view,
                 )
             }
@@ -814,6 +831,7 @@ impl Render for Commands {
                         },
                     ),
                     ("test", "/work", None),
+                    &ToolCache::default(),
                     &self.0,
                 ))
         }))
@@ -883,6 +901,7 @@ impl Render for MachineSelections {
                 },
             ),
             ("test", "/work", None),
+            &ToolCache::default(),
             &self.0,
         ))
     }
@@ -945,6 +964,7 @@ impl Render for AskPreview {
                     },
                 ),
                 ("test", "/work", None),
+                &ToolCache::default(),
                 &self.0,
             ))
     }
