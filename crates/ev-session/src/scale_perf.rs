@@ -708,14 +708,18 @@ fn turns(parents: u64, children: usize) -> Viewers {
         let journal = session.events();
         failed += turn_times(&journal, &mut parent_turns);
         let mut intents = HashMap::new();
+        let mut launched = std::collections::HashSet::new();
         for record in &journal {
             let delegation = &record["delegation"];
-            match (text(delegation, "action"), text(delegation, "status")) {
-                ("start", _) => {
-                    intents.insert(text(delegation, "child").to_owned(), time(record));
+            let child = text(delegation, "child");
+            match text(delegation, "action") {
+                "start" => {
+                    intents.insert(child.to_owned(), time(record));
                 }
-                ("update", "running") => {
-                    if let Some(start) = intents.get(text(delegation, "child")) {
+                // the first update: running, or its outcome when the child
+                // finished before the parent first looked.
+                "update" if launched.insert(child.to_owned()) => {
+                    if let Some(start) = intents.get(child) {
                         launches.push(between(*start, time(record)));
                     }
                 }
