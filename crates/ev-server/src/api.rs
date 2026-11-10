@@ -136,7 +136,7 @@ pub(crate) fn activity(call: &Call) -> Reply {
         &app.config.state_dir.join("sessions"),
         &app.sessions.list_shared()?,
         since,
-    )?;
+    );
     Ok(json_response(
         json!({"now":now,"since":since,"sessions":sessions}),
     ))

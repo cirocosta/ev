@@ -52,12 +52,7 @@ impl Span {
     }
 }
 impl Cache {
-    pub fn sessions(
-        &self,
-        directory: &Path,
-        infos: &[Arc<Value>],
-        since: Time,
-    ) -> Result<Vec<Value>, ServerError> {
+    pub fn sessions(&self, directory: &Path, infos: &[Arc<Value>], since: Time) -> Vec<Value> {
         let mut cache = self
             .0
             .lock()
@@ -72,13 +67,25 @@ impl Cache {
                 continue;
             }
             listed.insert(id);
+            // a session at rest since before `since` did nothing in it:
+            // its journal is not read to learn that. after a restart this
+            // spares reading every old journal for the first request.
+            let rested = matches!(info["status"].as_str(), Some("idle" | "closed"))
+                && info["updated"]
+                    .as_str()
+                    .and_then(|time| Time::parse_from_rfc3339(time).ok())
+                    .is_some_and(|updated| updated <= since);
+            if rested && !cache.contains_key(id) {
+                continue;
+            }
             let seq = info["last_seq"].as_u64().unwrap_or(0);
             let created = info["created"].as_str().unwrap_or_default();
-            // the listing names no record past those tracked.
+            // the listing names no record past those tracked. a journal that
+            // fails to read is left out, not the whole answer.
             if cache
                 .get(id)
                 .is_none_or(|entry| entry.listed.0 != seq || entry.listed.1 != created)
-                && !refresh(&mut cache, directory, id, (seq, created.to_owned()))?
+                && !refresh(&mut cache, directory, id, (seq, created.to_owned())).unwrap_or(false)
             {
                 cache.remove(id);
                 continue;
@@ -104,7 +111,7 @@ impl Cache {
             }
         }
         cache.retain(|id, _| listed.contains(id.as_str()));
-        Ok(results)
+        results
     }
 }
 /// Track the records `id`'s journal gained since its entry was read, or
@@ -463,7 +470,7 @@ mod tests {
         std::fs::write(&path, format!("{start}\n")).unwrap();
         let cache = Cache::default();
         let info = |seq: u64| vec![Arc::new(json!({"id":id,"last_seq":seq,"created":"c"}))];
-        let poll = |seq| cache.sessions(root.path(), &info(seq), since).unwrap();
+        let poll = |seq| cache.sessions(root.path(), &info(seq), since);
         assert!(poll(1)[0]["spans"][0]["end"].is_null());
         std::fs::write(&path, format!("{start}\n{end}\n")).unwrap();
         // the listing names no new record, so the journal is not read.
@@ -471,10 +478,10 @@ mod tests {
         assert_eq!(poll(2)[0]["spans"][0]["end"], "2026-01-01T00:02:00Z");
         // a turn that ended before the window shows nothing.
         let later = "2026-01-01T00:03:00Z".parse().unwrap();
-        let shown = cache.sessions(root.path(), &info(2), later).unwrap();
+        let shown = cache.sessions(root.path(), &info(2), later);
         assert_eq!(shown.len(), 0);
         // an unlisted session's entry goes.
-        cache.sessions(root.path(), &[], since).unwrap();
+        cache.sessions(root.path(), &[], since);
         assert!(cache.0.lock().unwrap().is_empty());
     }
     #[test]
