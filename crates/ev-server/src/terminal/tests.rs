@@ -195,6 +195,34 @@ async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
     }
     stop(app, [local, trusted, network]).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_session_closes_its_terminals_and_takes_no_new_one() {
+    let (_root, app) = fixture();
+    let send = |method: &'static str, path: String, body: String| {
+        let router = crate::router(app.clone());
+        async move {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("X-Ev-Client", "test")
+                .body(Body::from(body))
+                .unwrap();
+            router.oneshot(request).await.unwrap().status()
+        }
+    };
+    let session = "a".repeat(32);
+    let terminal = |id: &str| serde_json::to_string(&create(id)).unwrap();
+    let created = send("POST", "/v1/terminals".into(), terminal(&"1".repeat(32))).await;
+    assert_eq!(created, StatusCode::OK);
+    let archive = format!("/v1/sessions/{session}/archive");
+    assert_eq!(send("PUT", archive, String::new()).await, StatusCode::OK);
+    assert!(app.terminals.registry.lock().unwrap().resources.is_empty());
+    // its shells ended with it, and it starts no new one.
+    let refused = send("POST", "/v1/terminals".into(), terminal(&"2".repeat(32))).await;
+    assert_eq!(refused, StatusCode::GONE);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn terminal_authentication_precedes_body_and_upgrade_admission() {
     let (_root, mut app) = fixture();
