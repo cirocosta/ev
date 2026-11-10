@@ -106,11 +106,14 @@ impl Cache {
         summaries.pass += 1;
         let pass = summaries.pass;
         let mut results = Vec::new();
+        // the summaries listed, counting one listed twice once.
+        let mut listed = 0;
         for info in infos {
             let read = summaries
                 .read
                 .entry(Arc::as_ptr(info) as usize)
                 .or_insert_with(|| Seen::of(info));
+            listed += usize::from(read.pass != pass);
             read.pass = pass;
             let Some(id) = read.id.as_deref() else {
                 continue;
@@ -157,7 +160,7 @@ impl Cache {
         }
         // a session that left the listing leaves nothing behind.
         cache.retain(|_, entry| entry.pass == pass);
-        if summaries.read.len() != infos.len() {
+        if summaries.read.len() != listed {
             summaries.read.retain(|_, read| read.pass == pass);
         }
         results
