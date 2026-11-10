@@ -206,8 +206,13 @@ flowchart TD
 
 The session's auto-generated summary, when it has one, is stored as the
 archive's summary.
-A session without a managed workspace, for example one that works in a
-directory you chose, loses no files: its directory is left alone.
+
+Sessions that you start now have no managed workspace: no current
+command or viewer action creates one, and only sessions from an earlier
+journal carry one; see [Sessions](../sessions.md). A session without a
+managed workspace loses no files when you archive it. A directory you
+chose, a volume, and the folder of a session started without a project
+are all left alone.
 
 When the archive cannot finish, the archive review opens with the reason
 (see [Archive review](#archive-review)). Common cases:

@@ -245,14 +245,29 @@ Two flags decide what happens to working files that the server manages.
 Give at most one. They change nothing for a session that works in your
 own directory or in a local volume.
 
-| Flag | Pod session | Session with a server-provisioned workspace |
+| Flag | Pod session | Session with a managed workspace |
 | --- | --- | --- |
-| (none) | Copies the pod's files back into the volume, then removes the pod. | Removes the workspace when its Git checkout is clean; otherwise the command fails and the workspace stays. |
+| (none) | Copies the pod's files back into the volume, then removes the pod. | Removes the workspace when its Git checkout is clean: no uncommitted, untracked, or ignored files and no unpushed commits. Otherwise the command fails and the workspace stays. |
 | `--keep-workspace` | Refused: a pod session always keeps its volume. | Leaves the workspace in place. |
 | `--discard-workspace` | Removes the pod without copying its files back. | Removes the workspace without the cleanliness check. |
 
 **`--discard-workspace` loses work that exists only in the pod or in the
 workspace.**
+
+### Managed workspace
+
+A managed workspace is a Git checkout that the server created for one
+session and owns. It lives at `managed/workspaces/SESSION_ID` in the
+server's state directory, on the branch `ev/task/SESSION_ID`, and the
+session's journal records it. It is not a [volume](volumes.md).
+
+No current command, viewer action, or HTTP route creates a managed
+workspace. Sessions that you start now work in your own directory, in a
+volume, or in a private folder. The server still honors a workspace that
+an existing journal records: it verifies the checkout when the session
+uses it, and it removes the checkout when the session closes, as the
+table above describes. Deleting a session does not remove a workspace
+that the close kept.
 
 ## Delete a session
 
