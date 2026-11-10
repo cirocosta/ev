@@ -25,8 +25,10 @@ fn workspace(call: &Call) -> Result<Arc<Session>, ServerError> {
 }
 
 pub(crate) fn list(call: &Call) -> Reply {
-    let (body, tag) = crate::listing::listing(&call.app)?;
-    tagged_response(body, &tag, &call.headers)
+    let (body, tag, memo) = crate::listing::listing(&call.app)?;
+    let mut response = tagged_response(body, &tag, &call.headers)?;
+    response.extensions_mut().insert(memo);
+    Ok(response)
 }
 
 pub(crate) fn create(call: &Call) -> Reply {

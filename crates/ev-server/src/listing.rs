@@ -25,7 +25,7 @@ const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
 /// which the next listing reuses while the session's summary and
 /// decoration stand, so a change costs the sessions it changed.
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<Kept>);
+pub(crate) struct Cache(Mutex<Kept>, crate::gzip::Memo);
 #[derive(Default)]
 struct Kept {
     listed: Option<Listed>,
@@ -59,11 +59,16 @@ struct Key {
     decisions: bool,
 }
 
-/// The listing's JSON body and its strong tag.
-pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
+/// The listing's JSON body, its strong tag, and the memo that keeps the
+/// body's compression for the network callers that share it.
+pub(crate) fn listing(app: &App) -> Result<(Bytes, String, crate::gzip::Memo), ServerError> {
     let kept = current(app)?;
     let listed = kept.listed.as_ref().expect("a current listing");
-    Ok((listed.body.clone(), listed.tag.clone()))
+    Ok((
+        listed.body.clone(),
+        listed.tag.clone(),
+        app.listing.1.clone(),
+    ))
 }
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
 /// bytes. It describes that session alone, so reading one costs the same

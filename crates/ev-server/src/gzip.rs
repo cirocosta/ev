@@ -9,6 +9,7 @@ use http_body::{Body as HttpBody, Frame};
 use std::{
     io,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -97,10 +98,9 @@ pub(crate) async fn compress(accepted: bool, mut response: Response) -> Response
     // a large body, such as a long listing, takes tens of milliseconds to
     // compress: off the runtime, whose worker would run nothing else.
     if !streaming && prefix.is_some_and(|prefix| prefix >= COMPRESS_APART) {
+        let memo = parts.extensions.remove::<Memo>().unwrap_or_default();
         let compressed = match axum::body::to_bytes(body, usize::MAX).await {
-            Ok(bytes) => tokio::task::spawn_blocking(move || whole(&bytes))
-                .await
-                .ok(),
+            Ok(bytes) => memo.gzip(bytes).await,
             Err(_) => None,
         };
         let Some(Ok(compressed)) = compressed else {
@@ -120,6 +120,36 @@ pub(crate) async fn compress(accepted: bool, mut response: Response) -> Response
             first,
         )),
     )
+}
+
+/// A body many requests share, such as the session listing, and its
+/// compression: megabytes that each poll would otherwise compress again.
+/// A response carries the memo of the body it answers.
+#[derive(Clone, Default)]
+pub(crate) struct Memo(Arc<tokio::sync::Mutex<Option<(Bytes, Bytes)>>>);
+impl Memo {
+    /// `bytes` compressed, reusing the last answer for the same buffer.
+    async fn gzip(&self, bytes: Bytes) -> Option<io::Result<Bytes>> {
+        // one compression at a time: callers that wait hold no thread,
+        // and reuse it.
+        let mut kept = self.0.lock().await;
+        // the kept buffer is alive, so its address names only itself.
+        if let Some((source, compressed)) = &*kept
+            && source.as_ptr() == bytes.as_ptr()
+            && source.len() == bytes.len()
+        {
+            return Some(Ok(compressed.clone()));
+        }
+        let source = bytes.clone();
+        let compressed = tokio::task::spawn_blocking(move || whole(&bytes))
+            .await
+            .ok()?
+            .map(Bytes::from);
+        if let Ok(compressed) = &compressed {
+            *kept = Some((source, compressed.clone()));
+        }
+        Some(compressed)
+    }
 }
 
 /// `bytes` as one gzip member.
@@ -341,6 +371,29 @@ mod tests {
     use http_body_util::BodyExt;
     use std::{convert::Infallible, io::Read, time::Duration};
     use tower::ServiceExt;
+    #[tokio::test]
+    async fn a_memo_compresses_a_shared_body_once_and_another_body_afresh() {
+        let memo = Memo::default();
+        let inflate = |bytes: &Bytes| {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_ref())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            decoded
+        };
+        let first = Bytes::from("first ".repeat(1000));
+        let compressed = memo.gzip(first.clone()).await.unwrap().unwrap();
+        assert_eq!(inflate(&compressed), first);
+        // the same buffer answers the kept bytes; another replaces them.
+        let again = memo.gzip(first.clone()).await.unwrap().unwrap();
+        assert_eq!(again.as_ptr(), compressed.as_ptr());
+        let second = Bytes::from("other ".repeat(1000));
+        let other = memo.gzip(second.clone()).await.unwrap().unwrap();
+        assert_eq!(inflate(&other), second);
+        let back = memo.gzip(first.clone()).await.unwrap().unwrap();
+        assert_ne!(back.as_ptr(), compressed.as_ptr());
+        assert_eq!(inflate(&back), first);
+    }
     #[tokio::test]
     async fn compression_negotiates_large_json_and_preserves_small_or_refused_responses() {
         let text = "large answer ".repeat(1000);

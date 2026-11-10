@@ -601,6 +601,26 @@ fn bench_server_listing_scale() {
             size,
             &samples,
         );
+        // a remote viewer's: the same listing, compressed.
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            rt.block_on(async {
+                let response = crate::network_router(app.clone())
+                    .oneshot(request("/v1/sessions", true))
+                    .await
+                    .unwrap();
+                assert_eq!(response.headers()["Content-Encoding"], "gzip");
+                black_box(response.into_body().collect().await.unwrap().to_bytes());
+            });
+            timer.stop()
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} warm, network gzip"),
+            sessions,
+            size,
+            &samples,
+        );
         let (_, tag) = poll(&rt, &app, "\"none\"");
         let samples = perf::repeat(1, 5, budget, || {
             let timer = Timer::start();
