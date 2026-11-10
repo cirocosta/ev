@@ -1,0 +1,198 @@
+# Viewer overview
+
+The viewer (`ev-view`) is ev's desktop app for macOS. It lists the sessions
+of every ev server it can reach, shows each session's conversation as it
+happens, and lets you send messages, answer approvals and questions, and
+start new sessions. A session is one unit of agent work; the ev server owns
+it, so closing a tab or quitting the viewer does not stop it.
+
+The smallest working example, after `make install` on macOS:
+
+```sh
+ev view
+```
+
+This page covers installing and launching the viewer, a short tour of the
+window, and, for contributors, the crates that make it up.
+
+## Install
+
+On macOS, `make install` builds the release `ev` command-line interface
+(CLI) and the viewer, and installs three things:
+
+| Installed path | What it is |
+| --- | --- |
+| `~/.cargo/bin/ev` | The CLI and server. |
+| `~/Applications/ev.app` | The viewer as an app bundle. |
+| `~/.cargo/bin/ev-view` | A wrapper script that opens that exact app. |
+
+Set `BINDIR` to change the directory of `ev` and `ev-view`, and `APPDIR`
+to change the directory of `ev.app`. `make install INSTALL_VIEW=` installs
+only the CLI. The bundle declares macOS 13.0 as its minimum version in
+[Info.plist](../../packaging/macos/Info.plist).
+
+The installed app is tied to the installed CLI: its launcher runs
+`ev view --exec` with the absolute path of the `ev` that `make install`
+put in `BINDIR`. If you move or delete that `ev`, reinstall.
+
+`make macos-app` builds a self-contained bundle instead. It writes
+`dist/ev.app`, which carries `ev`, `ev-view`, and the launcher, and
+`dist/ev-VERSION-macos-ARCH.zip`. The bundle is signed for local use and is
+not notarized; see [bundle.sh](../../packaging/macos/bundle.sh).
+
+## Launch the viewer
+
+Start the viewer from a terminal with `ev view`, or open `ev.app` from
+Finder or the Dock. Both paths run the same code.
+
+| Command | What it does |
+| --- | --- |
+| `ev view` | Opens the window, or brings the running viewer to the front. |
+| `ev view open ID` | Opens the session with that ID, or with an ID that starts with `ID`, on any machine. |
+| `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
+| `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
+| `ev view settings` | Opens the Settings page. |
+| `ev view sessions` | Prints the sessions of every machine and exits. No window. |
+| `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
+| `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
+
+`ev view DIR` prints the session it created or resumed, for example:
+
+```text
+ev session 0123456789abcdef0123456789abcdef on local | /Users/you/src/app
+```
+
+`--resume` takes a lowercase hexadecimal session ID or a unique prefix of
+one. The session must already use `DIR`; otherwise the command fails with
+`session ID uses directory OTHER, not DIR`. The words `open`, `settings`,
+`sessions`, `dump`, `perf`, and `showcase` are viewer commands, so write
+`ev view -- NAME` to open a directory with one of those names.
+
+### How the viewer finds the server
+
+The viewer itself never starts a server. `ev view` does that before it
+starts the viewer:
+
+```mermaid
+flowchart LR
+    C["ev view"] -->|"starts if absent"| S["local ev server"]
+    C -->|"starts"| V["ev-view"]
+    V -->|"Unix socket"| S
+    S -->|"lists"| R["other machines"]
+    V -->|"connects"| R
+```
+
+1. `ev view` connects to the local server's Unix socket, `$EV_STATE/ev.sock`
+   (`~/.local/state/ev/ev.sock` by default). If no server answers, it
+   starts one.
+2. For `ev view DIR`, it creates or resolves the session.
+3. It runs the `ev-view` executable that sits beside `ev`, or the one on
+   `PATH`, and passes `EV_STATE`, `EV_HOME`, and `CODEX_HOME` to it. For a
+   window, `ev view` returns at once and the viewer keeps running.
+4. The viewer asks the local server for the machines it knows, then lists
+   the sessions of each one. It lists every 5 seconds and discovers
+   machines every 60 seconds.
+
+If `ev-view` is missing, `ev view` fails with `cannot start ev-view: ...;
+install it beside ev, as make install does on macOS only`.
+
+Only one viewer runs for a given combination of `EV_STATE`, settings file,
+`CODEX_HOME`, and `HOME`. A second launch hands its request (activate,
+open a session, open Settings) to the running viewer and exits. To reach
+servers on other machines, see [Remote servers](../remote.md).
+
+## Tour of the window
+
+The window has three parts. The sidebar on the left lists sessions. The
+middle holds one or more columns; each column has a strip of tabs and
+shows one tab at a time. The inspector on the right shows details of the
+session in focus.
+
+| To learn about | Read |
+| --- | --- |
+| The sidebar, projects, tabs, columns, saved layout | [Workspace](workspace.md) |
+| The rows and cards of a conversation | [Feed](feed.md) |
+| Writing and sending messages | [Composer](composer.md) |
+| Key bindings, the palette, slash commands | [Commands](commands.md) |
+| Markdown, images, file preview, the file editor | [Documents](documents.md) |
+| The terminal tab | [Terminal](terminal.md) |
+| Plan mode | [Planning](planning.md) |
+| Forking a conversation | [Forks](forks.md) |
+| The inspector and other secondary panels | [Panels](panels.md) |
+| Dictation into any app | [Dictation](dictation.md) |
+| Drawing on images | [Canvas](canvas.md) |
+
+## Crate map
+
+This section is for contributors. The viewer is one application crate on
+top of four reusable viewer crates and ev's UI framework.
+
+| Crate | Role | Start reading at |
+| --- | --- | --- |
+| `ev-view` | The application: window, sidebar, tabs, session views, cards, settings, and every policy about sessions. | [main.rs](../../crates/ev-view/src/main.rs), [root.rs](../../crates/ev-view/src/root.rs), [session.rs](../../crates/ev-view/src/session.rs) |
+| `ev-view-document` | Markdown, images, SVG, diagrams, and file preview, with their loading. | [lib.rs](../../crates/ev-view-document/src/lib.rs) |
+| `ev-view-editor` | The file editor and its syntax highlighting. | [lib.rs](../../crates/ev-view-editor/src/lib.rs) |
+| `ev-view-terminal` | Presentation of a remote terminal: screen, viewport, selection. | [lib.rs](../../crates/ev-view-terminal/src/lib.rs) |
+| `ev-view-ui` | Shared controls, the text input, icons, theme, and performance instrumentation. | [lib.rs](../../crates/ev-view-ui/src/lib.rs) |
+| `ev-gui` | The UI framework: app, windows, elements, layout, text, key dispatch. It depends on `ev-gui-layout` and `ev-gui-macros`. | [lib.rs](../../crates/ev-gui/src/lib.rs) |
+
+`ev-view` also uses `ev-client` to talk to servers and `ev-protocol` for
+wire types and the `Transcript` that folds a session's events into what
+the viewer draws. On macOS it links `ev-dictation`.
+
+The launch path crosses three places:
+[view.rs](../../crates/ev-cli/src/view.rs) in the CLI resolves directory
+launches, [main.rs](../../crates/ev-view/src/main.rs) parses the viewer's
+own arguments and builds the menu bar, and
+[instance.rs](../../crates/ev-view/src/instance.rs) hands a second launch
+to the running viewer. [install.sh](../../packaging/macos/install.sh)
+writes the app bundle and the `ev-view` wrapper.
+
+## Viewer dependency direction
+
+Dependencies between the viewer crates point one way, from the application
+down to the framework. A crate never depends on a crate above it.
+
+```mermaid
+flowchart TD
+    A["ev-view (application)"] --> D["ev-view-document"]
+    A --> E["ev-view-editor"]
+    A --> T["ev-view-terminal"]
+    A --> U["ev-view-ui"]
+    D --> E
+    D --> U
+    E --> U
+    T --> U
+    U --> G["ev-gui"]
+```
+
+[check-crates.sh](../../scripts/check-crates.sh) enforces this with
+`cargo tree`. For each crate it lists the ev crates the crate may reach,
+through normal, build, and dev dependencies with all features on, and
+fails on any other `ev-` crate:
+
+| Crate | ev crates it may depend on |
+| --- | --- |
+| `ev-view-ui` | `ev-mermaid`, `ev-gui*` |
+| `ev-view-editor` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
+| `ev-view-terminal` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
+| `ev-view-document` | `ev-view-editor`, `ev-view-ui`, `ev-client`, `ev-protocol`, `ev-mermaid`, `ev-visuals`, `ev-validate`, `ev-gui*` |
+| `ev-gui` | `ev-gui*` only (`ev-gui-layout`, `ev-gui-macros`) |
+
+The script does not check `ev-view` itself; the application may depend on
+all of the above. The same script also keeps `ev-protocol`, `ev-client`,
+and `ev-dictation` free of server and GUI crates.
+
+Two consequences follow. The editor and the terminal cannot see the
+document crate or each other, so anything they share belongs in
+`ev-view-ui`. And none of the reusable crates can see `ev-view`, so
+session and card policy stays in the application. `make check` runs the
+script through its `check-modules` target.
+
+## Related
+
+- [Viewer architecture](architecture.md): how the application is built.
+- [Viewer development](development.md): build, test, and measure it.
+- [Feed showcase](showcase.md): a synthetic feed for visual checks.
+- [ev-gui](../ev-gui/README.md): the UI framework.
+- [Getting started](../getting-started.md): the server and a first session.
