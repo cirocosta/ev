@@ -171,9 +171,9 @@ How to retry:
   lists every pending fork with **Retry opening fork** (from a message)
   or **Recover fork prompt** (from Fork mode).
 
-A refusal that proves that no fork was made (`invalid`, `not_found`, or
-`forbidden`) clears the pending request on a first attempt, and you can
-edit and submit again.
+In Fork mode, a refusal that proves that no fork was made (`invalid`,
+`not_found`, or `forbidden`) clears the pending request on a first
+attempt, and you can edit and submit again.
 
 Pending requests are files in `view-fork-intents/` in ev's state
 directory, beside the local server's socket. If another viewer finished
