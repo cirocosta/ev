@@ -50,7 +50,9 @@ request named no known action.
 
 When a timeout or cancellation interrupts a call into the native helper,
 ev terminates the helper and discards every window handle and ref of the
-session. The next call starts a new helper; begin again from `windows`.
+session. The same happens when a physical action cannot release an input
+it pressed (`held state uncertain`). The next call starts a new helper;
+begin again from `windows`.
 
 ## Windows and handles
 
@@ -95,7 +97,12 @@ full form, plus `app`, `title`, `title_truncated`, and `bounds`.
 - `name` is cut at 512 bytes and then ends in `...`, with
   `name_truncated: true`. An `exact` match never matches a truncated
   name; `contains` searches the part that was kept.
-- `value` is omitted for a protected field (a password field) and for a
+- `role` is a lowercase name with underscores, such as `button`,
+  `check_box`, `text`, `menu_item`, or `window`. The names come from the
+  platform, so the same kind of control can have different roles on macOS
+  and Linux. Read them from a `snapshot` before you use `role` in `find`.
+  A `role` filter follows `match` like `name` does: exact by default.
+- `value` is `null` for a protected field (a password field) and for a
   value over 4096 bytes. `type` and `set_value` on a protected field fail
   with `UNSUPPORTED`.
 - `states` holds booleans for the states that apply: `enabled`,
@@ -125,6 +132,21 @@ one control on each poll and returns its node data when `value` (compared
 with `match`) and `state` both hold; it accepts no search fields. A
 changed control fails at once with `STALE_REF`. On timeout, `details` or
 the message describes the last poll only.
+
+## Action results
+
+A successful action returns `delivery` and `retry_safe`, described in
+[computer control](computer.md), and these fields when they apply:
+
+| Field | Meaning |
+| --- | --- |
+| `mechanism` | How the request was dispatched, for example `AX`, `CGEvent`, `X11 XTEST`, `LaunchServices`, or `GIO desktop entry`. |
+| `posts_delivered` | Physical actions and `release_input`: the number of input events that were confirmed. |
+| `cleanup` | Physical actions: `complete` when every button and key that the action pressed was released. |
+| `pointer_moved` | `true` for `physical_click`, `physical_drag`, and `physical_scroll`; `false` for `press` and `physical_type`. |
+| `skipped_waypoints` | `physical_drag`: waypoints that were not delivered while the drag continued. Absent when there are none. |
+| `already_satisfied`, `at_boundary` | The action dispatched nothing because the control was already in the requested state. |
+| `released`, `unreleased`, `already_released` | `release_input`: the inputs it released, the held keys it reports but does not release, or a clean probe. |
 
 ## Screenshots
 
