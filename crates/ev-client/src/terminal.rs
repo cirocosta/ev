@@ -17,6 +17,12 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 
 const QUEUED_BYTES: usize = 128 << 10;
+/// how long an attachment may hear nothing before its path is taken for
+/// dead. The client pings three times in that time and any frame or pong
+/// counts, so only a path that carries nothing either way runs out. Without
+/// it a sleeping laptop or a dropped route shows a frozen screen until TCP
+/// gives up, which can take many minutes.
+const LIVENESS: std::time::Duration = std::time::Duration::from_secs(15);
 /// The inflate stream of an attachment whose server agreed to deflate.
 struct Inflate(Option<flate2::Decompress>);
 impl Inflate {
@@ -169,7 +175,7 @@ impl Client {
                 ()=stopping.cancelled()=>{},
                 result=async {
                     let (stream,deflate)=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
-                    exchange(stream,incoming,&frames,attachment,&seen,Inflate::new(deflate)).await
+                    exchange(stream,incoming,&frames,attachment,&seen,Inflate::new(deflate),LIVENESS).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
         });
@@ -311,10 +317,28 @@ async fn exchange(
     attachment: Arc<AtomicU64>,
     seen: &TerminalInput,
     mut inflate: Inflate,
+    liveness: std::time::Duration,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = ws.split();
     let write = async {
-        while let Some(mut pending) = incoming.recv().await {
+        let mut ping = tokio::time::interval(liveness / 3);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let mut pending = tokio::select! {
+                pending = incoming.recv() => match pending {
+                    Some(pending) => pending,
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    // a ping that cannot be written is the reader's to report.
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        writer.send(Message::Ping(Vec::new().into())),
+                    )
+                    .await;
+                    continue;
+                }
+            };
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 writer.send(Message::Binary(std::mem::take(&mut pending.bytes).into())),
@@ -330,7 +354,16 @@ async fn exchange(
         Ok::<(), String>(())
     };
     let read = async {
-        while let Some(message) = reader.next().await {
+        loop {
+            let Ok(message) = tokio::time::timeout(liveness, reader.next()).await else {
+                return Err(format!(
+                    "terminal connection lost: nothing heard for {} s; pending input is uncertain and was not replayed",
+                    liveness.as_secs()
+                ));
+            };
+            let Some(message) = message else {
+                break;
+            };
             let message = message.map_err(|e| {
                 format!(
                     "terminal connection lost: {e}; pending input is uncertain and was not replayed"
@@ -668,6 +701,58 @@ mod tests {
         assert_eq!(input.budget.load(Ordering::Acquire), 0);
     }
     #[tokio::test]
+    async fn a_path_that_carries_nothing_is_reported_and_one_that_answers_pings_is_not() {
+        use tokio_tungstenite::{MaybeTlsStream, tungstenite::protocol::Role};
+        for answering in [true, false] {
+            let (client, server) = tokio::io::duplex(1024);
+            let ws = WebSocketStream::from_raw_socket(
+                MaybeTlsStream::Plain(Box::new(client) as Box<dyn Io>),
+                Role::Client,
+                None,
+            )
+            .await;
+            let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+            // reading is what answers a ping; a peer that never reads is silent.
+            let peer = tokio::spawn(async move {
+                if answering {
+                    while server.next().await.is_some() {}
+                } else {
+                    std::future::pending::<()>().await;
+                }
+                drop(server);
+            });
+            let (sender, incoming) = mpsc::channel(2);
+            let seen = TerminalInput {
+                sender,
+                attachment: Arc::new(AtomicU64::new(1)),
+                sequence: Arc::default(),
+                budget: Arc::default(),
+                order: Arc::default(),
+            };
+            let (frames, _receiver) = async_channel::bounded(1);
+            let liveness = std::time::Duration::from_millis(150);
+            let result = tokio::time::timeout(
+                liveness * 4,
+                exchange(
+                    ws,
+                    incoming,
+                    &frames,
+                    Arc::new(AtomicU64::new(1)),
+                    &seen,
+                    Inflate::new(false),
+                    liveness,
+                ),
+            )
+            .await;
+            match result {
+                Ok(Err(error)) if !answering => assert!(error.contains("nothing heard"), "{error}"),
+                Err(_) if answering => {}
+                other => panic!("answering={answering}: {other:?}"),
+            }
+            peer.abort();
+        }
+    }
+    #[tokio::test]
     async fn review_decoded_final_refusal_survives_write_failure_and_ui_backpressure() {
         use tokio_tungstenite::{MaybeTlsStream, tungstenite::protocol::Role};
         let (client, server) = tokio::io::duplex(128);
@@ -712,6 +797,7 @@ mod tests {
                 Arc::new(AtomicU64::new(1)),
                 &seen,
                 Inflate::new(false),
+                LIVENESS,
             )
             .await
         });

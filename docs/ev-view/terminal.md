@@ -194,8 +194,10 @@ Continuously progressing baselines have no total send deadline; writes stalled
 for 30 s expire without blocking PTY parsing. Input admission/protocol failures
 send a final viewer error with a not-admitted reason and detach, preserving the
 shell for reattachment. Final error delivery itself is bounded under backpressure.
-There is no heartbeat in version 1: an idle silent partition may remain
-undetected until TCP timeout or a later read/write failure. See [Bounds and verification](#bounds-and-verification) for resource limits.
+The client pings every 5 s and reports the connection lost after 15 s
+without a frame or a pong, so a silent partition shows as a disconnected
+terminal with its Reconnect control. The server does not time out a silent
+viewer; its attachment ends at takeover, a failed write or TCP timeout. See [Bounds and verification](#bounds-and-verification) for resource limits.
 
 ## Bounds and verification
 
@@ -211,9 +213,8 @@ a progressing baseline has no absolute message deadline. Final admission refusal
 have a 2 s delivery bound plus a 2 s close/drain handshake capped at 128 messages
 or 1 MiB. Drained commands are never admitted. After an input write failure the
 client allows 2 s to read a final server reason; genuine
-network loss remains uncertain and is never replayed. Version 1 has no heartbeat,
-so silent idle partitions
-can remain undetected until TCP timeout or a later I/O failure. Limits are in
+network loss remains uncertain and is never replayed. A path silent for 15 s
+is reported lost by the client. Limits are in
 [the codec](../../crates/ev-protocol/src/terminal.rs) and the owner.
 
 Focused checks:

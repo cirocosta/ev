@@ -1856,6 +1856,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_idle_attachment_answers_a_ping_so_a_viewer_can_tell_it_from_a_dead_path() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message, protocol::Role},
+        };
+        let (wake, _reader) = UnixStream::pair().unwrap();
+        let (commands, _requests) = mpsc::sync_channel(1);
+        let handle = Arc::new(Handle {
+            commands,
+            wake,
+            budget: Arc::default(),
+            closed: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
+        });
+        // an attachment with no output to send: only the ping moves it.
+        let (_sender, frames) = channel::channel(2);
+        let (server, client) = tokio::io::duplex(8192);
+        let ws = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let task = tokio::spawn(super::super::connection(
+            ws,
+            handle,
+            Attachment { epoch: 1, frames },
+            super::super::Deflate::new(false),
+        ));
+        let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        client
+            .send(Message::Ping(b"alive".to_vec().into()))
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), client.next())
+            .await
+            .expect("an idle attachment must answer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer, Message::Pong(b"alive".to_vec().into()));
+        drop(client);
+        task.await.unwrap();
+    }
+    #[tokio::test]
     async fn review_input_admission_refusal_is_explicit_and_final_for_viewer_only() {
         use futures_util::{SinkExt as _, StreamExt as _};
         use tokio_tungstenite::{
