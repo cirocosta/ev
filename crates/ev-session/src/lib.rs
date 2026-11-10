@@ -788,12 +788,15 @@ impl Manager {
         }
         // newest first, by the head of each time: reading a time out of
         // its summary is a cache miss or two per session, a quarter of a
-        // listing of thousands. equal heads compare the times themselves.
+        // listing of thousands.
         let mut order: Vec<usize> = (0..list.len()).collect();
         order.sort_by(|a, b| {
-            heads[*b]
-                .cmp(&heads[*a])
-                .then_with(|| text(&list[*b], "updated").cmp(text(&list[*a], "updated")))
+            heads[*b].cmp(&heads[*a]).then_with(|| {
+                if heads[*a].1 < LONGER {
+                    return std::cmp::Ordering::Equal;
+                }
+                text(&list[*b], "updated").cmp(text(&list[*a], "updated"))
+            })
         });
         Ok(order.into_iter().map(|at| list[at].clone()).collect())
     }
@@ -2398,16 +2401,21 @@ type Described = Vec<Result<(Arc<Value>, Head)>>;
 /// The summaries alone.
 type Summaries = Vec<Result<Arc<Value>>>;
 
-/// The first bytes of a summary's `updated` time, zero padded: listings
-/// order by it, and by the whole time only where heads are equal, which
-/// is the order of the times themselves.
-type Head = [u8; 32];
+/// The first bytes of a summary's `updated` time, zero padded, and its
+/// length, or one more than the bytes held for a longer time. Heads
+/// order as their times do, and equal heads of times held whole are of
+/// equal times: only longer times with equal heads need comparing
+/// themselves, so listings order without reading the summaries.
+type Head = ([u8; 32], u8);
+/// The length a head gives a time it does not hold whole.
+const LONGER: u8 = 33;
 fn head(summary: &Value) -> Head {
     let updated = text(summary, "updated").as_bytes();
-    let mut head = Head::default();
+    let mut head = [0; 32];
     let length = updated.len().min(head.len());
     head[..length].copy_from_slice(&updated[..length]);
-    head
+    let length = u8::try_from(updated.len()).map_or(LONGER, |length| length.min(LONGER));
+    (head, length)
 }
 
 /// The summaries the last listing shared, by session id, each with the

@@ -144,6 +144,38 @@ fn loading_and_unloading_move_the_generation() {
 }
 
 #[test]
+fn heads_order_as_their_times_do() {
+    let long = "2026-11-10T07:22:34.123456789+02:00";
+    let times = [
+        "",
+        "a",
+        "a\0",
+        "ab",
+        "2026-11-10T07:22:34.123456789Z",
+        "2026-11-10T07:22:34.123456790Z",
+        "2026-11-10T07:22:34Z",
+        // as long as a head holds, then one byte more, then alike past it.
+        &long[..32],
+        &long[..33],
+        long,
+        "2026-11-10T07:22:34.123456789+02:30",
+    ];
+    for a in times {
+        for b in times {
+            let (head_a, head_b) = (head(&json!({"updated": a})), head(&json!({"updated": b})));
+            let by_head = head_a.cmp(&head_b).then_with(|| {
+                if head_a.1 < LONGER {
+                    std::cmp::Ordering::Equal
+                } else {
+                    a.cmp(b)
+                }
+            });
+            assert_eq!(by_head, a.cmp(b), "{a:?} and {b:?}");
+        }
+    }
+}
+
+#[test]
 fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
