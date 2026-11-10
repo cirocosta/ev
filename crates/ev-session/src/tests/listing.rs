@@ -144,6 +144,36 @@ fn loading_and_unloading_move_the_generation() {
 }
 
 #[test]
+fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let kept = |session: &Session| {
+        let kept = lock(&session.summary);
+        let (version, summary) = kept.as_ref().expect("a kept summary");
+        (*version, summary.clone())
+    };
+    let title = |text: &str| MetaChange {
+        title: Some(text.into()),
+        ..MetaChange::default()
+    };
+    // nobody read a summary yet: a write keeps none.
+    session.set_meta("client", title("unread")).unwrap();
+    assert!(lock(&session.summary).is_none());
+    // once one was read, a write leaves the one a reader would build, so
+    // a listing does not wait for the session's next write to sync.
+    session.info();
+    session.claim("client").unwrap();
+    session.set_meta("client", title("read")).unwrap();
+    let (version, mut summary) = kept(&session);
+    assert_eq!(version, session.summary_version.load(Ordering::Acquire));
+    summary["shells"] = json!(0);
+    assert_eq!(summary, fresh(&session));
+    assert_eq!(summary["meta"]["title"]["text"], "read");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn journal_ids_are_kept_while_the_directory_stands() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

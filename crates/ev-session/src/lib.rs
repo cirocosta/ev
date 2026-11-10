@@ -192,6 +192,9 @@ mod manager_state {
         /// Bumped after anything a listing shows may have changed: a loaded
         /// session's summary or shells, or which sessions are loaded.
         pub(crate) generation: Arc<AtomicU64>,
+        /// When a session's summary was last read, in seconds of
+        /// [`uptime`]; zero before any read. Shared with every session.
+        pub(crate) summaries_read: Arc<AtomicU64>,
         /// What unloaded sessions' viewers and next loads need.
         pub(crate) dormancy: Arc<attach::Dormancy>,
         /// The local children parents follow, on threads they share.
@@ -228,6 +231,7 @@ impl Manager {
             compute: Arc::default(),
             environments: Mutex::default(),
             generation: Arc::default(),
+            summaries_read: Arc::default(),
             dormancy: Arc::default(),
             followers: Arc::default(),
             passive: peers::Passive::default(),
@@ -1146,6 +1150,8 @@ pub struct Session {
     /// The last summary, derived from `inner` at the version it names, so
     /// a listing need not take `inner` while nothing it shows changed.
     summary: Mutex<Option<(u64, Value)>>,
+    /// The manager's time of the last read of any session's summary.
+    summaries_read: Arc<AtomicU64>,
     /// The manager's listing generation, bumped with `summary_version`.
     generation: Arc<AtomicU64>,
     /// This session, for work a repair starts on a borrowed one.
@@ -1271,6 +1277,7 @@ impl Session {
             observer_cancel: Arc::default(),
             summary_version: AtomicU64::new(0),
             summary: Mutex::new(None),
+            summaries_read: manager.summaries_read.clone(),
             generation: manager.generation.clone(),
         })
     }
@@ -1314,6 +1321,7 @@ impl Session {
     /// Reads the summary, which is reused while its version stands, so a
     /// reader that needs one field copies none of it.
     fn with_summary<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
+        self.summaries_read.store(uptime(), Ordering::Relaxed);
         let current = self.summary_version.load(Ordering::Acquire);
         {
             let kept = lock(&self.summary);
@@ -1340,6 +1348,33 @@ impl Session {
             *kept = Some((version, summary));
         }
         answer
+    }
+    /// Keeps the summary of `owner` as it stands, unless it is kept
+    /// already, so that a reader finds it without `inner`. A journal write
+    /// holds `inner` through its sync: called before one and after the
+    /// change it makes, this spares a listing a wait of one sync for every
+    /// session that is writing. While no summary was read for a while,
+    /// as on a server nobody lists, none is kept: the next reader may wait.
+    fn keep_summary(&self, owner: &Inner) {
+        let read = self.summaries_read.load(Ordering::Relaxed);
+        if read == 0 || uptime() - read > SUMMARY_READERS {
+            return;
+        }
+        let version = self.summary_version.load(Ordering::Acquire);
+        if lock(&self.summary)
+            .as_ref()
+            .is_some_and(|(kept, _)| *kept == version)
+        {
+            return;
+        }
+        let summary = summarize(
+            &owner.state,
+            &owner.controller,
+            owner.subscribers.len(),
+            &owner.activity,
+            owner.auditing,
+        );
+        *lock(&self.summary) = Some((version, summary));
     }
     /// Note a change `summarize` shows; call it under `inner`, after the
     /// change.
@@ -1806,6 +1841,7 @@ impl Session {
         class: AppendClass,
     ) -> Result<()> {
         Self::admit_append(owner)?;
+        self.keep_summary(owner);
         // the journal, the retained messages, and subscribers share one value.
         let event = Self::next_event(owner, kind, payload, value);
         let encoded = owner.journal.encode_checked(&event, class)?;
@@ -1821,6 +1857,7 @@ impl Session {
         owner.state.apply_prepared(prepared)?;
         self.summary_changed();
         self.publish(owner, event, line);
+        self.keep_summary(owner);
         self.changed.notify_all();
         self.touch_follower();
         self.notify_changed(owner, kind);
@@ -1846,6 +1883,9 @@ impl Session {
             return Ok(());
         }
         Self::admit_append(owner)?;
+        // before the group applies: the state stays hidden until it is
+        // durable.
+        self.keep_summary(owner);
         let mut admitted = Vec::with_capacity(records.len());
         let mut encoded = Vec::with_capacity(records.len());
         let mut before = 0;
@@ -1908,6 +1948,7 @@ impl Session {
         for ((_, event), line) in admitted.iter().zip(lines) {
             self.publish(owner, Arc::clone(event), line);
         }
+        self.keep_summary(owner);
         self.changed.notify_all();
         self.touch_follower();
         for (kind, _) in &admitted {
@@ -2183,6 +2224,14 @@ fn validate_id(id: &str) -> Result<()> {
         ))
     }
 }
+/// Seconds since this process first asked, from one: zero means never.
+fn uptime() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs() + 1
+}
+/// How long after the last read of a summary, in seconds, sessions keep
+/// theirs current for the next reader: as long as a listing may stand.
+const SUMMARY_READERS: u64 = 60;
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
