@@ -79,14 +79,52 @@ model ID, such as claude-sonnet-5-5`.
 | Role | Used for | Built-in assignment |
 | --- | --- | --- |
 | `work` | The model that runs session turns. It must stay enabled. | `codex`, `gpt-6.1-terra`, effort `low` |
-| `background` | Work the server runs outside session turns | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour |
-| `decisions` | Jev, the judge behind goals and [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
+| `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour |
+| `decisions` | Jev, the judge behind [goals](goals.md) and [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
 | `realtime` | Voice conversation with a session | `codex`, `gpt-live-1-codex`, voice `maple` |
 | `dictation` | Speech transcription | `codex`, no model |
 
 The `work` assignment is the default for new sessions. The viewer shows
 these roles under **Settings > Defaults**, where `decisions` appears as
 **Decisions**.
+
+### The background role
+
+The `background` role pays for two routines that call a model outside
+any turn. Neither has tools, and neither changes a session's
+conversation.
+
+| Routine | What it does | When it runs |
+| --- | --- | --- |
+| Session labels | Reads the new records of an open top-level session and writes the AI title, description, summary, and milestones that the viewer shows for it | When a session has new activity, at most once a minute for each session |
+| Memory consolidation | Proposes merges, rewrites, removals, and promotions of durable memory facts; see [Memory](memory.md) | When the facts of a scope changed, at most once every 6 hours for each scope |
+
+Each run is one request to the role's model, with a 45-second limit. The
+server counts the runs of both routines, for all sessions, against the
+role's `budget` over the last 60 minutes: 120 by default. The count is
+kept in memory and starts again when the server restarts. A run that
+fails is tried again after 5 minutes.
+
+While the role is disabled, sessions keep the title taken from their
+first message, get no summary or milestones, and memory is not
+consolidated. Sessions themselves work as before. The viewer's
+**Refresh AI title and summary** button then fails with `background is
+disabled; enable Background in Settings > Defaults`. While the budget is
+spent, that button, and each scheduled run, fails with:
+
+```text
+background hourly budget is exhausted; try again later or raise its budget
+```
+
+To turn the role off, disable **Background** under **Settings >
+Defaults**, set `defaults.background.enabled` to `false` with `PUT
+/v1/providers/defaults`, or start the server with `EV_ROUTINES=off`,
+which also disables `decisions`. To raise the budget, change
+`defaults.background.budget`.
+
+The same server thread also asks Jev about finished turns. Those audits
+belong to the `decisions` role and its budget, not to this one; see
+[Goals](goals.md).
 
 ## Where credentials come from
 
@@ -409,7 +447,8 @@ example.
 ## Related
 
 - [Getting started](getting-started.md): the server and a first session
-- [ev decide](decide.md): the `decisions` role in use
+- [ev decide](decide.md) and [Goals](goals.md): the `decisions` role in
+  use
 - Source: [config.rs](../crates/ev-provider/src/config.rs),
   [auth.rs](../crates/ev-provider/src/auth.rs),
   [providers.rs](../crates/ev-protocol/src/providers.rs),

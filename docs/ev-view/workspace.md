@@ -159,6 +159,13 @@ session page. While a server prepares a new session, the page lets you
 write the first message at once. See [Composer](composer.md) for the
 message box and [Sessions](../sessions.md) for the CLI equivalents.
 
+The folder of a session started with **Start without a project** is
+`sessions/general/SESSION_ID` in the state directory of the server that
+runs the session: `~/.local/state/ev` on that machine unless `EV_STATE`
+names another. The server creates it with mode `0700`. ev never removes
+it: the folder and its files stay after you archive and after you delete
+the session, so remove it yourself when you no longer need them.
+
 Pages such as a machine page or the project catalog replace the
 conversation in the middle area. Esc closes the page and returns to the
 conversation you used last.
