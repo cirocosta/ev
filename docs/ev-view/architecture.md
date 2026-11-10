@@ -37,7 +37,10 @@ remote URL with a bearer token) plus a client id that it sends as the
 `~/.local/state/ev/ev.sock`
 ([discovery.rs](../../crates/ev-client/src/discovery.rs)). The viewer never
 starts a server; `discover` asks the local server which other machines run
-one.
+one. `discover` first compares the local server's API version with its
+own (`ev_protocol::API`). After an update of only one side, it fails with
+`the local ev server speaks API N, and this client speaks API M; update
+one of them`.
 
 Because every call blocks, the viewer never calls the client from the main
 thread. [feed.rs](../../crates/ev-view/src/feed.rs) owns the long-lived
@@ -50,6 +53,11 @@ end of its channel:
 | `health` | Reads one machine's host report and activity, while its page is open | Every 3 s |
 | `follow` | Streams one session's events | Channel of 4096 messages |
 | `notifications`, `voice` | Stream server signals | Channel of 64 messages |
+| `memory` | Streams changes to durable memory, while its page is open | Channel of 64 messages |
+| `provider_metrics` | Reads one machine's provider metrics, while its page shows them | Every 3 s |
+
+The `voice` and `memory` feeds reconnect after a failure with a delay
+that doubles from 1 s up to 30 s.
 
 ### The cursor subscription
 
@@ -74,8 +82,9 @@ It never claims control of the session. A long replay is read on one
 thread and decoded on others, so decoding overlaps the network read.
 
 Live frames are events the journal does not hold: `text` (streamed answer
-text), `status`, `control` (which client controls the session), and `live`
-(the mark that ends a replay). Their `seq` is zero, so they never move the
+text), `status`, `control` (which client controls the session),
+`child.activity` (what a subagent's session is doing), and `live` (the
+mark that ends a replay). Their `seq` is zero, so they never move the
 cursor: a reconnect replays only persisted events and then sends a fresh
 `live` frame.
 
@@ -171,7 +180,8 @@ sets `steering.stopping`, and a decision sets `steering.deciding`; both
 clear only when the event stream shows the turn ended or the approval
 settled. The transcript changes when the server's event arrives, never
 when the request returns. Input carries an id that the server accepts
-once, so `Client::submit` can resend it after a transport error.
+once, so `Client::submit` resends it after a transport error, up to three
+attempts in total.
 
 ## Threading
 

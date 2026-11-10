@@ -57,8 +57,10 @@ fence is closed and whether its content draws.
 | `gantt` | Gantt chart |
 | `swimlane-beta` | Swimlane |
 
-Any other keyword fails. For example, a `pie` chart gives
-`pie diagrams are not supported yet`. Within a supported type, ev accepts
+Any other keyword fails. For example, `ev_mermaid::parse` answers a
+`pie` chart with `pie diagrams are not supported yet`; `ev-validate`
+rewords that error to name the supported types (see
+[Validation](#validation)). Within a supported type, ev accepts
 the syntax its own parser knows, which is less than upstream Mermaid.
 Syntax it does not know fails with the line number, for example
 `line 3: unsupported or malformed edge`. ev does not fall back to a
@@ -81,6 +83,10 @@ Input is bounded:
 | Edges, messages, or relationships | 1,000 |
 | Sequence diagram events | 2,000 |
 | Nesting depth (subgraphs, fragments, namespaces) | 32 |
+
+The constants are in [source.rs](../crates/ev-mermaid/src/source.rs). A
+diagram past a limit fails with the limit in the message, for example
+`the diagram is longer than 50000 bytes`.
 
 ### From source to scene
 
@@ -125,8 +131,9 @@ cargo run -p ev-mermaid -- convert diagram.mmd diagram.svg
 | `--help`, `--version` | Prints usage or the version. |
 
 Use `-` for standard input or standard output. The input is Mermaid
-source alone, not Markdown with fences. The exit status is 0 for success,
-1 for an input, parse, or output error, and 2 for a usage error.
+source alone, not Markdown with fences. `convert` overwrites an existing
+output file, but only after the diagram renders. The exit status is 0 for
+success, 1 for an input, parse, or output error, and 2 for a usage error.
 
 `convert` is an approximation of what the viewer shows: it uses a fixed
 dark palette and estimates text width from the character count instead of
@@ -167,16 +174,16 @@ works: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">`.
 An element in any other namespace is refused.
 
 Text draws in the fonts bundled with the viewer, IBM Plex Sans and IBM
-Plex Mono, whatever `font-family` names. An error names the element or
-attribute and its position, for example
-`Unsupported SVG attribute: onclick at line 4, column 5`.
+Plex Mono, whatever `font-family` names. An error names the element it
+is on and its position, for example
+`line 3, column 3 on <rect>: Unsupported SVG attribute: onclick at line 4, column 5`.
 
 | Limit | Value |
 | --- | --- |
 | Source size | 256 KiB |
 | Nodes | 1,024 |
 | Nesting depth | 32 |
-| One `d` or `points` value | 8,192 bytes |
+| One attribute value, including `d` and `points` | 8,192 bytes |
 | All `d` and `points` values together | 32,768 bytes |
 | Text inside `text` and `tspan` | 4 KiB |
 | `stroke-dasharray` value | 256 bytes |
@@ -222,18 +229,38 @@ replacement. It records a `diagram.repair` event with the status
 tools and at most 4,096 output tokens. The reply must be exactly one
 closed fence in the same language that validates. The outcome is another
 `diagram.repair` event with the status `corrected`, `stopped`, or
-`unavailable`.
+`unavailable`. The reply is recorded as a new assistant `message`; the
+original message stays in the journal unchanged, and a `corrected` event
+names the replacement in `replacement_seq`.
 
-A turn makes at most two repair requests in total. Cancelling the turn or
-sending steering input stops a repair. Each request is a model call, so it
-adds to the turn's usage. Every attempt stays in the journal, and the
-viewer shows each one as a note in its turn.
+```mermaid
+flowchart TD
+    F["Final assistant message"] --> C{"All fences draw?"}
+    C -->|"yes"| E["Turn ends"]
+    C -->|"no"| R["diagram.repair: requested"]
+    R --> M["Model call without tools"]
+    M --> V{"One valid fence, same language?"}
+    V -->|"yes"| K["diagram.repair: corrected"]
+    V -->|"no"| S["diagram.repair: stopped"]
+    K --> E
+    S --> E
+```
+
+A turn makes at most two repair requests in total. When a reply is a
+single fence that still does not draw, and its source differs from the
+one sent, the second request repairs that reply; any other bad reply ends
+the repair. Cancelling the turn or sending steering input stops a repair.
+A provider error, or a block whose source is over 2 MiB, gives
+`unavailable`. Each request is a model call, so it adds to the turn's
+usage. Every attempt stays in the journal, and the viewer shows each one
+as a note in its turn.
 
 In the viewer, [markdown.rs](../crates/ev-view-document/src/markdown.rs)
 turns closed fences into diagram and SVG blocks. For Mermaid, the block is
 parsed when the message is parsed, a worker lays it out with the
 application's fonts the first time it is drawn, and later frames paint
-the cached scene scaled down to fit the column; see
+the cached scene. A diagram wider than the column is scaled down to no
+less than 75 percent, and past that it scrolls sideways; see
 [diagram.rs](../crates/ev-view-document/src/diagram.rs). A diagram that
 does not parse shows its source with the reason below it, as
 `mermaid: <error>`. For SVG, a worker validates and rasterizes the image,
