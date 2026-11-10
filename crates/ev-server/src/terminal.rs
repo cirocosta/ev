@@ -16,7 +16,7 @@ use ev_protocol::terminal::{self as wire};
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, atomic::Ordering},
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -55,6 +55,8 @@ struct Registry {
     resources: HashMap<String, Resource>,
     starting: HashSet<String>,
     closed: HashSet<String>,
+    /// The closed identities with when each closed, oldest first.
+    closed_order: std::collections::VecDeque<(std::time::Instant, String)>,
     stopped: bool,
     closing: HashSet<String>,
 }
@@ -63,6 +65,39 @@ const TERMINALS: usize = 32;
 /// the most closed identities remembered, so a delayed creation of one
 /// cannot start a shell nobody holds.
 const CLOSED: usize = 4096;
+/// how long a closed identity fences its creation. No request lives this
+/// long, so an older fence guards nothing; kept forever, the fences of a
+/// long-lived server ended by refusing every terminal until a restart.
+const FENCED: std::time::Duration = std::time::Duration::from_secs(600);
+impl Registry {
+    /// Whether another identity can be remembered as closed, once the
+    /// fences that have served their time are forgotten.
+    fn fences(&mut self) -> bool {
+        while self.closed.len() >= CLOSED
+            && let Some((at, _)) = self.closed_order.front()
+            && at.elapsed() >= FENCED
+        {
+            if let Some((_, id)) = self.closed_order.pop_front() {
+                self.closed.remove(&id);
+            }
+        }
+        self.closed.len() < CLOSED
+    }
+    /// Remembers `id` as closed.
+    fn tombstone(&mut self, id: &str) {
+        if self.closed.insert(id.to_owned()) {
+            self.closed_order
+                .push_back((std::time::Instant::now(), id.to_owned()));
+        }
+    }
+    /// A terminal whose shell has exited, to make room for a new one.
+    fn exited(&self) -> Option<String> {
+        self.resources
+            .iter()
+            .find(|(_, resource)| resource.handle.exited.load(Ordering::Acquire))
+            .map(|(id, _)| id.clone())
+    }
+}
 /// the most attachments at once, across all terminals.
 const ATTACHMENTS: usize = 128;
 
@@ -92,8 +127,13 @@ impl Manager {
                 "terminal requires a 32-character lowercase hex id and bounded size",
             ));
         }
-        {
+        loop {
             let mut registry = self.registry.lock().unwrap();
+            // the same creation sent again waits for the first, and gets
+            // its answer.
+            while registry.starting.contains(&request.id) {
+                registry = self.started.wait(registry).unwrap();
+            }
             if registry.stopped {
                 return Err(ServerError::conflict("terminal service is shutting down"));
             }
@@ -110,17 +150,23 @@ impl Manager {
                     "terminal was closed; create a new terminal id",
                 ));
             }
-            if registry.resources.len() + registry.starting.len() + registry.closing.len()
-                >= TERMINALS
-                || registry.closed.len() >= CLOSED
-            {
+            if !registry.fences() {
                 return Err(ServerError::conflict("terminal resource limit reached"));
             }
-            if !registry.starting.insert(request.id.clone()) {
-                return Err(ServerError::conflict(
-                    "terminal creation is already in progress",
-                ));
+            if registry.resources.len() + registry.starting.len() + registry.closing.len()
+                >= TERMINALS
+            {
+                // a shell that exited holds its place until someone closes
+                // it; at the limit it gives way to a new terminal.
+                let Some(exited) = registry.exited() else {
+                    return Err(ServerError::conflict("terminal resource limit reached"));
+                };
+                drop(registry);
+                self.close(&exited)?;
+                continue;
             }
+            registry.starting.insert(request.id.clone());
+            break;
         }
         let started = owner::spawn(
             cwd.clone(),
@@ -176,14 +222,14 @@ impl Manager {
             let mut registry = self.registry.lock().unwrap();
             // close-before-create is a fence too: a pending HTTP create may not
             // have reached owner admission when the reader closes its new tab.
-            if registry.closed.len() >= CLOSED
-                && !registry.closed.contains(id)
+            if !registry.closed.contains(id)
                 && !registry.resources.contains_key(id)
                 && !registry.starting.contains(id)
+                && !registry.fences()
             {
                 return Err(ServerError::conflict("terminal identity limit reached"));
             }
-            registry.closed.insert(id.to_owned());
+            registry.tombstone(id);
             while registry.starting.contains(id) || registry.closing.contains(id) {
                 registry = self.started.wait(registry).unwrap();
             }
@@ -200,6 +246,23 @@ impl Manager {
             self.started.notify_all();
         }
         Ok(())
+    }
+    /// Closes the terminals of `session`, which was archived or deleted:
+    /// its shells would run on in a directory that may be gone, and hold
+    /// their places against the limit.
+    pub fn close_session(&self, session: &str) {
+        let ids: Vec<String> = {
+            let registry = self.registry.lock().unwrap();
+            registry
+                .resources
+                .iter()
+                .filter(|(_, resource)| resource.create.session == session)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in ids {
+            let _ = self.close(&id);
+        }
     }
     pub fn shutdown(&self) {
         let resources = {

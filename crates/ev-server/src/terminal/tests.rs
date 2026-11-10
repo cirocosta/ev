@@ -426,6 +426,47 @@ async fn terminal_loopback_perf() {
 }
 
 #[test]
+fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
+    let mut manager = Manager::default();
+    manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit 0".into()]));
+    let cwd = || std::env::temp_dir().to_string_lossy().into_owned();
+    // a full set of fresh fences refuses; once they have served their time
+    // they are forgotten, so a long-lived server keeps creating terminals.
+    {
+        let mut registry = manager.registry.lock().unwrap();
+        for n in 0..CLOSED {
+            registry.tombstone(&format!("{n:032x}"));
+        }
+        assert!(!registry.fences());
+        let old = std::time::Instant::now().checked_sub(FENCED).unwrap();
+        for (at, _) in &mut registry.closed_order {
+            *at = old;
+        }
+    }
+    // every place taken by a shell that has exited: the next create
+    // closes one of them rather than being refused.
+    for n in 0..TERMINALS {
+        manager
+            .create(create(&format!("b{n:031x}")), cwd())
+            .unwrap();
+    }
+    let exited = |manager: &Manager| {
+        let registry = manager.registry.lock().unwrap();
+        registry.resources.values().all(|r| info(r).exited)
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !exited(&manager) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    manager.create(create(&"e".repeat(32)), cwd()).unwrap();
+    assert_eq!(manager.registry.lock().unwrap().resources.len(), TERMINALS);
+    // a session's terminals close with it.
+    manager.close_session(&create("x").session);
+    assert!(manager.registry.lock().unwrap().resources.is_empty());
+}
+
+#[test]
 fn closing_owners_still_count_toward_terminal_admission() {
     let mut manager = Manager::default();
     manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit 42".into()]));
