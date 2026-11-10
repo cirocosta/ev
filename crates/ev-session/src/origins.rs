@@ -23,7 +23,8 @@
 //! and change times; a directory's leaves out size and times, which change
 //! with entries that are stamped on their own. An include directive in any
 //! config can name any file, so a directory whose config includes one is
-//! never cached. Neither is an answer whose files changed while git ran,
+//! never cached: it is remembered as including, and answered from one
+//! listing of its config for as long as that listing names an include. Neither is an answer whose files changed while git ran,
 //! or within `RACY` of it, when a later change could keep every stamp.
 use std::{
     collections::HashMap,
@@ -136,8 +137,10 @@ impl Origins {
         }
         let begun = SystemTime::now();
         let stamped = system().and_then(|system| inputs(cwd, &environment, &system));
-        let before = match stamped {
-            Some(_) if includes(cwd) => {
+        let before = match stamped.as_ref().and_then(|_| listed(cwd)) {
+            // remembered only when git listed an include: a listing that
+            // fails is unknown, and stays on this path.
+            Some((true, _)) => {
                 let mut including = crate::lock(&self.including);
                 if including.len() >= CAPACITY {
                     including.clear();
@@ -145,7 +148,8 @@ impl Origins {
                 including.insert(cwd.to_owned());
                 None
             }
-            stamped => stamped,
+            Some((false, _)) => stamped,
+            None => None,
         };
         let (origin, settled) = fresh(cwd);
         let Some(before) = before else {
@@ -220,18 +224,6 @@ fn listed(cwd: &str) -> Option<(bool, Option<String>)> {
 /// Whether a config name is an include directive.
 fn include(name: &[u8]) -> bool {
     name == b"include.path" || (name.starts_with(b"includeif.") && name.ends_with(b".path"))
-}
-
-/// Whether any config git reads for `cwd` has an include directive, or
-/// the answer is unknown.
-fn includes(cwd: &str) -> bool {
-    let Ok(output) = Command::new("git")
-        .args(["-C", cwd, "config", "--list", "--name-only", "-z"])
-        .output()
-    else {
-        return true;
-    };
-    !output.status.success() || output.stdout.split(|byte| *byte == 0).any(include)
 }
 
 /// The system config file's path, as git reports it.
