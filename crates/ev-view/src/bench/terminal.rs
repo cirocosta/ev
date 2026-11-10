@@ -77,7 +77,33 @@ fn row(id: u64, version: u64, styles: bool, cols: usize) -> screen::RemoteRow {
         runs,
     }
 }
-fn baseline(revision: u64, cols: usize, rows: usize, styled: bool) -> screen::Update {
+/// One changed row and a moved cursor on top of `baseline(1, ..)`, as an echo
+/// is. `revision` counts up from 2.
+pub(crate) fn echo(revision: u64, cols: usize, rows: usize) -> screen::Update {
+    let mut changed = row(1001, 1, false, cols);
+    changed.version = revision;
+    changed.runs[0]
+        .text
+        .replace_range(..1, if revision.is_multiple_of(2) { "a" } else { "b" });
+    screen::Update {
+        epoch: 1,
+        revision,
+        base: revision - 1,
+        size: Size::new(cols, rows),
+        history_drop: 0,
+        history_add: Vec::new(),
+        live: (1001..1001 + rows as u64).collect(),
+        rows: vec![changed],
+        cursor: Some(screen::Cursor {
+            line: 0,
+            column: usize::try_from(revision % cols as u64).unwrap(),
+            shape: screen::CursorShape::Block,
+        }),
+        colors: Vec::new(),
+        reverse: false,
+    }
+}
+pub(crate) fn baseline(revision: u64, cols: usize, rows: usize, styled: bool) -> screen::Update {
     let live: Vec<_> = (1001..1001 + rows as u64).collect();
     screen::Update {
         epoch: revision,

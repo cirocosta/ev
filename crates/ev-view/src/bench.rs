@@ -32,7 +32,7 @@ pub(crate) use ev_view_ui::bench::sites;
 static COUNTING: ev_view_ui::bench::alloc::Counting = ev_view_ui::bench::alloc::Counting;
 
 mod history;
-mod terminal;
+pub(crate) mod terminal;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;

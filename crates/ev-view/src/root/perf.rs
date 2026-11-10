@@ -106,6 +106,9 @@ pub const CASES: &[Case] = &[
     Case::new("workbench.focus", 16_667, workbench_focus),
     Case::new("workbench.resize", 16_667, workbench_resize),
     Case::new("workbench.companion", 16_667, companion_scroll),
+    // a terminal tab in the real root, where its frame also pays for the
+    // window around it: one echoed character a frame.
+    Case::new("workbench.terminal", 8_333, workbench_terminal),
     // actual pointer movement after the drag threshold, over retained peers.
     // refresh is a same-binary mechanism control, not a historical revision.
     Case::new("workbench.tab_drag.dirty", 8_333, |cx| {
@@ -990,6 +993,51 @@ fn scroll_workbench(cx: &mut App, window: WindowHandle<Root>, keys: &[super::Key
                     view.update(cx, |view, cx| moving.step(view, px(-SCROLL_STEP), cx));
                 })
                 .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+fn workbench_terminal(cx: &mut App) -> Vec<Sample> {
+    use ev_view_terminal::{Metrics, Origin, Terminal, screen::Size};
+    let (window, keys) = workbench_window(cx, 1);
+    let (cols, rows) = (120, 40);
+    let terminal = window
+        .update(cx, |root, _, cx| {
+            let terminal = cx.new(|cx| {
+                Terminal::remote(
+                    cx,
+                    Origin {
+                        session_machine: "fixture".into(),
+                        directory: "/synthetic-terminal".into(),
+                    },
+                    Size::new(cols, rows),
+                    Metrics::default(),
+                )
+            });
+            terminal.update(cx, |terminal, cx| {
+                let update = crate::bench::terminal::baseline(1, cols, rows, false);
+                terminal.apply_remote(update, "fixture".into(), cx);
+            });
+            let id = "f".repeat(32);
+            root.terminals.insert(id.clone(), terminal.clone());
+            let surface = root.workbench.open_terminal(&keys[0], id);
+            root.activate_surface(&surface, cx);
+            terminal
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    bench::draw(cx, window);
+    let samples = (0..SCROLL_FRAMES)
+        .map(|i| {
+            let update = crate::bench::terminal::echo(i as u64 + 2, cols, rows);
+            let start = Timer::start();
+            terminal.update(cx, |terminal, cx| {
+                terminal.apply_remote(update, "fixture".into(), cx);
+            });
             bench::draw(cx, window);
             start.stop()
         })
