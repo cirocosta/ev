@@ -1,0 +1,290 @@
+# Sessions
+
+A session is one unit of agent work: a conversation with the model, the
+tools it ran, and a working directory. The ev server owns it and records
+it in a journal, so a session outlives the client that started it. This
+guide covers the session's life from the command line: start, list,
+resume, continue from a script, close, and delete.
+
+```sh
+ev "fix the failing test"   # start a session in this directory
+ev sessions                 # list sessions
+ev resume                   # return to the latest one in this directory
+ev close last               # close it
+```
+
+[Getting started](getting-started.md) explains the server, permissions,
+and the keys of the terminal client.
+
+## Start a session
+
+`ev [flags] [PROMPT]` starts a session and opens the terminal client.
+`ev ask [flags] PROMPT` starts one, runs the prompt as a single turn,
+prints the answer, and exits. Both take the session flags:
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--cwd DIR` | The directory the session works in. It must exist. | The current directory |
+| `--provider NAME` | The provider connection to use; see [Providers](providers.md). | The server's default |
+| `--model ID` | The model. With `--provider` alone, ev takes that provider's first listed model. | The server's default |
+| `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
+| `--permissions MODE` | `full-access` or `ask`. Fixed for the life of the session. | `full-access` |
+| `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
+| `--id ID` | A session to retry (with `--input`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
+| `--compact=false` | Shows expanded tool output in the terminal client. | Compact |
+| `--remote NAME` | Uses another server; see [Remote servers](remote.md). | The local server |
+| `--pod`, `--on`, `--image` | Run the session's tools in a Kubernetes pod; see [Remote servers](remote.md). | None |
+
+**In `full-access`, tool calls run without asking. Pass
+`--permissions ask` to approve each call that has an effect. Neither mode
+is a sandbox.**
+
+Flags take `--name value` or `--name=value` and can appear before, after,
+or between the words of the prompt. `--` ends the flags; what follows is
+prompt text, which is how you send a prompt that starts with `-`. An
+empty value for `--cwd`, `--permissions`, or `--remote` is an error, so
+an unset shell variable does not silently select a default.
+
+A session that you start on the local server runs its tools with the
+environment variables of the shell that ran `ev`.
+
+Words that look like a mistyped command are not sent to the model. For
+example, `ev sesions` fails and suggests `ev sessions`; `ev -- sesions`
+sends the word as a prompt.
+
+A session ID is 32 lowercase hexadecimal characters. Commands that take
+an ID also accept a unique prefix of it, and most accept `last`.
+
+## Inputs
+
+By default a session works directly in a directory of yours. With
+`--input`, the server instead creates a new directory for the session,
+called a volume, and copies each input into a named subdirectory of it.
+Your original files are not changed, and several sessions can work on the
+same repository at once without sharing a checkout.
+
+```sh
+ev --input app=git:https://github.com/cirocosta/ev.git#main "run the tests"
+ev --input app=dir:. --input notes=dir:../notes "compare the two"
+```
+
+Inputs are copies made when the session starts. They are never live
+attachments: later changes to the source do not reach the session, and
+the session's changes do not reach the source.
+
+| Source | Copies | Notes |
+| --- | --- | --- |
+| `git:ENDPOINT#BRANCH[#COMMIT]` | A Git repository at a branch | `ENDPOINT` is an HTTPS or SSH URL without credentials, or an absolute path on the server. `BRANCH` is a branch name, not a revision or a `refs/` path. `COMMIT`, if given, is a full 40-character lowercase commit ID. |
+| `volume:HANDLE[/PATH]` | A volume, or a directory inside it | The session that owns the volume must be closed first. `ev volumes` lists handles; see [Volumes](volumes.md). |
+| `dir:PATH` | A directory | A relative path is relative to where you run `ev`. In a Git checkout, files that Git ignores are left out. |
+
+For a `git:` input, the server resolves the branch to its current commit
+when the session starts and records that commit. In the copy, `HEAD` is a
+new branch named `ev/task/SESSION_ID` at that commit.
+
+Rules:
+
+- `NAME` is the subdirectory: 1 to 64 ASCII letters, digits, dots,
+  underscores, or dashes, starting with a letter or digit. Names must be
+  unique in a session.
+- `--input` excludes `--cwd`: the session's directory is its volume.
+- A `dir:` input that would copy your home directory, the root directory,
+  or ev's own state or configuration is refused.
+- With `--remote`, a relative `dir:` path is refused, because the server
+  would read its own directory of that name; see
+  [Remote servers](remote.md).
+
+When the session starts, ev prints its ID and where the volume is:
+
+```text
+ev: session ID; if this fails, rerun with --id ID
+ev: volume HANDLE at PATH
+```
+
+Copying can fail midway, for example when a Git fetch fails. Rerun the
+same command with `--id ID` to finish that session instead of creating
+another. The ID is bound to the inputs: the same ID with different inputs
+fails with `session id belongs to a different request`. `--id` takes the
+full ID here, not a prefix.
+
+The volume stays after the session closes, as the session's output. It is
+removed when you delete the session.
+
+## List sessions
+
+`ev sessions` prints one line per session, tab-separated, under this
+header:
+
+```text
+ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE
+```
+
+`PARENT` is the ID of the session that started this one as a subagent, or
+`-`; see [Subagents](subagents.md). `UPDATED` is in your local time zone,
+as month-day and hour:minute. Within a machine, the most recently updated
+session comes first. `TITLE` is the session's title, or else the first
+line of its first input.
+
+| Flag | Effect |
+| --- | --- |
+| `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
+| `--top-level` | Leaves out subagent sessions. |
+| `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote servers](remote.md). |
+
+```sh
+ev sessions --status approval,question --top-level
+```
+
+### Statuses
+
+```mermaid
+stateDiagram-v2
+    [*] --> provisioning: inputs or pod
+    [*] --> idle
+    provisioning --> idle: directory ready
+    idle --> running: input
+    running --> approval: tool call needs approval
+    approval --> running: decision
+    running --> question: model asks
+    question --> running: answer
+    running --> idle: turn ends
+    idle --> closed: close
+    running --> closed: close
+```
+
+| Status | Meaning |
+| --- | --- |
+| `provisioning` | The server is still preparing the session's volume or pod, or failed to. Rerunning the command with `--id` resumes the preparation. |
+| `idle` | No turn runs. The session waits for input. |
+| `running` | A turn runs. |
+| `approval` | A turn waits for you to allow or deny a tool call. |
+| `question` | A turn waits for your answer to a question from the model. |
+| `closed` | The session takes no more input. |
+
+## Resume a session
+
+`ev resume [flags] [ID|last]` opens a session in the terminal client and
+takes control of it. It needs a terminal. The client replays the
+session's history, shows an approval or a question that is still pending,
+and then follows live events.
+
+```sh
+ev resume            # the same as: ev resume last
+ev resume 3f9a       # a unique ID prefix
+ev resume --model ID # change the model from the next turn
+```
+
+`last` means the most recently updated session that is open, is not a
+subagent, and works in the current directory. `--cwd DIR` selects another
+directory for `last`. When you give an ID that the local server does not
+have and no `--remote`, ev also looks on the other machines your server
+knows.
+
+`--provider`, `--model`, and `--effort` change the setting from the next
+turn. `--permissions`, `--input`, and `--id` are refused: an existing
+session keeps its permission mode and its directory. A closed session
+cannot be resumed.
+
+Resuming does not stop a running turn. Press Esc in the client to
+interrupt it.
+
+## Continue a session from a script
+
+`ev ask --id ID|PREFIX|last PROMPT` sends one more prompt to an existing
+session instead of creating a new one, and prints the answer as `ev ask`
+does. It takes control of the session, so a terminal client that was
+attached becomes an observer.
+
+```sh
+ev ask "summarize the open TODOs in src/" 2> session.log
+ev ask --id last "now write them to TODO.md"
+```
+
+The session must be idle. Otherwise the command fails without sending the
+prompt:
+
+```text
+the session's status is STATUS; ev ask --id needs it idle; ev resume ID shows it
+```
+
+`--provider`, `--model`, and `--effort` apply here as they do for
+`ev resume`. `--cwd` and `--permissions` are refused. Without `--id`,
+`ev ask` always creates a new session, and prints its ID on standard
+error as `ev: session ID`.
+
+## Close a session
+
+**Closing stops the session's running turn and ends the shells it
+started. A closed session takes no more input and cannot be reopened.**
+Its journal, and its volume if it has one, remain until you delete it.
+
+```sh
+ev close ID
+ev close last                 # the latest open session in this directory
+ev close --cwd ~/src/app last
+```
+
+`ev close` takes exactly one ID, prefix, or `last`, and prints
+`ev: closed ID`. In the terminal client, `/close` does the same for the
+attached session.
+
+Closing does not touch a directory of yours that the session worked in.
+For a session with a volume, ev prints where the files are. For a `dir:`
+input that is a Git checkout, it also prints the command that brings the
+session's commits back into your directory:
+
+```text
+ev: the session's files are in volume HANDLE at PATH
+ev: to take its commits: git -C YOUR_DIRECTORY fetch COPY HEAD
+```
+
+Two flags decide what happens to working files that the server manages.
+Give at most one. They change nothing for a session that works in your
+own directory or in a local volume.
+
+| Flag | Pod session | Session with a server-provisioned workspace |
+| --- | --- | --- |
+| (none) | Copies the pod's files back into the volume, then removes the pod. | Removes the workspace when its Git checkout is clean; otherwise the command fails and the workspace stays. |
+| `--keep-workspace` | Refused: a pod session always keeps its volume. | Leaves the workspace in place. |
+| `--discard-workspace` | Removes the pod without copying its files back. | Removes the workspace without the cleanliness check. |
+
+**`--discard-workspace` loses work that exists only in the pod or in the
+workspace.**
+
+## Delete a session
+
+**Deleting removes the session's journal and its volume for good. It
+cannot be undone.** Take what you need from the volume first; see
+[Volumes](volumes.md).
+
+```sh
+ev sessions delete ID
+ev sessions delete --yes ID   # no confirmation; required without a terminal
+```
+
+Deleting has more guards than the other commands:
+
+- The session must be closed. An open one fails with
+  `session ID on this machine is open; ev close it first`.
+- It takes a full ID or a unique prefix, never `last`. When you give a
+  prefix and no `--remote`, the prefix must not match a session on any
+  other machine your server knows.
+- Without `--yes`, ev asks for confirmation on the terminal and deletes
+  only on `y`, `Y`, or `yes`.
+
+On success ev prints `ev: deleted ID on this machine`, or names the
+machine that held the session.
+
+## Related
+
+- [Getting started](getting-started.md): concepts, the server, and the
+  terminal client.
+- [Volumes](volumes.md): inspect, export, and remove volumes.
+- [Subagents](subagents.md): sessions that a session starts.
+- [Session commands](http-api-commands.md): the same operations over the
+  HTTP API.
+- Source: [app.rs](../crates/ev-cli/src/app.rs) implements the commands,
+  [args.rs](../crates/ev-cli/src/args.rs) parses the flags,
+  [selection.rs](../crates/ev-cli/src/selection.rs) resolves `last` and
+  prefixes, and [volumes.rs](../crates/ev-session/src/volumes.rs) builds
+  a session's volume from its inputs.

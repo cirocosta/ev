@@ -1,0 +1,259 @@
+# Getting started
+
+ev is a coding agent: a large language model reads and changes code and
+runs commands for you. This guide explains the few concepts ev is built
+on, how its server starts and stops, and how to run a first session from
+the terminal. It assumes `ev` is installed and a model provider is set
+up; the [README](../README.md) covers both.
+
+The smallest working example, from the directory you want to work in:
+
+```sh
+ev --permissions ask "explain this repository"
+```
+
+## Concepts
+
+```mermaid
+flowchart LR
+    C["Client: terminal or viewer"] -->|requests| S["ev server"]
+    S -->|events| C
+    S -->|appends| J["Session journal"]
+    S -->|calls| M["Model provider"]
+    S -->|runs| T["Tools: files, shell, ..."]
+```
+
+| Term | Meaning |
+| --- | --- |
+| Session | One unit of agent work: a conversation with the model, the tools it ran, and a working directory. A session has a 32-character hexadecimal ID. |
+| Server | The `ev serve` process. It owns every session, calls the model, and runs the tools. |
+| Journal | The session's append-only record of messages, tool calls, and approvals. The server writes it to `sessions/ID.jsonl` in the state directory. |
+| Client | A program that shows a session's events and sends requests: the terminal client (`ev`), the desktop viewer (`ev view`), or a script (`ev ask`). |
+| Turn | One run of the model on your input, including the tool calls it makes, until it stops and waits for you. |
+| Permissions | The session's permission mode, `full-access` or `ask`, fixed when the session starts. |
+| Approval | In `ask` mode, the server's request that you allow or deny one tool call before it runs. |
+
+Because the server owns the session, closing a client does not stop the
+work. You can detach from a running session and attach again later from
+the terminal or the viewer.
+
+## Permissions
+
+**A session starts in `full-access` unless you pass `--permissions ask`.
+Neither mode is a sandbox: tools run with the access of the account that
+runs the server.**
+
+In `full-access`, the model's tool calls run without asking. In `ask`,
+the server requests your approval before a tool call that has an effect,
+such as running a shell command, stopping a shell, or writing or editing
+a file. Calls that only read, such as reading or searching files, run
+without an approval.
+
+You cannot change the mode of an existing session. `ev resume` and
+`ev ask --id` refuse the flag:
+
+```text
+--permissions applies when a session starts; an existing session keeps its own
+```
+
+## The ev server
+
+You do not start the server yourself. A command that needs the local
+server connects to its Unix socket; when no server listens there, the
+command starts `ev serve` in the background, waits up to 15 seconds for it
+to answer, and continues. The server keeps running after the command
+exits.
+
+| Command | Effect |
+| --- | --- |
+| `ev serve` | Runs the server in the foreground. Use it to see the server's output directly or to pass network flags; see [Remote servers](remote.md). |
+| `ev stop` | Asks the local server to shut down and waits up to 15 seconds for it to exit. Succeeds when no server runs. |
+| `ev restart` | Stops the local server and starts a new one. Refuses when sessions have active work. |
+| `ev restart --force` | Restarts even with active work. |
+
+**`ev stop` and `ev restart --force` do not check for active work. They
+cut short running turns, sessions that wait for an approval or an answer,
+and the shells that sessions started.** The journals stay, so you can
+resume those sessions after the server starts again. Plain `ev restart`
+refuses instead:
+
+```text
+the local server has active work; finish it or use ev restart --force
+```
+
+Only one server can own a state directory. A second `ev serve` on the
+same directory fails with `another ev server owns this state directory`.
+
+After you install a new build, the next command that uses the local
+server replaces a server of another build, but only when no session has
+active work. Otherwise the old server keeps running until you run
+`ev restart`. A build made from a checkout with uncommitted changes never
+replaces a running server this way. A server that speaks another API
+version is not replaced either; the command fails and tells you to run
+`ev stop`.
+
+### Where state and configuration live
+
+| Variable | Default | Holds |
+| --- | --- | --- |
+| `EV_STATE` | `~/.local/state/ev` | Server state: the socket, the lock, the log, journals, and volumes. |
+| `EV_HOME` | `~/.ev` | Configuration, including `settings.json`; see [Providers](providers.md). |
+
+A relative value is resolved against the current directory. The client
+and the server it starts use the same two directories, so setting both
+variables gives you a separate ev instance with its own server and
+sessions.
+
+Files in the state directory that you may need:
+
+| Path | Purpose |
+| --- | --- |
+| `ev.sock` | The Unix socket that local clients connect to. Only your account can use it. |
+| `server.lock` | The lock that marks the directory as owned by a running server. |
+| `server.log` | Output of a server that a command started in the background. Read it when the server does not start or stop in time. |
+| `sessions/` | One journal per session, `ID.jsonl`. |
+| `volumes/` | Session directories that the server owns; see [Volumes](volumes.md). |
+
+A Unix socket path has a short length limit. If the server reports that
+the path is `too long for a Unix socket`, set `EV_STATE` to a shorter
+directory.
+
+## A first interactive session
+
+1. Change to the directory you want the agent to work in.
+2. Start a session. The prompt is optional; without it, ev waits for your
+   first message.
+
+   ```sh
+   ev --permissions ask "explain this repository"
+   ```
+
+3. Read the first two lines. They name the session and its directory, in
+   this form:
+
+   ```text
+   ev session ID | DIRECTORY
+   /help lists commands; Ctrl-D detaches
+   ```
+
+4. Type a message at the `> ` prompt and press Enter. The line above the
+   prompt shows what the session is doing: streamed text, the running
+   tool, or the number of queued inputs.
+5. When the prompt changes to `approve [y/N]> `, a tool call waits for
+   you. The line above it reads `TOOL requests approval: EFFECT`. Type
+   `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
+   Esc denies it. Any other text is refused and kept as your draft.
+6. When the prompt changes to `answer [blank skips]> `, the model asked
+   you a question. Type an option number, several numbers separated by
+   commas when the question allows it, or an answer in your own words. An
+   empty line skips the question.
+7. Press Ctrl-D on an empty line to detach. ev prints the command that
+   returns to the session, for example `ev resume ID`.
+
+Detaching stops nothing. If a turn is running, it keeps running on the
+server. To stop the work, press Esc before you detach, or close the
+session with `/close` or `ev close`; see [Sessions](sessions.md).
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| Enter | Sends the draft. During a turn, the input steers: the model receives it at its next step, and tool calls that have not started are skipped. |
+| Tab | Sends the draft as a queued input: it runs as its own turn after the current one ends. |
+| Ctrl-J, Alt-Enter, Shift-Enter | Inserts a newline. |
+| Esc | Denies a pending approval; otherwise interrupts the running turn. |
+| Up, Down | Recalls earlier inputs of this client, up to 100. |
+| Ctrl-C | Clears the draft. On an empty draft, detaches. |
+| Ctrl-D | On an empty draft, detaches. |
+| Ctrl-Z | Suspends the client, as in a shell. |
+| Ctrl-A, Ctrl-E | Moves to the start or end of the line. |
+| Ctrl-W, Ctrl-U, Ctrl-K | Deletes the word before the cursor, the text before it, or the text after it. |
+
+When no turn runs, Enter and Tab do the same thing: they start a turn. A
+message can hold at most 1 MB of text.
+
+### Commands
+
+A line that starts with `/` is a command for the client, not text for the
+model. Start the line with a space to send it as text instead.
+
+| Command | Effect |
+| --- | --- |
+| `/help` | Lists keys and commands. |
+| `/quit`, `/exit` | Detaches. |
+| `/close` | Closes the session and exits. |
+| `/new` | Starts another session in the same directory with the same settings and switches to it. |
+| `/resume [ID]` | Without an ID, lists sessions. With an ID or unique prefix, switches to that session. |
+| `/provider [NAME [MODEL]]`, `/model [ID]`, `/effort [LEVEL]` | Shows the setting, or changes it from the next turn; see [Providers](providers.md). |
+| `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
+| `/plan [on\|off\|implement]` | Toggles plan mode, or starts the implementation of a presented plan. |
+| `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
+| `/voice [status\|mute\|unmute\|off]` | Controls voice input for the session. |
+
+### When another client controls the session
+
+One client at a time controls a session; the others observe. The
+terminal client takes control when it attaches. If another client takes
+control afterwards, yours prints:
+
+```text
+ev: another client controls this session; Enter on a draft takes control and keeps the draft
+```
+
+Press Enter with text in the draft to take control back, then Enter again
+to send it.
+
+### Tool output
+
+The terminal client shows tool calls in a compact form. Pass
+`--compact=false` to see expanded tool output.
+
+## One-shot and scripted use
+
+`ev ask` runs one prompt in a new session and exits when the turn, and
+any subagents it started, are done. It needs no terminal.
+
+```sh
+ev ask "list the public functions in src/lib.rs" > answer.txt
+git diff | ev ask "review this diff"
+```
+
+`ev ask` writes the model's text to standard output, and everything else,
+including the line `ev: session ID`, to standard error. It reads the
+prompt from standard input when you give none as arguments; the limit
+there is 2 MiB. Put `--` before prompt text that starts with `-`.
+
+No person attends an `ev ask` session, so it cannot approve anything.
+With `--permissions ask`, each call that needs approval is refused and
+reported on standard error, and a question from the model is left blank:
+
+```text
+ev: refused TOOL: no one attends this session to approve it
+```
+
+Ctrl-C or SIGTERM interrupts the turn, and `ev ask` then ends as that
+signal ends a process. A second signal ends it without waiting for the
+server. The session stays open; `ev ask --id` continues it, and
+`ev resume ID` opens it in the terminal client. [Sessions](sessions.md)
+explains both.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The turn finished. |
+| 1 | The turn did not finish, or ev could not run it. |
+| 2 | The command line was wrong. |
+
+`ev PROMPT` without a terminal on standard input and output behaves like
+`ev ask PROMPT`. For a yes-or-no answer with an exit status a script can
+test, see [ev decide](decide.md).
+
+## Related
+
+- [Sessions](sessions.md): session flags, inputs, listing, resuming,
+  closing, and deleting.
+- [Providers](providers.md): model providers and `settings.json`.
+- [Tools](tools.md): what the model can do in a session.
+- [Viewer overview](ev-view/README.md): the desktop viewer.
+- Source: [paths.rs](../crates/ev-cli/src/paths.rs) starts and stops the
+  server, [lib.rs](../crates/ev-server/src/lib.rs) runs it, and
+  [terminal.rs](../crates/ev-cli/src/terminal.rs) is the terminal client.
