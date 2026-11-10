@@ -68,8 +68,16 @@ fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppCo
         cx.bind_keys(bindings());
         cx.bind_keys(crate::editor::bindings());
     });
-    let text = include_str!("../../../../docs/ev-view/commands.md");
-    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text.into(), 1, cx));
+    // its own text: a guide's matches move whenever the guide is edited.
+    // long rows wrap, so a match's line and its display row differ.
+    let text: String = (1..=300)
+        .map(|row| match row {
+            99 | 132 | 251 => "| Cmd-F | find |\n".to_owned(),
+            row if row % 7 == 0 => "wrapped filler ".repeat(20) + "\n",
+            _ => "filler\n".to_owned(),
+        })
+        .collect();
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
     cx.simulate_resize(size(px(900.), px(653.)));
     cx.update(|window, cx| editor.update(cx, |editor, cx| editor.open_find(window, cx)));
     cx.simulate_input("Cmd-F");
