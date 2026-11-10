@@ -97,6 +97,17 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             ] {
                 h.call("shell", json!({"command":format!("cargo test --example {id}")}), Some(json!({"text":json!({"id":id,"running":background,"exit_code":exit,"output":"test sample ... ok\n"}).to_string(),"facts":{"shell":{"id":id,"exit_code":exit,"background":background,"duration_ms":240,"output_lines":1,"output_bytes":19}}})));
             }
+            // multiline scripts preview operations, not their first physical line.
+            h.call(
+                "shell",
+                json!({"command":"set -euo pipefail\ncargo fmt --check\ncargo test -p ev-view --bin ev-view\ncargo clippy --all-targets"}),
+                Some(json!({"text":json!({"id":"sh4","running":false,"exit_code":0,"output":"Synthetic checks passed\n"}).to_string(),"facts":{"shell":{"id":"sh4","exit_code":0,"duration_ms":1250}}})),
+            );
+            h.call(
+                "shell",
+                json!({"command":"python3 - <<'PY'\nprint('synthetic heredoc')\nPY"}),
+                Some(json!({"text":json!({"id":"sh5","running":false,"exit_code":0,"output":"synthetic heredoc\n"}).to_string(),"facts":{"shell":{"id":"sh5","exit_code":0}}})),
+            );
             h.call("experiment", json!({"command":"cargo test --lib","hypothesis":"the target stays readable","expected":"all cases pass"}), Some(json!({"text":"Synthetic launch failure","failed":true})));
         }
         2 => {

@@ -90,8 +90,27 @@ started the process, so one command has one surface. A later report keeps
 its own row only when it failed, was interrupted or skipped, or carries
 test results or attachments.
 
-The surface starts folded to a header with the first line of the command.
-Open it to see the command, its output, and a status:
+The surface starts folded to a structural preview of the script: up to
+three top-level statements in source order, separated by `; `. A leading
+`set -e`, `set -u`, `set -x`, or `set -o pipefail` (and clusters of
+those) is setup, so it is not the preview; the expanded surface still
+shows the exact command. If nothing but that setup remains, the surface
+keeps its first line. `&&`, `||` and pipelines stay in the preview, and
+a trailing `&` ends its statement, so the next statement follows after a
+space rather than a `; `. Supported forms summarize: a standalone loop,
+conditional or function definition with a one-line header shows that
+header and an ellipsis, and a heredoc shows only the invoking command. A
+script with more statements ends with `+N more`, which is never cut; a
+body cut to fit the line ends with an ellipsis, before that count when
+both appear. A multiline header or body that the preview cannot read
+with confidence falls back rather than joining lines: a standalone
+`for f in a b` with `do … done` below it, or `if true` with `then … fi`
+below it, keeps the first-line fallback. In the terminal surface title,
+that fallback may also keep a `+N lines` suffix. Input that cannot be
+previewed faithfully, such as malformed syntax, an inline comment inside
+a multiline construct, a compound form inside a larger statement, or a
+script over 16 KiB, also falls back to its first line. Open the surface
+to see the command, its output, and a status:
 
 | Status | Meaning |
 | --- | --- |
