@@ -195,7 +195,10 @@ from the `session` field or from standard error.
 Jev calls draw on the hourly budget of the Decisions role, 20 by
 default. The server counts every `decide`, `verify_claim`, and
 `rank_evidence` call and every goal audit, from all sessions, against
-the same budget over the last 60 minutes. The count is kept in memory
+the same budget over the last 60 minutes. While the role is enabled, the
+server also sends the last finished turn of each idle top-level session
+to Jev for an audit, in the background, against that budget; see
+[Goals](goals.md). The count is kept in memory
 and starts again when the server restarts. When the budget is used up,
 the tool fails with `the hourly Decisions budget is exhausted` and the
 command exits 3.
@@ -249,6 +252,9 @@ environment disables it regardless of the saved settings.
 and the routes.
 
 ## Goals use the same judge
+
+[Goals](goals.md) is the full guide. This section says what goals share
+with `ev decide`.
 
 A goal is an objective that a session keeps working toward across turns.
 In an interactive terminal session, `/goal OBJECTIVE` sets one, and

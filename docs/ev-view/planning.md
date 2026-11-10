@@ -196,6 +196,8 @@ The viewer has no control for the turn budget. To raise it, send a
 
 A goal does not need Plan mode. `/goal <objective>` in the composer
 starts one directly, with the same judge, budget, and header.
+[Goals](../goals.md) covers goals on their own: what the judge sees, the
+turn budget, and every way a goal pauses.
 
 ## For contributors
 
