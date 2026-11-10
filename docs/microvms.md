@@ -9,8 +9,11 @@ in your account.
 
 ```sh
 ev vm doctor                       # check KVM access and setup tools
+mkdir -p ~/vm                      # the parent of the state directory
 ev vm up --state ~/vm/one          # blocks while the VM runs
 ```
+
+ev creates the state directory itself, but not its parent.
 
 From a second terminal, once the first prints `ev vm: guest ready`:
 
@@ -23,9 +26,15 @@ ev vm shutdown --state ~/vm/one    # ask the guest to stop cleanly
 credentials, settings, or journals.** The Firecracker configuration that ev
 writes has a root disk and one vsock device, and the guest's init script
 brings up only the loopback interface. `ev vm up` says so when the guest is
-ready: `no host credentials or network were inherited`. A session in the
+ready: `no host credentials or network were inherited`. The CLI also does
+not send your shell's environment variables to the guest. A session in the
 guest therefore has no route to a model provider, and ev does not set one
-up for you.
+up for you: you can create sessions, list them, and read and write the
+guest's files, but a prompt cannot get a model's answer.
+
+**The guest's ev server treats every connection through `client.sock` as a
+local caller, with no restrictions.** The state directory's mode `0700`
+is what limits `client.sock` to your account.
 
 ## Requirements
 
@@ -35,7 +44,7 @@ changes nothing on the host:
 
 | Check | Why |
 | --- | --- |
-| x86_64 host | `ev vm up` prepares guests for Linux x86_64 only |
+| x86_64 host | `ev vm up` prepares guests for Linux x86_64 only; otherwise `automatic guest preparation currently supports Linux x86_64 only` |
 | Read and write access to `/dev/kvm` | Firecracker needs KVM |
 | `curl` | downloads the pinned boot assets |
 | `ldd` | finds the libraries that `ev` and `bash` need in the guest |
@@ -67,10 +76,11 @@ and logs`.
 `ev vm up` does the following:
 
 1. Takes an exclusive lock on the state directory.
-2. On first use, downloads Firecracker v1.17.0, a kernel, and an Alpine
-   Linux minimal root file system into the cache directory. Each download
-   has a pinned SHA-256 in [image.rs](../crates/ev-vm/src/linux/image.rs)
-   and is refused if it does not match.
+2. On first use, downloads Firecracker v1.17.0, a Linux 6.18.51 kernel,
+   and the Alpine Linux 3.24.2 minimal root file system into the cache
+   directory, over HTTPS with `curl`. Each download has a pinned SHA-256
+   in [image.rs](../crates/ev-vm/src/linux/image.rs) and is refused if it
+   does not match. A download may be at most 64 MiB and take 2 minutes.
 3. Builds a 512 MiB ext4 base image that holds the Alpine files, the `ev`
    executable that is running the command, the host's `bash`, and the
    shared libraries both need.
@@ -81,7 +91,21 @@ and logs`.
    connection to the guest over vsock. At most 32 connections are relayed
    at a time.
 7. Waits up to 60 seconds for the guest's ev server to answer, then prints
-   how to connect.
+   how to connect: `--remote vm:DIR --cwd /work`.
+
+The guest keeps the `ev` executable that prepared its state directory. If
+you upgrade ev on the host to a build with another API version, the next
+`ev vm up` on that directory fails with `guest speaks API N, expected M`.
+Use a new state directory for the new build.
+
+| Message | Cause |
+| --- | --- |
+| `PATH must be private, owned, and not linked` | The state or cache directory, or a file in it, is not yours alone. A directory that you made with `mkdir` usually needs `chmod 700`. |
+| `VM state is already owned: ...` | Another `ev vm up`, `run`, or `recover` holds the state directory. |
+| `guest setup command failed: ...` | A download or `mkfs.ext4` failed or ran for more than 3 minutes; `setup.log` has its output. |
+| `cached NAME SHA-256 mismatch; move it aside before retrying` | A file in the cache directory is damaged. |
+| `guest ev readiness timed out; inspect retained VMM log` | The guest's server did not answer in 60 seconds; read `vmm-N.log`. |
+| `guest exited before its ev server became ready; inspect VMM log` | The guest stopped during boot. |
 
 Inside the guest, the init script starts `ev serve --tailscale=false` in
 `/work`, with state in `/data/state` and configuration in `/data/home`.
@@ -115,11 +139,16 @@ socket and returns when Firecracker acknowledges the request. It prints
 `ev vm up` guest, the init script then stops the ev server, syncs the disk,
 remounts it read-only, and reboots, which makes Firecracker exit. The
 supervising `ev vm up` reports an error if the VMM exits with code 0 but
-the guest never logged that synchronized shutdown.
+the guest never logged that synchronized shutdown: `guest exited without
+a synchronized shutdown report; inspect its VMM log`. When no VMM of the
+state directory is alive, `ev vm shutdown` fails with `no recorded live VM
+to shut down`.
 
 **`ev vm stop` and Ctrl-C in the supervising terminal kill the VMM without
 telling the guest. Data that the guest had not written to disk is lost.**
-Prefer `ev vm shutdown`.
+Prefer `ev vm shutdown`. After a kill, the supervising command prints the
+state record with `exit_code` set to `null` and fails with the `VMM did
+not exit successfully` message above.
 
 ### Recovering an interrupted launch
 
@@ -160,7 +189,7 @@ The state record has these fields:
 | `boot_id` | The host boot during which the launch started. |
 | `pid`, `start_ticks` | Identity of the VMM process, when one started. |
 | `exit_code` | The VMM's exit code, when it exited with one. |
-| `disk_prepared` | Whether the private disk existed for this launch. |
+| `disk_prepared` | Whether the launch had, or created, the private disk. |
 | `config` | The config the launch used. |
 
 A state directory is tied to its config. A launch with a different config

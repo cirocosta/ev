@@ -54,9 +54,13 @@ Rules that apply to inputs:
 - `COMMIT` is a full 40-character lowercase hexadecimal ID in the history
   of `BRANCH`. Without it, the server resolves the branch tip once, when
   the session is created.
-- A `volume:` input needs a settled source. If an open session owns or
-  works in that volume, the request fails with `close session ID before
-  using its volume`.
+- A `volume:` input needs a settled source: no open session owns the
+  volume or works in it. Otherwise the request fails with `close session
+  ID before using its volume`. For a closed pod session whose last copy
+  from the pod failed, it fails with `close session ID again to copy its
+  pod's workspace back first`.
+- A `git:` input always names a branch. A `volume:` path, when given, is a
+  directory in that volume.
 - A relative `dir:` path is relative to the directory where you run `ev`,
   and works only with your local server.
 - `--input` excludes `--cwd`.
@@ -88,6 +92,11 @@ as one input named `checkout`. A local server copies the directory itself.
 For a server on another machine, the CLI uploads the directory, without
 the files that Git ignores, as a temporary volume and removes that volume
 once the session has its own copy. See [Remote work](remote.md) for pods.
+
+The CLI refuses to send `/` or a directory that contains your home
+directory: `sending DIR would send your whole home directory; run from a
+project directory or name inputs with --input`. A retry with `--id` reuses
+the upload of the first attempt.
 
 ## Inspect and manage volumes
 
@@ -125,8 +134,10 @@ Labels record where a volume came from:
 output. It refuses to write to a terminal: `export writes a tar stream;
 redirect it to a file`. The stream keeps modification times and ends with
 the marker line `ev-archive-end` after the tar trailer, which is how an
-importing server tells a complete stream from a cut one. The volume must be
-settled, as for a `volume:` input.
+importing server tells a complete stream from a cut one. A tar reader
+stops at the trailer, before the marker. The volume must be settled, as
+for a `volume:` input. If the export fails midway, the stream ends without
+a trailer and the command fails with `export: ...`; discard the file.
 
 ### Transfer between servers
 
@@ -135,6 +146,13 @@ a volume from another server. `MACHINE` is a saved remote or a machine
 from `ev machines`. The copy keeps the handle and labels and adds the label
 `origin=MACHINE`, then the command prints the handle. Pulling a handle
 that already exists with the same labels returns the existing volume.
+
+| Message | Cause |
+| --- | --- |
+| `machine "NAME" is not reachable` | The pulling server knows no remote or machine of that name. It reads its own `remotes.json` and machine list, not yours. |
+| `the volume is already on this machine` | `MACHINE` names the pulling server itself. |
+| `volume handle belongs to a different spec` | A volume with that handle and other labels exists here, for example one pulled earlier under another machine name. |
+| `the volume archive has no end marker; upgrade the ev server it came from` | The other server runs an older ev. |
 
 The pulling server uses its own credentials to reach `MACHINE`, so it
 accepts the request only from a caller on its own machine. After you close
@@ -172,8 +190,8 @@ you need its files.** The command takes a full ID or a unique prefix, not
 ev sessions delete or the viewer`. It also refuses a volume that an open
 session works in, and answers `the volume is being copied or exported;
 retry` while a reader holds it. Cached Git volumes and pulled volumes have
-no owner, so you can remove them at any time; the server creates a Git
-cache again when a session needs it.
+no owner on this server, so you can remove them at any time; the server
+creates a Git cache again when a session needs it.
 
 For a `dir:` input that is a Git checkout, `ev close` on the local server
 also prints a `git fetch` command that takes the session's commits back
