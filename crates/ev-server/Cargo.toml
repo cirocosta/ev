@@ -17,7 +17,7 @@ ev-mcp = { path = "../ev-mcp" }
 ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
 fs2 = "0.4"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }
 crc32fast = "1"
 http-body = "1"
 http-body-util = "0.1"
