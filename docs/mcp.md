@@ -72,7 +72,10 @@ When a result has `structuredContent` that its text does not repeat, ev
 appends it as JSON. ev answers every request that a server sends to the
 client with the error `server-initiated requests are not supported`.
 
-A session that runs in a pod ([remote.md](remote.md)) has no MCP tools.
+Two kinds of session have no MCP tools: a session that runs in a pod
+([remote.md](remote.md)), and a session on a `claude` provider
+connection, where Claude Code runs its own tools
+([providers.md](providers.md)).
 
 ## Where the server runs
 
@@ -152,7 +155,11 @@ single hyphens or underscores.
 
 Keep secrets out of these files. `bearer_env`, `header_env`, and
 `oauth.client_secret_env` name variables that ev reads from the ev
-server's environment; a missing or empty variable fails the connection. An
+server's environment; a missing or empty variable fails the connection,
+for example with `MCP bearer environment variable NAME is missing or
+empty`. The server keeps the environment it started with: export the
+variable in the shell that starts the server, or run `ev restart` from a
+shell that has it. An
 `Authorization` header is accepted only in `header_env`, without
 `bearer_env` and `oauth`. Protocol headers such as `Host`, `Accept`,
 `Content-Type`, and `Mcp-Session-Id` are rejected.
@@ -211,7 +218,17 @@ definition.
 3. Run `ev mcp trust approve NAME FINGERPRINT` with the fingerprint from
    step 1.
 
-`ev mcp trust reject NAME FINGERPRINT` records a refusal instead. ev stores
+```mermaid
+stateDiagram-v2
+    [*] --> unapproved: definition appears in .mcp.json
+    unapproved --> approved: ev mcp trust approve
+    unapproved --> rejected: ev mcp trust reject
+    approved --> unapproved: definition edited
+    rejected --> unapproved: definition edited
+```
+
+`ev mcp trust reject NAME FINGERPRINT` records a refusal instead, and a
+later decision on the same fingerprint replaces an earlier one. ev stores
 decisions in `~/.ev/mcp-trust.json`, keyed by the working directory's real
 path, the name, and the fingerprint. Any edit to the definition changes the
 fingerprint, so the server is `unapproved` again until you approve the new
@@ -235,7 +252,9 @@ browser runs on another machine, paste the final redirected URL into the
 command's terminal. The command waits up to 300 seconds. Tool calls never
 start a sign-in: they use the saved credentials, refresh them when they
 expire, and otherwise fail with `MCP OAuth credentials missing; run ev mcp
-auth NAME`.
+auth NAME`. A project server must be approved before you can sign in to
+it; otherwise the command fails with `MCP OAuth server missing, disabled
+or unapproved`.
 
 `ev mcp auth` and `ev mcp logout` run in your terminal, not in the ev
 server, so they refuse `--remote`. Run them on the machine that runs the ev
@@ -279,11 +298,19 @@ its reply counts them in `omitted_matches`.
 | Error ends with | Meaning |
 | --- | --- |
 | `the call was not sent` | Nothing ran on the server. |
+| `call failed: REASON`, with nothing after the reason | The server received the call and answered with an error. |
 | `outcome may be unknown, do not blindly repeat` | The call was sent and the reply was lost or late. Check the server's state first. |
 | `ev connects again next turn` | The connection failed or was closed; ev does not reconnect during this turn. |
 | `tool schema changed; inspect configuration and reselect the tool` | The server now lists a different schema than the one selected. |
 
 A `stdio` server that exits between calls is started again once per turn.
+
+Two errors come before any call. `MCP command not found on the session
+PATH` means that the ev server's `PATH`, with the definition's `env`
+applied, has no executable of that name: give `command` as an absolute
+path or set `PATH` in `env`. `MCP server unavailable or not trusted`
+means that the server is disabled, not approved, or not defined for the
+session's working directory.
 
 ## Source
 

@@ -59,6 +59,12 @@ Capacity counts facts that are not forgotten. A full scope refuses a new
 fact with `this scope holds 200 facts; forget or merge some first` (for a
 session, `this session holds 100 facts; forget some first`).
 
+Two kinds of session differ. A session on a `claude` provider connection
+gets recall but no `memory` tool, because Claude Code runs its own tools
+there; see [providers.md](providers.md). In a session with no project,
+the tool refuses a `project` fact with `the store holds machine and
+project facts, not session facts`.
+
 ## Recall
 
 Before each request to the model, ev gathers the session's facts, its
@@ -77,8 +83,10 @@ your message, then the most recently updated.
 
 | Recall | Shows | Budget |
 | --- | --- | --- |
-| First in a session, and first after compaction | The best-ranked facts, matching or not | 6 KiB of fact text; 3 KiB in a child session; at most 40 facts |
+| First in a session, and first after compaction | The best-ranked facts, matching or not | 6 KiB; 3 KiB in a child session; at most 40 facts |
 | Later | Only facts not shown yet that are pinned or match the latest input | 2 KiB; at most 40 facts |
+
+Each fact counts as the bytes of its text plus 23 toward the budget.
 
 Compaction is the step that replaces an old part of a long conversation
 with a summary; the facts shown before it are shown again. A later recall
@@ -135,23 +143,38 @@ enabled and within the role's hourly budget; see
 A scope is examined again only after its facts change, and at most once
 every 6 hours after a successful run.
 
+```mermaid
+flowchart LR
+    F["Facts of one scope"] --> M["Background model"]
+    M -->|"JSON plan"| R["Consolidation routine"]
+    R -->|"merge, rewrite"| S["New fact versions"]
+    R -->|"forget, promote"| P["Proposal"]
+    P -->|"you accept"| S
+```
+
 What the routine may do depends on how much a mistake would cost:
 
 | Plan entry | Machine and project facts | Session facts |
 | --- | --- | --- |
-| Merge overlapping facts into one | Applied | Ignored |
+| Merge overlapping facts into one | Applied, except when two of the facts are pinned | Ignored |
 | Rewrite an unclear or contradicted fact | Applied, except to a pinned fact | Ignored |
-| Forget an obsolete fact | Proposed to you, never for a pinned fact | Proposed to you |
-| Promote a fact to `project` or `machine` | Not applicable | Proposed to you |
+| Forget an obsolete fact | Proposed to you, never for a pinned fact | Proposed to you, never for a pinned fact |
+| Promote a fact to `project` or `machine` | Not applicable | Proposed to you, unless the target already holds a similar fact |
+
+A merge keeps one fact with the merged text and forgets the others with
+the reason `merged into ID`. When one of the merged facts is pinned, it
+is the one that stays.
 
 An applied change is a new version like any other, attributed to the
 routine with its reason, so you can read it in the fact's history and
 revert it. The routine skips an entry when the fact changed after the
-model read it.
+model read it. One plan can hold at most 64 entries.
 
 A proposal waits until you accept or reject it. The server raises a
 notification while proposals are open. Accepting a proposal applies the
-change; rejecting it changes nothing.
+change; rejecting it changes nothing. The routine does not propose the
+same change to the same fact again while an earlier proposal is open or
+after you rejected it.
 
 ## Sync between machines
 
@@ -172,8 +195,10 @@ Machine and project memory live in the server's state directory,
 | `proposals.jsonl` | Proposals and the decisions on them. |
 | `.lock` | Held by the running ev server, the store's only writer. |
 
-Each line is one JSON version of at most 64 KiB. The files are
-append-only. Session facts are `memory` events in the session's journal;
+Each line is one JSON version of at most 64 KiB, except that a merge
+writes its versions together as one line, `{"consolidation": [...]}`, of
+at most 1 MiB, so that a merge is stored whole or not at all. The files
+are append-only. Session facts are `memory` events in the session's journal;
 see [architecture.md](architecture.md).
 
 ## Inspect and remove facts
@@ -197,7 +222,7 @@ Clients use these HTTP routes, described in
 | `GET /v1/memory/facts/ID/history` | Every version of a fact. |
 | `POST /v1/memory/facts/ID/revert` | Return a fact to an earlier version. |
 | `GET /v1/memory/proposals` | Open proposals. |
-| `PUT /v1/memory/proposals/ID/decision` | Accept or reject a proposal. |
+| `PUT /v1/memory/proposals/ID/decision` | Accept or reject a proposal. Body: `{"accept": true}` or `{"accept": false}`. |
 
 **Forgetting does not erase.** A forgotten fact stops reaching the model,
 but its versions stay in the file and in its history, and it can be

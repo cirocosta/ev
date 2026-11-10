@@ -75,6 +75,20 @@ these fails the run with exit status 3:
 | A Jev tool was called from a code mode script | `the session asked Jev from a script; ev decide takes one direct call` |
 | The answer is malformed, for example probabilities that do not sum to 1 | `Jev could not decide: ...` |
 
+When there is no answer, the message ends with a hint about the cause.
+If the session was not offered the `decide` tool, it ends with `ev
+decide needs the Decisions role enabled, with its credentials, in
+Settings > Defaults or over the HTTP API; see docs/decide.md`. If the
+tool was offered, it ends with `decide was offered; see docs/decide.md`,
+and the text after `Jev could not decide:` is the tool's own error:
+
+| Tool error contains | Cause |
+| --- | --- |
+| `jev did not answer; try again later` | The Jev service did not reply within 20 seconds |
+| `jev answered with HTTP status N; check Decisions credentials or try again later` | The service refused the request; a wrong API key is the usual cause |
+| `the hourly Decisions budget is exhausted` | See [the budget](#use-in-scripts-and-continuous-integration) |
+| `decide needs nonempty state text of at most 32768 UTF-8 bytes` | The agent sent no evidence, or too much |
+
 ## Usage
 
 ```text
@@ -94,13 +108,22 @@ characters.
 | `--remote NAME` | Run on a remote server instead of the local one |
 | `--provider NAME`, `--model ID`, `--effort LEVEL` | The model that investigates. Jev itself is fixed. |
 | `--permissions full-access\|ask` | Permission mode of the session |
-| `--input ...`, `--pod POOL`, `--on ...`, `--image IMAGE` | Session inputs and pod placement |
+| `--input ...` | Session inputs |
 | `--id ID` | Session ID, accepted only together with `--input`, `--pod`, or `--on` |
 | `--` | Ends the flags; what follows is question text |
 
 [Sessions](sessions.md) describes these flags in full. `ev decide
 --help` is a usage error, exit status 2: the command never exits 0
 without a yes.
+
+Two kinds of session cannot answer, because they are never offered the
+`decide` tool, and the command exits 3:
+
+- A pod session. The command accepts `--pod`, `--on`, and `--image`,
+  but a session that runs in a pod has only the core tools.
+- A session on a `claude` connection, which runs Claude Code's own
+  tools. Pass `--provider` with another connection when `claude` is your
+  `work` connection.
 
 ## Output
 
@@ -170,9 +193,12 @@ agent reached its evidence, open it with `ev resume ID`, using the ID
 from the `session` field or from standard error.
 
 Jev calls draw on the hourly budget of the Decisions role, 20 by
-default. The server counts `decide` tool calls and goal audits against
-the same budget. When it is used up, the tool fails with `the hourly
-Decisions budget is exhausted` and the command exits 3.
+default. The server counts every `decide`, `verify_claim`, and
+`rank_evidence` call and every goal audit, from all sessions, against
+the same budget over the last 60 minutes. The count is kept in memory
+and starts again when the server restarts. When the budget is used up,
+the tool fails with `the hourly Decisions budget is exhausted` and the
+command exits 3.
 
 ## Enable the Decisions role
 
@@ -233,8 +259,8 @@ resuming a goal while the Decisions role is unavailable fails with:
 goals need a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md
 ```
 
-After each turn that ends with the goal still active and nothing queued,
-the server sends Jev the objective, your later messages, and a bounded
+After each turn that ends with the goal still active, nothing queued,
+and no delegated work pending, the server sends Jev the objective, your later messages, and a bounded
 selection of recent assistant messages and tool results. Jev answers
 whether the work should finish, continue, wait for you, or is blocked.
 The server maps that to a verdict:
