@@ -1444,10 +1444,16 @@ mod tests {
             e.publish(false);
             states += take(&mut e, &mut attachment);
         }
-        // the loop may end on the turn that published.
-        feed(&mut e, b"\rowed");
-        e.publish(false);
-        states += take(&mut e, &mut attachment);
+        // the loop may end on the turn that published, and a pause of a
+        // frame lets the next one publish too: feed until one is held.
+        for _ in 0..1_000 {
+            feed(&mut e, b"\rowed");
+            e.publish(false);
+            states += take(&mut e, &mut attachment);
+            if e.dirty {
+                break;
+            }
+        }
         // the allowance of a quiet terminal, then one state per interval.
         let steady = start.elapsed().as_nanos() / FRAME.as_nanos();
         assert!(states >= 2, "{states}");
@@ -2126,8 +2132,6 @@ mod tests {
         ]))).unwrap();
         // until the guard is installed, the job has default HUP/TERM handling.
         let output = read_marker(&mut pty, "JOB_READY");
-        let foreground = nix::unistd::tcgetpgrp(pty.master.as_fd()).unwrap();
-        let mut guard = GroupGuard(Some(foreground));
         let text = String::from_utf8_lossy(&output);
         let shell_pid = text
             .lines()
@@ -2136,11 +2140,18 @@ mod tests {
             .trim()
             .parse::<i32>()
             .unwrap();
-        assert_ne!(
-            foreground.as_raw(),
-            shell_pid,
-            "job must not share shell's process group"
-        );
+        // the job prints from the background; the shell's `fg` hands it
+        // the terminal only after, so wait for the foreground to move.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let foreground = loop {
+            let group = nix::unistd::tcgetpgrp(pty.master.as_fd()).unwrap();
+            if group.as_raw() != shell_pid {
+                break group;
+            }
+            assert!(Instant::now() < deadline, "fg never took the terminal");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let mut guard = GroupGuard(Some(foreground));
         println!("owned fixture shell pgid={shell_pid}, foreground pgid={foreground}");
         assert!(killpg(foreground, None).is_ok());
         assert_eq!(pty.write(b"go\n").unwrap(), 3);
