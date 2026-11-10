@@ -618,7 +618,7 @@ impl Manager {
     /// listing keeps for it.
     pub fn listed(&self, id: &str) -> Result<Arc<Value>> {
         match self.describe_kept_as(id, false, None) {
-            Some(summary) => summary,
+            Some(summary) => summary.map(|(summary, _)| summary),
             None => self.describe_cold(id).map(|(_, summary)| summary),
         }
     }
@@ -627,7 +627,7 @@ impl Manager {
     /// journal's metadata when nothing is kept for it.
     fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
         let summary = self.describe_kept_as(id, false, None)?;
-        Some(summary.and_then(|summary| {
+        Some(summary.and_then(|(summary, _)| {
             // a damaged journal's row answers as its fold did.
             match summary.get("damaged").and_then(Value::as_str) {
                 Some(damage) => Err(SessionError::invalid(damage)),
@@ -643,7 +643,7 @@ impl Manager {
         id: &str,
         trusted: bool,
         mut shared: Option<&mut Shared>,
-    ) -> Option<Result<Arc<Value>>> {
+    ) -> Option<Result<(Arc<Value>, Head)>> {
         if let Err(error) = validate_id(id) {
             return Some(Err(error));
         }
@@ -655,14 +655,15 @@ impl Manager {
                 version: session.summary_version.load(Ordering::Acquire),
                 shells: session.shells().iter().filter(|s| s.running).count(),
             };
-            if let Some(summary) = shared.as_mut().and_then(|s| s.get(id, &source)) {
-                return Some(Ok(summary));
+            if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
+                return Some(Ok(shared));
             }
             let summary = Arc::new(session.info());
-            if let Some(shared) = shared {
-                shared.put(id, source, &summary);
-            }
-            return Some(Ok(summary));
+            let head = match shared {
+                Some(shared) => shared.put(id, source, &summary),
+                None => head(&summary),
+            };
+            return Some(Ok((summary, head)));
         }
         if !self.summaries().map.contains_key(id) {
             return None;
@@ -686,16 +687,17 @@ impl Manager {
             stamp: kept.clone(),
             watchers: watchers as u64,
         };
-        if let Some(summary) = shared.as_mut().and_then(|s| s.get(id, &source)) {
-            return Some(Ok(summary));
+        if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
+            return Some(Ok(shared));
         }
         let summary = summary.clone();
         drop(summaries);
         let summary = watched(summary, watchers);
-        if let Some(shared) = shared {
-            shared.put(id, source, &summary);
-        }
-        Some(Ok(summary))
+        let head = match shared {
+            Some(shared) => shared.put(id, source, &summary),
+            None => head(&summary),
+        };
+        Some(Ok((summary, head)))
     }
     /// Fold the journal of `id` into its summary, and keep it.
     fn describe_folded(&self, id: &str) -> Result<Value> {
@@ -758,9 +760,13 @@ impl Manager {
     }
     fn list_with(&self, fresh: bool) -> Result<Vec<Arc<Value>>> {
         let mut list = Vec::new();
+        let mut heads = Vec::new();
         for described in self.describe_journals_with(fresh)?.1 {
             match described {
-                Ok(summary) => list.push(summary),
+                Ok((summary, head)) => {
+                    list.push(summary);
+                    heads.push(head);
+                }
                 // an invalid entry here is no regular file, so not a journal.
                 Err(e)
                     if e.code == ErrorCode::NotFound
@@ -769,18 +775,23 @@ impl Manager {
                 Err(e) => return Err(e),
             }
         }
-        // newest first. the key is looked up once per session, not twice
-        // per comparison: thousands of sessions make over a hundred
-        // thousand comparisons.
-        let updated: Vec<&str> = list.iter().map(|info| text(info, "updated")).collect();
+        // newest first, by the head of each time: reading a time out of
+        // its summary is a cache miss or two per session, a quarter of a
+        // listing of thousands. equal heads compare the times themselves.
         let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by(|a, b| updated[*b].cmp(updated[*a]));
+        order.sort_by(|a, b| {
+            heads[*b]
+                .cmp(&heads[*a])
+                .then_with(|| text(&list[*b], "updated").cmp(text(&list[*a], "updated")))
+        });
         Ok(order.into_iter().map(|at| list[at].clone()).collect())
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Arc<[String]>, Described)> {
-        self.describe_journals_with(false)
+    fn describe_journals(&self) -> Result<(Arc<[String]>, Vec<Result<Arc<Value>>>)> {
+        let (ids, described) = self.describe_journals_with(false)?;
+        let described = described.into_iter().map(|d| d.map(|(summary, _)| summary));
+        Ok((ids, described.collect()))
     }
     /// [`Self::describe_journals`], sharing nothing from the last listing
     /// when `fresh`.
@@ -862,7 +873,7 @@ impl Manager {
         ids: &[String],
         trusted: impl Fn(&str) -> bool,
         shared: &mut Shared,
-    ) -> Vec<Result<Arc<Value>>> {
+    ) -> Described {
         shared.pass += 1;
         let mut described = Vec::with_capacity(ids.len());
         let mut cold = Vec::new();
@@ -897,16 +908,17 @@ impl Manager {
         for (index, result) in folded {
             let result = result.map(|(source, summary)| {
                 // a fold shares its summary as kept from the stamp it read.
-                if let Some(source) = source {
-                    shared.put(&ids[index], source, &summary);
-                }
-                summary
+                let head = match source {
+                    Some(source) => shared.put(&ids[index], source, &summary),
+                    None => head(&summary),
+                };
+                (summary, head)
             });
             described[index] = Some(result);
         }
         // a journal gone from the directory leaves no summary behind.
         let pass = shared.pass;
-        shared.summaries.retain(|_, (seen, _, _)| *seen == pass);
+        shared.summaries.retain(|_, (seen, ..)| *seen == pass);
         described
             .into_iter()
             .map(|result| result.expect("every journal described"))
@@ -2320,31 +2332,46 @@ impl PartialEq for Source {
 }
 
 /// Each journal's shared summary, in the order of its id, or why not.
-type Described = Vec<Result<Arc<Value>>>;
+type Described = Vec<Result<(Arc<Value>, Head)>>;
+
+/// The first bytes of a summary's `updated` time, zero padded: listings
+/// order by it, and by the whole time only where heads are equal, which
+/// is the order of the times themselves.
+type Head = [u8; 32];
+fn head(summary: &Value) -> Head {
+    let updated = text(summary, "updated").as_bytes();
+    let mut head = Head::default();
+    let length = updated.len().min(head.len());
+    head[..length].copy_from_slice(&updated[..length]);
+    head
+}
 
 /// The summaries the last listing shared, by session id, each with the
 /// pass that last listed it and what it was made from.
 #[derive(Default)]
 pub(crate) struct Shared {
     pass: u64,
-    summaries: HashMap<String, (u64, Source, Arc<Value>)>,
+    summaries: HashMap<String, (u64, Source, Arc<Value>, Head)>,
 }
 
 impl Shared {
     /// The summary of `id` while `source` stands, noted as listed now.
-    fn get(&mut self, id: &str, source: &Source) -> Option<Arc<Value>> {
+    fn get(&mut self, id: &str, source: &Source) -> Option<(Arc<Value>, Head)> {
         let pass = self.pass;
-        let (seen, kept, summary) = self.summaries.get_mut(id)?;
+        let (seen, kept, summary, head) = self.summaries.get_mut(id)?;
         if kept != source {
             return None;
         }
         *seen = pass;
-        Some(summary.clone())
+        Some((summary.clone(), *head))
     }
 
-    fn put(&mut self, id: &str, source: Source, summary: &Arc<Value>) {
+    /// Shares `summary`; returns its head.
+    fn put(&mut self, id: &str, source: Source, summary: &Arc<Value>) -> Head {
+        let head = head(summary);
         self.summaries
-            .insert(id.to_owned(), (self.pass, source, summary.clone()));
+            .insert(id.to_owned(), (self.pass, source, summary.clone(), head));
+        head
     }
 }
 
