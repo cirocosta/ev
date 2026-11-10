@@ -123,7 +123,8 @@ impl Element for TerminalElement {
                 // backgrounds first, so the cursor sits above them and below
                 // the glyphs it is drawn under.
                 for (x, width, _, style) in runs {
-                    if !default_background(style.bg) {
+                    // the pane is already filled with its own background.
+                    if style.bg != painted.background {
                         window.paint_quad(fill(
                             Bounds::new(
                                 point(bounds.origin.x + metrics.cell * *x as f32, top),
@@ -299,11 +300,6 @@ fn cursor_bounds(
         CursorShape::Hidden => return None,
     };
     Some(bounds)
-}
-
-/// whether a background is the panel's own, which needs no quad.
-fn default_background(background: Color) -> bool {
-    matches!(background, Color::Background)
 }
 
 /// the cell and line the current text style gives.

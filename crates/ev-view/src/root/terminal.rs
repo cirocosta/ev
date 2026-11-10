@@ -199,15 +199,18 @@ impl Root {
                     terminal.set_directory(PathBuf::from(info.cwd), cx);
                 });
                 let input = connection.input.clone();
+                // the first state is what makes the terminal take input.
+                let mut sink: Option<ev_view_terminal::InputSink> = Some(Rc::new(move |intent| {
+                    input.send(wire_input(intent)).map_err(|e| e.to_string())
+                }));
                 while let Ok(frame) = connection.frames.recv().await {
                     let exited = matches!(frame, Ok(wire::Frame::Exit { .. }));
                     if terminal
                         .update(cx, |terminal, cx| match frame {
                             Ok(wire::Frame::State(state)) => {
-                                let input = input.clone();
-                                terminal.set_input(Rc::new(move |intent| {
-                                    input.send(wire_input(intent)).map_err(|e| e.to_string())
-                                }));
+                                if let Some(sink) = sink.take() {
+                                    terminal.set_input(sink);
+                                }
                                 let title = state.title.clone();
                                 terminal.apply_remote(presentation(state), title, cx);
                             }
