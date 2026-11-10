@@ -698,6 +698,28 @@ fn one_changed(
         size,
         &samples,
     );
+    // the same poll from a remote viewer: the rebuilt body, compressed.
+    let samples = perf::repeat(1, rounds, budget, || {
+        client += 1;
+        one.claim(&format!("perf-{}", client % 2)).unwrap();
+        let timer = Timer::start();
+        rt.block_on(async {
+            let response = crate::network_router(app.clone())
+                .oneshot(request("/v1/sessions", true))
+                .await
+                .unwrap();
+            assert_eq!(response.headers()["Content-Encoding"], "gzip");
+            black_box(response.into_body().collect().await.unwrap().to_bytes());
+        });
+        timer.stop()
+    });
+    perf::report(
+        "listing.scale",
+        &format!("{sessions} one changed, network gzip"),
+        sessions,
+        size,
+        &samples,
+    );
     // one session read while it changes, as a client waiting on it does.
     let path = format!("/v1/sessions/{}", perf::id(1));
     let samples = perf::repeat(1, rounds, budget, || {

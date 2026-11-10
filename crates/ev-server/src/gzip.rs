@@ -152,13 +152,48 @@ impl Memo {
     }
 }
 
-/// `bytes` as one gzip member.
+/// The least a part of a body compressed in parts holds: a part starts
+/// with no history, which costs ratio at each seam.
+const PART: usize = 256 << 10;
+
+/// `bytes` as one gzip member. A large body, such as a long listing that
+/// every caller waits for after a change, is deflated in parts on several
+/// threads: each part ends on a byte boundary, so the parts in order are
+/// one deflate stream, as any decoder reads it.
 fn whole(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    use io::Write as _;
-    let output = Vec::with_capacity(bytes.len() / 4);
-    let mut encoder = flate2::write::GzEncoder::new(output, Compression::fast());
-    encoder.write_all(bytes)?;
-    encoder.finish()
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let parts = threads.min(8).min(bytes.len() / PART).max(1);
+    let part = |part: &[u8]| {
+        let mut output = Vec::with_capacity(part.len() / 4);
+        let mut compressor = Compress::new(Compression::fast(), false);
+        deflate(&mut compressor, part, FlushCompress::Sync, &mut output).map(|()| output)
+    };
+    let deflated = std::thread::scope(|scope| {
+        let mut chunks = bytes.chunks(bytes.len().div_ceil(parts).max(1));
+        // this thread takes the first part, so a small body starts none.
+        let first = chunks.next().unwrap_or_default();
+        let others: Vec<_> = chunks
+            .map(|chunk| scope.spawn(move || part(chunk)))
+            .collect();
+        std::iter::once(part(first))
+            .chain(
+                others
+                    .into_iter()
+                    .map(|other| other.join().expect("compressor")),
+            )
+            .collect::<io::Result<Vec<_>>>()
+    })?;
+    let mut output = Vec::with_capacity(deflated.iter().map(Vec::len).sum::<usize>() + 23);
+    output.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 4, 255]);
+    for part in &deflated {
+        output.extend_from_slice(part);
+    }
+    // the final, empty block, then the checksum and length of the whole.
+    output.extend_from_slice(&[1, 0, 0, 255, 255]);
+    output.extend_from_slice(&crc32fast::hash(bytes).to_le_bytes());
+    let length = u32::try_from(bytes.len() as u64 & u64::from(u32::MAX)).expect("masked length");
+    output.extend_from_slice(&length.to_le_bytes());
+    Ok(output)
 }
 
 struct PrependBody {
@@ -376,6 +411,23 @@ mod tests {
     use http_body_util::BodyExt;
     use std::{convert::Infallible, io::Read, time::Duration};
     use tower::ServiceExt;
+    #[test]
+    fn whole_bodies_of_any_size_inflate_to_themselves() {
+        // empty, within one part, and across several with an uneven end.
+        for length in [0, 1, PART - 1, 2 * PART, 5 * PART + 12_345] {
+            let body: Vec<u8> = (0..length)
+                .map(|at| {
+                    b"{\"id\":\"0123456789abcdef\",\"n\":"[at % 28] ^ [0, 1, 2, 3][at / 4096 % 4]
+                })
+                .collect();
+            let compressed = whole(&body).unwrap();
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(compressed.as_slice())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert!(decoded == body, "{length} bytes");
+        }
+    }
     #[tokio::test]
     async fn a_memo_compresses_a_shared_body_once_and_another_body_afresh() {
         let memo = Memo::default();
