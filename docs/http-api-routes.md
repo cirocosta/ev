@@ -41,7 +41,7 @@ requests wait.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, and a `host` report. |
+| `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
@@ -72,8 +72,8 @@ never echoes a credential.
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions` | client | All sessions, as one JSON array. Returns an `ETag`; `If-None-Match` answers `304`. |
-| `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. See below. |
-| `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. |
+| `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
+| `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. [HTTP API](http-api.md) lists the entry's fields. |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | The event stream. `?after=N` is the cursor. NDJSON. |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
@@ -98,9 +98,23 @@ never echoes a credential.
 | `env` | Environment as `NAME=value` strings. Honored only on the Unix socket; other callers get the server's environment. |
 | `parent` | Links a child session to its parent: `session`, `machine`, `call`. |
 
-**`permissions` defaults to the server's default, which is `full-access`
-unless configured otherwise. Pass `"permissions": "ask"` if the session
-must ask before it runs commands or changes files.**
+**`permissions` defaults to `full-access`: the session runs commands and
+changes files without asking. Pass `"permissions": "ask"` if the session
+must ask first.** No command changes the mode after creation.
+
+An existing `id` returns that session when `cwd` and `parent` match it,
+and `409` with `session id belongs to a different creation request`
+when they do not. The server does not compare `provider`, `model`,
+`effort`, or `permissions`: the session keeps the settings it was
+created with. The answer shows `provider`, `model`, and `effort`; the
+permission mode is in `session.settings.permissions` of the first record
+of the event stream.
+
+`cwd` must be an existing absolute directory. Other refusals answer
+`400`:
+`permissions must be full-access or ask`, `unknown provider "<name>"`,
+`general sessions cannot specify cwd or parent`, and, for `project_id`
+with `parent`, `a child inherits its project association`.
 
 ## Session files
 
@@ -117,7 +131,7 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
-| `POST /v1/sessions/{id}/blobs` | client | Uploads an attachment for `input.submit`. The body is the raw bytes, at most 16 MiB. The response includes `ref`, the SHA-256 of the bytes. |
+| `POST /v1/sessions/{id}/blobs` | client | Uploads an image attachment for `input.submit`. The body is the raw bytes of a PNG, JPEG, or GIF image, at most 16 MiB and 8192 pixels on each side. The response has `ref` (the SHA-256 of the bytes), `mime`, `size`, `width`, and `height`. A session stores at most 128 MiB of attachments; past that the route answers `409`. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
 | `GET /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
 | `PUT /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |

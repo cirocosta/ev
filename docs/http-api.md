@@ -105,9 +105,19 @@ name. Use a name that is unique per process. The official clients use
 This build speaks version 9. The number is defined once, in
 [lib.rs](../crates/ev-protocol/src/lib.rs), and the `ev` CLI refuses a
 server whose number differs. Check it before you depend on the
-shapes described here. The same response carries `build`, the server's
-build string, and `capabilities`, which contains `"goals"` when goal
-commands can run.
+shapes described here. The response is one JSON object:
+
+| Field | Meaning |
+| --- | --- |
+| `api` | The API version, a number. |
+| `build` | The server's build string. |
+| `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
+| `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
+| `capabilities` | A list of strings. It contains `"goals"` when goal commands can run. |
+| `sessions_directory` | The directory that holds the session logs. |
+| `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
+| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
+| `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
 
 ## Conventions
 
@@ -122,7 +132,8 @@ that the client chooses: exactly 32 lowercase hexadecimal characters, for
 example from `openssl rand -hex 16`. Because the client chooses the id, a
 request repeated after a lost response does not create a second thing.
 `POST /v1/sessions` with an existing id returns that session when the
-request matches, and `409` when it does not.
+request names the same directory, and `409` when it does not. It does
+not compare the model or the permission mode; see the route reference.
 
 **Path parameters** are percent-decoded and must be nonempty UTF-8. A
 trailing slash names the same route.
@@ -175,6 +186,58 @@ Every error has the same body, and the HTTP status carries the class:
 The official client retries a request that is safe to repeat after a
 transport error or a `408`, `429`, `502`, `503`, or `504`, on the
 assumption that a proxy produced those during a cut.
+
+## The session entry
+
+`POST /v1/sessions`, `GET /v1/sessions/{id}`, and each element of
+`GET /v1/sessions` return the same object, the session entry. It is a
+summary that the server derives from the session's log. You can poll it
+instead of following the event stream.
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `cwd` | The session id and its working directory. |
+| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
+| `title`, `meta` | The shown title, and the title and description that a person set. |
+| `provider`, `model`, `effort` | The settings that the next turn uses. |
+| `controller` | The client name that holds control; empty when none does. |
+| `last_seq` | The `seq` of the last record in the log. |
+| `turn` | The id of the running turn; empty when none runs. |
+| `queued` | The number of inputs that wait in the queue. |
+| `activity` | What the running turn does now, for display. |
+| `created`, `updated` | RFC 3339 times. |
+| `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
+| `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
+| `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
+| `watchers`, `shells` | The number of open event streams and of running shells. |
+
+Other fields appear when they apply, such as `goal`, `plan`, `parent`,
+`fork`, `archive`, and `repo`. Ignore fields that you do not know. The
+permission mode is not part of the entry.
+
+Example: the fields that the server's contract fixture
+([http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json)) checks
+in the response to `POST /v1/sessions` with the body
+`{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`. The real
+response carries the other fields too.
+
+```json
+{
+  "id": "22222222222222222222222222222222",
+  "cwd": "/tmp",
+  "title": "",
+  "status": "idle",
+  "model": "gpt-6.1-terra",
+  "effort": "low"
+}
+```
+
+The same fixture records that a field the request type does not define
+answers `400` with code `invalid`, and so does an `id` that is not 32
+lowercase hexadecimal characters, with
+`session and input ids need 32 lowercase hex characters`. The test
+compares status and `code` only, so take error text from the code, not
+from the fixture.
 
 ## Session control
 
@@ -255,8 +318,47 @@ shuts down or the connection drops, so reconnect whenever it ends. If
 `after` is greater than the log's length the server answers `409` with
 code `cursor`; discard what you hold and start again from `after=0`.
 
-A record's fields are defined in
+### Records of a turn
+
+A record or frame carries its payload under a key named after its
+`type`, with `.` replaced by `_`: a `turn.start` record has a
+`turn_start` object. A field that holds its default value (an empty
+string, `false`, an empty list) may be absent. Skip a `type` that you do
+not know, but still advance your cursor past it.
+
+These are the records a client handles to follow a turn, in the order
+they usually appear:
+
+| `type` | Payload fields | Meaning |
+| --- | --- | --- |
+| `input` | `id`, `text`, `mode`, optional `attachments` | An input the server accepted. `id` is the one the client chose. |
+| `turn.start` | `id` | A turn began. `id` names the turn. |
+| `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
+| `message`, `role` `assistant` | `text`, `tool_calls` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). |
+| `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
+| `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
+| `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
+| `answer` | `question`, `answers`, optional `reason` | The answer; without `answers`, the question was withdrawn. |
+| `message`, `role` `tool` | `tool_call_id`, `text`, `failed`, `interrupted`, `skipped` | The result of one tool call. A denied call has `failed` true. |
+| `turn.end` | `id`, `status`, `error`, `usage` | The turn ended. `status` is `done`, `interrupted`, or `error`; `error` holds the reason for the last. `usage` counts `input_tokens` and `output_tokens`, among others. |
+
+Example: records 5 to 8 and 10 of a recorded session log that the
+protocol tests replay
+([approval.jsonl](../crates/ev-protocol/tests/fixtures/approval.jsonl)),
+with long text shortened to `...`:
+
+```json
+{"seq":5,"time":"2026-10-18T17:54:45.17252+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"call_c49a4cf2b6254af385dc90c205db296e","name":"subagent","arguments":{"machine":"xps","task":"..."}}]}}
+{"seq":6,"time":"2026-10-18T17:54:48.116031+02:00","type":"approval","approval":{"id":"0d752670d4fbf76a0d2eb0b41ba4e394","call_id":"call_c49a4cf2b6254af385dc90c205db296e","tool":"subagent","effect":"subagent on xps c3a1ab72: write /tmp/ev-relay-ok.txt"}}
+{"seq":7,"time":"2026-10-18T17:54:48.131098+02:00","type":"decision","decision":{"approval":"0d752670d4fbf76a0d2eb0b41ba4e394","approved":true}}
+{"seq":8,"time":"2026-10-18T17:54:50.871903+02:00","type":"message","message":{"role":"tool","text":"...","tool_call_id":"call_c49a4cf2b6254af385dc90c205db296e"}}
+{"seq":10,"time":"2026-10-18T17:54:52.711866+02:00","type":"turn.end","turn_end":{"id":"4a0b953e352a640d494dd9fca58a620a","status":"done","usage":{"input_tokens":2093,"output_tokens":51}}}
+```
+
+Every record and frame type, with all fields, is defined in
 [event.rs](../crates/ev-protocol/src/event.rs).
+
+### Other streams
 
 Three other NDJSON streams follow the same pattern of a first frame, then
 changes, with a `ping` every 15 seconds:
@@ -287,6 +389,57 @@ call -d "{\"type\":\"input.submit\",\"id\":\"$(openssl rand -hex 16)\",
   "http://localhost/v1/sessions/$id/commands"
 call -N "http://localhost/v1/sessions/$id/events?after=0"
 ```
+
+### Approve a tool call
+
+In the `ask` permission mode, a tool call that has an effect, such as a
+shell command or a file write, waits for a decision. Some tool calls need
+a person's decision in `full-access` too; their `approval` record has
+`required` true.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    S-->>C: message record (assistant, tool_calls)
+    S-->>C: approval record
+    Note over S: the turn waits
+    C->>S: POST commands (approval.decide)
+    S-->>C: 200 {"seq": N}
+    S-->>C: decision record
+    Note over S: the tool runs if approved
+    S-->>C: message record (tool)
+    S-->>C: turn.end record
+```
+
+**Approving lets the model run that command or edit as the server's
+user.** Read `tool` and `effect` in the `approval` record, and the
+`arguments` of the tool call that `call_id` names, before you approve.
+
+1. Find the approval id. In the event stream, it is `approval.id` of
+   the `approval` record. Without the stream, read the session entry:
+   its `status` is `approval` and it carries the same payload. This
+   needs `jq`:
+
+   ```sh
+   approval="$(call "http://localhost/v1/sessions/$id" | jq -r .approval.id)"
+   ```
+
+2. Send the decision from the client that controls the session:
+
+   ```sh
+   call -d "{\"type\":\"approval.decide\",\"approval\":\"$approval\",\"approved\":true}" \
+     "http://localhost/v1/sessions/$id/commands"
+   ```
+
+3. Follow the stream. A `decision` record appears, then the tool's
+   `message` record, and the turn continues to its `turn.end`.
+
+With `"approved": false` the tool does not run: its `message` record
+has `failed` true, and the model continues with that result. The turn
+waits for a decision without a time limit; `turn.interrupt` ends it.
+[Session commands](http-api-commands.md) lists the errors of
+`approval.decide`.
 
 ## Related
 

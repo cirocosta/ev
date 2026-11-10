@@ -6,7 +6,10 @@ answer an approval, switch the model. Every command goes to one route,
 the command. Read [HTTP API](http-api.md) first for how to reach the
 server and for the error format.
 
+In this example, `id` holds the id of an existing session:
+
 ```sh
+sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 curl --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
   -d '{"type":"control.claim"}' \
   "http://localhost/v1/sessions/$id/commands"
@@ -95,7 +98,7 @@ been copied back can be claimed so that a client can close it again.
 | `id` | Yes | Client-chosen input id, 32 lowercase hex characters. |
 | `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
 | `mode` | Yes | `steer` or `queue`. See below. |
-| `attachments` | No | Up to 8 images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
+| `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
@@ -107,7 +110,8 @@ step, and tool calls of that step that have not started are skipped. A
 `queue` input waits in the queue until the turn ends.
 
 An input with blank text and no attachments is accepted and ignored: the
-response is `200` and no record is written.
+response is `200` and no record is written. A `mode` other than `steer`
+or `queue` answers `400` with `input mode must be steer or queue`.
 
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
@@ -149,6 +153,16 @@ cannot cancel a newer turn. An empty `expect.turn` answers `400`.
 | `approved` | Yes | `true` to allow the tool call, `false` to deny it. |
 | `reason` | No | Text recorded with the decision. |
 
+```json
+{"type": "approval.decide", "approval": "0d752670d4fbf76a0d2eb0b41ba4e394", "approved": true}
+```
+
+**Approving lets the model run the tool call as the server's user.**
+The turn waits until a decision arrives or the turn is interrupted. A
+denied tool call does not run, and the model receives a failed result.
+[HTTP API](http-api.md) walks through finding the approval id and
+sending the decision.
+
 The approval must be the one that waits. Otherwise the server answers
 `409` with `decision for an approval that does not wait`, unless the log
 already holds the same decision for that approval, in which case it
@@ -162,6 +176,17 @@ forwards the decision to the child first.
 | `question` | Yes | The `id` from the waiting `question` record. |
 | `answers` | No | One reply per query in the question, in order. A reply has `options` (indexes of chosen options) and `text` (the person's own words); either may be empty. |
 | `reason` | No | Why the question is withdrawn. |
+
+Example, with the answers of a session log that the protocol tests
+replay ([question.jsonl](../crates/ev-protocol/tests/fixtures/question.jsonl)):
+the first query gets option 0, the second gets options 0 and 2 and a
+note. Option indexes start at 0. The fixture uses the short id `q1`; a
+server generates longer ids.
+
+```json
+{"type": "question.answer", "question": "q1",
+ "answers": [{"options": [0]}, {"options": [0, 2], "text": "keep it small"}]}
+```
 
 An empty or absent `answers` withdraws the question. The question must
 be the one that waits. Otherwise the server answers `409` with
