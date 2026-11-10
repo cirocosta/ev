@@ -428,7 +428,10 @@ mod tests {
         );
         let worker = std::thread::spawn(move || {
             let mut posts = Vec::new();
-            while posts.len() < 5 {
+            // the client sends an input up to three times: the first
+            // submit's three get no reply, the second's three a 503, and
+            // the last one none.
+            while posts.len() < 7 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -460,7 +463,7 @@ mod tests {
                 } else {
                     assert!(head.starts_with("POST /v1/sessions/session/commands "));
                     posts.push(body);
-                    if posts.len() == 4 {
+                    if (4..=6).contains(&posts.len()) {
                         let body = r#"{"code":"unavailable","error":"storage outcome unresolved"}"#;
                         write!(stream, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                     }
