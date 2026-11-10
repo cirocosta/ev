@@ -212,6 +212,9 @@ pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
     call.app.sessions.delete(id)?;
     call.app.terminals.close_session(id);
+    // a delete appends nothing the projector hears of: told here, it
+    // finds the session gone and forgets what it raised for it.
+    call.app.notice_queue.changed(id);
     // the delete has succeeded; the background removes the companion.
     call.app.background.remove_companion(id)?;
     Ok(done())
