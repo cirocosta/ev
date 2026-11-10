@@ -87,10 +87,13 @@ same directory fails with `another ev server owns this state directory`.
 After you install a new build, the next command that uses the local
 server replaces a server of another build, but only when no session has
 active work. Otherwise the old server keeps running until you run
-`ev restart`. A build made from a checkout with uncommitted changes never
-replaces a running server this way. A server that speaks another API
-version is not replaced either; the command fails and tells you to run
-`ev stop`.
+`ev restart`. Opening a viewer window with `ev view` never replaces the
+server, and neither does a build made from a checkout with uncommitted
+changes. A server that speaks another API version is not replaced either;
+the command fails and tells you to run `ev stop`.
+
+A terminal client that is attached when the server stops prints
+`ev: disconnected: ...` and reconnects when a server answers again.
 
 ### Where state and configuration live
 
@@ -98,10 +101,11 @@ version is not replaced either; the command fails and tells you to run
 | --- | --- | --- |
 | `EV_STATE` | `~/.local/state/ev` | Server state: the socket, the lock, the log, journals, and volumes. |
 | `EV_HOME` | `~/.ev` | Configuration, including `settings.json`; see [Providers](providers.md). |
+| `CODEX_HOME` | `~/.codex` | The Codex CLI login that the default provider reads. |
 
 A relative value is resolved against the current directory. The client
-and the server it starts use the same two directories, so setting both
-variables gives you a separate ev instance with its own server and
+passes all three to the server it starts, so setting `EV_STATE` and
+`EV_HOME` gives you a separate ev instance with its own server and
 sessions.
 
 Files in the state directory that you may need:
@@ -188,7 +192,7 @@ model. Start the line with a space to send it as text instead.
 | `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
 | `/plan [on\|off\|implement]` | Toggles plan mode, or starts the implementation of a presented plan. |
 | `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
-| `/voice [status\|mute\|unmute\|off]` | Controls voice input for the session. |
+| `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
 
 ### When another client controls the session
 
@@ -237,15 +241,38 @@ server. The session stays open; `ev ask --id` continues it, and
 `ev resume ID` opens it in the terminal client. [Sessions](sessions.md)
 explains both.
 
+If the local server stops during the turn, `ev ask` retries for up to 30
+seconds and then fails; the message names the `ev resume` command that
+returns to the session.
+
 | Exit status | Meaning |
 | --- | --- |
 | 0 | The turn finished. |
 | 1 | The turn did not finish, or ev could not run it. |
 | 2 | The command line was wrong. |
 
-`ev PROMPT` without a terminal on standard input and output behaves like
-`ev ask PROMPT`. For a yes-or-no answer with an exit status a script can
-test, see [ev decide](decide.md).
+`ev PROMPT` without a terminal on standard input and output, or with
+`TERM=dumb`, behaves like `ev ask PROMPT`. For a yes-or-no answer with an
+exit status a script can test, see [ev decide](decide.md).
+
+## Find a command
+
+| Command | Guide |
+| --- | --- |
+| `ev`, `ev ask`, `ev resume`, `ev sessions`, `ev close` | [Sessions](sessions.md) |
+| `ev serve`, `ev stop`, `ev restart` | [The ev server](#the-ev-server) |
+| `ev decide` | [ev decide](decide.md) |
+| `ev view` | [Viewer overview](ev-view/README.md) |
+| `ev mcp` | [MCP servers](mcp.md) |
+| `ev volumes` | [Volumes](volumes.md) |
+| `ev remote`, `ev machines`, `ev compute`, `ev pod` | [Remote work](remote.md) |
+| `ev vm` | [MicroVMs](microvms.md) |
+| `ev dictate` | [Dictation](ev-view/dictation.md) |
+
+`ev version`, `ev --version`, and `ev -v` print `ev` and the build ID.
+`ev help`, `ev --help`, and `ev -h` print the usage text, as does
+`ev help COMMAND`. With more words, as in `ev help me fix this`, the line
+is a prompt.
 
 ## Related
 
