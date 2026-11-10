@@ -1839,6 +1839,7 @@ mod tests {
             ws,
             handle,
             Attachment { epoch: 1, frames },
+            super::super::Deflate::new(false),
         ));
         let mut received = 0;
         let mut buffer = [0; 8192];
@@ -1885,6 +1886,7 @@ mod tests {
                 ws,
                 handle.clone(),
                 Attachment { epoch: 1, frames },
+                super::super::Deflate::new(false),
             ));
             let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
             client
@@ -2085,7 +2087,13 @@ mod tests {
             let (socket, _) = listener.accept().await.unwrap();
             let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             let attachment = server_handle.attach().await.unwrap();
-            super::super::connection(ws, server_handle, attachment).await;
+            super::super::connection(
+                ws,
+                server_handle,
+                attachment,
+                super::super::Deflate::new(false),
+            )
+            .await;
         });
         let connection = client.attach_terminal(&"a".repeat(32)).unwrap();
         loop {
@@ -2142,7 +2150,13 @@ mod tests {
             let (socket, _) = listener.accept().await.unwrap();
             let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             let attachment = server_handle.attach().await.unwrap();
-            super::super::connection(ws, server_handle, attachment).await;
+            super::super::connection(
+                ws,
+                server_handle,
+                attachment,
+                super::super::Deflate::new(false),
+            )
+            .await;
         });
         let observed = tokio::time::timeout(Duration::from_secs(5), async {
             let (mut ws, _) = tokio_tungstenite::connect_async(url)

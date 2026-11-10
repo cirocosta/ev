@@ -17,6 +17,46 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 
 const QUEUED_BYTES: usize = 128 << 10;
+/// The inflate stream of an attachment whose server agreed to deflate.
+struct Inflate(Option<flate2::Decompress>);
+impl Inflate {
+    fn new(enabled: bool) -> Self {
+        Self(enabled.then(|| flate2::Decompress::new(false)))
+    }
+    /// The frame a message carries, bounded like any other frame.
+    fn frame<'a>(&mut self, message: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+        let Some(stream) = &mut self.0 else {
+            return Ok(message.into());
+        };
+        let mut frame = Vec::new();
+        frame.reserve_exact((message.len() * 4).clamp(256, wire::MAX_FRAME));
+        let mut input = message;
+        loop {
+            if frame.len() == frame.capacity() {
+                if frame.len() > wire::MAX_FRAME {
+                    return Err("terminal frame inflates past its bound".into());
+                }
+                // one byte past the bound is room enough to see it crossed.
+                frame.reserve_exact(frame.len().min(wire::MAX_FRAME + 1 - frame.len()));
+            }
+            let (read, written) = (stream.total_in(), frame.len());
+            stream
+                .decompress_vec(input, &mut frame, flate2::FlushDecompress::Sync)
+                .map_err(|e| format!("terminal frame does not inflate: {e}"))?;
+            let read = usize::try_from(stream.total_in() - read).unwrap_or(input.len());
+            input = &input[read.min(input.len())..];
+            // done once the input is spent and the output had room to spare,
+            // or filled exactly and a further call yields nothing.
+            let idle = read == 0 && frame.len() == written;
+            if input.is_empty() && (idle || frame.len() < frame.capacity()) {
+                return Ok(frame.into());
+            }
+            if idle {
+                return Err("terminal frame does not inflate".into());
+            }
+        }
+    }
+}
 struct Pending {
     bytes: Vec<u8>,
     charge: usize,
@@ -128,8 +168,8 @@ impl Client {
             tokio::select! {
                 ()=stopping.cancelled()=>{},
                 result=async {
-                    let stream=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
-                    exchange(stream,incoming,&frames,attachment,&seen).await
+                    let (stream,deflate)=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
+                    exchange(stream,incoming,&frames,attachment,&seen,Inflate::new(deflate)).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
         });
@@ -173,6 +213,14 @@ fn request(
             .parse()
             .map_err(|_| Error::Invalid("invalid client header".into()))?,
     );
+    // a local socket carries a megabyte faster than it is deflated; a
+    // remote path is where the bytes cost.
+    if matches!(endpoint, Endpoint::Remote { .. }) {
+        request.headers_mut().insert(
+            wire::DEFLATE_HEADER,
+            tokio_tungstenite::tungstenite::http::HeaderValue::from_static("1"),
+        );
+    }
     if let Endpoint::Remote { token, .. } = endpoint
         && !token.is_empty()
     {
@@ -191,7 +239,7 @@ type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<Box<dyn Io>>>;
 async fn connect(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
-) -> Result<Socket, String> {
+) -> Result<(Socket, bool), String> {
     connect_with(endpoint, request, Some(tls_connector())).await
 }
 // explicit roots avoid Cargo feature unification adding native trust to WS only.
@@ -212,7 +260,7 @@ async fn connect_with(
     endpoint: Endpoint,
     request: tokio_tungstenite::tungstenite::http::Request<()>,
     connector: Option<tokio_tungstenite::Connector>,
-) -> Result<Socket, String> {
+) -> Result<(Socket, bool), String> {
     let stream: Box<dyn Io> = match endpoint {
         Endpoint::Socket(path) => Box::new(
             tokio::net::UnixStream::connect(path)
@@ -250,9 +298,10 @@ async fn connect_with(
         .max_write_buffer_size(wire::MAX_INPUT + 1024);
     // TLS verifies the URI hostname/certificate before the HTTP bearer is sent.
     // This direct connection uses no environment proxy, redirect, retry or fallback.
+    // only a server that agrees deflates: an older one answers without it.
     tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), connector)
         .await
-        .map(|(ws, _)| ws)
+        .map(|(ws, response)| (ws, response.headers().contains_key(wire::DEFLATE_HEADER)))
         .map_err(|e| format!("terminal WebSocket: {e}"))
 }
 async fn exchange(
@@ -261,6 +310,7 @@ async fn exchange(
     frames: &async_channel::Sender<Result<Frame, String>>,
     attachment: Arc<AtomicU64>,
     seen: &TerminalInput,
+    mut inflate: Inflate,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = ws.split();
     let write = async {
@@ -288,7 +338,8 @@ async fn exchange(
             })?;
             match message {
                 Message::Binary(bytes) => {
-                    let frame = Frame::decode(&bytes).map_err(|e| e.to_string())?;
+                    let frame =
+                        Frame::decode(&inflate.frame(&bytes)?).map_err(|e| e.to_string())?;
                     let mut revision = None;
                     match &frame {
                         Frame::State(state) => {
@@ -391,6 +442,10 @@ mod tests {
                 auth
             );
             assert!(!r.headers().contains_key("Origin"));
+            assert_eq!(
+                r.headers().contains_key(wire::DEFLATE_HEADER),
+                matches!(endpoint, Endpoint::Remote { .. })
+            );
         }
         for url in [
             "https://example.com/path",
@@ -497,7 +552,7 @@ mod tests {
                 .unwrap()
                 .block_on(connect_with(endpoint, request, connector));
             if mode == 0 {
-                let mut ws = result.unwrap();
+                let (mut ws, _) = result.unwrap();
                 let message = crate::http::runtime()
                     .unwrap()
                     .block_on(ws.next())
@@ -534,6 +589,54 @@ mod tests {
             .block_on(connect(endpoint, request));
         assert!(result.is_ok());
         server.join().unwrap();
+    }
+    fn deflated(stream: &mut flate2::Compress, frame: &[u8]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(frame.len() + 64);
+        stream
+            .compress_vec(frame, &mut output, flate2::FlushCompress::Sync)
+            .unwrap();
+        output
+    }
+    #[test]
+    fn a_deflate_stream_carries_frames_in_order_and_is_bounded_like_one() {
+        let mut stream = flate2::Compress::new(flate2::Compression::fast(), false);
+        let mut inflate = Inflate::new(true);
+        let frames: Vec<Vec<u8>> = (0..4u8)
+            .map(|n| {
+                Frame::Error(format!("frame {n} {}", "repeats ".repeat(40)))
+                    .encode()
+                    .unwrap()
+            })
+            .collect();
+        let mut sizes = Vec::new();
+        for frame in &frames {
+            let message = deflated(&mut stream, frame);
+            sizes.push(message.len());
+            assert_eq!(inflate.frame(&message).unwrap().as_ref(), frame.as_slice());
+        }
+        // later frames lean on the stream's history, not only their own.
+        assert!(sizes[3] < sizes[0], "{sizes:?}");
+        // a frame that fills its buffer exactly is still a whole frame.
+        for size in [256, 257, 1024] {
+            let frame = vec![7; size];
+            let message = deflated(&mut stream, &frame);
+            assert_eq!(inflate.frame(&message).unwrap().len(), size);
+        }
+        // without agreement a message is the frame itself.
+        assert_eq!(
+            Inflate::new(false).frame(&frames[0]).unwrap().as_ref(),
+            frames[0].as_slice()
+        );
+        // a small message may not inflate past a frame's bound.
+        let mut bomb = flate2::Compress::new(flate2::Compression::best(), false);
+        let zeros = vec![0; wire::MAX_FRAME + 1];
+        let mut message = Vec::with_capacity(64 << 10);
+        bomb.compress_vec(&zeros, &mut message, flate2::FlushCompress::Sync)
+            .unwrap();
+        assert_eq!(usize::try_from(bomb.total_in()).unwrap(), zeros.len());
+        assert!(message.len() < 64 << 10);
+        assert!(Inflate::new(true).frame(&message).is_err());
+        assert!(Inflate::new(true).frame(&[0xff; 64]).is_err());
     }
     #[test]
     fn input_admission_rejects_oversized_paste_before_queueing() {
@@ -602,7 +705,15 @@ mod tests {
             order: Arc::default(),
         };
         let task = tokio::spawn(async move {
-            exchange(ws, incoming, &frames, Arc::new(AtomicU64::new(1)), &seen).await
+            exchange(
+                ws,
+                incoming,
+                &frames,
+                Arc::new(AtomicU64::new(1)),
+                &seen,
+                Inflate::new(false),
+            )
+            .await
         });
         server
             .send(Message::Binary(

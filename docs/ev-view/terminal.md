@@ -94,6 +94,12 @@ name their required base revision and carry only changed rows and history bounda
 changes. A missing base requests resynchronization. Pending state is coalesced
 before dependent patches are built; slow sockets cannot block PTY parsing.
 
+A viewer on a saved HTTP(S) origin sends `X-Ev-Terminal-Deflate`; a server that
+answers with the same header sends every frame through one raw deflate stream,
+flushed at each frame. Consecutive frames repeat each other, so the shared
+stream cuts a flood's frames several times over. The client bounds each
+inflated frame like any other. Local sockets are not compressed.
+
 [ev-client](../../crates/ev-client/src/terminal.rs) handles Unix sockets, TCP and
 saved HTTP(S) origins on background workers. HTTPS verifies the server certificate
 and hostname before sending the bearer. This transport does not use environment

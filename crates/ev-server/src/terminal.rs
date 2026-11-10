@@ -26,6 +26,24 @@ use tokio_tungstenite::{
     },
 };
 
+/// The deflate stream of an attachment that asked for one.
+struct Deflate(Option<flate2::Compress>);
+impl Deflate {
+    fn new(enabled: bool) -> Self {
+        Self(enabled.then(|| flate2::Compress::new(flate2::Compression::fast(), false)))
+    }
+    /// The bytes that carry `frame` on the wire. A failed stream cannot
+    /// carry a later frame either, so the attachment ends.
+    fn frame(&mut self, frame: Vec<u8>) -> std::io::Result<Vec<u8>> {
+        let Some(stream) = &mut self.0 else {
+            return Ok(frame);
+        };
+        let mut output = Vec::with_capacity(frame.len() / 4 + 64);
+        crate::gzip::deflate(stream, &frame, flate2::FlushCompress::Sync, &mut output)?;
+        Ok(output)
+    }
+}
+
 struct Resource {
     create: wire::Create,
     info: wire::Info,
@@ -240,6 +258,7 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             .body(())
             .map_err(|e| ServerError::invalid(e.to_string()))?;
         *request.headers_mut() = call.headers;
+        let deflate = request.headers().contains_key(wire::DEFLATE_HEADER);
         let handshake = tungstenite::handshake::server::create_response(&request).map_err(|e| {
             ServerError::invalid(format!("invalid terminal WebSocket handshake: {e}"))
         })?;
@@ -267,9 +286,10 @@ pub(crate) fn attach(mut call: Call) -> Pending {
                 let config=WebSocketConfig::default().max_message_size(Some(wire::MAX_INPUT+64)).max_frame_size(Some(wire::MAX_INPUT+64)).write_buffer_size(0).max_write_buffer_size(wire::MAX_FRAME+1024);
                 let mut ws=WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io),Role::Server,Some(config)).await;
                 // only a completed upgrade may fence a healthy controller.
+                let mut deflate=Deflate::new(deflate);
                 match handle.attach().await {
-                    Ok(attachment)=>connection(ws,handle,attachment).await,
-                    Err(error)=>{if let Ok(bytes)=wire::Frame::Error(error).encode(){let _=tokio::time::timeout(std::time::Duration::from_secs(2),ws.send(Message::Binary(bytes.into()))).await;}},
+                    Ok(attachment)=>connection(ws,handle,attachment,deflate).await,
+                    Err(error)=>{if let Ok(bytes)=wire::Frame::Error(error).encode().map_err(drop).and_then(|bytes|deflate.frame(bytes).map_err(drop)){let _=tokio::time::timeout(std::time::Duration::from_secs(2),ws.send(Message::Binary(bytes.into()))).await;}},
                 }
             }=>{},
         }
@@ -278,6 +298,12 @@ pub(crate) fn attach(mut call: Call) -> Pending {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
         *response.headers_mut() = head.headers;
+        if deflate {
+            response.headers_mut().insert(
+                wire::DEFLATE_HEADER,
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
         Ok(response)
     })
 }
@@ -285,13 +311,16 @@ async fn connection<S>(
     ws: WebSocketStream<S>,
     handle: Arc<owner::Handle>,
     mut attachment: owner::Attachment,
+    mut deflate: Deflate,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     let (mut writer, mut reader) = ws.split();
     let write = async {
         while let Some(mut output) = attachment.frames.recv().await {
-            let bytes = std::mem::take(&mut output.bytes);
+            let Ok(bytes) = deflate.frame(std::mem::take(&mut output.bytes)) else {
+                break;
+            };
             // upgraded I/O retains transport::WriteDeadline: bound stalls,
             // not the total time of a large, continuously progressing baseline.
             let sent = writer.send(Message::Binary(bytes.into())).await;
@@ -329,6 +358,7 @@ async fn connection<S>(
     let refusal = tokio::select! {()=write=>None,reason=read=>reason};
     if let Some(reason) = refusal
         && let Ok(bytes) = wire::Frame::Error(reason).encode()
+        && let Ok(bytes) = deflate.frame(bytes)
     {
         // a final viewer-only refusal is reliable or bounded by this deadline;
         // shell lifetime is independent of attachment admission failure.

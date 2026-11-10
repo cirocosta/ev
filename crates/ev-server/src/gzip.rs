@@ -243,7 +243,7 @@ impl GzipBody {
         Ok(output)
     }
 }
-fn deflate(
+pub(crate) fn deflate(
     compressor: &mut Compress,
     mut input: &[u8],
     flush: FlushCompress,
