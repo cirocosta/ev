@@ -1,0 +1,113 @@
+<p align="center">
+  <img src="packaging/macos/ev.svg" width="128" height="128"
+    alt="ev app icon: paper layered into amber and ink by a wave">
+</p>
+
+# ev
+
+ev is a coding agent: it uses a large language model to read and change
+code and to run commands for you. Its sessions live on a server, so the
+work continues after you close the terminal or the desktop app that
+started it, and you can pick it up again from either one.
+
+```mermaid
+flowchart LR
+    T["Terminal client"] -->|requests| S["ev server"]
+    V["Desktop viewer"] -->|requests| S
+    S -->|events| T
+    S -->|events| V
+    S -->|appends| J["Session journal"]
+```
+
+A session is one unit of agent work. The ev server owns it and records
+every message, tool call, and approval in the session's journal, an
+append-only file. Clients only show those events and send requests, which
+is why closing a client does not stop the work.
+
+## What you get
+
+- Sessions that outlive their clients: start in the terminal, detach, and
+  resume later from the terminal or the viewer.
+- A native macOS viewer with tabs and columns for several sessions side by
+  side, drawn with ev's own UI framework.
+- Tools for the model: files, shell, a browser, desktop control, and
+  external tools through the Model Context Protocol (MCP).
+- Subagents: a session can delegate bounded work to child sessions.
+- Work on other machines, in Docker containers, or in Kubernetes pods,
+  with the session still owned by your server.
+- Git inputs that give each session its own checkout.
+
+| Component | Platforms |
+| --- | --- |
+| `ev` command-line interface (CLI) and server | macOS, Linux |
+| Desktop viewer | macOS |
+
+## Build and install
+
+You need [Git](https://git-scm.com/downloads),
+[Make](https://www.gnu.org/software/make/), a C and C++ compiler,
+[CMake](https://cmake.org/download/), and Rust through
+[rustup](https://rustup.rs). The repository pins its Rust toolchain in
+[rust-toolchain.toml](rust-toolchain.toml), and rustup installs it on the
+first build. On macOS, also install the
+[Xcode command-line tools](https://developer.apple.com/xcode/resources/).
+
+```sh
+git clone https://github.com/cirocosta/ev.git
+cd ev
+make install
+```
+
+`make install` builds a release `ev` and installs it into `~/.cargo/bin`.
+Set `BINDIR` to install somewhere else, and make sure that directory is on
+your `PATH`. On macOS it also builds the viewer and installs it as
+`~/Applications/ev.app`; set `APPDIR` to change that directory, or run
+`make install INSTALL_VIEW=` to install only the CLI.
+
+## First session
+
+ev needs access to a model. The default provider reuses the login of the
+[Codex CLI](https://github.com/openai/codex#quickstart): install it and
+run `codex login` on the machine that runs the ev server. ev reads that
+login and does not change it.
+
+You do not start the server yourself. The first `ev` command starts a
+local one, and it keeps running after the command exits.
+
+From the directory you want to work in:
+
+```sh
+ev --permissions ask "explain this repository"  # start an interactive session
+ev sessions                                     # list sessions
+ev resume                                       # reattach to the latest one here
+ev view                                         # open the viewer (macOS)
+```
+
+**Sessions start in the `full-access` permission mode unless you pass
+`--permissions ask`, which makes ev ask before it runs commands or
+changes files. Neither mode is a sandbox: tools run with the access of
+the account that runs the server.**
+
+## Documentation
+
+[Documentation](docs/README.md) lists every guide. It separates guides for
+using ev from guides for working on its code.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change the code. The
+main checks are:
+
+```sh
+make fmt check test
+make docs-check
+```
+
+## Acknowledgements
+
+The `ev-gui` framework and `ev-gui-macros` started from Zed's
+[gpui](https://github.com/zed-industries/zed) 0.2.2 and remain under the
+Apache-2.0 license; see [LICENSE-APACHE](crates/ev-gui/LICENSE-APACHE).
+`ev-mermaid` ports diagram layout and rendering from
+[Pele](https://github.com/obsidianmd/pele) under the MIT license; see its
+[NOTICE](crates/ev-mermaid/NOTICE).
