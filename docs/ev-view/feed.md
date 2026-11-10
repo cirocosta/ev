@@ -1,0 +1,284 @@
+# Feed
+
+The feed is the scrolling record of one session in the viewer, ev's macOS
+desktop app. A session is one unit of agent work that the ev server owns.
+The feed shows everything the session recorded: your messages, the model's
+answers, each tool call (one use of a capability offered to the model) and
+its result, approvals, and questions.
+
+You read the feed more than you operate it. Click a row with a chevron to
+open or close it, hover a message to copy or fork it, press Cmd-F to
+search, and answer approvals in place. You write to the session in the
+[Composer](composer.md) below the feed.
+
+## How events become rows
+
+The server records a session as a journal: an append-only list of events.
+The viewer streams those events and folds them, in order, into a
+transcript of turns. A turn runs from the input the model receives to its
+final reply. The feed then lays the transcript out as rows and draws a
+card for each row near the visible area.
+
+```mermaid
+flowchart LR
+    J["Session journal"] -->|"events"| T["Transcript: turns and items"]
+    T -->|"what you opened or folded"| R["Rows"]
+    R -->|"rows in view"| C["Cards"]
+```
+
+The viewer never edits the transcript for display. What you open or fold
+is local state that the viewer saves with your reading position.
+
+## Turns
+
+Each turn starts with a header: **Turn N**, the start time, and a state
+when the turn is not finished normally: `running`, `failed`, or
+`interrupted`. Click the header to fold the turn into one line that shows
+the first line of its prompt. **Prompt** at the right of the header opens
+the instructions and prompt the model received for that turn.
+
+A finished turn ends with a line such as **Worked for 2m 5s** (an
+example), followed by the input and output token counts and, when the
+turn recorded one, the cost.
+
+When you open a session, the viewer opens every turn once. Later it opens
+only each new turn as it starts, and keeps the folds you chose.
+
+## Messages
+
+| Row | Behavior |
+| --- | --- |
+| Your message | A prompt longer than 9 lines shows its first 6 with **Show more (N lines)**; **Show less** folds it again. Attached images show as thumbnails; click one to preview it. |
+| Answer | The model's Markdown reply. The latest answer is always shown in full. An older answer taller than 240 px shows a preview with **View more**; **View less** folds it again. An answer cut short by a stop is marked **Interrupted**. |
+| Streaming answer | While the model writes, the text appears at the end of the running turn and is replaced by the recorded answer. |
+
+[Documents](documents.md) explains how answers render Markdown, diagrams,
+and images.
+
+## Tool calls
+
+A tool call is one line: a chevron, an icon, a verb, and a hint such as
+the command or file path. The verb follows the outcome. For `edit_file`
+it reads **Editing** while the call runs, **Edited** when it succeeds,
+**Attempted to edit** when it fails or is interrupted, and **Skipped
+editing** when the server skipped it. A failed call shows its reason in
+red. A call skipped because you sent new input shows `skipped for new
+input`.
+
+Click the line to show the result. Long output shows a preview of at most
+15 lines with **Show full output** and **Show less**. An expanded result
+lays out at most 20,000 bytes of text and then states how many characters
+remain. Some tools have their own cards:
+
+| Tool call | What the feed shows |
+| --- | --- |
+| `edit_file`, `write_file` | A diff with old and new line numbers. It is open by default when the file is inside the session's directory. A diff longer than 11 lines shows 10 and **Show N more lines**. The file name opens the file (tooltip **Open in editor**). |
+| `shell`, `experiment` | One output surface per process; see [Shell output](#shell-output). A test run adds a line such as **Ran 12 tests** (an example) with one row per test file and case; failed ones start open. |
+| `plan` | The turn's progress checklist, at the turn's first `plan` call. Later calls update that row in place. It is open while the turn runs and folds when the turn ends. |
+| `subagent` | The child session's steps, under the call, when you open it. See [Subagents](../subagents.md). |
+| `ask` | The question row; see [Approvals and questions](#approvals-and-questions). |
+| `skill` | A link that opens the skill file instead of a copy of its text. |
+| Memory recall | **Recalled N memories**: the facts ev showed the model. See [Memory](../memory.md). |
+
+[Session tools](../tools.md) describes what each tool does.
+
+### Shell output
+
+A `shell` call can start a process that outlives the call. Later `shell`
+calls report on it. The feed merges those reports into the call that
+started the process, so one command has one surface. A later report keeps
+its own row only when it failed, was interrupted or skipped, or carries
+test results or attachments.
+
+The surface starts folded to a header with the first line of the command.
+Open it to see the command, its output, and a status:
+
+| Status | Meaning |
+| --- | --- |
+| **Completed** | The process ended with exit code 0, or without a code. |
+| **Failed · exit N** | The process ended with a nonzero exit code. |
+| **Running when last observed** | The last report said that the process still ran. |
+| **Status not reported** | A report arrived without a running state. |
+| **Awaiting observation** | No report has arrived yet. |
+
+The viewer does not poll the process. Output arrives only when the model
+checks on it. The surface keeps the last 16 KiB of output and previews 12
+lines or 1,600 bytes, whichever is less; **Show more · N bytes hidden**
+shows the kept output. **Copy transcript** copies the command with the
+recorded output. **Original observations** shows each underlying call as
+its own row, with **Copy original result** and a **Return to terminal**
+link.
+
+This surface is read-only. The interactive shell is the
+[Terminal](terminal.md) tab.
+
+## Activity groups
+
+Within a turn, the feed folds a run of consecutive tool calls and thinking
+segments under one header when the run has at least two visible items. A
+thinking segment is reasoning text that the model provider streams. An
+illustrative open group:
+
+```text
+v 3 commands  1 thought                                   4.2s
+    Thought for 2s
+    Ran cargo check
+    Ran cargo test
+    Ran git status
+```
+
+Anything else ends the run: an answer, a message from you, an approval, a
+question and its `ask` call, a memory recall, a note, a `session_send`
+call, and the turn's plan row. Merged shell reports, diffs, test rows, and
+child sessions do not count toward the two items.
+
+The header shows, in order:
+
+- A label: **N commands** when every call is `shell` or `experiment`,
+  **N memory actions** when every call is `memory`, **N tool calls**
+  otherwise, and **N thoughts** for a run with no calls. A run with both
+  adds the thought count.
+- A preview of the last call while it has no result yet; otherwise a
+  short tally of the calls and any test results.
+- **N calls failed**, when calls failed.
+- Lines added and removed by file changes, and the time from the first
+  call's start to the last call's end.
+
+The header icon shows running work while any item in the group is live,
+and a failure when a call failed, so a folded group still tells you its
+state.
+
+Groups start open. Click a header to fold or open one group. A fold does
+not change which call results you opened inside it. The fold icon in the
+session bar above the feed (tooltip **Transcript folding**) opens a menu
+that collapses or expands the groups in the turn at the top of the feed,
+the groups in all turns, or all turns. `/fold` and `/unfold` in the
+composer fold and unfold every turn.
+
+### Thinking rows
+
+A thinking row is closed by default. Open it to read the text.
+
+| Label | State |
+| --- | --- |
+| **Thinking...** | The segment still receives text. |
+| **Thought for 3s** | Complete, with a duration (an example). Under one second the label shows milliseconds. |
+| **Thought** | Complete, without a duration. |
+| **Thought (interrupted)** | The turn stopped during the segment. |
+
+**(capture limit reached)** after the label means that the server stopped
+recording that segment's text at its size limit.
+
+## Approvals and questions
+
+An approval asks you to allow or deny one pending tool call, for example
+in a session that runs in the `ask` permission mode. The row shows
+**Requested approval**, the tool, what the call would do (4 lines, with
+**Show all (N more lines)** for longer effects), and **Approve** and
+**Deny**. If another client controls the session, the row says
+**Answering takes control from** that client. A decided approval folds to
+one line: **Approved**, **Denied**, or the recorded reason, then the tool
+and the first line of the effect.
+
+A question comes from the model's `ask` tool. While it waits, the row
+reads **Answer in composer**; click it to answer in the
+[Composer](composer.md). Once answered, the row folds to a line such as
+**Asked 2 questions**; open it to read your answers.
+
+## Reading position and live output
+
+The feed does not follow new output. When a session opens, the viewer
+scrolls once to your latest message, unless it saved a position for that
+session or you already scrolled. After that, new rows and streaming text
+leave your place where it is.
+
+When the end of the feed is out of view, a down-arrow button appears at
+the bottom right (tooltip **Jump to latest**). It scrolls to the end
+once. It does not start following.
+
+## Search
+
+Press Cmd-F, or `/` while the feed has focus, or run `/search`. The
+composer becomes a **Search this chat** field. Matching is exact and case
+sensitive. It covers your messages, answers, the streaming answer, review
+comments, and tool output, including merged shell reports and the
+contents of folded groups.
+
+| Key | Action |
+| --- | --- |
+| Enter | Keeps the query and moves focus to the feed. |
+| `n`, `N` | Next and previous match. |
+| `/` | Edits the query again. |
+| Esc | Leaves search and returns to your message draft and position. While you edit a kept query, restores that query. |
+
+The field shows the position and count, such as `3/12`, `no match`, or a
+count ending in `+` when it reaches 100,000 matches. A query is limited
+to 4 KiB.
+
+## Copy
+
+- Hover a message or an answer and click the copy icon. Your message is
+  copied without surrounding space; an answer is copied as its Markdown
+  source.
+- Select text in an answer or an output panel with the pointer and press
+  Cmd-C.
+- Use **Copy transcript** and **Copy original result** on shell output,
+  and **Copy original arguments** and **Copy original result** on calls
+  to external tools.
+
+The fork icon beside the copy icon starts a [fork](forks.md) from that
+message.
+
+## Comments
+
+A comment attaches a note to a specific place in the feed and reaches the
+model with your next message, as a review. You can comment on a block of
+an answer, a line or range of a diff, your own prompt, a tool call, a
+test, a plan step, or a question.
+
+1. Hover the place. A comment button appears beside it.
+2. Click the button. The composer changes to **Adding a comment** and
+   keeps your message draft.
+3. Write the comment and press Enter, or click **Add comment**. Esc
+   cancels.
+4. Repeat for other places. Draft comments show at their anchors with
+   **Edit** and **Delete**.
+5. Send. A chip above the composer reads, for example, **2 comments ·
+   Send review**. Click it or press Enter; the text in the composer
+   becomes the review's summary.
+
+Draft comments are saved on your machine, per session, in the
+`view-reviews` directory of ev's state directory. Sent comments are part
+of the session, so every viewer shows them at their anchors.
+
+## For contributors
+
+- [transcript.rs](../../crates/ev-protocol/src/transcript.rs): `Transcript`
+  folds events into entries, turns, and items.
+- [rows.rs](../../crates/ev-view/src/session/rows.rs): the `Row` enum and
+  which rows the transcript shows;
+  [activity.rs](../../crates/ev-view/src/session/rows/activity.rs) holds
+  the grouping rules and
+  [folds.rs](../../crates/ev-view/src/session/rows/folds.rs) the saved
+  disclosures and their defaults.
+- [cards.rs](../../crates/ev-view/src/cards.rs): the cards for turns,
+  messages, tool calls, approvals, and thinking.
+  [group_summary.rs](../../crates/ev-view/src/cards/group_summary.rs)
+  labels group headers; [labels.rs](../../crates/ev-view/src/tools/labels.rs)
+  holds the verbs.
+- [terminal.rs](../../crates/ev-view/src/terminal.rs) and
+  [session/terminal.rs](../../crates/ev-view/src/session/terminal.rs):
+  shell output. [diff.rs](../../crates/ev-view/src/diff.rs): diffs.
+  [question.rs](../../crates/ev-view/src/question.rs): question rows.
+- [listing.rs](../../crates/ev-view/src/session/listing.rs): layout and
+  reading position;
+  [folding.rs](../../crates/ev-view/src/session/folding.rs): toggles.
+- [search_ui.rs](../../crates/ev-view/src/session/search_ui.rs) and
+  [search.rs](../../crates/ev-view/src/session/search.rs): search.
+- [review.rs](../../crates/ev-view/src/review.rs),
+  [reviewing.rs](../../crates/ev-view/src/session/reviewing.rs), and
+  [comments.rs](../../crates/ev-view/src/comments.rs): comments.
+
+Use the [Feed showcase](showcase.md) to compare card states without
+running a model, and read [Viewer internals](architecture.md) before you
+change how rows are laid out.
