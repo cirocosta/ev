@@ -396,9 +396,16 @@ impl Terminal {
         }
         // printable text must reach the native input context exactly once. Option
         // remains Meta; Ctrl and named editing keys retain semantic encoding.
+        // Enter and Tab carry a control character as their text, but the input
+        // context turns them into commands, not text: left to it, they would
+        // never reach the shell.
+        let printable = keystroke
+            .key_char
+            .as_ref()
+            .is_some_and(|text| !text.chars().any(char::is_control));
         if !keystroke.modifiers.control
             && !keystroke.modifiers.alt
-            && (keystroke.key_char.is_some() || self.marked.is_some())
+            && (printable || self.marked.is_some())
         {
             return false;
         }
@@ -768,6 +775,54 @@ mod tests {
             *sent.borrow(),
             [(Size::new(80, 24), (8, 16)), (Size::new(80, 24), (9, 18))]
         );
+    }
+    #[ev_gui::test]
+    fn enter_and_tab_are_keys_though_the_platform_gives_them_a_character(cx: &mut TestAppContext) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = sent.clone();
+        let terminal = cx.new(|cx| {
+            Terminal::remote(
+                cx,
+                Origin {
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
+                },
+                Size::new(80, 24),
+                Metrics::default(),
+            )
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.set_input(Rc::new(move |intent| {
+                if let Intent::Key { name, .. } = intent {
+                    sink.borrow_mut().push(name);
+                }
+                Ok(())
+            }));
+            // as macOS reports them: a named key that also carries text. The
+            // input context inserts no text for these, so they must not wait
+            // for it.
+            for (key, text) in [("enter", "\n"), ("tab", "\t")] {
+                let keystroke = Keystroke {
+                    key: key.into(),
+                    key_char: Some(text.into()),
+                    ..Keystroke::default()
+                };
+                assert!(
+                    terminal.key(&keystroke, cx),
+                    "{key} was left to the input context"
+                );
+            }
+            // a letter and a space do reach the shell through it.
+            for (key, text) in [("a", "a"), ("space", " ")] {
+                let keystroke = Keystroke {
+                    key: key.into(),
+                    key_char: Some(text.into()),
+                    ..Keystroke::default()
+                };
+                assert!(!terminal.key(&keystroke, cx), "{key} would be sent twice");
+            }
+        });
+        assert_eq!(*sent.borrow(), ["enter", "tab"]);
     }
     fn update() -> screen::Update {
         screen::Update {
