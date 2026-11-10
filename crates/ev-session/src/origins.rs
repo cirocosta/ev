@@ -46,6 +46,10 @@ const CAPACITY: usize = 1024;
 
 pub(crate) struct Origins {
     entries: Mutex<HashMap<String, Arc<Entry>>>,
+    /// Directories whose config had an include when last asked. Such a
+    /// directory is never cached, so each lookup asks git: this only lets
+    /// it ask once, for the origin and the includes together.
+    including: Mutex<std::collections::HashSet<String>>,
     racy: Duration,
 }
 
@@ -94,6 +98,7 @@ impl Origins {
     pub(crate) fn new(racy: Duration) -> Self {
         Self {
             entries: Mutex::default(),
+            including: Mutex::default(),
             racy,
         }
     }
@@ -119,10 +124,29 @@ impl Origins {
 
     /// Ask git, and cache its answer when the inputs held still around it.
     fn discover(&self, cwd: &str, environment: Vec<(OsString, OsString)>) -> Option<String> {
+        // a directory that had an include most likely still has: one git
+        // then answers both. without one, the careful path below decides.
+        if crate::lock(&self.including).contains(cwd) {
+            match listed(cwd) {
+                Some((true, origin)) => return origin,
+                _ => {
+                    crate::lock(&self.including).remove(cwd);
+                }
+            }
+        }
         let begun = SystemTime::now();
-        let before = system()
-            .and_then(|system| inputs(cwd, &environment, &system))
-            .filter(|_| !includes(cwd));
+        let stamped = system().and_then(|system| inputs(cwd, &environment, &system));
+        let before = match stamped {
+            Some(_) if includes(cwd) => {
+                let mut including = crate::lock(&self.including);
+                if including.len() >= CAPACITY {
+                    including.clear();
+                }
+                including.insert(cwd.to_owned());
+                None
+            }
+            stamped => stamped,
+        };
         let (origin, settled) = fresh(cwd);
         let Some(before) = before else {
             return origin;
@@ -169,6 +193,35 @@ pub(crate) fn fresh(cwd: &str) -> (Option<String>, bool) {
     }
 }
 
+/// Whether git's config for `cwd` has an include directive, and the origin
+/// it holds, from one listing; `None` when git gives no listing.
+fn listed(cwd: &str) -> Option<(bool, Option<String>)> {
+    let output = Command::new("git")
+        .args(["-C", cwd, "config", "--list", "-z"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let (mut including, mut origin) = (false, None);
+    // each entry is its name, a newline, and its value; the last one of a
+    // name is the one `--get` answers.
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        let (name, value) = match entry.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&entry[..at], &entry[at + 1..]),
+            None => (entry, &entry[entry.len()..]),
+        };
+        including |= include(name);
+        if name == b"remote.origin.url" {
+            origin = Some(String::from_utf8_lossy(value).trim().to_owned());
+        }
+    }
+    Some((including, origin))
+}
+
+/// Whether a config name is an include directive.
+fn include(name: &[u8]) -> bool {
+    name == b"include.path" || (name.starts_with(b"includeif.") && name.ends_with(b".path"))
+}
+
 /// Whether any config git reads for `cwd` has an include directive, or
 /// the answer is unknown.
 fn includes(cwd: &str) -> bool {
@@ -178,10 +231,7 @@ fn includes(cwd: &str) -> bool {
     else {
         return true;
     };
-    !output.status.success()
-        || output.stdout.split(|byte| *byte == 0).any(|name| {
-            name == b"include.path" || (name.starts_with(b"includeif.") && name.ends_with(b".path"))
-        })
+    !output.status.success() || output.stdout.split(|byte| *byte == 0).any(include)
 }
 
 /// The system config file's path, as git reports it.
@@ -543,6 +593,11 @@ mod tests {
 
     #[test]
     fn includes_and_recent_changes_are_never_cached() {
+        // the last step expects a hit, which a user's own include denies.
+        if !without_user_git_config("origins::tests::includes_and_recent_changes_are_never_cached")
+        {
+            return;
+        }
         let root = Scratch::new();
         let repo = root.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -570,5 +625,9 @@ mod tests {
             origins.origin(repo.to_str().unwrap()).as_deref(),
             Some("https://a.example/two.git")
         );
+        // without the include, the directory is cached again.
+        git(&repo, &["config", "--unset", "include.path"]);
+        assert!(!check(&origins, &repo));
+        assert!(check(&origins, &repo));
     }
 }

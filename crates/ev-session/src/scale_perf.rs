@@ -202,13 +202,14 @@ fn bench_server_scale_loaded_sessions() {
     for sessions in [100, 1000] {
         created(sessions);
     }
-    create_steps();
 }
 
 /// What one create spends under the operation lock, step by step and
 /// uncontended: instruction and skill discovery, `git config` and its
 /// cached answer, and the directory and record syncs.
-fn create_steps() {
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_scale_create_steps() {
     let root = perf::scratch("scale-steps");
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
