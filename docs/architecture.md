@@ -190,19 +190,21 @@ sequenceDiagram
    worker thread for the turn and releases the mutex.
 5. **Model loop.** `run_loop` runs on the worker, outside the mutex. Each
    round delivers steering input, builds the request from the state,
-   compacts the conversation when it nears the model's context window,
-   and calls the provider. Text arrives as deltas, which the session
-   sends to subscribers as live `text` frames. The complete reply becomes
-   one assistant `message` event.
+   compacts the conversation when it nears the model's context window
+   (see [Compaction](#compaction)), and calls the provider. Text arrives
+   as deltas, which the session sends to subscribers as live `text`
+   frames. The complete reply becomes one assistant `message` event.
 6. **Tools.** For each tool call in the reply, `calls` asks the tool for
    its effect. In the `ask` permission mode an effect appends an
    `approval` event and waits for a `decision`; `full-access` skips the
    wait. Up to 4 consecutive calls that only read run in parallel. Each result
    becomes a `message` event with role `tool`, and the loop calls the
    model again.
-7. **Turn end.** When a reply has no tool calls, `end_turn` appends
-   `turn.end` with the status `done`, `interrupted`, or `error` and the
-   usage. If more input is queued, the next turn starts.
+7. **Turn end.** When a reply has no tool calls, the loop validates the
+   reply's diagram fences (see [Diagrams](diagrams.md)) and returns.
+   `end_turn` appends `turn.end` with the status `done`, `interrupted`,
+   or `error` and the usage. If more input is queued, the next turn
+   starts.
 
 Subscribers follow with `GET /v1/sessions/{id}/events?after=N`, handled in
 [stream.rs](../crates/ev-server/src/stream.rs). The response is
@@ -216,6 +218,48 @@ session drops a subscriber whose queue cannot take a journal record, and
 the stream attaches again from the cursor after the last record it sent,
 so a follower never misses or repeats a record.
 [HTTP API](http-api.md) describes the stream from the client's side.
+
+### Compaction
+
+Compaction replaces the older part of the conversation with a summary so
+that the next request fits the model's context window. It runs inside the
+turn loop, in `compact` in
+[runtime.rs](../crates/ev-session/src/runtime.rs), in two cases: before a
+request whose estimated size reaches the provider's threshold, and once
+after a request that the provider refuses for its context limit. The
+threshold comes from the provider's `context_budget`, or from the model
+catalog in [catalog.rs](../crates/ev-provider/src/catalog.rs).
+
+The loop appends a `compact.attempt` event with phase `started`, calls
+the provider's `compact`, and appends a second `compact.attempt` with
+phase `finished`. A provider without native compaction returns
+`CompactionUnsupported`, and the loop asks the same model for a summary
+with `complete` instead. On success the loop appends one `compact` event
+that holds the summary and the index of the first message that stays. The
+latest messages stay, together with the tool calls their results answer.
+The journal keeps every earlier record: `compact` changes what the fold
+sends to the model, not what is stored. An attempt has a deadline of 30
+minutes (`COMPACTION_DEADLINE`). A failed attempt ends the turn with
+`compaction failed: ...`. [Context](context.md) describes compaction from
+the user's side.
+
+### Providers
+
+A provider adapter is an implementation of the `Provider` trait in
+[lib.rs](../crates/ev-provider/src/lib.rs): `complete` sends one request
+and reports text and reasoning through a progress callback, and `compact`
+and `context_budget` are optional. `Factory::provider_with_cancel` in the
+same file selects the implementation from the connection's `adapter`
+setting: `codex` uses [codex.rs](../crates/ev-provider/src/codex.rs), and
+`chat`, `router`, and `openrouter` use
+[chat.rs](../crates/ev-provider/src/chat.rs). To add an adapter, implement
+the trait and add a branch there; `run_loop` needs no change.
+
+The `claude` adapter is the exception. The Claude Code CLI runs its own
+tool loop, so `run_loop` hands the whole turn to `run_claude` in
+[hosted.rs](../crates/ev-session/src/runtime/hosted.rs), which records
+the CLI's messages and routes its approvals through the session.
+[Providers](providers.md) covers the settings.
 
 ## Recovery
 
@@ -249,7 +293,54 @@ keeps the exact bytes of the uncertain write, refuses further appends
 with `session journal needs recovery before another write`, and cancels
 the turn. The next command that changes the session calls
 `repair_storage`, which truncates the file to its last known length,
-writes the same bytes again, and then ends the turn.
+writes the same bytes again, and then ends the turn. One case differs:
+when the uncertain write was the opening of a turn, that turn never ran,
+so the repair runs it.
+
+## Where work runs
+
+A contributor must know which thread a piece of code runs on, because the
+session mutex must never be held across slow work.
+
+| Work | Where it runs |
+| --- | --- |
+| HTTP handlers | Tokio's blocking pool, at most 256 at once (`BLOCKING_HANDLERS` in [api.rs](../crates/ev-server/src/api.rs)). Streams and a few routes marked `Async` in the route table run on the async runtime. |
+| A turn | One worker thread per running turn, started by `run_turn` in [runtime.rs](../crates/ev-session/src/runtime.rs). Parallel read-only tool calls use scoped threads of that worker. |
+| Periodic work | One thread named `ev-background`, started by `Background::start` in [background.rs](../crates/ev-session/src/background.rs). It wakes every 30 seconds, unloads idle sessions, resumes bug reports, and runs the routines that call a model outside a turn: session labels, memory consolidation, and goal audits. |
+| Memory sync between servers | A second thread, `ev-memory-sync`, started only when the server has durable memory and can discover peers. |
+
+Constructing a `Manager` starts no periodic work; `ev serve` calls
+`Background::start`. A test that needs one background pass calls
+`Background::tick`.
+
+## Tests
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) lists the commands. This section
+says where the fixtures are.
+
+No test in the default suite calls a real model. `Config::runtime` in
+[lib.rs](../crates/ev-session/src/lib.rs) takes a `RuntimeFactory`, and
+when it is set the turn loop asks it for the provider instead of reading
+provider settings. `Script` in
+[tests.rs](../crates/ev-session/src/tests.rs) is the usual fake: you
+queue the assistant messages it must return, including tool calls, and
+then read back the requests it received. `fixture` in the same file
+creates a `Manager` and one session in a temporary directory. Tests for
+one topic live in a file under
+[tests/](../crates/ev-session/src/tests), and narrower fakes sit beside
+the code they test, for example the compaction providers at the end of
+`runtime.rs`.
+
+Server tests call the router in process. `fixture` in
+[tests.rs](../crates/ev-server/src/api/tests.rs) builds an `App` over a
+temporary state directory, and
+[http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json) records
+requests and the responses they must produce for API version 9
+(`ev_protocol::API`). Journal tests inject write and sync failures
+through `FaultFile` in [journal.rs](../crates/ev-session/src/journal.rs).
+Fold tests are under [tests/](../crates/ev-protocol/tests) in
+`ev-protocol`. Tests named `bench_server_*` are ignored by default and
+run with `make server-perf`.
 
 ## Where to start reading
 
@@ -259,8 +350,10 @@ writes the same bytes again, and then ends the turn.
 | Add an optional tool (browser, desktop, MCP) | `ToolExtension` in [lib.rs](../crates/ev-tools/src/lib.rs) and [integrations.rs](../crates/ev-tools/src/integrations.rs) | `toolset` in [runtime.rs](../crates/ev-session/src/runtime.rs), which assembles a session's tools |
 | Add a session command | `Command` in [command.rs](../crates/ev-protocol/src/command.rs) | `command` in [sessions.rs](../crates/ev-server/src/sessions.rs), a `Session` method in [lib.rs](../crates/ev-session/src/lib.rs), and [HTTP API commands](http-api-commands.md) |
 | Add an event type | The type name and payload field in [event.rs](../crates/ev-protocol/src/event.rs) | `apply_with` in [state.rs](../crates/ev-protocol/src/state.rs), `validate` in [authority.rs](../crates/ev-protocol/src/authority.rs), and `fold` in [transcript.rs](../crates/ev-protocol/src/transcript.rs) |
-| Add an HTTP route | The table in [routes.rs](../crates/ev-server/src/routes.rs) | A method in [ev-client](../crates/ev-client/src/lib.rs), a test in [tests.rs](../crates/ev-server/src/api/tests.rs), and [HTTP API routes](http-api-routes.md) |
+| Add an HTTP route | The table in [routes.rs](../crates/ev-server/src/routes.rs): each row gives the method, the path, who may call it, the body limit, and the handler | A method in [ev-client](../crates/ev-client/src/lib.rs), a test in [tests.rs](../crates/ev-server/src/api/tests.rs), and [HTTP API routes](http-api-routes.md) |
 | Change the CLI | `USAGE` in [main.rs](../crates/ev-cli/src/main.rs) and the dispatch in [app.rs](../crates/ev-cli/src/app.rs) | [args.rs](../crates/ev-cli/src/args.rs) for flags; [Sessions](sessions.md) |
-| Change the turn loop | `run_loop` in [runtime.rs](../crates/ev-session/src/runtime.rs) | [tests.rs](../crates/ev-session/src/tests.rs) |
+| Change the turn loop | `run_loop` in [runtime.rs](../crates/ev-session/src/runtime.rs) | [tests.rs](../crates/ev-session/src/tests.rs) and [Tests](#tests) |
+| Add a provider adapter | `Provider` in [lib.rs](../crates/ev-provider/src/lib.rs) | [Providers](#providers) on this page |
+| Change recovery | `Session::recover` and `repair_storage` in [lib.rs](../crates/ev-session/src/lib.rs) | The fault tests in [journal.rs](../crates/ev-session/src/journal.rs) |
 | Change the viewer | [Viewer internals](ev-view/architecture.md) | [Build, test, and measure the viewer](ev-view/development.md) |
 | Change diagram rendering | [Diagrams](diagrams.md) | |
