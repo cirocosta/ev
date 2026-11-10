@@ -142,6 +142,13 @@ impl Cache {
 pub(crate) struct Origins<'a>(std::sync::MutexGuard<'a, HashMap<String, (Instant, String)>>);
 
 impl Origins<'_> {
+    /// Whether `info` names a directory whose origin was never read.
+    pub fn unread(&self, info: &Value) -> bool {
+        !info["workspace"].is_object()
+            && info["cwd"]
+                .as_str()
+                .is_some_and(|cwd| !cwd.is_empty() && !self.0.contains_key(cwd))
+    }
     /// The origin `decorate` gives `info`.
     pub fn of(&self, info: &Value) -> Option<&str> {
         if info["workspace"].is_object() {

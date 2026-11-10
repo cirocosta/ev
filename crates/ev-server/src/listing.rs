@@ -30,6 +30,8 @@ pub(crate) struct Cache(Mutex<Kept>);
 struct Kept {
     listed: Option<Listed>,
     entries: HashMap<String, Entry>,
+    /// When the sessions' origins are read again; `None` reads them now.
+    origins_due: Option<Instant>,
 }
 /// A session's encoded entry and what it was decorated from. It holds
 /// the summary, so an unchanged one keeps its address.
@@ -104,19 +106,32 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();
     let infos = app.sessions.list_shared()?;
-    let mut until = started + MAX_AGE;
-    if let Some(due) = app.repositories.refresh(infos.iter().map(|info| &**info)) {
-        until = until.min(due);
+    // origins change rarely, and asking for them visits every session: a
+    // rebuild asks only once one is due, or a directory has none yet.
+    let refresh = |kept: &mut Kept| {
+        let due = app.repositories.refresh(infos.iter().map(|info| &**info));
+        kept.origins_due = Some(due.unwrap_or(started + MAX_AGE));
+    };
+    let mut refreshed = kept.origins_due.is_none_or(|due| started >= due);
+    if refreshed {
+        refresh(&mut kept);
     }
+    let mut until = started + MAX_AGE;
     let mut entries = HashMap::with_capacity(infos.len());
     let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
     body.push(b'[');
     // the tag sums the entries' hashes: kept up per entry, with no pass
     // over the whole body.
     let mut tag = 0u64;
-    let origins = app.repositories.origins();
+    let mut origins = app.repositories.origins();
     for info in &infos {
         let id = info["id"].as_str().unwrap_or_default();
+        if !refreshed && origins.of(info).is_none() && origins.unread(info) {
+            drop(origins);
+            refreshed = true;
+            refresh(&mut kept);
+            origins = app.repositories.origins();
+        }
         let repo = origins.of(info);
         let reused = kept.entries.remove_entry(id).filter(|(_, entry)| {
             Arc::ptr_eq(&entry.summary, info)
@@ -151,6 +166,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
         entries.insert(id, entry);
     }
     drop(origins);
+    let until = until.min(kept.origins_due.unwrap_or(started));
     body.extend_from_slice(b"]\n");
     let tag = format!("\"{:x}-{tag:016x}\"", entries.len());
     let body = Bytes::from(body);
