@@ -41,7 +41,13 @@ puts its gain at frames 3-10% faster than `release`.
 | `dump [--full] FILE` | Prints a journal file as a text transcript |
 | `dump [--full] --live SESSION` | Prints a session as its server has it now |
 | `showcase` | Opens the [feed showcase](showcase.md) |
+| `sound-test` | Plays each notification cue aloud through the production path and prints how long registration and each play call took; macOS only |
+| `dictation-preview` | Shows the dictation overlay's states with no microphone, credentials, hotkey, or keystrokes; macOS only |
 | `perf ...` | The perf harness; only in builds with the `perf` feature |
+
+Any other argument prints the usage line and exits with status 2. Run
+`sound-test` and `dictation-preview` from a build, for example
+`cargo run -p ev-view -- sound-test`.
 
 ### Run against a scratch server
 
@@ -107,6 +113,13 @@ What each platform proves:
 
 A Linux pass does not show that macOS-only code compiles.
 
+`make dictation-e2e` is a live test, not part of any gate. It drives
+TextEdit and `ev-view` on your desktop, so it types into the focused
+application, and it needs Accessibility permission, a network, and a
+Codex login. Read
+[e2e.sh](../../crates/ev-dictation/tests/support/e2e.sh) before you run
+it.
+
 The idle check ([idle.rs](../../crates/ev-view/src/root/idle.rs)) lets
 180 simulated frames pass over a window with nothing running and asserts
 that it drew none. An animation left running, or a timer that notifies
@@ -154,7 +167,7 @@ A case fails when any of these holds:
 | Result column | Rule |
 | --- | --- |
 | `SLOWER` | p95 is more than 30% (or the case's own tolerance) and more than 50 us over the baseline |
-| `MAX` | With 20 or more samples, max is over twice the baseline and more than 1 ms above it |
+| `MAX` | With 20 or more samples in both the run and the baseline, max is over twice the baseline and more than 1 ms above it |
 | `OVER BUDGET` | p95 exceeds the case's fixed budget, whatever the baseline says |
 | `ALLOCS` | Allocations per sample exceed the baseline by more than the case's tolerance (1% by default) and by more than 4 |
 | `INSTR` | Instructions per sample exceed the baseline by more than 10% (or the case's allocation tolerance, if larger) and by more than 50,000 |
@@ -165,6 +178,10 @@ runs with timing regressions downgraded to warnings marked `(load)`. A
 load that rises above 4.0 during the run has the same effect.
 Timing regressions against a provisional entry also only warn.
 Allocation and instruction counts gate at any load.
+
+`ev-view perf` exits with 0 when every case passes, 1 when a case fails,
+and 2 when it cannot run: a bad switch, a lock held by another run, or a
+refused baseline write.
 
 When a loaded run had slower cases, the harness prints a block like this
 (example):
@@ -259,7 +276,10 @@ that each binary has only the native architecture, targets macOS 13.0 or
 earlier, and links only system libraries. It then writes `dist/ev.app`
 and `dist/ev-<version>-macos-<arch>.zip`. Set `MACOS_VERSION` (three
 numeric components, default `0.1.0`) and `MACOS_BUILD` (a positive
-integer, default `1`). The archive is signed but not notarized.
+integer, default `1`). The archive is signed but not notarized, so it is
+not ready for public distribution. `make macos-icon` regenerates
+`packaging/macos/ev.icns` from `ev.svg` and needs `rsvg-convert` from
+librsvg.
 
 `make macos-test` runs [test.sh](../../packaging/macos/test.sh): shell
 syntax, the plist identity, the launcher, and rejection of invalid
