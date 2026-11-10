@@ -252,56 +252,6 @@ fn models_follow_the_sessions_provider() {
     );
 }
 
-#[test]
-fn fork_posts_exact_boundary_without_claiming_control() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        let response =
-            r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
-            response.len()
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    let info = client
-        .fork("source/1", "target", 9_007_199_254_740_993)
-        .unwrap();
-    assert_eq!(info.id, "target");
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /v1/sessions/source%2F1/forks HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"id": "target", "seq": 9_007_199_254_740_993_u64})
-    );
-}
-
 /// Serves one canned answer per request on a local port and returns
 /// the If-None-Match of each request.
 fn serve(answers: Vec<String>) -> (Endpoint, std::thread::JoinHandle<Vec<Option<String>>>) {
@@ -384,47 +334,6 @@ fn listing_again_reuses_an_unchanged_answer() {
 }
 
 #[test]
-fn delete_session_sends_a_bare_delete_without_claiming_control() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client.delete_session("session-1").unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("DELETE /v1/sessions/session-1 HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(body, b"");
-}
-
-#[test]
 fn archive_review_allows_blank_summary_but_preserves_size_limit() {
     for summary in ["", " \n\t"] {
         let review = ArchiveReview {
@@ -438,165 +347,6 @@ fn archive_review_allows_blank_summary_but_preserves_size_limit() {
         ..Default::default()
     };
     assert!(review.validate().is_err());
-}
-
-#[test]
-fn archive_posts_explicit_keep_and_force_without_claiming_control() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client
-        .close(
-            "session-1",
-            &Close {
-                keep_workspace: true,
-                ..Close::default()
-            },
-        )
-        .unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"keep_workspace": true, "force": false})
-    );
-}
-
-#[test]
-fn reviewed_archive_initial_request_never_keeps_or_forces_workspace() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client
-        .close(
-            "session-1",
-            &Close {
-                review: Some(ArchiveReview {
-                    summary: "Retained context".into(),
-                    ..Default::default()
-                }),
-                ..Close::default()
-            },
-        )
-        .unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"review": {"summary": "Retained context", "labels": []}, "keep_workspace": false, "force": false})
-    );
-}
-
-#[test]
-fn archive_discard_requires_explicit_force() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(conn.try_clone().unwrap());
-        let mut head = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            head.push_str(&line);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        (head, body)
-    });
-    let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-    client
-        .close(
-            "session-1",
-            &Close {
-                force: true,
-                ..Close::default()
-            },
-        )
-        .unwrap();
-    let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("PUT /v1/sessions/session-1/archive HTTP/1.1\r\n"));
-    assert!(
-        head.to_ascii_lowercase()
-            .contains("x-ev-client: viewer\r\n")
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"keep_workspace": false, "force": true})
-    );
 }
 
 #[test]
@@ -1029,16 +779,84 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
 }
 
 #[test]
-fn plain_close_posts_the_default_disposition() {
-    let (client, task) = server(vec!["{}".into()]);
-    client.close("owner", &crate::Close::default()).unwrap();
+fn fork_posts_exact_boundary_without_claiming_control() {
+    let reply = r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+    let (client, task) = server(vec![reply.into()]);
+    let info = client
+        .fork("source/1", "target", 9_007_199_254_740_993)
+        .unwrap();
+    assert_eq!(info.id, "target");
+    // one request: nothing claimed control first.
     let requests = task.join().unwrap();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].0.starts_with("PUT /v1/sessions/owner/archive "));
+    assert!(
+        requests[0]
+            .0
+            .starts_with("POST /v1/sessions/source%2F1/forks ")
+    );
     assert_eq!(
         requests[0].1,
-        serde_json::json!({"keep_workspace": false, "force": false})
+        serde_json::json!({"id": "target", "seq": 9_007_199_254_740_993_u64})
     );
+}
+
+#[test]
+fn delete_session_sends_a_bare_delete_without_claiming_control() {
+    let (client, task) = server(vec![String::new()]);
+    client.delete_session("session-1").unwrap();
+    let requests = task.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.starts_with("DELETE /v1/sessions/session-1 "));
+    assert_eq!(requests[0].1, serde_json::Value::Null);
+}
+
+/// A close sends exactly what was chosen, in one request that claims no
+/// control: a plain one keeps and forces nothing, a reviewed one neither,
+/// and a discard only with its explicit force.
+#[test]
+fn archive_puts_the_chosen_disposition_without_claiming_control() {
+    let review = ArchiveReview {
+        summary: "Retained context".into(),
+        ..Default::default()
+    };
+    for (close, body) in [
+        (
+            Close::default(),
+            serde_json::json!({"keep_workspace": false, "force": false}),
+        ),
+        (
+            Close {
+                keep_workspace: true,
+                ..Close::default()
+            },
+            serde_json::json!({"keep_workspace": true, "force": false}),
+        ),
+        (
+            Close {
+                force: true,
+                ..Close::default()
+            },
+            serde_json::json!({"keep_workspace": false, "force": true}),
+        ),
+        (
+            Close {
+                review: Some(review),
+                ..Close::default()
+            },
+            serde_json::json!({"review": {"summary": "Retained context", "labels": []}, "keep_workspace": false, "force": false}),
+        ),
+    ] {
+        let (client, task) = server(vec!["{}".into()]);
+        client.close("session-1", &close).unwrap();
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .0
+                .starts_with("PUT /v1/sessions/session-1/archive ")
+        );
+        assert_eq!(requests[0].1, body);
+    }
 }
 
 #[test]
