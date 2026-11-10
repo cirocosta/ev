@@ -254,9 +254,11 @@ where
     shutdown.send_replace(true);
     app.notice_queue.wake();
     let terminals = app.terminals.clone();
-    tokio::task::spawn_blocking(move || terminals.shutdown())
+    // kept like every step below: a failure here must not skip the rest
+    // of the teardown, which closes the sessions and their journals.
+    let terminals_result = tokio::task::spawn_blocking(move || terminals.shutdown())
         .await
-        .map_err(|error| ServerError::internal(error.to_string()))?;
+        .map_err(ServerError::from);
     if let Some(voice) = app.voice.get() {
         voice.close().await;
     }
@@ -290,6 +292,7 @@ where
     app.terminals.tasks.close();
     app.terminals.tasks.wait().await;
     for result in [
+        terminals_result,
         background_result,
         notices_result,
         host_result,
