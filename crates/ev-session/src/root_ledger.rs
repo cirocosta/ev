@@ -273,7 +273,12 @@ pub(crate) fn binding_from_journal(
     };
     let mut intent = None;
     let mut had_unreachable = false;
+    // a record of this child names it: the others are not decoded.
+    let names_child = memchr::memmem::Finder::new(child.session.as_bytes());
     for line in lines {
+        if names_child.find(line).is_none() {
+            continue;
+        }
         let event = crate::journal::decode(line);
         if crate::text(&event, "type") != "delegation" {
             continue;

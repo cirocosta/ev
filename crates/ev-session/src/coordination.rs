@@ -470,6 +470,37 @@ impl crate::Manager {
         cancel: &AtomicBool,
         machine: &str,
     ) -> Result<Response> {
+        // a loaded session's state is the fold of its committed lines:
+        // folding them again cost a launch the whole journal of its parent.
+        // one deleted, broken, or mid-write answers from its lines below.
+        if !matches!(&request, Request::Members {})
+            && let Some(session) = self.loaded(id)
+        {
+            let owner = crate::lock(&session.inner);
+            if owner.state.delete.is_none() && owner.broken.is_none() && !owner.journal.pending() {
+                return match request {
+                    Request::Binding { child, call } => {
+                        Ok(Response::Binding(crate::root_ledger::binding_from_journal(
+                            &owner.state.view,
+                            owner.journal.lines(),
+                            machine,
+                            &child,
+                            &call,
+                        )?))
+                    }
+                    Request::Task { task } => {
+                        let mut identity = crate::peers::coordination_identity(&owner.state);
+                        machine.clone_into(&mut identity.machine);
+                        let lines = owner.journal.lines().to_vec();
+                        drop(owner);
+                        Ok(Response::Task(accepted_delegated_task(
+                            identity, &lines, &task,
+                        )?))
+                    }
+                    _ => unreachable!("passive request classification"),
+                };
+            }
+        }
         let lines = match self.passive(id, |_, lines| lines.to_vec()) {
             Ok(lines) => lines,
             Err(error)
@@ -860,8 +891,11 @@ fn accepted_delegated_task(
         ));
     }
     let input = crate::delegation::derive(&format!("{}/task", identity.address.session));
+    // the input's record names its id: the others are not decoded.
+    let names_input = memchr::memmem::Finder::new(input.as_bytes());
     let accepted = lines
         .iter()
+        .filter(|line| names_input.find(line).is_some())
         .map(|line| crate::journal::decode(line))
         .find(|event| text(event, "type") == "input" && text(&event["input"], "id") == input);
     if accepted.as_ref().is_some_and(|event| {

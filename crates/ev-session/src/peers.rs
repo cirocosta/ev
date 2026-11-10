@@ -460,7 +460,7 @@ fn admissible(state: &AuthoritativeState) -> Result<()> {
     Ok(())
 }
 
-fn coordination_identity(state: &AuthoritativeState) -> CoordinationIdentity {
+pub(crate) fn coordination_identity(state: &AuthoritativeState) -> CoordinationIdentity {
     CoordinationIdentity {
         address: PeerAddress {
             session: state.view.session.id.clone(),
