@@ -99,8 +99,6 @@ impl Manager {
             }
             sessions.remove(id);
             drop(sessions);
-            self.generation
-                .fetch_add(1, std::sync::atomic::Ordering::Release);
             owner.unloaded = true;
             owner.stopping = true;
             let metadata = std::fs::symlink_metadata(self.path(id)).ok();
@@ -124,6 +122,12 @@ impl Manager {
                     (metadata.dev(), metadata.ino()),
                 );
             }
+            // once the listing can describe the session unloaded. moved
+            // before its summary was kept, a listing in between took the
+            // summary kept before it last loaded, and kept showing it, as
+            // nothing else would move the generation.
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             // passive subscribers drain their queues, then attach again.
             owner.subscribers.clear();
             session.observer_cancel.set();
