@@ -1,5 +1,5 @@
 //! Bounded HTTP header admission and owned connection shutdown.
-use axum::{Router, body::Body, extract::ConnectInfo, serve::Listener};
+use axum::{body::Body, extract::ConnectInfo, serve::Listener};
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
@@ -114,9 +114,34 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
     }
 }
 
-pub(crate) async fn serve<L, A>(
+/// What answers a connection's requests: the server's route table, or a
+/// router in tests.
+pub(crate) trait Handler:
+    tower::Service<
+        axum::http::Request<Body>,
+        Response = axum::response::Response,
+        Error = Infallible,
+        Future: Send,
+    > + Clone
+    + Send
+    + 'static
+{
+}
+impl<S> Handler for S where
+    S: tower::Service<
+            axum::http::Request<Body>,
+            Response = axum::response::Response,
+            Error = Infallible,
+            Future: Send,
+        > + Clone
+        + Send
+        + 'static
+{
+}
+
+pub(crate) async fn serve<L, A, S>(
     listener: L,
-    router: Router,
+    router: S,
     stop: watch::Receiver<bool>,
     address: A,
 ) -> io::Result<()>
@@ -124,13 +149,14 @@ where
     L: Listener,
     L::Io: AsFd,
     A: Fn(L::Addr) -> Option<SocketAddr>,
+    S: Handler,
 {
     serve_with_deadline(listener, router, stop, address, HEADER_TIMEOUT).await
 }
 
-async fn serve_with_deadline<L, A>(
+async fn serve_with_deadline<L, A, S>(
     mut listener: L,
-    router: Router,
+    router: S,
     mut stop: watch::Receiver<bool>,
     address: A,
     header_timeout: Duration,
@@ -139,6 +165,7 @@ where
     L: Listener,
     L::Io: AsFd,
     A: Fn(L::Addr) -> Option<SocketAddr>,
+    S: Handler,
 {
     let mut connections = JoinSet::new();
     loop {
@@ -183,6 +210,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},

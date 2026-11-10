@@ -37,7 +37,6 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use axum::Router;
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -499,12 +498,51 @@ fn tailscale_enabled(config: &Config) -> Result<bool, ServerError> {
     }
 }
 
-fn router(app: App) -> Router {
-    Router::new().fallback(api::handle).with_state(app)
+/// What a listener serves: the route table, called directly. A generic
+/// router in front of it would match nothing, and cost each request
+/// its boxed clones.
+#[derive(Clone)]
+struct Serve {
+    app: App,
+    /// Whether answers may be compressed: over the network only.
+    compress: bool,
+}
+impl tower::Service<axum::http::Request<axum::body::Body>> for Serve {
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future =
+        std::pin::Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn call(&mut self, request: axum::http::Request<axum::body::Body>) -> Self::Future {
+        let app = self.app.clone();
+        let compress = self.compress.then(|| gzip::accepted(request.headers()));
+        Box::pin(async move {
+            let response = api::handle(app, request).await;
+            Ok(match compress {
+                Some(accepted) => gzip::compress(accepted, response).await,
+                None => response,
+            })
+        })
+    }
 }
 
-fn network_router(app: App) -> Router {
-    router(app).layer(axum::middleware::from_fn(gzip::middleware))
+fn router(app: App) -> Serve {
+    Serve {
+        app,
+        compress: false,
+    }
+}
+
+fn network_router(app: App) -> Serve {
+    Serve {
+        app,
+        compress: true,
+    }
 }
 
 /// A stream keepalive frame.

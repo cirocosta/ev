@@ -1,9 +1,7 @@
 //! Compress network replay once; idle followers retain no deflate state.
 use axum::{
     body::{Body, Bytes},
-    extract::Request,
     http::{HeaderValue, StatusCode, header},
-    middleware::Next,
     response::{IntoResponse, Response},
 };
 use flate2::{Compress, Compression, FlushCompress};
@@ -21,17 +19,31 @@ const COMPRESS_APART: u64 = 256 << 10;
 #[derive(Clone, Copy)]
 pub(crate) struct ReplayStream;
 
-pub(crate) async fn middleware(request: Request, next: Next) -> Response {
-    // repeated fields form one list.
-    let accepted = request
-        .headers()
+/// Whether a request's `Accept-Encoding` takes gzip.
+pub(crate) fn accepted(headers: &axum::http::HeaderMap) -> bool {
+    let mut values = headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(",");
-    let accepted = accepts_gzip(&accepted);
-    let mut response = next.run(request).await;
+        .filter_map(|value| value.to_str().ok());
+    let Some(first) = values.next() else {
+        return false;
+    };
+    match values.next() {
+        None => accepts_gzip(first),
+        // repeated fields form one list.
+        Some(second) => accepts_gzip(
+            &std::iter::once(first)
+                .chain(std::iter::once(second))
+                .chain(values)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    }
+}
+
+/// A network `response`, which varies by what its request `accepted`:
+/// compressed for a caller that takes gzip, if it is worth it.
+pub(crate) async fn compress(accepted: bool, mut response: Response) -> Response {
     response
         .headers_mut()
         .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -320,7 +332,12 @@ impl HttpBody for GzipBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::get};
+    use axum::{Router, extract::Request, middleware::Next, routing::get};
+    /// The two steps the server runs around a handler, as a router layer.
+    async fn middleware(request: Request, next: Next) -> Response {
+        let accepted = accepted(request.headers());
+        compress(accepted, next.run(request).await).await
+    }
     use http_body_util::BodyExt;
     use std::{convert::Infallible, io::Read, time::Duration};
     use tower::ServiceExt;

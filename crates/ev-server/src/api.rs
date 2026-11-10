@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::Request;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -19,7 +18,7 @@ pub(crate) const BLOCKING_HANDLERS: usize = 256;
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;
 
-pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
+pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
     match execute(app, request).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
