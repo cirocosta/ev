@@ -44,7 +44,7 @@ impl Inspector {
             Page::Sources => self.sources.clone(),
             Page::Instructions => self.records.get(self.selected).map_or_else(
                 || "No system prompt was recorded for this turn. Older logs cannot reconstruct the exact prompt.".into(),
-                |(_, _, prompt)| prompt.instructions.clone(),
+                |(_, _, prompt)| prompt.instructions.to_string(),
             ),
             Page::Tools => self.records.get(self.selected).map_or_else(
                 || "No tool definitions were recorded.".into(),
@@ -624,7 +624,7 @@ mod tests {
                 inspector
                     .records
                     .iter()
-                    .map(|(_, _, prompt)| prompt.instructions.clone())
+                    .map(|(_, _, prompt)| prompt.instructions.to_string())
                     .collect()
             })
         })

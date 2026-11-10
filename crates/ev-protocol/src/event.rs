@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A point in time as the server writes it: RFC 3339 with an offset.
 pub type Time = DateTime<FixedOffset>;
@@ -331,14 +332,61 @@ pub struct DiagramRepair {
 }
 
 /// The exact instructions and opaque tool specifications captured for a turn.
+/// Both are shared: sessions with the same instructions and tools, as most
+/// on one server have, keep one copy between them once folded.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prompt {
     pub turn: String,
-    pub instructions: String,
+    pub instructions: Arc<str>,
     pub scope: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<Opaque>,
+    #[serde(default, skip_serializing_if = "<[Opaque]>::is_empty")]
+    pub tools: Arc<[Opaque]>,
+}
+
+impl Prompt {
+    /// This prompt with its instructions and tools replaced by the copies
+    /// an equal prompt folded before it in this process still holds.
+    #[must_use]
+    pub fn shared(mut self) -> Self {
+        use std::collections::HashMap;
+        use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+        use std::sync::{LazyLock, Mutex, Weak};
+        /// The live copies, by the hash of their content.
+        type Kept<T> = Mutex<HashMap<u64, Vec<Weak<T>>>>;
+        /// The one live copy among `kept`, or `value` kept as it. A copy
+        /// no session holds any more gives up its place.
+        fn share<T: ?Sized + PartialEq>(kept: &Kept<T>, hash: u64, value: Arc<T>) -> Arc<T> {
+            let mut kept = kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let copies = kept.entry(hash).or_default();
+            copies.retain(|copy| copy.strong_count() > 0);
+            if let Some(copy) = copies
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|c| *c == value)
+            {
+                return copy;
+            }
+            copies.push(Arc::downgrade(&value));
+            value
+        }
+        static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        static TEXTS: LazyLock<Kept<str>> = LazyLock::new(Mutex::default);
+        static TOOLS: LazyLock<Kept<[Opaque]>> = LazyLock::new(Mutex::default);
+        self.instructions = share(
+            &TEXTS,
+            STATE.hash_one(&*self.instructions),
+            self.instructions,
+        );
+        let mut tools = STATE.build_hasher();
+        for tool in &*self.tools {
+            tool.get().hash(&mut tools);
+        }
+        self.tools = share(&TOOLS, tools.finish(), self.tools);
+        self
+    }
 }
 
 /// A JSON value kept as its text, which only some readers decode: a

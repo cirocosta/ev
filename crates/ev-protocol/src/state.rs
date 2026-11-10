@@ -602,7 +602,7 @@ impl State {
     fn apply_prompt(&mut self, prompt: Option<Cow<'_, crate::Prompt>>) -> Result<(), String> {
         let prompt = prompt.ok_or("missing prompt")?;
         self.check_prompt(&prompt)?;
-        self.prompt = Some(Arc::new(prompt.into_owned()));
+        self.prompt = Some(Arc::new(prompt.into_owned().shared()));
         Ok(())
     }
 

@@ -33,7 +33,7 @@ fn prompts_round_trip_and_replay_without_visible_items() {
     assert_eq!(owned.entries, replay.entries);
     assert_eq!(replay.prompts.len(), 2);
     assert_eq!(*replay.prompts[0].2, prompt);
-    assert_eq!(replay.prompts[1].2.tools, []);
+    assert!(replay.prompts[1].2.tools.is_empty());
     assert_eq!(replay.state.prompt.as_ref().unwrap().scope, "append");
     assert_eq!(replay.state.messages, 0);
     assert_eq!(
@@ -100,4 +100,38 @@ fn provenance_is_recorded_and_old_sessions_remain_empty() {
         old.state.session.instruction_sources,
         [] as [ev_protocol::InstructionSource; 0]
     );
+}
+
+#[test]
+fn equal_prompts_share_their_instructions_and_tools_while_one_holds_them() {
+    let prompt = |turn: &str, instructions: &str, tool: &str| -> Prompt {
+        serde_json::from_value(
+            json!({"turn":turn,"instructions":instructions,"scope":"system",
+            "tools":[{"name":tool,"parameters":{"type":"object"}}]}),
+        )
+        .unwrap()
+    };
+    let first = prompt("a", "shared instructions", "shell").shared();
+    let second = prompt("b", "shared instructions", "shell").shared();
+    assert!(std::sync::Arc::ptr_eq(
+        &first.instructions,
+        &second.instructions
+    ));
+    assert!(std::sync::Arc::ptr_eq(&first.tools, &second.tools));
+    assert_eq!(
+        (second.turn.as_str(), second.scope.as_str()),
+        ("b", "system")
+    );
+    // another text or tool list is its own copy.
+    let other = prompt("c", "other instructions", "read_file").shared();
+    assert!(!std::sync::Arc::ptr_eq(
+        &first.instructions,
+        &other.instructions
+    ));
+    assert!(!std::sync::Arc::ptr_eq(&first.tools, &other.tools));
+    assert_eq!(&*other.instructions, "other instructions");
+    // nothing keeps a copy once its prompts are gone.
+    let held = std::sync::Arc::downgrade(&first.instructions);
+    drop((first, second));
+    assert!(held.upgrade().is_none());
 }

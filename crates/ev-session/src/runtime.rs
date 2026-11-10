@@ -720,13 +720,13 @@ impl Session {
         // an unchanged prompt is not written again: a reader takes the latest
         // record at or before a turn, and sessions reach the journal's limit.
         let previous = owner.state.view.prompt.as_ref().filter(|previous| {
-            previous.instructions == request.instructions && previous.scope == scope
+            *previous.instructions == *request.instructions && previous.scope == scope
         });
         if previous.is_some_and(|previous| {
             texts.len() == previous.tools.len()
                 && texts
                     .iter()
-                    .zip(&previous.tools)
+                    .zip(&*previous.tools)
                     .all(|(text, recorded)| text == recorded.get())
         }) {
             return Ok(());
