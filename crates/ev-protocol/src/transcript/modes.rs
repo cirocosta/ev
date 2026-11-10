@@ -6,6 +6,7 @@ use super::ModeTransition;
 
 pub(super) struct Before {
     planning: bool,
+    /// Read for a goal event only, so only one copies the goal's strings.
     goal: Option<(String, u64, String)>,
 }
 
@@ -20,6 +21,7 @@ impl Before {
             goal: state
                 .goal
                 .as_ref()
+                .filter(|_| event.kind == crate::TYPE_GOAL)
                 .map(|goal| (goal.id.clone(), goal.since, goal.status.clone())),
         })
     }
