@@ -1,0 +1,288 @@
+# Session commands
+
+A command is how a client changes a session: send input, stop a turn,
+answer an approval, switch the model. Every command goes to one route,
+`POST /v1/sessions/{id}/commands`, as a JSON object whose `type` names
+the command. Read [HTTP API](http-api.md) first for how to reach the
+server and for the error format.
+
+```sh
+curl --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
+  -d '{"type":"control.claim"}' \
+  "http://localhost/v1/sessions/$id/commands"
+```
+
+Example response, from the server's recorded contract test:
+
+```json
+{"seq": 1}
+```
+
+`seq` is the length of the session's log when the server accepted the
+command. It does not mean that the work finished; follow the event
+stream for that.
+
+## Rules that every command shares
+
+The server resolves the session first, so an unknown id answers `404`
+with `no such session` before the body is decoded. It then decodes the
+body strictly: an unknown `type` or an unknown field answers `400` with
+`invalid command: ...`.
+
+All commands except `control.claim` and `voice.record` then run these
+checks, in order:
+
+| Check | Failure |
+| --- | --- |
+| The session is open and not stopping | `410` `closed`: `the session is closed` |
+| No other client controls the session | `409` `not_controller`: `another client controls this session` |
+| A session with a server-managed workspace has finished preparing it | `503` `unavailable`: `the managed workspace is not ready` |
+
+A session without a controller accepts commands from any client. The
+client is the `X-Ev-Client` header of the request.
+
+Three design rules make commands safe to send again after a lost
+response:
+
+- A command that creates something carries an `id` that the client
+  chooses: 32 lowercase hexadecimal characters. The same id with the same
+  content succeeds without a second effect. The same id with other
+  content answers `409`.
+- A command that must not overwrite a newer change carries `expect`,
+  what the client last saw. A mismatch answers `409`.
+- A command that settles something that waits (an approval, a question, a
+  queued input) succeeds when the same settlement is already recorded.
+
+The request body may be at most 2 MiB.
+
+## Commands at a glance
+
+| `type` | Effect | Safe to repeat |
+| --- | --- | --- |
+| `control.claim` | Take control of the session | Yes |
+| `input.submit` | Send a message to the model | Yes, with the same `id` and content |
+| `input.discard` | Withdraw a queued input | Yes |
+| `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
+| `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
+| `question.answer` | Answer or withdraw a waiting question | Yes, with the same answers |
+| `settings.change` | Switch provider, model, or effort | Same resulting settings; appends a record each time |
+| `meta.change` | Set the title or description | Without `expect`: same result, one record each time. With `expect` and a new `title`: a repeat answers `409`, because the title is now the one you set |
+| `planning.set` | Turn Plan mode on or off | Yes |
+| `goal.set` | Start a goal | Yes, with the same `id`, objective, and budget |
+| `goal.edit` | Change the goal's objective or budget | Same resulting goal; appends a record each time |
+| `goal.pause`, `goal.resume`, `goal.clear` | Pause, resume, or remove the goal | Yes |
+| `project.move` | Move the session to another work project | Yes, with the same `request_id` and content |
+| `voice.record` | Record a voice conversation event | No; each call appends a record |
+
+## Control
+
+### `control.claim`
+
+No fields. Makes the calling client the controller, replacing any other.
+Every follower of the event stream receives a `control` frame that names
+the new controller.
+
+It does not check control, by design. It answers `410` for a closed
+session, with one exception: a closed pod session whose workspace has not
+been copied back can be claimed so that a client can close it again.
+
+## Input and turns
+
+### `input.submit`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `id` | Yes | Client-chosen input id, 32 lowercase hex characters. |
+| `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
+| `mode` | Yes | `steer` or `queue`. See below. |
+| `attachments` | No | Up to 8 images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
+| `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
+| `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
+| `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
+| `voice` | No | Marks input that a voice conversation delegated. |
+
+The server appends an `input` record and starts a turn if none runs.
+During a running turn, a `steer` input reaches the model at its next
+step, and tool calls of that step that have not started are skipped. A
+`queue` input waits in the queue until the turn ends.
+
+An input with blank text and no attachments is accepted and ignored: the
+response is `200` and no record is written.
+
+Repeat: the same `id` with identical content answers `200` and adds
+nothing. The same `id` with other content answers `409` with
+`this input id was already submitted with other content; use a new id`.
+
+### `input.discard`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `input` | Yes | The id of a queued input. |
+
+Appends a `discard` record for an input that still waits in the queue.
+An input that was already delivered or discarded answers `200` without a
+change. An id that the session never saw answers `400` with
+`no such input`.
+
+### `turn.interrupt`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `expect.turn` | No | The id of the turn that the client saw running. |
+
+Requests cancellation of the running turn. It appends nothing itself:
+the turn records its `turn.end` with status `interrupted` afterward.
+With no turn running, it answers `200` and does nothing.
+
+Without `expect`, it cancels whichever turn runs. With `expect`, a
+different running turn answers `409` with
+`the turn changed; reload before interrupting`, so a late interrupt
+cannot cancel a newer turn. An empty `expect.turn` answers `400`.
+
+## Approvals and questions
+
+### `approval.decide`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `approval` | Yes | The `id` from the waiting `approval` record. |
+| `approved` | Yes | `true` to allow the tool call, `false` to deny it. |
+| `reason` | No | Text recorded with the decision. |
+
+The approval must be the one that waits. Otherwise the server answers
+`409` with `decision for an approval that does not wait`, unless the log
+already holds the same decision for that approval, in which case it
+answers `200`. When the approval belongs to a child session, the server
+forwards the decision to the child first.
+
+### `question.answer`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `question` | Yes | The `id` from the waiting `question` record. |
+| `answers` | No | One reply per query in the question, in order. A reply has `options` (indexes of chosen options) and `text` (the person's own words); either may be empty. |
+| `reason` | No | Why the question is withdrawn. |
+
+An empty or absent `answers` withdraws the question. The question must
+be the one that waits. Otherwise the server answers `409` with
+`answer for a question that does not wait`, unless the log already holds
+the same answers for that question.
+
+## Settings and metadata
+
+### `settings.change`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `provider` | No | Provider name from `GET /v1/models`. |
+| `model` | No | Model id. |
+| `effort` | No | Reasoning effort level. |
+
+An empty or absent field keeps its value. The change applies from the
+next turn. With a `provider` and no `model`, the server picks that
+provider's first listed model; an unknown provider answers `400` with
+`unknown provider "<name>"`. The permission mode is not a field of
+this command; sending `permissions` answers `400`.
+
+### `meta.change`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `title` | No | New title, at most 200 characters. An empty string clears it. |
+| `description` | No | New description, at most 16 KiB. An empty string clears it. |
+| `expect.title` | No | The custom title that the client last saw: `text`, `client`, and `time`. |
+
+An absent field keeps its value. With `expect`, the server answers `409`
+with `session title changed; reload before saving` when the current
+custom title differs, so one editor does not overwrite another. Text
+over a limit answers `400` with `session metadata is too long`.
+
+### `planning.set`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `enabled` | Yes | `true` to enter Plan mode, `false` to leave it. |
+
+Requires an idle session: no running turn, an empty input queue, and no
+child session whose result is still pending. Otherwise the server
+answers `409` with
+`Plan mode requires an idle, open session; stop or finish pending work first`.
+A goal that is being worked on or audited answers `409` with
+`Pause or clear the goal before changing Plan mode`. The session's
+workspace must exist. Setting the value that is already set answers
+`200` and appends nothing. See [Plan mode](ev-view/planning.md).
+
+### `project.move`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `request_id` | Yes | Client-chosen id for this move. |
+| `project_id` | Yes | The work project to move to; see `GET /v1/projects`. |
+| `expect.revision` | Yes | The session's project revision that the client last saw. |
+
+Changes only how the session is grouped, not where it runs. The response
+adds a `project` object next to `seq`: the recorded `request`, the
+`revision` that this move produced, and the session's `current_revision`
+and `current_project_id`, which differ when a later move followed.
+
+A stale `expect.revision` answers `409` with
+`project association changed; reload before moving`. A repeat of a
+recorded `request_id` with the same content returns the recorded result;
+with other content it answers `409`. After an uncertain response, resend
+the exact request and do not generate a new `request_id`.
+
+## Goals
+
+A goal is an objective that the session keeps working toward across
+turns. After each turn, a completion auditor decides whether the goal is
+met. `GET /v1/info` lists `"goals"` in `capabilities` when the server
+has an auditor configured; without one, `goal.set` and `goal.resume`
+answer `503`. See [ev decide](decide.md) for the provider role that the
+auditor uses.
+
+| `type` | Fields | Preconditions |
+| --- | --- | --- |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `budget` (optional, at most 100 turns) | Plan mode is off. |
+| `goal.edit` | `objective`, `budget` (both optional) | The session has a goal. |
+| `goal.pause` | None | The session has a goal. |
+| `goal.resume` | None | The session has a goal; Plan mode is off. |
+| `goal.clear` | None | None. |
+
+`goal.set` appends a `goal` record and queues the objective as an input,
+which starts a turn. `goal.resume` queues a prompt to continue when no
+turn runs.
+
+Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
+with `the session has no goal to change; set one first`. With Plan mode
+on, `goal.set` and `goal.resume` answer `409` with
+`leave planning mode before starting a goal`.
+
+Repeats: `goal.set` with a recorded `id` and the same objective and
+budget answers `200` without a second goal; other content answers `409`
+with `this goal id was already used; set a new goal with a new id`.
+`goal.pause` on a paused goal, `goal.clear` with no goal or a cleared
+one, and `goal.resume` on a goal that is already being worked on all
+answer `200` and append nothing.
+
+## Voice
+
+### `voice.record`
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `action` | Yes | `start`, `end`, or `utterance`. |
+| `role` | For `utterance` | `user` or `assistant`. |
+| `text` | For `utterance` | The spoken line, at most 4096 bytes. |
+
+Appends a `voice` record that notes what a voice conversation did. It
+does not check control, so a voice client can record without taking the
+session from its controller. It still answers `410` for a closed
+session.
+
+## Source
+
+- [command.rs](../crates/ev-protocol/src/command.rs): the wire types.
+- [sessions.rs](../crates/ev-server/src/sessions.rs): the route handler.
+- [lib.rs](../crates/ev-session/src/lib.rs) and
+  [goals.rs](../crates/ev-session/src/goals.rs): what each command checks
+  and records.
