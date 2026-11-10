@@ -16,7 +16,9 @@ shows what the call does, for example `run cargo test in /home/me/project`
 
 **Tools are not sandboxed. They run with the access of the account that
 runs the ev server, in either permission mode. Sessions start in
-`full-access` unless you pass `--permissions ask`.**
+`full-access` unless you pass `--permissions ask`.** The working directory
+is where relative paths start, not a boundary: the shell and file tools
+accept absolute paths and `..`, and can reach any file that account can.
 
 ## Tool availability
 
@@ -78,6 +80,19 @@ that changes nothing runs at once. A call with an effect runs at once in
 `full-access` mode. In `ask` mode, ev records an approval request that
 names the effect and waits for your decision.
 
+```mermaid
+flowchart TD
+    call["Model calls a tool"] --> effect{"Does the call change anything?"}
+    effect -- no --> run["Run the call"]
+    effect -- yes --> mode{"Permission mode"}
+    mode -- "full-access" --> run
+    mode -- ask --> request["Record an approval request and wait"]
+    request -- approved --> run
+    request -- declined --> refuse["Fail the call without running it"]
+    run --> record["Record the result in the journal"]
+    refuse --> record
+```
+
 | Call | Effect shown for approval |
 | --- | --- |
 | `shell` or `experiment` that runs a command | `run COMMAND in DIRECTORY` |
@@ -116,8 +131,42 @@ only read (`read_file`, `glob_files`, `grep_files`, `skill`, and `shell`
 with `list` or `poll`) run together, up to four at a time. Every other
 call runs alone, after its approval.
 
+If you send a message while a response's calls are still running, ev
+stops before the next call. Each remaining call is recorded as failed with
+"skipped because new steering input arrived before this call ran", and the
+model reads your message next.
+
 A result holds at most 64 KiB of text. A longer result keeps its start
 and end, with `[N bytes omitted]` in the middle.
+
+## File and search tools
+
+Paths are relative to the session's working directory unless they are
+absolute. All five tools work on UTF-8 text only.
+
+| Tool | Behavior and limits |
+| --- | --- |
+| `read_file` | `start_line` is one-based. `line_count` defaults to 200 and caps at 2000. One read returns at most 64 KiB, and shows the first 4 KiB of a longer line. A shorter page ends with `[more lines available; next start_line=N]`. The file must be a regular file of at most 16 MiB with no NUL bytes. |
+| `write_file` | Writes a temporary file beside the target, then renames it over the target. Keeps the target's permission bits. Replaces a symbolic link with a regular file instead of writing through it. |
+| `edit_file` | `old_string` must occur exactly once, or the call fails with "old_string was not found" or "old_string occurs N times; include more context". With `edits`, each replacement applies to the text the previous one left, and the file is written once or not at all. Follows a symbolic link and edits its target. Same 16 MiB limit as a read. |
+| `glob_files` | Returns paths relative to `path` (default: the working directory), 200 at most unless `limit` says otherwise. A pattern without `/` matches file names at any depth; `**` crosses directories. |
+| `grep_files` | Rust `regex` syntax, matched line by line. Returns `path:line: text`, 200 matches at most unless `limit` says otherwise, each line cut at 300 bytes. `include` is a glob over file names. Skips files over 4 MiB or not UTF-8, and reports how many. |
+
+Both searches skip what the repository's ignore files (`.gitignore`,
+`.ignore`, `.git/info/exclude`) exclude, and the directories `.git`,
+`node_modules`, and `.agi.local`. They search hidden files and do not
+follow symbolic links. To search an ignored or skipped directory, name it
+as `path`. A search that stops at its limit ends with
+`[limit reached; narrow the search]`.
+
+`write_file` and `edit_file` refuse a file that the server's account owns
+but cannot write, with `read-only (mode NNNN)`: the rename would otherwise
+replace a file that you marked read-only.
+
+When you save a file in the viewer's editor, the model's copy is out of
+date. Its next `write_file` or `edit_file` to that file fails with "file
+changed in the native human editor; read_file again and reconcile the
+saved content before writing" until it reads the file again.
 
 ## Shell and background processes
 
@@ -126,7 +175,17 @@ directory unless the call gives `cwd`. A call waits for the command for
 `yield_ms` milliseconds: 10000 by default, 30000 at most. If the command
 is still running then, the call returns with `running: true`, an `id`
 such as `sh1`, and the output so far. The process keeps running in the
-background.
+background. A larger `yield_ms` is cut to 30000, and the result says so in
+`effective_yield_ms`.
+
+The command gets exactly the session's environment: the variables that
+the client captured when it created the session (for the CLI, those of
+the shell that ran `ev`), not the server's. Standard input is closed, so a
+command that prompts reads end-of-file. Standard output and standard error
+arrive merged in `output`. A nonzero exit code is a result, not a tool
+failure. When a command exits 0 after output that looks like a failure,
+the result carries a `warning` about a possible status mismatch, which a
+pipeline without `set -o pipefail` can cause.
 
 | Action | What it does |
 | --- | --- |
@@ -138,7 +197,8 @@ background.
 Background processes belong to the session and outlive the turn that
 started them. They end when the session closes or unloads, or when the
 server stops. A session with a running process, with process output that
-nothing has read, or with an open browser does not unload.
+nothing has read, or with an open browser or `computer` connection does
+not unload.
 
 | Limit | Value |
 | --- | --- |
@@ -148,7 +208,19 @@ nothing has read, or with an open browser does not unload.
 
 `experiment` runs a command the same way and shares the same handles. It
 also requires `hypothesis` and `expected`, each 1 to 2000 characters, so
-the journal records what the model expected before it saw the output.
+the journal records what the model expected before it saw the output. Its
+`command` holds at most 16384 bytes.
+
+## Plan, questions, and images
+
+| Tool | Limits |
+| --- | --- |
+| `plan` | A title, an optional goal, and 1 to 30 steps, each at most 500 characters. A step is `pending`, `in_progress`, or `done`, and at most one is `in_progress`. Each call replaces the whole plan. |
+| `ask` | 1 to 4 questions, each with 2 to 5 suggested options. You can always type your own answer. The turn waits for it. `ev ask` leaves the question blank and prints `ev: left a question blank: no one attends this session to answer it`. |
+| `view_artifact` | A PNG, JPEG, or GIF file of at most 16 MiB, recognized by content. The model receives a re-encoded PNG, optionally cropped and downsampled. The path must stay inside the working directory after symbolic links are followed; otherwise the call fails with "is outside the session workspace; the viewer reads workspace files only". |
+
+The `plan` tool is a progress checklist. It is not the plan document of
+[Plan mode](ev-view/planning.md).
 
 ## Skills
 
