@@ -27,7 +27,10 @@ fn workspace(call: &Call) -> Result<Arc<Session>, ServerError> {
 pub(crate) fn list(call: &Call) -> Reply {
     let (body, tag, memo) = crate::listing::listing(&call.app)?;
     let mut response = tagged_response(body, &tag, &call.headers)?;
-    response.extensions_mut().insert(memo);
+    // an unchanged poll carries no body to compress.
+    if response.status() == axum::http::StatusCode::OK {
+        response.extensions_mut().insert(memo);
+    }
     Ok(response)
 }
 
