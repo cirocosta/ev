@@ -308,16 +308,35 @@ pub(crate) fn prepared(
     let cancel = tokio_util::sync::CancellationToken::new();
     let work_cancel = cancel.clone();
     let (steps, mut step) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let mut worker = tokio::task::spawn_blocking(move || {
-        let progress = move |message: &str| {
-            let _ = steps.send(message.to_owned());
-        };
-        work(&work_cancel, &progress)
-    });
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+        // the work holds a blocking thread for minutes: it waits for one
+        // of the few places such work has, pinging so the caller stays.
+        let admission = app.transfers.clone().acquire_owned();
+        tokio::pin!(admission);
+        let permit = loop {
+            tokio::select! {
+                // a free place is taken at once, before any ping.
+                biased;
+                permit=&mut admission=>break permit,
+                ()=sender.closed()=>return,
+                _=shutdown.changed()=>return,
+                _=heartbeat.tick()=>{
+                    let Ok(ping)=line(&json!({"type":"ping"})) else {return};
+                    if !send(&sender,ping).await {return;}
+                },
+            }
+        };
+        let mut worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let progress = move |message: &str| {
+                let _ = steps.send(message.to_owned());
+            };
+            work(&work_cancel, &progress)
+        });
+        // the limit runs from when the work began, not while it waited.
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         // whether the worker still runs when the stream ends.
