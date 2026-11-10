@@ -169,6 +169,18 @@ fn a_click_counts(cx: &mut TestAppContext) {
 [Testing](testing.md) explains what such a test does and does not
 prove.
 
+## Where to look for a first change
+
+| You want to | Read |
+| --- | --- |
+| Style a new element | [Style](elements-and-layout.md#style) |
+| Add an action with a key binding | [Input](input.md), from the top |
+| Give an element keyboard focus | [Focus](input.md#focus) |
+| Add a row to a long list | [Lists](elements-and-layout.md#lists) |
+| Update a view from background work | [Async](async.md), from the top |
+| Animate, and stop animating | [Animation](rendering.md#animation) |
+| Test any of these without a display | [Recipes](testing.md#recipes) |
+
 ## Reading order
 
 1. [App and entities](app-and-entities.md): contexts, entities,

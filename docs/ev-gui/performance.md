@@ -88,7 +88,9 @@ These follow from the mechanisms above.
    often (a streaming answer, a clock) in its own view, and wrap the
    stable views around it with `AnyView::cached`. A cached view needs
    a size that does not depend on its content, because the parent lays
-   it out from the style you pass.
+   it out from the style you pass. A cached view that renders again
+   renders every view inside it, so the cache pays for the stable
+   siblings of a change, not for its descendants.
 2. **Notify the narrowest view.** Call `cx.notify()` on the view that
    shows the change, not on the root. Every view on the path to the
    root renders again.
@@ -135,14 +137,16 @@ A case fails when one of these holds:
 
 | Check | Limit |
 | --- | --- |
-| p95 against the baseline | More than 30% and more than 50 microseconds slower |
+| p95 against the baseline | More than 30% (a case can set its own tolerance) and more than 50 microseconds slower |
 | p95 against the case's own budget | Over the budget, whatever the baseline says |
 | Maximum, for cases with at least 20 samples | More than twice the baseline and more than 1 ms over it |
 | Allocations per sample | More than the case's tolerance (1% by default) and more than 4 over the baseline |
 | Instructions per sample | More than 10% (or the case's allocation tolerance, if larger) and more than 50,000 over the baseline |
 
-When the machine's 1-minute load is above 3.0, timing regressions only
-warn, because other work skews them. Allocation and instruction counts
+The run waits up to 30 seconds for the machine's 1-minute load to
+fall to 3.0. When the load stays above that, timing regressions only
+warn, because other work skews them, and a baseline is not written
+unless you pass `--force`. Allocation and instruction counts
 hold at any load and still fail. The report also shows how many
 samples exceeded 8.3 and 16.7 ms, which a good p95 can hide.
 

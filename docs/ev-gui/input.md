@@ -31,7 +31,9 @@ div()
     .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
 ```
 
-The bindings fire only while focus is inside that `div`.
+The bindings fire only while focus is inside that `div`: on it, or on
+an element inside it. With focus elsewhere, or nowhere, the key does
+nothing. [Focus](#focus) shows how an element takes focus.
 
 ## Events are dispatched against the last frame
 
@@ -118,6 +120,33 @@ to an element in `render` with `.track_focus(&handle)`.
 | `window.focused(cx)` | The focused handle, if any. |
 | `cx.on_blur(&handle, window, ..)` | Runs a callback when the handle loses focus. |
 | `window.focus_next()`, `window.focus_prev()` | Moves along the tab stops (`.tab_index(n)`). |
+
+A view that owns its focus looks like this:
+
+```rust
+pub struct DraftEditor {
+    focus: FocusHandle,
+}
+
+impl DraftEditor {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self { focus: cx.focus_handle() }
+    }
+}
+
+impl Render for DraftEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("DraftEditor")
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
+    }
+}
+```
+
+Nothing focuses it by default. Call `window.focus(&self.focus)` when
+the view opens; a mouse press on the element also moves focus to it.
 
 Focus is per window. With nothing focused, key events and actions go
 to the root of the tree, so only root-level and global listeners see

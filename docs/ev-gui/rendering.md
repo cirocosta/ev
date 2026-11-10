@@ -29,8 +29,10 @@ On each tick, the frame callback in `Window::new`
 1. Runs the callbacks queued with `window.on_next_frame`.
 2. If the window is dirty, draws a new frame and presents it.
 3. Otherwise, presents the last scene when something still needs it:
-   a frame that was drawn but not yet shown, recent input on a
-   variable-refresh display, or text that is fading in.
+   a frame that was drawn but not yet shown, recent input in the
+   active window on a variable-refresh display, or text that is fading
+   in. In Low Power Mode the input case is skipped and a fade presents
+   on every other refresh.
 4. Returns whether the clock should keep running.
 
 The clock stops when the window is idle and restarts when the window
@@ -182,6 +184,24 @@ another frame each time it draws.
   to 1 and requests frames until a one-shot animation ends.
   `.repeat()` makes it loop forever and `.with_easing(..)` shapes the
   delta ([animation.rs](../../crates/ev-gui/src/elements/animation.rs)).
+  The animation starts when an element with that id is first drawn
+  and is measured with the real clock, also in tests.
+
+An animation stops when the element stops asking. A one-shot
+`with_animation` does that by itself. With
+`request_animation_frame`, make the request conditional:
+
+```rust
+impl Render for Pulse {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.frames_left > 0 {
+            self.frames_left -= 1;
+            window.request_animation_frame();
+        }
+        div().size_full()
+    }
+}
+```
 
 Warning: a repeating animation keeps its window drawing at the
 display's refresh rate for as long as its element is rendered. In the
@@ -231,14 +251,15 @@ deterministic. [Testing](testing.md) describes it.
 ## Measuring presents
 
 `ev_gui::observe_presents(fn)` registers one process-wide observer
-that receives, for every presented frame, the time from commit to the
-screen, or `None` when the system dropped the frame.
+that receives, for every presented frame, the seconds from commit to
+the screen, or `None` when the system dropped the frame. Only the
+first observer registered counts, and it may run on any thread.
 `observe_presentations` reports submission and callback separately.
 Until an observer is set, frames ask the display for nothing. Both are
 in [presented.rs](../../crates/ev-gui/src/presented.rs).
 
-Setting the environment variable `EV_GUI_MEASUREMENTS=1` prints
-`frame duration: <time>` to stderr for each drawn frame.
+Setting the environment variable `EV_GUI_MEASUREMENTS` to `1` or
+`true` prints `frame duration: <time>` to stderr for each drawn frame.
 
 ## Related
 

@@ -37,23 +37,24 @@ into scope.
 
 ## Entities
 
-An entity is a value the `App` owns. You hold a handle to it. The
-calls below are the ones the tests in
-[cached_dependency_tests.rs](../../crates/ev-gui/src/window/cached_dependency_tests.rs)
-use on their `Child` entity:
+An entity is a value the `App` owns. You hold a handle to it. Create
+one with `cx.new`, then read and change it through the handle:
 
 ```rust
 struct Draft {
     text: String,
 }
 
-let draft: Entity<Draft> = cx.new(|_cx| Draft { text: String::new() });
+fn entities(cx: &mut App) -> usize {
+    let draft: Entity<Draft> = cx.new(|_cx| Draft { text: String::new() });
 
-let len = draft.read(cx).text.len();
-draft.update(cx, |draft, cx| {
-    draft.text.push('a');
-    cx.notify();
-});
+    let len = draft.read(cx).text.len();
+    draft.update(cx, |draft, cx| {
+        draft.text.push('a');
+        cx.notify();
+    });
+    len
+}
 ```
 
 - `Entity<T>` is a strong handle. Cloning it increments a reference
@@ -78,22 +79,24 @@ spawn a task.
 
 ## Updates and effects
 
-Every change runs inside an update. When the outermost update ends,
-the `App` flushes the effects that the update queued, and effects can
-queue more effects until none are left. In order of arrival, the flush
-runs `notify` observers, delivers emitted events, runs deferred
-callbacks, and releases dropped entities.
+Every change runs inside an update. `notify`, `emit`, and `defer` do
+not call anything at once: each queues an effect. When the outermost
+update ends, the `App` flushes the queue in the order the effects were
+queued. An effect runs `notify` observers, delivers one emitted event,
+or runs one deferred callback, and can queue more effects; the flush
+continues until none are left. Before each effect, the flush releases
+the entities whose last strong handle dropped.
 
 Two rules follow. Observers and subscribers never run in the middle of
-your closure; they run after it returns. And a notification is
-recorded once per entity per flush, so calling `cx.notify()` three
-times in one update runs each observer once.
+your closure; they run after the outermost update returns. And an
+entity has at most one notification in the queue, so calling
+`cx.notify()` three times in one update runs each observer once.
 
 | Call | Effect |
 | --- | --- |
 | `cx.notify()` | Tells observers of this entity, and the windows that drew it, that it changed. |
 | `cx.emit(event)` | Delivers a typed event to subscribers. The entity type must implement `EventEmitter<Event>`. |
-| `cx.defer(\|cx\| ..)` | Runs the closure at the end of the current flush. |
+| `cx.defer(\|cx\| ..)` | Runs the closure in the flush, in its turn: after the effects queued before it and before those queued after it. |
 | `cx.on_next_update(\|cx\| ..)` | Runs the closure once after the next change: in the flush of the next outermost update, or of this one if it queued effects. |
 | `cx.refresh_windows()` | Marks every window dirty and bypasses view caches for one frame. |
 
@@ -203,7 +206,8 @@ prepaint and paint when all of these hold:
 
 `cx.notify()` on a view marks that view and every view around it as
 dirty, so the path from the root to the changed view renders and its
-cached siblings are reused.
+cached siblings are reused. A cached view that renders again also
+renders every view inside it, cached or not.
 
 Warning: a cached view that reads a plain entity (one that is not a
 view) does not render again when that entity notifies. The
@@ -212,7 +216,7 @@ dirty. Make the view observe the entity and notify itself, as
 [settings.rs](../../crates/ev-view/src/settings.rs) does:
 
 ```rust
-cx.observe(&model, |_, _, cx| cx.notify())
+let subscription = cx.observe(&model, |_, _, cx| cx.notify());
 ```
 
 The same applies to state outside any entity, such as an `Rc<Cell<..>>`
@@ -229,9 +233,11 @@ show both.
 ## Quit
 
 `cx.quit()` asks the platform to quit. Before the app exits, it runs
-the callbacks registered with `cx.on_app_quit(|cx| async { .. })` and
-waits up to 100 ms for their futures (`SHUTDOWN_TIMEOUT`). Work that
-must finish needs to complete within that time.
+the callbacks registered with `cx.on_app_quit(|cx| async { .. })`,
+closes every window, and then waits up to 100 ms in total for the
+futures the callbacks returned (`SHUTDOWN_TIMEOUT`). Work that must
+finish needs to complete within that time; when it does not, the app
+logs `timed out waiting on app_will_quit` and exits anyway.
 
 ## Related
 
