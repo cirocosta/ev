@@ -1,0 +1,203 @@
+# Documents
+
+The ev viewer draws Markdown itself. An agent's answer in the feed, a
+`README.md` you open from the session's workspace, and a plan document all
+go through the same renderer, which also draws Mermaid diagrams and SVG
+pictures in place. The viewer can open a text file of the session's
+workspace, show a Markdown file as a rendered preview, and edit and save
+it.
+
+To try it, open a session, press `cmd-p`, and pick a Markdown file. The
+file opens in the editor; press `cmd-shift-v` to switch between **Edit**
+and the rendered preview. Both keys are defaults; see
+[Commands](commands.md).
+
+Files are read and written by the ev server that owns the session, in that
+session's workspace. The viewer never opens a path on your Mac.
+
+## What Markdown shows
+
+| Markdown | Drawn as |
+| --- | --- |
+| Paragraphs, headings, lists, block quotes, rules | Text blocks |
+| Bold, italic, strikethrough, inline code | Styled text |
+| Tables | A table sized to the column, with links in cells |
+| Fenced code | A code block; known languages are highlighted in the file preview |
+| A closed `mermaid` fence | A diagram |
+| A closed `svg` fence | A picture |
+| YAML front matter at the top of a file | A metadata block (file preview only) |
+| `![alt](source)` | The image in the file preview; its alt text in a feed message |
+
+Diagrams and pictures sit on a panel with a label (`mermaid` or `svg`) and
+a **Source** switch that shows the fence's text; **Diagram** switches
+back. Click a diagram to expand it over the window, and press Esc or click
+outside to close it. A picture shows at most 600 points tall.
+
+While an answer streams, a `mermaid` or `svg` fence stays a code block
+until its closing fence arrives. A Mermaid fence that does not parse shows
+its source with the reason. [Diagrams](../diagrams.md) describes the
+rendering crates and which Mermaid and SVG features they accept.
+
+## Links
+
+A click on a link does one of four things, decided by its destination.
+
+| Destination | Click |
+| --- | --- |
+| `http:`, `https:`, `mailto:` | Opens in your browser or mail app |
+| `#heading` in a file preview | Scrolls to that heading |
+| A path without a scheme, such as `docs/guide.md`, in a feed message | Opens that file of the session's workspace in the viewer; a Markdown file opens as a preview |
+| `ev:ref/...` in a feed message | Opens the shell run that the agent cites; hovering shows the command |
+
+Other schemes, such as `file:` or `javascript:`, are never handed to the
+operating system. The link text still shows. In a file preview, only web,
+mail, and `#heading` links respond to a click.
+
+## The file preview
+
+The preview is a read-only rendering of the file as it stands in the
+editor, including unsaved edits. It exists only for `.md` and `.markdown`
+files. A Markdown file opens as a preview when you follow a link to it,
+and in the editor when you open it another way.
+
+The preview refuses a document it cannot draw cheaply and shows `Preview
+unavailable: <reason>. Use Edit.`
+
+| Limit | Value |
+| --- | --- |
+| Document size | 256 KiB |
+| Lines | 4000 |
+| Nesting | 32 levels |
+| Mermaid diagrams | 8, each at most 2048 bytes |
+| List | 128 items |
+| Table | 128 rows, 16 columns |
+| One block | 16 KiB |
+| Images loaded | 8 |
+
+### Image sources
+
+An image in a previewed document comes from one of two places.
+
+```mermaid
+flowchart TD
+    I["Image source"] --> Q{"Has a scheme?"}
+    Q -->|"http or https"| W["Viewer downloads it from the public internet"]
+    Q -->|"other scheme"| X["Refused"]
+    Q -->|"no"| R["Resolved against the document's folder"]
+    R --> S["Session's server reads it from the workspace"]
+```
+
+A relative source is resolved against the folder of the document. For
+`docs/help/readme.md`, the source `../images/a.png` reads
+`docs/images/a.png`. Percent-encoding is decoded once, and a query or
+fragment is ignored. The request goes to the same server and session that
+supplied the document, or to the same skill when the document belongs to a
+skill.
+
+| Source | Result |
+| --- | --- |
+| Starts with `/` | `Image paths must be document-relative` |
+| Climbs above the workspace root with `..` | `Image escapes the document root` |
+| Contains a backslash, a control character, or starts with `//` | `Invalid image path` |
+| `file:`, `data:`, or another scheme; a URL with a user name or password | `Only HTTP(S) and document-relative images are supported` |
+
+The viewer downloads an `http` or `https` image itself, from your Mac. It
+resolves the host first and refuses any address that is not public
+(loopback, private, link-local, and similar ranges), so a document cannot
+make the viewer fetch from your local network. It follows at most 5
+redirects, checks each one the same way, uses no proxy, and gives up after
+15 seconds.
+
+| Image limit | Value |
+| --- | --- |
+| One image, downloaded or read | 8 MiB |
+| Decoded images kept per document | 32 MiB |
+| Server-side formats | PNG, JPEG, GIF, WebP |
+
+## The file editor
+
+The editor is a text view with a small set of Vim commands. It opens in
+NORMAL mode: press `i` to type, and Esc to return. The footer shows the
+mode, the cursor position as `Ln 12, Col 4`, and `Modified` when the text
+differs from the saved file. Lines changed since the Git `HEAD` commit are
+marked beside the line numbers.
+
+### Open a file
+
+| From | How |
+| --- | --- |
+| The file picker | `cmd-p` (**Open File**) |
+| The workspace file list | `cmd-e` (**Toggle Files**) or `/files` |
+| An answer | Click a file link |
+| The Changes pane | **Edit** on a changed file |
+
+One file is open per session. With unsaved edits, opening another file is
+refused: `Save or explicitly discard the open draft before opening another
+file`.
+
+### Edit
+
+| Keys | Effect |
+| --- | --- |
+| `i` `a` `I` `A` `o` `O` | Enter INSERT mode at the usual Vim positions |
+| `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` | Move; a count such as `5j` repeats |
+| `d` `c` `y` with a motion, `dd` `cc` `yy` | Delete, change, yank |
+| `x` `s` `D` `C` `S` `J` `r` | Single-key edits |
+| `p` `P` | Paste the yanked text |
+| `v` `V` `ctrl-v` | VISUAL, VISUAL LINE, VISUAL BLOCK |
+| `u`, `ctrl-r` | Undo, redo |
+| `/`, then `n` `N` | Search, next and previous match |
+| Arrows, `alt-left` `alt-right`, `cmd-left` `cmd-right`, `cmd-up` `cmd-down` | Move by character, word, line end, document end; add Shift to select |
+| `cmd-c` `cmd-x` `cmd-v` `cmd-a` `cmd-z` | Copy, cut, paste, select all, undo |
+
+### Save and close
+
+| Keys | Effect |
+| --- | --- |
+| `cmd-s` or `:w` | Save |
+| `:q` | Close; refused with unsaved edits |
+| `:wq` or `:x` | Save, then close |
+| `:q!` | Close and discard unsaved edits |
+
+**`:q!` and the Discard draft button drop your unsaved edits. Nothing
+keeps a copy.**
+
+A save sends the whole text with the version the server reported when the
+file was loaded. The server rejects the save when the file changed on disk
+since then, so your save cannot silently overwrite the agent's edit, and
+the agent's edit cannot silently be lost. After a failed save the draft
+stays in the editor, and the notice names what to do:
+
+| Situation | Controls offered |
+| --- | --- |
+| The file changed on disk, or the outcome is unknown | **Copy draft**, **Reload from disk** |
+| Another client controls the session | **Take control to save** |
+| Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
+
+The editor accepts UTF-8 text files of at most 1 MB. Binary files and
+larger files do not open.
+
+## For contributors
+
+- [markdown.rs](../../crates/ev-view-document/src/markdown.rs): the parser
+  from Markdown to `Block` values, link classification, and block
+  rendering. Tables, images, HTML tables, and front matter are in its
+  submodules.
+- [diagram.rs](../../crates/ev-view-document/src/diagram.rs) and
+  [svg.rs](../../crates/ev-view-document/src/svg.rs): Mermaid layout and
+  SVG rasterization on workers, with their caches.
+- [file_preview.rs](../../crates/ev-view-document/src/file_preview.rs):
+  the preview entity and its limits.
+- [resources.rs](../../crates/ev-view-document/src/file_preview/resources.rs)
+  and [web.rs](../../crates/ev-view-document/src/file_preview/web.rs):
+  image source resolution and the public-only downloader.
+- [images.rs](../../crates/ev-view-document/src/images.rs): decoding and
+  scaling of attached and previewed images.
+- [file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs): the
+  editor entity and its key bindings;
+  [commands.rs](../../crates/ev-view-editor/src/file_editor/buffer/commands.rs)
+  holds the Vim grammar.
+- [files.rs](../../crates/ev-view/src/session/files.rs): opening, loading,
+  saving, and closing a file for a session, and every notice quoted above.
+- [files.rs](../../crates/ev-session/src/files.rs): the server side of
+  file reads and versioned saves.
