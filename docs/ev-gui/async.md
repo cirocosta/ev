@@ -35,7 +35,21 @@ let parsing = cx.spawn(async move |this, cx| {
 `prepare` runs off the main thread, so the window keeps drawing. The
 closure after it runs on the main thread, where it may change the view
 and call `cx.notify()`. `set_blocks` stands for the assignments in the
-real code.
+real code. The view stores the task in its `parsing` field; see
+[Tasks](#tasks) for why.
+
+```mermaid
+sequenceDiagram
+    participant V as View
+    participant F as Foreground task
+    participant B as Background task
+    V->>F: cx.spawn
+    F->>B: background_executor().spawn
+    Note over B: slow work, off the main thread
+    B-->>F: result
+    F->>V: this.update, then cx.notify()
+    Note over V: the window draws on the next refresh
+```
 
 ## The two executors
 
@@ -54,8 +68,9 @@ A foreground future is not `Send`, so it can hold `Rc`, entity
 handles, and other main-thread values across `await`. ev-gui checks at
 run time that such a future is polled and dropped only on the thread
 that spawned it, and panics with `local task polled by a thread that
-didn't spawn it` otherwise. Never move a `Task` returned by `cx.spawn`
-to another thread.
+didn't spawn it` (or `dropped by`) otherwise. Contexts exist only on
+the main thread, so code that spawns through `cx` cannot get this
+wrong.
 
 The code is in [executor.rs](../../crates/ev-gui/src/executor.rs).
 
@@ -165,7 +180,7 @@ Not everything needs a task.
 
 | Call | Runs |
 | --- | --- |
-| `cx.defer(\|cx\| ..)` | At the end of the current update's effect flush. Use it to act on an entity that is being updated right now. |
+| `cx.defer(\|cx\| ..)` | After the current outermost update, in the effect flush, in queue order. Use it to act on an entity that is being updated right now. |
 | `window.defer(cx, \|window, cx\| ..)` | The same, with the window. |
 | `window.on_next_frame(\|window, cx\| ..)` | At the start of the window's next frame callback, before it draws. |
 | `cx.on_next_update(\|cx\| ..)` | Once, after the next change to any entity. |
@@ -177,11 +192,13 @@ the calling thread until the future finishes or the time is up, and
 returns the unfinished future in `Err` on timeout. Blocking the main
 thread stops every window from drawing, so the framework uses it only
 at shutdown: callbacks registered with `cx.on_app_quit` return futures
-that the app waits on for at most 100 ms in total.
+that the app waits on for at most 100 ms in total. In a test the
+limit is not time: the call gives up after a seeded random number of
+scheduler steps, up to 1000.
 
-After the quit callbacks have run, spawning on the main thread is an
-error: debug builds panic with `Can't spawn on main thread after
-on_app_quit` and release builds log it.
+While the app waits for those futures, `cx.spawn` is an error: debug
+builds panic with `Can't spawn on main thread after on_app_quit` and
+release builds log it.
 
 ## Pitfalls
 

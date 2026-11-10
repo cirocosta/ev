@@ -118,9 +118,12 @@ test or the code, reported instead of a hang.
 
 `TestAppContext` stands in for the `App`
 ([test_context.rs](../../crates/ev-gui/src/app/test_context.rs)).
-`cx.update(|cx| ..)` gives `&mut App`, `cx.new(..)` creates entities,
-and `cx.add_window_view(|window, cx| view)` opens a window and returns
-its root view with a `VisualTestContext`.
+`cx.update(|cx| ..)` gives `&mut App`, `cx.new(..)` creates entities
+(import `ev_gui::prelude::*`, or the compiler reports `method new is
+private`), and `cx.add_window_view(|window, cx| view)` opens a window
+and returns its root view with a `VisualTestContext`. It also runs the
+scheduler until parked, so tasks that the view spawned in its
+constructor have run when it returns.
 
 `VisualTestContext` is a `TestAppContext` bound to one window. Shadow
 the first context with it, as the example does. It adds
@@ -128,7 +131,7 @@ the first context with it, as the example does. It adds
 
 | Call | Sends |
 | --- | --- |
-| `simulate_keystrokes("cmd-p escape")` | Space-separated keystrokes through binding and key dispatch; a key that nothing handles and that types a character goes to the window's input handler as text. |
+| `simulate_keystrokes("cmd-p escape")` | Keystrokes separated by one space each, through binding and key dispatch; a key that nothing handles and that types a character goes to the window's input handler as text. |
 | `simulate_input("hello")` | One keystroke per character. |
 | `simulate_click(position, modifiers)` | Left mouse down and up. |
 | `simulate_mouse_move`, `simulate_mouse_down`, `simulate_mouse_up` | Single mouse events. |
@@ -168,9 +171,98 @@ interaction to prove that a change redraws only what it should. The
 frame clock tests use `simulate_vsync` and `frame_clock_starts` to
 prove that an idle window stops asking for frames.
 
+Warning: the fake clock does not cover everything. The frame clock's
+grace periods (1 s after input, 250 ms after a draw) and
+`with_animation` read the real clock. Right after a draw,
+`simulate_vsync` therefore still returns true; assert on render counts
+instead, as the animation recipe below does.
+
 Other helpers: `write_to_clipboard` and `read_from_clipboard`,
 `opened_url`, `simulate_prompt_answer`, and `has_pending_prompt`
 replace the system services with in-memory ones.
+
+## Recipes
+
+Each test below passes on Linux. The views are the ones shown on the
+linked pages.
+
+A key binding and focus ([Input](input.md#focus)). Here `log` is a
+field in which the view's action handlers record their names:
+
+```rust
+#[ev_gui::test]
+fn a_bound_key_reaches_the_focused_view(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| DraftEditor::new(cx));
+
+    // nothing is focused yet, so the binding's context is not on the path.
+    cx.simulate_keystrokes("cmd-enter");
+    assert!(editor.read_with(cx, |editor, _| editor.log.is_empty()));
+
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    cx.simulate_keystrokes("cmd-enter cmd-w");
+    assert_eq!(editor.read_with(cx, |editor, _| editor.log.clone()), ["save", "close"]);
+}
+```
+
+A click on a list row
+([Elements and layout](elements-and-layout.md#lists)):
+
+```rust
+#[ev_gui::test]
+fn a_row_click_reaches_its_row(cx: &mut TestAppContext) {
+    let (rows, cx) = cx.add_window_view(|_, _| Rows { clicked: Vec::new() });
+    let row = cx.debug_bounds("row-1").unwrap();
+    cx.simulate_click(row.center(), Modifiers::default());
+    assert_eq!(rows.read_with(cx, |rows, _| rows.clicked.clone()), [1]);
+}
+```
+
+A background task that updates a view, and a timer
+([Async](async.md)). The task runs only when the test runs the
+scheduler, and the timer only when the test moves the clock. `show`
+stores the task that `hide_later` returns for a five-second delay:
+
+```rust
+#[ev_gui::test]
+fn a_background_result_updates_the_view(cx: &mut TestAppContext) {
+    let preview = cx.new(|cx| Preview::new("a\nb".into(), cx));
+    assert!(preview.read_with(cx, |preview, _| preview.blocks.is_empty()));
+    cx.run_until_parked();
+    assert_eq!(preview.read_with(cx, |preview, _| preview.blocks.clone()), ["a", "b"]);
+}
+
+#[ev_gui::test]
+fn a_toast_hides_after_five_seconds(cx: &mut TestAppContext) {
+    let toasts = cx.new(|_| Toasts { shown: Vec::new(), hiding: Vec::new() });
+    toasts.update(cx, |toasts, cx| toasts.show(NotificationKey(1), cx));
+    cx.run_until_parked();
+    assert_eq!(toasts.read_with(cx, |toasts, _| toasts.shown.len()), 1);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    assert_eq!(toasts.read_with(cx, |toasts, _| toasts.shown.len()), 0);
+}
+```
+
+An animation that stops ([Rendering](rendering.md#animation)):
+
+```rust
+#[ev_gui::test]
+fn an_animation_stops(cx: &mut TestAppContext) {
+    let (pulse, cx) = cx.add_window_view(|_, _| Pulse { frames_left: 3 });
+    let renders = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.view_renders(pulse.entity_id()))
+    };
+    for _ in 0..10 {
+        cx.simulate_vsync();
+    }
+    assert_eq!(pulse.read_with(cx, |pulse, _| pulse.frames_left), 0);
+    let settled = renders(cx);
+    for _ in 0..10 {
+        cx.simulate_vsync();
+    }
+    assert_eq!(renders(cx), settled, "the view kept asking for frames");
+}
+```
 
 ## What headless tests do not prove
 
@@ -182,7 +274,7 @@ scheduling. It does not exercise the following.
 | Not covered | Because |
 | --- | --- |
 | Pixels | `TestWindow::draw` does nothing. No shader runs and no primitive is rasterized. A scene that is wrong but well formed passes. |
-| Real text metrics | The test text system loads no font. Every font resolves to the same id and every character gets a fixed advance, so line breaks, widths, and truncation differ from CoreText. This is true on macOS too. |
+| Real text metrics | The test text system loads no font. Every font resolves to the same id and every character advances 0.6 of the font size (1.2 outside the Basic Multilingual Plane, such as most emoji), so line breaks, widths, and truncation differ from CoreText. This is true on macOS too. |
 | The cost of text | No shaping happens, so a test cannot show that a view is slow. The perf cases run on the macOS platform for this reason. |
 | AppKit input | Events enter as `PlatformInput` values. The translation from `NSEvent`, the system input method, dead keys, and menu key equivalents are not involved. |
 | Frame timing | A vsync happens only when the test calls `simulate_vsync`. Display link behavior and variable refresh are simulated by the test, not observed. |

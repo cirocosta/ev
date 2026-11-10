@@ -115,8 +115,9 @@ div()
 
 A component is a plain struct turned into elements once. Implement
 `RenderOnce` and derive `IntoElement`. Use one for a reusable piece of
-UI that has no state of its own. This one is from
-[sessions.rs](../../crates/ev-view/src/cards/sessions.rs):
+UI that has no state of its own. This one is shortened from
+[sessions.rs](../../crates/ev-view/src/cards/sessions.rs);
+`link_button` returns a `div` with an id:
 
 ```rust
 #[derive(IntoElement)]
@@ -180,6 +181,30 @@ the scroll position is computed from stale heights. Scroll with
 it skips per-row layout. Its closure receives a range of indexes and
 returns that many elements. Control it with a
 `UniformListScrollHandle`.
+
+A row that takes clicks needs an id that differs from its siblings'.
+Build it from the index or, better, from a key that stays with the
+row's data when rows move:
+
+```rust
+fn row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    div()
+        .id(("row", index))
+        .debug_selector(move || format!("row-{index}"))
+        .h(px(20.))
+        .w_full()
+        .hover(|style| style.bg(rgb(0x303030)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.clicked.push(index);
+            cx.notify();
+        }))
+        .child(format!("row {index}"))
+        .into_any_element()
+}
+```
+
+`debug_selector` names the row for tests; see
+[Testing](testing.md#recipes).
 
 ## Custom elements
 
