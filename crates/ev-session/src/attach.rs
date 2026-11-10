@@ -126,6 +126,7 @@ impl Synced {
 /// A viewer's watch, removed when the viewer leaves.
 struct Watch {
     dormancy: Weak<Dormancy>,
+    marks: Weak<Mutex<crate::Marks>>,
     generation: Weak<AtomicU64>,
     id: String,
     key: u64,
@@ -142,6 +143,9 @@ impl Drop for Watch {
         if removed.is_some()
             && let Some(generation) = self.generation.upgrade()
         {
+            if let Some(marks) = self.marks.upgrade() {
+                lock(&marks).note(&self.id);
+            }
             generation.fetch_add(1, Ordering::Release);
         }
     }
@@ -335,9 +339,11 @@ impl Manager {
             .or_default()
             .watches
             .insert(key, sender);
+        self.mark(id);
         self.generation.fetch_add(1, Ordering::Release);
         let watch = Watch {
             dormancy: Arc::downgrade(&self.dormancy),
+            marks: Arc::downgrade(&self.marks),
             generation: Arc::downgrade(&self.generation),
             id: id.to_owned(),
             key,
@@ -352,6 +358,7 @@ impl Manager {
             .map(|parked| std::mem::take(&mut parked.watches))
             .unwrap_or_default();
         if !waiting.is_empty() {
+            self.mark(id);
             self.generation.fetch_add(1, Ordering::Release);
         }
         for sender in waiting.into_values() {

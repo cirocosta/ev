@@ -157,8 +157,8 @@ impl std::ops::Deref for Manager {
 }
 mod manager_state {
     use super::{
-        Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Mutex, Session, Shared, Stamped,
-        attach, delegation, operations, origins, peers, pods, summaries,
+        Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Marks, Mutex, Session, Shared,
+        Stamped, attach, delegation, operations, origins, peers, pods, summaries,
     };
 
     /// What every clone of a [`Manager`](super::Manager) shares.
@@ -174,6 +174,10 @@ mod manager_state {
         /// same journals again. It holds the summaries the last listing
         /// shared, which the next shares again while their sources stand.
         pub(crate) listing: Mutex<Shared>,
+        /// The sessions whose rows a listing must describe again, noted
+        /// where the manager changes what an unloaded session's row is
+        /// made from, or whether a session is loaded.
+        pub(crate) marks: Arc<Mutex<Marks>>,
         /// When a listing last read the metadata of every journal it kept a
         /// summary for, and the sessions loaded since, whose journals this
         /// manager may have written. Until the next pass, the other kept
@@ -230,6 +234,7 @@ impl Manager {
                 ..summaries::KeptSummaries::default()
             }),
             listing: Mutex::default(),
+            marks: Arc::default(),
             stamped: Mutex::default(),
             ids: Mutex::default(),
             compute: Arc::default(),
@@ -634,6 +639,11 @@ impl Manager {
             .push(Arc::downgrade(&environment));
         environment
     }
+    /// Note that the listing row of `id` may have changed in a way the
+    /// row itself does not show: call it before moving the generation.
+    pub(crate) fn mark(&self, id: &str) {
+        lock(&self.marks).note(id);
+    }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
@@ -763,6 +773,7 @@ impl Manager {
             .insert(id.to_owned(), (stamp.clone(), summary.clone()));
         summaries.changed = true;
         drop(summaries);
+        self.mark(id);
         Ok((stamp, watched(summary, self.dormancy.watchers(id))))
     }
     /// A session's durable records.
@@ -850,14 +861,60 @@ impl Manager {
         drop(stamped);
         let mut unshared = Shared::default();
         let shared = if fresh { &mut unshared } else { &mut *listing };
-        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id), shared);
+        // taken before any row is described: a change after this is noted
+        // again, for the next listing.
+        let marks = (!fresh).then(|| std::mem::take(&mut *lock(&self.marks)));
+        #[cfg(test)]
+        let generation = self.generation.load(Ordering::Acquire);
+        let last = marks
+            .as_ref()
+            .filter(|marks| trusted && !marks.all)
+            .and_then(|_| shared.last.take())
+            .filter(|last| last.stamped == lock(&self.stamped).at);
+        let changed = last.is_some();
+        let untrusted = |id: &str| !trusted || loaded.contains(id);
+        // the sessions noted, and those whose kept summaries are read
+        // again until the next stamp, each in order.
+        let mut noted: Vec<&str> = marks
+            .iter()
+            .flat_map(|marks| &marks.ids)
+            .map(String::as_str)
+            .collect();
+        noted.sort_unstable();
+        let mut restamped: Vec<&str> = loaded.iter().map(String::as_str).collect();
+        restamped.sort_unstable();
+        let last = last.map(|last| (last, &noted[..], &restamped[..]));
+        let (described, rows) = self.describe_all(&ids, |id| !untrusted(id), shared, last);
         let mut stamped = lock(&self.stamped);
         if trusted {
-            stamped.loaded.extend(loaded);
+            stamped.loaded.extend(loaded.iter().cloned());
         } else {
             stamped.at = Some(started);
         }
+        if !fresh {
+            // the rows stand for the stamp they were described under.
+            shared.last = Some(Last::of(&ids, &described, rows, shared, stamped.at));
+        }
         drop(stamped);
+        // in tests, a listing that described only what changed is held to
+        // one that describes everything, unless something moved meanwhile.
+        #[cfg(test)]
+        if changed {
+            let (full, _) =
+                self.describe_all(&ids, |id| !untrusted(id), &mut Shared::default(), None);
+            if self.generation.load(Ordering::Acquire) == generation {
+                for ((id, part), full) in ids.iter().zip(&described).zip(&full) {
+                    let same = match (part, full) {
+                        (Ok((part, _)), Ok((full, _))) => part == full,
+                        (Err(part), Err(full)) => part.code == full.code,
+                        _ => false,
+                    };
+                    assert!(same, "session {id} lists differently described anew");
+                }
+            }
+        }
+        #[cfg(not(test))]
+        let _ = changed;
         let snapshot = summaries::snapshot(&mut self.summaries(), &ids);
         drop(listing);
         // written unlocked: an unload takes the summaries under the map
@@ -954,16 +1011,31 @@ impl Manager {
         ids: &[String],
         trusted: impl Fn(&str) -> bool,
         shared: &mut Shared,
-    ) -> Described {
-        shared.pass += 1;
+        last: Option<(Last, &[&str], &[&str])>,
+    ) -> (Described, Vec<Option<Row>>) {
+        // a pass over every session notes which it saw, to forget the
+        // rest; one that takes rows from the last listing sees only some.
+        let whole = last.is_none();
+        if whole {
+            shared.pass += 1;
+        }
+        let (last, noted, restamped) = last.unwrap_or_default();
+        let mut stands = last.rows(noted, restamped);
         let mut described = Vec::with_capacity(ids.len());
+        // the rows taken from the last listing, for the next one.
+        let mut rows = Vec::with_capacity(ids.len());
         let mut cold = Vec::new();
         for (index, id) in ids.iter().enumerate() {
-            let kept = self.describe_kept_as(id, trusted(id), Some(shared));
+            let row = stands(id);
+            let kept = match &row {
+                Some(row) => Some(Ok((row.summary.clone(), row.head))),
+                None => self.describe_kept_as(id, trusted(id), Some(shared)),
+            };
             if kept.is_none() {
                 cold.push(index);
             }
             described.push(kept);
+            rows.push(row);
         }
         let workers = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
@@ -998,12 +1070,15 @@ impl Manager {
             described[index] = Some(result);
         }
         // a journal gone from the directory leaves no summary behind.
-        let pass = shared.pass;
-        shared.summaries.retain(|_, (seen, ..)| *seen == pass);
-        described
+        if whole {
+            let pass = shared.pass;
+            shared.summaries.retain(|_, (seen, ..)| *seen == pass);
+        }
+        let described = described
             .into_iter()
             .map(|result| result.expect("every journal described"))
-            .collect()
+            .collect();
+        (described, rows)
     }
     /// A journal nothing is kept for: the loaded session's summary, which
     /// is not shared, or a fold of it, shared as kept at the stamp it
@@ -1041,6 +1116,7 @@ impl Manager {
         self.summaries()
             .map
             .insert(id.to_owned(), (stamp.clone(), row.clone()));
+        self.mark(id);
         Ok((stamp, row))
     }
     /// The kept summaries, read from their file on first use rather than
@@ -2501,6 +2577,145 @@ fn head(summary: &Value) -> Head {
 pub(crate) struct Shared {
     pass: u64,
     summaries: HashMap<String, (u64, Source, Arc<Value>, Head)>,
+    /// The last listing's rows, which the next takes where nothing says
+    /// they changed.
+    last: Option<Last>,
+}
+
+/// The sessions a listing must describe again; all of them once more are
+/// noted than is worth telling apart.
+#[derive(Default)]
+pub(crate) struct Marks {
+    all: bool,
+    ids: Vec<String>,
+}
+
+impl Marks {
+    const MOST: usize = 4096;
+    pub(crate) fn note(&mut self, id: &str) {
+        if self.ids.len() >= Self::MOST {
+            self.all = true;
+            self.ids.clear();
+        }
+        if !self.all {
+            self.ids.push(id.to_owned());
+        }
+    }
+}
+
+/// A listing's rows by session, in id order, for the next listing: it
+/// reads a summary again only where the manager noted a change, or where
+/// a loaded session's version or shells moved, rather than look every
+/// session up, which was over a third of a listing of thousands.
+#[derive(Default)]
+struct Last {
+    ids: Arc<Vec<String>>,
+    /// When kept summaries were stamped, as the listing found it.
+    stamped: Option<Instant>,
+    /// `None` where the session did not describe: it is described again.
+    rows: Vec<Option<Row>>,
+}
+
+struct Row {
+    summary: Arc<Value>,
+    head: Head,
+    /// A loaded session, with the version and running shells it listed.
+    loaded: Option<(std::sync::Weak<Session>, u64, usize)>,
+}
+
+impl Last {
+    /// The rows of a listing: those `taken` from the one before, and for
+    /// the others what was just described and shared.
+    fn of(
+        ids: &Arc<Vec<String>>,
+        described: &Described,
+        taken: Vec<Option<Row>>,
+        shared: &Shared,
+        stamped: Option<Instant>,
+    ) -> Self {
+        let rows = ids
+            .iter()
+            .zip(described)
+            .zip(taken)
+            .map(|((id, described), taken)| {
+                if taken.is_some() {
+                    return taken;
+                }
+                let (summary, head) = described.as_ref().ok()?;
+                let loaded = match shared.summaries.get(id) {
+                    // a row another pass replaced is described again.
+                    Some((_, _, shared, _)) if !Arc::ptr_eq(shared, summary) => return None,
+                    Some((
+                        _,
+                        Source::Loaded {
+                            session,
+                            version,
+                            shells,
+                        },
+                        ..,
+                    )) => Some((session.clone(), *version, *shells)),
+                    Some((_, Source::Kept { .. }, ..)) => None,
+                    // not shared, as a loaded session described cold.
+                    None => return None,
+                };
+                Some(Row {
+                    summary: summary.clone(),
+                    head: *head,
+                    loaded,
+                })
+            })
+            .collect();
+        Self {
+            ids: ids.clone(),
+            stamped,
+            rows,
+        }
+    }
+
+    /// For each id of the next listing, asked in order: its row here, if
+    /// it stands. One `noted` does not; nor a kept summary `restamped`,
+    /// which is read again; nor a loaded session's once its version or
+    /// its running shells moved. The two lists are in order.
+    fn rows<'a>(
+        self,
+        noted: &'a [&'a str],
+        restamped: &'a [&'a str],
+    ) -> impl FnMut(&str) -> Option<Row> + 'a {
+        /// Whether `list`, read in step from `at`, holds `id`.
+        fn holds(list: &[&str], at: &mut usize, id: &str) -> bool {
+            while list.get(*at).is_some_and(|listed| *listed < id) {
+                *at += 1;
+            }
+            list.get(*at).is_some_and(|listed| *listed == id)
+        }
+        let (ids, mut rows, mut at) = (self.ids, self.rows, 0);
+        let (mut noted_at, mut restamped_at) = (0, 0);
+        move |id| {
+            while ids.get(at).is_some_and(|last| last.as_str() < id) {
+                at += 1;
+            }
+            let row = ids
+                .get(at)
+                .filter(|last| *last == id)
+                .and_then(|_| rows[at].take())?;
+            if holds(noted, &mut noted_at, id) {
+                return None;
+            }
+            match &row.loaded {
+                None if holds(restamped, &mut restamped_at, id) => return None,
+                None => {}
+                Some((session, version, shells)) => {
+                    let session = session.upgrade()?;
+                    if session.summary_version.load(Ordering::Acquire) != *version
+                        || session.shells().iter().filter(|s| s.running).count() != *shells
+                    {
+                        return None;
+                    }
+                }
+            }
+            Some(row)
+        }
+    }
 }
 
 impl Shared {

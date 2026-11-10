@@ -122,6 +122,7 @@ impl Manager {
                     (metadata.dev(), metadata.ino()),
                 );
             }
+            self.mark(id);
             // once the listing can describe the session unloaded. moved
             // before its summary was kept, a listing in between took the
             // summary kept before it last loaded, and kept showing it, as

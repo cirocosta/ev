@@ -539,6 +539,39 @@ fn mail_to_an_unloaded_session_reaches_its_viewers() {
 }
 
 #[test]
+fn a_listing_that_takes_the_last_rows_follows_watchers_and_refolds() {
+    let (root, manager, id) = unloaded();
+    let row = |manager: &Manager| {
+        let listed = manager.list_shared().unwrap();
+        let row = listed.iter().find(|row| text(row, "id") == id).unwrap();
+        Arc::clone(row)
+    };
+    // the first listing describes every session; those after it take
+    // its rows where nothing is noted about them.
+    row(&manager);
+    assert_eq!(row(&manager)["watchers"], 0);
+    let viewer = dormant(&manager, &id, 0);
+    assert_eq!(row(&manager)["watchers"], 1);
+    drop(viewer);
+    assert_eq!(row(&manager)["watchers"], 0);
+    // a record another process appended, found by a read of that session
+    // alone, shows in the next listing.
+    let next = manager.raw_events(&id).unwrap().len() + 1;
+    let record = json!({"seq":next,"time":now(),"type":"meta","meta":{"title":"appended"}});
+    fs::OpenOptions::new()
+        .append(true)
+        .open(manager.path(&id))
+        .unwrap()
+        .write_all(&crate::journal::encode(&record).unwrap())
+        .unwrap();
+    let title = |summary: &Value| summary["meta"]["title"]["text"].clone();
+    assert_eq!(title(&manager.describe(&id).unwrap()), "appended");
+    assert_eq!(title(&row(&manager)), "appended");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
     let (root, manager, id) = unloaded();
     let viewers: Vec<_> = (0..8).map(|_| dormant(&manager, &id, 0)).collect();
