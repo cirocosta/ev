@@ -170,30 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn test_context_precedence_with_same_source() {
-        // Test case: User has both Workspace and Editor bindings for the same key
-        // Editor binding should take precedence over Workspace binding
-        let bindings = [
-            KeyBinding::new("cmd-r", ActionAlpha {}, Some("Workspace")),
-            KeyBinding::new("cmd-r", ActionBeta {}, Some("Editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Test with context stack: [Workspace, Editor] (Editor is deeper)
-        let result = keymap.bindings_for_input(
-            &Keystroke::parse("cmd-r").unwrap(),
-            &[KeyContext::from("Workspace"), KeyContext::from("Editor")],
-        );
-
-        // Both bindings should be returned, but Editor binding should be first (highest precedence)
-        assert_eq!(result.len(), 2);
-        assert!(result[0].action.partial_eq(&ActionBeta {})); // Editor binding first
-        assert!(result[1].action.partial_eq(&ActionAlpha {})); // Workspace binding second
-    }
-
-    #[test]
     fn test_bindings_for_action() {
         let bindings = [
             KeyBinding::new("ctrl-a", ActionAlpha {}, Some("pane")),

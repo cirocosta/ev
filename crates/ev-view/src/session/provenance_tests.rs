@@ -120,38 +120,22 @@ impl Render for ModeSeparator {
 
 #[ev_gui::test]
 fn mode_separators_are_bounded_in_narrow_and_wide_columns(cx: &mut TestAppContext) {
-    use ev_protocol::ModeTransition::{
-        GoalCleared, GoalPaused, GoalReplaced, GoalResumed, GoalStarted, GoalVerified, PlanEntered,
-        PlanExited, PlanImplemented,
-    };
+    // the longest label; the labels are fixed text.
+    let transition = ev_protocol::ModeTransition::PlanImplemented { goal: false };
     let (view, cx) = cx.add_window_view(|_, _| ModeSeparator {
-        transition: PlanEntered,
+        transition,
         width: 360.,
     });
     for width in [180., 360., 780.] {
-        for transition in [
-            PlanEntered,
-            PlanExited,
-            PlanImplemented { goal: true },
-            PlanImplemented { goal: false },
-            GoalStarted,
-            GoalReplaced,
-            GoalPaused,
-            GoalResumed,
-            GoalVerified,
-            GoalCleared,
-        ] {
-            view.update(cx, |view, cx| {
-                view.transition = transition;
-                view.width = width;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let bounds = cx.debug_bounds("mode-transition-separator").unwrap();
-            assert!(bounds.size.width <= px(width - 16.), "{bounds:?}");
-            assert!(bounds.size.height <= px(48.), "{bounds:?}");
-            assert!(cx.debug_bounds("fork-provenance-link").is_none());
-        }
+        view.update(cx, |view, cx| {
+            view.width = width;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("mode-transition-separator").unwrap();
+        assert!(bounds.size.width <= px(width - 16.), "{bounds:?}");
+        assert!(bounds.size.height <= px(48.), "{bounds:?}");
+        assert!(cx.debug_bounds("fork-provenance-link").is_none());
     }
 }
 

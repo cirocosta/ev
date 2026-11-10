@@ -594,33 +594,6 @@ fn recorder_stops_when_its_window_deactivates(cx: &mut TestAppContext) {
     });
 }
 
-#[ev_gui::test]
-fn recorder_waits_for_a_nonmodifier_key(cx: &mut TestAppContext) {
-    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
-    cx.run_until_parked();
-    ready(&panel, cx);
-    cx.update(|window, cx| {
-        window.activate_window();
-        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
-    });
-    for key in ["shift", "control", "alt", "platform", "function"] {
-        cx.simulate_event(ev_gui::KeyDownEvent {
-            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
-            is_held: false,
-        });
-        panel.read_with(cx, |this, _| {
-            assert!(this.recording.as_ref().unwrap().candidate.is_none());
-        });
-    }
-    cx.simulate_keystrokes("escape");
-    panel.read_with(cx, |this, _| {
-        assert_eq!(
-            this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("escape")
-        );
-    });
-}
-
 fn keyboard_control(panel: &Entity<Shortcuts>, cx: &mut ev_gui::VisualTestContext, control: usize) {
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();

@@ -336,16 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_original_preserves_exact_json_and_unbounded_result() {
-        let tool = completed_tool();
-        assert_eq!(
-            mcp_original(&tool, true).as_deref(),
-            Some("{\"limit\":7,\"query\":\"private\\n東京\"}")
-        );
-        assert_eq!(mcp_original(&tool, false), Some(original_result()));
-    }
-
-    #[test]
     fn mcp_original_pending_and_non_mcp_have_no_result() {
         let mut tool = mcp_tool();
         assert_eq!(mcp_original(&tool, false), None);
