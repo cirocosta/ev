@@ -103,7 +103,7 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 | `/model <name>` | Switches the model from the next message. |
 | `/effort <level>` | Switches the reasoning effort. |
 | `/stop` | Stops the running turn. |
-| `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Plan mode](planning.md). |
+| `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Goals](../goals.md). |
 | `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
 | `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
@@ -111,7 +111,7 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 | `/search` | Searches this session's feed. |
 | `/fork [prompt]` | Composes a [fork](forks.md) from the last message. |
 | `/rename` | Renames the session. |
-| `/archive` | Archives the session and removes its managed workspace. |
+| `/archive` | Archives the session at once, without a confirmation, and removes its managed workspace if it has one. See [Panels](panels.md). |
 | `/help` | Lists the commands. |
 
 `/goal`, `/plan`, `/stop`, and `/voice` send a request to the server and

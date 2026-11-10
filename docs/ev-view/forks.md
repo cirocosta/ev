@@ -38,7 +38,8 @@ chose.
 | Managed workspace, volume, and pod of the origin | Not inherited; the origin keeps them |
 | Parent session | None: a fork is a top-level session |
 
-A managed workspace is a Git checkout that ev prepared for a session, a
+A managed workspace is a Git checkout that the server created for one
+session; no current command creates one ([Sessions](../sessions.md)). A
 volume is a server-owned session directory ([Volumes](../volumes.md)),
 and a pod is a container that runs a session's tools
 ([Remote work](../remote.md)). The fork still uses the same directory path,

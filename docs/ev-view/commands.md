@@ -244,7 +244,7 @@ the box. A click on a suggestion takes it too.
 | `/search` | Search this chat. |
 | `/fork [PROMPT]` | Open the fork composer from the last message. See [Forks](forks.md). |
 | `/rename` | Rename this session. |
-| `/archive` | Archive this session and remove its managed workspace. |
+| `/archive` | Archive this session at once, without a confirmation, and remove its managed workspace if it has one. See [Panels](panels.md). |
 | `/help` | List the commands: it writes `/` into the message box. |
 
 `/model` and `/effort` suggest the values the session's provider offers
