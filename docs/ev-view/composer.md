@@ -1,0 +1,255 @@
+# Composer
+
+The composer is the message input under a session's [feed](feed.md) in
+the viewer, ev's macOS desktop app. A session is one unit of agent work
+that the ev server owns. Type a message and press Enter to send it. The
+same field also runs slash commands, takes image attachments, answers the
+model's questions, and collects review comments.
+
+The smallest example: click the field (its placeholder reads **Send a
+message**), type `explain this repository`, and press Enter. The model
+starts a turn, which runs from the input it receives to its final reply,
+and the answer streams into the feed.
+
+## Keys
+
+These are the default keys of the message field. You can rebind them; see
+[Commands](commands.md). The hint under the field always shows the keys
+in effect, for example `Enter to send, Cmd-Enter to queue, Ctrl-G to
+edit`.
+
+| Key | Action |
+| --- | --- |
+| Enter | Sends the message. During a turn, it steers the turn. |
+| Cmd-Enter | Queues the message for the next turn. |
+| Shift-Enter | Inserts a newline. |
+| Esc | Closes the topmost open panel over the feed, such as the timeline; otherwise stops the running turn. While the field holds a slash command, clears the field. |
+| Ctrl-G | Opens the draft in a larger editor; see [The draft editor](#the-draft-editor). |
+| Cmd-V | Pastes text, or attaches a copied image. |
+
+## Send, steer, or queue
+
+What Enter does depends on whether a turn runs:
+
+- No turn runs: Enter and Cmd-Enter both start a turn with your message.
+- A turn runs: Enter steers it. The model receives your message at its
+  next step, and tool calls that have not started are skipped. The empty
+  field reads **Steer the running turn**.
+- A turn runs: Cmd-Enter queues the message. It runs as its own turn
+  after the current one ends.
+
+Input that has not run yet shows as a row above the field:
+
+| Label | Meaning |
+| --- | --- |
+| **Sending** | The viewer sent the input, and the server has not recorded it yet. |
+| **Steering** | The server recorded an Enter input for the running turn. |
+| **Queued** | The server recorded the input, and it waits for a turn. |
+
+A recorded row has a remove control (tooltip **Remove pending input**)
+that discards the input before it runs.
+
+To stop the turn, click **Stop** in the composer or press Esc. A model or
+effort that you pick applies from the message you send next.
+
+If a send fails, the viewer puts the text and images back in the field
+and shows `Could not send: <error>. Your message is back in the box.`
+Send it again yourself: an unchanged retry reuses the same input ID, so a
+message that reached the server after all is not recorded twice.
+
+### When another client has control
+
+One client at a time controls a session and may send input; the others
+observe. A client is this viewer, another viewer, a terminal client, or
+the parent of a child session. When another client has control, the
+footer reads, for example, **Control retained by a terminal**, and the
+send button reads **Take control and send**.
+
+Press Enter once and the viewer asks you to confirm; press Enter again to
+take control and send. The button takes control on the first click. The
+same confirmation applies to `/stop`, `/goal`, `/plan`, and starting
+voice. **Stop**, approvals, and question answers take control on the
+first action and say so beside the control.
+
+## Slash commands
+
+Type `/` to list the commands as chips above the field. Keep typing to
+filter. Up and Down move the highlight, and Tab or Enter runs the
+highlighted chip. A command never goes to the model as a message.
+
+| Command | Action |
+| --- | --- |
+| `/new` | Starts a session in this directory. |
+| `/model <name>` | Switches the model from the next message. |
+| `/effort <level>` | Switches the reasoning effort. |
+| `/stop` | Stops the running turn. |
+| `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Plan mode](planning.md). |
+| `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
+| `/voice`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). |
+| `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
+| `/timeline`, `/changes`, `/files` | Shows or hides the timeline or Changes, or browses the workspace files. See [Panels](panels.md). |
+| `/search` | Searches this session's feed. |
+| `/fork [prompt]` | Composes a [fork](forks.md) from the last message. |
+| `/rename` | Renames the session. |
+| `/archive` | Archives the session and removes its managed workspace. |
+| `/help` | Lists the commands. |
+
+`/goal`, `/plan`, `/stop`, and `/voice` send a request to the server and
+keep their text in the field until the server accepts it, so a failure
+leaves the text for another try. `/fork` turns its text into the fork's
+prompt. The other commands clear the field at once.
+
+Starting or resuming a goal needs a completion judge on the server. When
+it is missing, the `/goal` chip reads `/goal · unavailable` and explains
+what to enable; see [ev decide](../decide.md). Pausing or clearing an
+existing goal works without it.
+
+## Modes
+
+The composer has one field, and its label and accent color show where
+your next Enter goes.
+
+| Label | When |
+| --- | --- |
+| **Message** | The default: Enter sends to this session. |
+| **Search this chat** | Feed search is open; see [Feed](feed.md). |
+| **Answering question** | You answer a question from the model. |
+| **Adding a comment** | You write a review comment; see [Feed](feed.md). |
+| **Fork** | Fork mode: Enter creates a [fork](forks.md). |
+| **Plan** | [Plan mode](planning.md) is on, or you typed a `/plan` command. |
+| **Goal** | A goal is working or being checked, or you typed a `/goal` command. |
+| **Goal paused** | The session's goal is paused. |
+
+Search, answers, and comments use their own field. Your message draft
+stays as it was and returns when you leave them.
+
+## Model and effort
+
+The footer shows the model and the reasoning effort for the next message.
+Click either to pick another, or use `/model` and `/effort`. Models are
+grouped by provider. The effort levels are `minimal`, `low`, `medium`,
+and `high`; a provider that uses the `claude` adapter offers `low`,
+`medium`, and `high`. See [Providers](../providers.md).
+
+The composer has no permission picker: it changes only the provider,
+model, and effort of a session. The inspector panel shows the session's
+permission mode, for example **Permissions: ask**. In fork mode the
+pickers are replaced by **Inherited session settings**.
+
+## Attachments
+
+You can attach images to a message. Paste a copied image with Cmd-V, or
+drop image files (`png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tif`,
+`tiff`) on the session. Other files are skipped with **Only images can be
+attached**. Pasted images are named **Screenshot 1**, **Screenshot 2**,
+and so on.
+
+Each image becomes a chip above the field. The viewer scales and encodes
+the image to fit an 8 MiB budget, then uploads it to the session's
+server. The chip shows **Preparing**, an upload percentage, the size when
+ready, or **Failed** with retry and remove controls. A message does not
+send while an image is still uploading or has failed: wait, retry it, or
+remove it.
+
+The pencil in the footer (tooltip **Draw a canvas**) opens a blank sheet
+to draw on, which becomes another attachment; see [Canvas](canvas.md).
+[Documents](documents.md) covers how images are prepared and previewed.
+
+## Mentions in a new session
+
+On the new-session screen the composer holds the first message, and the
+hint reads **@ adds project or working context**. Type `@` to open a
+picker of **Projects**, **Repositories (copies)**, **Folders (copies)**,
+**Directory (in place)**, and **Previous work (closed sessions only)**.
+A copy is placed in the new session's working directory; a directory
+session works in place and cannot take copied inputs. Only one project
+can organize a session. [Workspace](workspace.md) describes the
+new-session screen, and [Sessions](../sessions.md) describes inputs.
+
+## Questions and approvals
+
+When the model calls its `ask` tool, the session waits for your answer.
+The composer turns into an answer form on its own when that would not
+displace anything: no message text, attachments, pending send, fork
+draft, or review comments, with Plan mode off and no active goal.
+Otherwise the feed row reads **Answer in composer** and the composer
+shows **Question waiting · Resume answering**; click either one.
+
+The form shows one question at a time, with its position, such as
+**Answering question · 1 of 2**.
+
+| Key or control | Action |
+| --- | --- |
+| A letter (`a`, `b`, ...) | Picks that option while the options have focus. A multiple-choice question keeps several picks; picking again removes one. |
+| Esc | Moves between the answer field and the options. |
+| Enter, **Next question** | Goes to the next question. After the last one, **Send answers** sends them. |
+| Left, **Back** | Returns to the previous question. |
+| **Message mode** | Leaves the form and returns to your message draft. |
+
+You can write your own answer in the field instead of, or in addition to,
+picking an option.
+
+Approvals are not answered in the composer. Click **Approve** or **Deny**
+on the approval's row in the [feed](feed.md).
+
+## Review comments
+
+Comments that you add in the feed wait as drafts. While any wait, a chip
+above the field reads, for example, **2 comments · Send review**. Press
+Enter or click the chip to send them as one review; the text in the field
+becomes the review's summary. See [Feed](feed.md) for adding comments.
+
+## The draft editor
+
+Ctrl-G opens the message draft in a larger editor in the lower part of
+the session, under the feed. Drag the divider to resize it.
+
+- Cmd-Enter, or **Save and Close**, writes the text back to the composer.
+- Cmd-W closes it. With unsaved changes it asks **Save changes before
+  closing?** with **Keep Editing**, **Discard Changes**, and **Save and
+  Close**.
+- `:w` saves and `:q!` discards, as in the viewer's file editor; see
+  [Documents](documents.md).
+
+## Voice
+
+Voice is a spoken conversation with one session: you talk, and the
+replies are spoken back. Start it with `/voice`; it has no default key.
+A bar above the field shows **Connecting**, **Listening**, **Speaking**,
+**Muted**, or **Voice stopped**. `/voice mute`, `/voice unmute`, and
+`/voice off` control it. You can still type and send messages while
+voice is on.
+
+The local ev server runs the voice conversation, so the microphone is
+the one on the machine that runs that server. If macOS denies access,
+the viewer tells you to allow it in System Settings > Privacy & Security
+> Microphone.
+
+Voice is separate from [Dictation](dictation.md), which types what you
+say into any app.
+
+## For contributors
+
+- [composer.rs](../../crates/ev-view/src/composer.rs): the presentation:
+  `Mode`, `Control`, the chips, pickers, footer, and send button. It
+  holds no state of its own.
+- [composing.rs](../../crates/ev-view/src/session/composing.rs): the
+  behavior: `SessionView::send`, slash command dispatch in
+  `execute_command`, and the waiting rows.
+- [commands.rs](../../crates/ev-view/src/commands.rs): the slash command
+  catalog and its suggestions.
+- [steering.rs](../../crates/ev-view/src/session/steering.rs): control,
+  stopping, and approval decisions.
+- [attaching.rs](../../crates/ev-view/src/session/attaching.rs): image
+  chips and uploads; preparation is in
+  [images.rs](../../crates/ev-view-document/src/images.rs).
+- [asking.rs](../../crates/ev-view/src/session/asking.rs) and
+  [question.rs](../../crates/ev-view/src/question.rs): the answer form.
+- [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs): the draft
+  editor. [new_session.rs](../../crates/ev-view/src/new_session.rs):
+  mentions.
+- [voicing.rs](../../crates/ev-view/src/session/voicing.rs) and
+  [voice.rs](../../crates/ev-view/src/voice.rs): voice.
+- [editor.rs](../../crates/ev-view-ui/src/editor.rs): the text field and
+  its editing keys; the rebindable composer keys are in
+  [model.rs](../../crates/ev-view/src/shortcuts/model.rs).
