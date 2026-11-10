@@ -47,6 +47,11 @@ pub(crate) fn preview(script: &str) -> Option<SharedString> {
     if substantive.is_empty() {
         return None;
     }
+    if substantive.len() == 1
+        && let Some(label) = embedded_python(&substantive[0], script)
+    {
+        return Some(compact(&label, "").into());
+    }
     let mut body = String::new();
     for (index, statement) in substantive.iter().take(SHOWN).enumerate() {
         // a background `&` ends its own statement: the next one follows with a
@@ -203,6 +208,97 @@ fn allowed_set_options(words: &[&str]) -> bool {
         i += 1;
     }
     true
+}
+
+/// Recognize only a literal Python stdin invocation with one quoted heredoc.
+/// The grammar omits the bare `-` from the command node and can attach shell
+/// operators to the heredoc node, so both the source gap and all its children
+/// need validation.
+fn embedded_python(statement: &Statement, script: &str) -> Option<String> {
+    let node = statement.node;
+    if statement.background || node.kind() != "redirected_statement" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let mut children = node.children(&mut cursor);
+    let command = children.next()?;
+    let redirect = children.next()?;
+    if command.kind() != "command"
+        || redirect.kind() != "heredoc_redirect"
+        || children.next().is_some()
+    {
+        return None;
+    }
+    let mut cursor = command.walk();
+    let mut words = command.children(&mut cursor);
+    let name = words.next()?;
+    let executable = name.utf8_text(script.as_bytes()).ok()?;
+    if name.kind() != "command_name" || !matches!(executable, "python" | "python3") {
+        return None;
+    }
+    let mut label = executable.to_string();
+    let (mut unbuffered, mut no_bytecode) = (false, false);
+    let mut previous_end = name.end_byte();
+    for word in words {
+        // grammar extras can omit escaped whitespace that the shell keeps in a word.
+        let separator = script.get(previous_end..word.start_byte())?;
+        if separator.is_empty() || !separator.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+            return None;
+        }
+        previous_end = word.end_byte();
+        let option = word.utf8_text(script.as_bytes()).ok()?;
+        if word.kind() != "word" {
+            return None;
+        }
+        match option {
+            "-u" if !unbuffered => unbuffered = true,
+            "-B" if !no_bytecode => no_bytecode = true,
+            _ => return None,
+        }
+        label.push(' ');
+        label.push_str(option);
+    }
+    let gap = script.get(command.end_byte()..redirect.start_byte())?;
+    let gap = gap.trim_matches([' ', '\t']);
+    if gap != "-" {
+        return None;
+    }
+    let mut cursor = redirect.walk();
+    let mut parts = redirect.children(&mut cursor);
+    if parts.next()?.kind() != "<<" {
+        return None;
+    }
+    let start = parts.next()?;
+    if start.kind() != "heredoc_start" {
+        return None;
+    }
+    let delimiter = start.utf8_text(script.as_bytes()).ok()?;
+    let inner = delimiter
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| {
+            delimiter
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+        })?;
+    if inner.is_empty()
+        || !inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    let next = parts.next()?;
+    let end = if next.kind() == "heredoc_body" {
+        parts.next()?
+    } else {
+        next
+    };
+    if end.kind() != "heredoc_end" || parts.next().is_some() {
+        return None;
+    }
+    label.push_str(" · embedded script");
+    Some(label)
 }
 
 fn summarize(
@@ -595,12 +691,94 @@ mod tests {
         );
         assert_eq!(
             shown("python3 - <<'PY'\nprint('hi')\nPY"),
-            "python3 - <<'PY'"
+            "python3 · embedded script"
         );
         assert_eq!(
             shown("cat <<'EOF' | grep x\nrm -rf /\nEOF"),
             "cat <<'EOF' | grep x"
         );
+    }
+
+    #[test]
+    fn embedded_python_has_narrow_literal_boundaries() {
+        for (script, expected) in [
+            (
+                "python -u -B - <<\"PY\"\nx\nPY",
+                "python -u -B · embedded script",
+            ),
+            (
+                "python3\t-u\t-B - <<'PY'\nx\nPY",
+                "python3 -u -B · embedded script",
+            ),
+            (
+                "set -e\npython3 - <<'PY'\nx\nPY",
+                "python3 · embedded script",
+            ),
+        ] {
+            assert_eq!(shown(script), expected, "{script:?}");
+        }
+        for (script, expected) in [
+            ("python3 - <<PY\n$(echo x) `date`\nPY", "python3 - <<PY"),
+            (
+                "python3 -c 'print(1)' <<'PY'\nx\nPY",
+                "python3 -c 'print(1)' <<'PY'",
+            ),
+            ("python3 -m mod <<'PY'\nx\nPY", "python3 -m mod <<'PY'"),
+            ("python3 file.py <<'PY'\nx\nPY", "python3 file.py <<'PY'"),
+            ("python3 -X dev - <<'PY'\nx\nPY", "python3 -X dev - <<'PY'"),
+            ("python3 - <<'PY' arg\nx\nPY", "python3 - <<'PY' arg"),
+            ("python3 - <<'PY' | cat\nx\nPY", "python3 - <<'PY' | cat"),
+            (
+                "python3 - <<'PY' && echo x\nx\nPY",
+                "python3 - <<'PY' && echo x",
+            ),
+            ("python3 - <<'PY' >out\nx\nPY", "python3 - <<'PY' >out"),
+            ("python3 - <<'PY' <input\nx\nPY", "python3 - <<'PY' <input"),
+            ("<input python3 - <<'PY'\nx\nPY", "<input python3 - <<'PY'"),
+            ("python3 - 2<<'PY'\nx\nPY", "python3 - 2<<'PY'"),
+            ("A=1 python3 - <<'PY'\nx\nPY", "A=1 python3 - <<'PY'"),
+            (
+                "$(echo python3) - <<'PY'\nx\nPY",
+                "$(echo python3) - <<'PY'",
+            ),
+            (
+                "python3 - <<'PY'\nx\nPY\necho x",
+                "python3 - <<'PY'; echo x",
+            ),
+            ("cat <<'PY'\nx\nPY", "cat <<'PY'"),
+        ] {
+            assert_eq!(
+                preview(script).map(String::from),
+                Some(expected.to_string()),
+                "{script:?}"
+            );
+        }
+        assert_eq!(preview("python3 - <<'PY' ; echo x\nx\nPY"), None);
+        assert_eq!(preview("python3 - <<'PY' &\nx\nPY"), None);
+        assert_eq!(preview("python3 - <<'A' <<'B'\nx\nA\ny\nB"), None);
+        assert_eq!(preview("python3 - <<'PY'\nx"), None);
+        assert_eq!(
+            preview(&format!("python3 - <<'PY'\n{}\nPY", "x".repeat(MAX_BYTES))),
+            None
+        );
+    }
+
+    #[test]
+    fn embedded_python_rejects_escaped_option_separators() {
+        for space in ['\t', '\x0b', '\x0c'] {
+            for command in [
+                format!("python3\\{space}-u - <<'PY'\nx\nPY"),
+                format!("python3 -u\\{space}-B - <<'PY'\nx\nPY"),
+            ] {
+                let label = preview(&command).map(String::from);
+                assert!(
+                    !label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("embedded script")),
+                    "escaped whitespace is not an argv separator: {command:?}: {label:?}"
+                );
+            }
+        }
     }
 
     #[test]

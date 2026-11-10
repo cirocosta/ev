@@ -321,7 +321,7 @@ fn command_titles_are_single_line_previews() {
         ("printf hello", "printf hello"),
         (
             "\n \r\npython3 - <<'PY'\r\nprint('😀')\r\nPY\r\n",
-            "python3 - <<'PY'",
+            "python3 · embedded script",
         ),
         ("\tprintf\thello\u{2028}world", "printf hello world"),
         ("\n\t", "Terminal"),
@@ -335,6 +335,10 @@ fn command_titles_preview_operations_not_shell_setup() {
     assert_eq!(
         command_title("set -e\ncargo fmt --check\ncargo test -p ev-session"),
         "cargo fmt --check; cargo test -p ev-session"
+    );
+    assert_eq!(
+        command_title("python3 - <<'PY'\nprint('synthetic heredoc')\nPY"),
+        "python3 · embedded script"
     );
 }
 
