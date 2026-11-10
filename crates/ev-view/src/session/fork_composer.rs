@@ -482,6 +482,9 @@ mod tests {
     }
 
     // each exchange is bounded, including a missing request after a regression.
+    /// Answers one request per status. A failure is scripted as 500: the
+    /// client sends an input again by itself after a status a proxy
+    /// gives during a cut, such as 502, which would use up the script.
     fn server(
         statuses: Vec<u16>,
     ) -> (
@@ -610,7 +613,7 @@ mod tests {
     fn attachment_only_fork_transfers_and_retries_the_frozen_input() {
         for failed_step in 0..4 {
             let mut statuses = vec![200; failed_step];
-            statuses.push(502);
+            statuses.push(500);
             statuses.extend(if failed_step == 3 {
                 vec![200, 200, 200]
             } else {
@@ -662,7 +665,7 @@ mod tests {
 
     #[ev_gui::test]
     fn fork_accepts_ready_attachments_and_preserves_later_draft_images(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200, 200, 502, 200, 200, 200]);
+        let (client, worker) = server(vec![200, 200, 200, 500, 200, 200, 200]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -716,7 +719,7 @@ mod tests {
         // failure during fork publication or first-input acceptance.
         for failed_step in 0..=1 {
             let mut statuses = vec![200; failed_step];
-            statuses.push(502);
+            statuses.push(500);
             statuses.extend([200; 2]);
             let (client, worker) = server(statuses);
             let saved = Saved {
@@ -762,7 +765,7 @@ mod tests {
 
     #[ev_gui::test]
     fn failed_composer_keeps_immutable_payload_and_retry_identity(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 502, 200, 200]);
+        let (client, worker) = server(vec![200, 500, 200, 200]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -822,7 +825,7 @@ mod tests {
     #[ev_gui::test]
     fn a_later_refusal_keeps_the_uncertain_fork_identity(cx: &mut TestAppContext) {
         // a lost reply, then an authorization refusal that cannot disprove earlier acceptance.
-        let (client, worker) = server(vec![502, 403]);
+        let (client, worker) = server(vec![500, 403]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -1021,7 +1024,7 @@ mod tests {
 
     #[ev_gui::test]
     fn one_editor_routes_literal_commands_and_retry_once_per_key_release(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 502, 200, 502]);
+        let (client, worker) = server(vec![200, 500, 200, 502]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
         cx.simulate_resize(ev_gui::size(px(800.), px(650.)));
