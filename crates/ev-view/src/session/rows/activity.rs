@@ -67,6 +67,7 @@ pub(in crate::session) fn activity_summary<'a>(
     let start = context.key.item;
     let end = activity_end(turn, start);
     let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
+    let mut last = None;
     for (index, item) in turn.items[start..end].iter().enumerate() {
         let index = start + index;
         if context.hidden(index) {
@@ -79,6 +80,10 @@ pub(in crate::session) fn activity_summary<'a>(
             }
             Item::Tool(tool) if !is_plan(item) => {
                 calls.push(tool);
+                last = Some(Key {
+                    item: index,
+                    ..context.key
+                });
                 let mut tool_failed = views.failed(
                     Key {
                         item: index,
@@ -113,6 +118,7 @@ pub(in crate::session) fn activity_summary<'a>(
     }
     ActivitySummary {
         calls,
+        last,
         thinking,
         failed,
         live,
@@ -131,6 +137,8 @@ pub(in crate::session) fn activity_group(turn: &Turn, context: ActivityContext<'
 
 pub(in crate::session) struct ActivitySummary<'a> {
     pub calls: Vec<&'a ev_protocol::ToolCallItem>,
+    /// The key of the call whose preview the group header repeats.
+    pub last: Option<Key>,
     pub thinking: usize,
     pub failed: usize,
     pub live: bool,

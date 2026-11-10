@@ -12,12 +12,15 @@ use crate::tools;
 /// Tool cards built once per result, and the line counts of diffs not
 /// built yet, which every layout of open turns needs again.
 #[derive(Default)]
-pub(in crate::session) struct ToolCache {
+pub(crate) struct ToolCache {
     // looked up for every call on each relayout of open turns: our own
     // keys need no SipHash.
     pub(super) views: RefCell<FxHashMap<(Key, bool, bool), Rc<ToolView>>>,
     pub(super) diff_lens: RefCell<FxHashMap<(Key, bool), usize>>,
     pub(super) failures: RefCell<FxHashMap<Key, bool>>,
+    /// The command preview of each immutable call: computing it parses the
+    /// script, and every layout of open turns asks again.
+    pub(super) shell_hints: RefCell<FxHashMap<Key, ev_gui::SharedString>>,
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
     pub(super) diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
@@ -49,11 +52,26 @@ impl ToolCache {
             .or_insert_with(|| tools::failed(&tool.call, tool.result.as_ref()))
     }
 
+    /// A cached label clones its `SharedString`; it never parses again.
+    pub(crate) fn shell_hint(
+        &self,
+        key: Key,
+        call: &ev_protocol::ToolCall,
+    ) -> ev_gui::SharedString {
+        if let Some(hint) = self.shell_hints.borrow().get(&key) {
+            return hint.clone();
+        }
+        let hint: ev_gui::SharedString = tools::shell_hint(call).into();
+        self.shell_hints.borrow_mut().insert(key, hint.clone());
+        hint
+    }
+
     /// Keeps only the entries of calls `keep` accepts.
     pub(in crate::session) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
         self.failures.borrow_mut().retain(|key, _| keep(key));
         self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
+        self.shell_hints.borrow_mut().retain(|key, _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
         self.diff_inside
             .borrow_mut()
@@ -64,6 +82,7 @@ impl ToolCache {
         self.failures.borrow_mut().clear();
         self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();
+        self.shell_hints.borrow_mut().clear();
         self.diff_lens.borrow_mut().clear();
         self.diff_inside.borrow_mut().clear();
     }

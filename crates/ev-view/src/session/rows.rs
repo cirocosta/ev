@@ -22,7 +22,8 @@ use activity::activity_rows;
 pub(super) use activity::{
     activity_group, activity_header, activity_key, activity_ranges, activity_summary,
 };
-pub(super) use cache::{ToolCache, ToolView, tool_view};
+pub(crate) use cache::ToolCache;
+pub(super) use cache::{ToolView, tool_view};
 pub(crate) use folds::Folds;
 pub(super) use shape::row_shape;
 

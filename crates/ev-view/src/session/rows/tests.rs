@@ -863,6 +863,59 @@ fn failure_cache_preserves_skipped_interrupted_and_exit_status() {
 }
 
 #[test]
+fn shell_hint_cache_reuses_labels_and_follows_the_cache_lifecycle() {
+    let mut tool = failure_tool();
+    tool.call.arguments = serde_json::json!({"command": "set -e\ncargo test"});
+    let cache = ToolCache::default();
+    let key = Key::top(0, 1);
+    let first = cache.shell_hint(key, &tool.call);
+    assert_eq!(first, "cargo test");
+    assert_eq!(cache.shell_hints.borrow().len(), 1);
+    let second = cache.shell_hint(key, &tool.call);
+    assert_eq!(
+        first.as_str().as_ptr(),
+        second.as_str().as_ptr(),
+        "a cached label is cloned, not parsed again"
+    );
+    let other = Key::top(0, 2);
+    assert_eq!(cache.shell_hint(other, &tool.call), "cargo test");
+    cache.retain(|key| *key == other);
+    {
+        let hints = cache.shell_hints.borrow();
+        assert_eq!(hints.len(), 1);
+        assert!(hints.contains_key(&other));
+    }
+    cache.clear();
+    assert!(cache.shell_hints.borrow().is_empty());
+}
+
+#[test]
+fn activity_header_preview_shares_the_last_call_cache_key() {
+    let t = foreground_shells(2);
+    let views = ToolCache::default();
+    let turn = t.turns().next().unwrap();
+    let context = ActivityContext {
+        transcript: &t,
+        folds: &Folds::default(),
+        key: Key::top(0, 0),
+        originals: false,
+    };
+    let summary = activity_summary(turn, context, &views);
+    let last = summary.calls.last().expect("two calls");
+    let item = turn
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Tool(tool) if std::ptr::eq(tool, *last)))
+        .expect("the last call's item");
+    // the header repeats that call: one key, so one cached preview.
+    let key = summary.last.expect("a call key");
+    assert_eq!(key, Key::top(0, item));
+    let header = views.shell_hint(key, &last.call);
+    let row = views.shell_hint(Key::top(0, item), &last.call);
+    assert_eq!(header.as_str().as_ptr(), row.as_str().as_ptr());
+}
+
+#[test]
 fn program_results_replace_pending_cache_and_keep_individual_rows() {
     let events: Vec<Event> = include_str!("../programs.jsonl")
         .lines()

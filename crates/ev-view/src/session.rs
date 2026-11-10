@@ -854,7 +854,8 @@ mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming, Surface};
-use rows::{Folds, Row, ToolCache};
+pub(crate) use rows::ToolCache;
+use rows::{Folds, Row};
 use showcase::Mode;
 use steering::Steering;
 use strip::Strip;
