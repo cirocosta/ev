@@ -728,7 +728,13 @@ fn run(
         }
         for _ in 0..16 {
             match commands.try_recv() {
-                Ok(Request::Attach(answer)) => engine.attach(answer),
+                Ok(Request::Attach(answer)) => {
+                    // a report belongs to the viewer that made it: left in
+                    // place, one too high would stand for every later viewer
+                    // and switch their flow control off.
+                    owner.seen.store(0, Ordering::Release);
+                    engine.attach(answer);
+                }
                 Ok(Request::Input(command, credit)) => engine.command(command, credit, pty)?,
                 Err(_) => break,
             }
@@ -863,6 +869,7 @@ fn finish(
         for _ in 0..16 {
             match commands.try_recv() {
                 Ok(Request::Attach(answer)) => {
+                    owner.seen.store(0, Ordering::Release);
                     engine.attach(answer);
                     sent = false;
                 }

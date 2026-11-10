@@ -198,6 +198,7 @@ pub(crate) fn archive(call: &Call) -> Reply {
             request.force,
         )?;
     }
+    call.app.terminals.close_session(call.param(0));
     Ok(done())
 }
 /// Confirms cleanup of an archived session's workspace, as archive decided.
@@ -210,6 +211,7 @@ pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
 pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
     call.app.sessions.delete(id)?;
+    call.app.terminals.close_session(id);
     // the delete has succeeded; the background removes the companion.
     call.app.background.remove_companion(id)?;
     Ok(done())

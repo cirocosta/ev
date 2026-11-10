@@ -169,10 +169,12 @@ host-accessible cwd, never via SSH or a viewer-local fallback.
 
 `GET /terminals` lists resources; `GET /terminals/{id}` describes one, including
 `session`, `cwd` and `exited`. `DELETE /terminals/{id}` closes idempotently and
-fences a delayed create with the same ID, even when close arrives first. IDs stay
-closed until server restart; the bounded 4,096 closed-ID quota refuses new creation
-rather than evicting fences and admitting delayed creates. Restart loses all shells; attaching a missing ID
-returns 404 and never creates a replacement.
+fences a delayed create with the same ID, even when close arrives first. A
+closed ID stays fenced for at least 10 minutes, longer than any request lives.
+At 4,096 fences the server forgets those older than that; if none is, it
+refuses new creation rather than admit a delayed create. Archiving or deleting
+a session closes its terminals. Restart loses all shells; attaching a missing
+ID returns 404 and never creates a replacement.
 
 `GET /terminals/{id}/attach` upgrades to a binary WebSocket after ordinary
 bearer/owner-device and Origin admission. It requires `X-Ev-Client`, uses no
@@ -200,8 +202,9 @@ viewer; its attachment ends at takeover, a failed write or TCP timeout. See [Bou
 ## Bounds and verification
 
 A server admits at most 32 starting, retained or closing terminals, 128 concurrent
-attachment tasks, and 4,096 closed-ID tombstones before
-refusing new creation. Dimensions are 2-500 columns, 1-200 rows and at most 50,000
+attachment tasks, and 4,096 closed-ID fences newer than 10 minutes before
+refusing new creation. At the 32-terminal limit, a terminal whose shell has
+exited is closed to make room for a new one. Dimensions are 2-500 columns, 1-200 rows and at most 50,000
 live cells. History uses a 1 MiB engine byte budget and at most 5,000 replicated
 rows. A binary frame is at most 8 MiB. Input/reply credit is 256 KiB total, with
 ordinary input limited to 128 KiB; client pending input is also limited to 128 KiB.
