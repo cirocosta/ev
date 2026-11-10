@@ -26,6 +26,8 @@ impl Cache {
         let groups = loaded
             .values()
             .flatten()
+            // an exited shell's group id may name another group by now.
+            .filter(|shell| shell.running)
             .map(|shell| shell.pid)
             .filter(|pid| *pid != 0)
             .collect::<BTreeSet<_>>();
