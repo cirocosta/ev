@@ -1,0 +1,749 @@
+//! A bounded structural preview of a submitted shell script. The preview is
+//! presentation only: execution, the expanded body and quotes keep the exact
+//! source, and nothing here evaluates expansions or enters nested payloads.
+
+use ev_gui::SharedString;
+use tree_sitter::{Node, Parser};
+
+use crate::tools::invisible;
+
+/// Parse complete scripts up to this size; larger input keeps its legacy label.
+const MAX_BYTES: usize = 16 * 1024;
+/// Deterministic traversal bound for one preview.
+const MAX_NODES: usize = 4096;
+/// Statements shown before the rest are counted.
+const SHOWN: usize = 3;
+/// The compact one-line width shared with other hints.
+const WIDTH: usize = 96;
+
+/// A structural preview of `script`, or `None` when the script cannot be
+/// summarized faithfully and the caller should keep its legacy label.
+pub(crate) fn preview(script: &str) -> Option<SharedString> {
+    if script.len() > MAX_BYTES {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(script, None)?;
+    let root = tree.root_node();
+    // an error anywhere, including inside a subtree the walk skips, makes the
+    // structure unreliable: fall back before inspecting or skipping anything.
+    if root.has_error() {
+        return None;
+    }
+    let mut budget = Budget(MAX_NODES);
+    let (mut comments, mut holes) = (Vec::new(), Vec::new());
+    // remember comments and heredoc payloads: comments must never be joined
+    // into following words, and heredoc bodies are not operations.
+    inspect(root, &mut comments, &mut holes, &mut budget)?;
+    let statements = statements(root, &mut budget)?;
+    let mut first = 0;
+    while first < statements.len() && setup(&statements[first], script)? {
+        first += 1;
+    }
+    let substantive = &statements[first..];
+    if substantive.is_empty() {
+        return None;
+    }
+    let mut body = String::new();
+    for (index, statement) in substantive.iter().take(SHOWN).enumerate() {
+        // a background `&` ends its own statement: the next one follows with a
+        // space, never the `&;` a foreground separator would produce.
+        if index > 0 {
+            body.push_str(if substantive[index - 1].background {
+                " "
+            } else {
+                "; "
+            });
+        }
+        body.push_str(&summarize(
+            statement,
+            script,
+            &comments,
+            &holes,
+            &mut budget,
+        )?);
+    }
+    let suffix = if substantive.len() > SHOWN {
+        format!(" · +{} more", substantive.len() - SHOWN)
+    } else {
+        String::new()
+    };
+    let text = compact(&body, &suffix);
+    (!text.is_empty()).then(|| text.into())
+}
+
+struct Budget(usize);
+
+impl Budget {
+    fn spend(&mut self) -> Option<()> {
+        self.0 = self.0.checked_sub(1)?;
+        Some(())
+    }
+}
+
+struct Statement<'tree> {
+    node: Node<'tree>,
+    background: bool,
+}
+
+/// All root statements in source order. Comments, shebangs and separators are
+/// not statements; a following `&` marks the statement it terminates.
+fn statements<'tree>(root: Node<'tree>, budget: &mut Budget) -> Option<Vec<Statement<'tree>>> {
+    let mut found: Vec<Statement<'tree>> = Vec::new();
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        budget.spend()?;
+        if child.is_extra() {
+            continue;
+        }
+        if child.kind() == "&" {
+            if let Some(statement) = found.last_mut() {
+                statement.background = true;
+            }
+            continue;
+        }
+        if child.is_named() {
+            found.push(Statement {
+                node: child,
+                background: false,
+            });
+        }
+    }
+    Some(found)
+}
+
+/// Collect the comments and heredoc payloads of `root` in one pass. The walk
+/// keeps an explicit stack: nesting is bounded by the node budget, not by the
+/// call stack.
+fn inspect(
+    root: Node,
+    comments: &mut Vec<(usize, usize)>,
+    holes: &mut Vec<(usize, usize)>,
+    budget: &mut Budget,
+) -> Option<()> {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        budget.spend()?;
+        if node.is_error() || node.is_missing() {
+            return None;
+        }
+        match node.kind() {
+            "comment" => comments.push((node.start_byte(), node.end_byte())),
+            "heredoc_body" | "heredoc_end" => {
+                holes.push((node.start_byte(), node.end_byte()));
+            }
+            _ => {
+                let mut cursor = node.walk();
+                stack.extend(node.children(&mut cursor));
+            }
+        }
+    }
+    Some(())
+}
+
+/// Only leading bare foreground `set` commands with literal, allowlisted
+/// options are setup. Their effect stays in the exact body, and any other
+/// spelling (`--`, operands, quotes, redirects, negations, lists) is an
+/// operation that the preview must not hide.
+fn setup(statement: &Statement, script: &str) -> Option<bool> {
+    let node = statement.node;
+    if statement.background || node.kind() != "command" {
+        return Some(false);
+    }
+    let mut cursor = node.walk();
+    let mut children = node.children(&mut cursor);
+    let name = children.next()?;
+    if name.kind() != "command_name" || name.utf8_text(script.as_bytes()).ok()? != "set" {
+        return Some(false);
+    }
+    let mut words = Vec::new();
+    for child in children {
+        if child.is_extra() {
+            continue;
+        }
+        if child.kind() != "word" {
+            return Some(false);
+        }
+        words.push(child.utf8_text(script.as_bytes()).ok()?);
+    }
+    Some(allowed_set_options(&words))
+}
+
+fn allowed_set_options(words: &[&str]) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < words.len() {
+        let Some(cluster) = words[i].strip_prefix('-') else {
+            return false;
+        };
+        if cluster.is_empty() || cluster.starts_with('-') {
+            return false;
+        }
+        let mut pipefail = false;
+        let mut chars = cluster.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                'e' | 'u' | 'x' => {}
+                // `-o` takes the next word, so it must end the cluster.
+                'o' if chars.peek().is_none() => pipefail = true,
+                _ => return false,
+            }
+        }
+        if pipefail {
+            i += 1;
+            if words.get(i) != Some(&"pipefail") {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn summarize(
+    statement: &Statement,
+    script: &str,
+    comments: &[(usize, usize)],
+    holes: &[(usize, usize)],
+    budget: &mut Budget,
+) -> Option<String> {
+    let node = statement.node;
+    let text = match node.kind() {
+        // a function's body is a definition, never a list of operations.
+        "function_definition" => {
+            let name = node.named_child(0)?;
+            let name = render(
+                node,
+                name.start_byte(),
+                name.end_byte(),
+                script,
+                comments,
+                holes,
+                budget,
+            )?;
+            if name.is_empty() || name.chars().any(char::is_whitespace) {
+                return None;
+            }
+            format!("{name}() {{ … }}")
+        }
+        // a loop or conditional keeps only its header: its body is not a list
+        // of operations this preview can name.
+        "compound_statement" if opens_with(node, "{") => "{ … }".into(),
+        "subshell" => "( … )".into(),
+        "if_statement" => format!(
+            "{} …",
+            header(node, "then", script, comments, holes, budget)?
+        ),
+        "for_statement" | "c_style_for_statement" | "while_statement" => {
+            let mut cursor = node.walk();
+            let body = node
+                .children(&mut cursor)
+                .find(|child| child.kind() == "do_group")?;
+            let end = body.start_byte() + "do".len();
+            format!(
+                "{} …",
+                render(node, node.start_byte(), end, script, comments, holes, budget)?
+            )
+        }
+        "case_statement" => format!(
+            "{} …",
+            header(node, "in", script, comments, holes, budget)?
+        ),
+        "command"
+        | "pipeline"
+        | "list"
+        | "negated_command"
+        | "test_command"
+        | "declaration_command"
+        | "unset_command"
+        | "variable_assignment"
+        | "variable_assignments"
+        // the arithmetic form of a compound statement, which has no braces.
+        | "compound_statement" => render(
+            node,
+            node.start_byte(),
+            node.end_byte(),
+            script,
+            comments,
+            holes,
+            budget,
+        )?,
+        "redirected_statement" => {
+            if wraps_compound(node) {
+                return None;
+            }
+            render(
+                node,
+                node.start_byte(),
+                node.end_byte(),
+                script,
+                comments,
+                holes,
+                budget,
+            )?
+        }
+        _ => return None,
+    };
+    let mut text = text;
+    if statement.background {
+        text.push_str(" &");
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+fn header(
+    node: Node,
+    keyword: &str,
+    script: &str,
+    comments: &[(usize, usize)],
+    holes: &[(usize, usize)],
+    budget: &mut Budget,
+) -> Option<String> {
+    let mut cursor = node.walk();
+    let end = node
+        .children(&mut cursor)
+        .find(|child| !child.is_named() && child.kind() == keyword)?
+        .end_byte();
+    render(
+        node,
+        node.start_byte(),
+        end,
+        script,
+        comments,
+        holes,
+        budget,
+    )
+}
+
+/// A form whose body holds its own statements, so a line break inside it
+/// separates operations instead of continuing one.
+fn compound(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_definition"
+            | "compound_statement"
+            | "subshell"
+            | "if_statement"
+            | "for_statement"
+            | "c_style_for_statement"
+            | "while_statement"
+            | "case_statement"
+    )
+}
+
+/// A redirection around a loop, conditional or function is a form this
+/// preview does not reconstruct: its header and its redirect would be
+/// separated by the body.
+fn wraps_compound(node: Node) -> bool {
+    node.named_child(0)
+        .is_some_and(|child| compound(child.kind()))
+}
+
+fn opens_with(node: Node, token: &str) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .find(|child| !child.is_extra())
+        .is_some_and(|child| child.kind() == token)
+}
+
+/// Copy a source range, dropping heredoc payloads and joining line
+/// continuations. A newline that falls inside a quoted or nested construct is
+/// not joined: it could fabricate a literal, so the caller falls back. A
+/// comment inside the range always falls back: joining it would comment out
+/// the words that follow it.
+fn render(
+    statement: Node,
+    start: usize,
+    end: usize,
+    script: &str,
+    comments: &[(usize, usize)],
+    holes: &[(usize, usize)],
+    budget: &mut Budget,
+) -> Option<String> {
+    if comments
+        .iter()
+        .any(|&(comment, _)| start <= comment && comment < end)
+    {
+        return None;
+    }
+    let mut out = String::new();
+    let mut at = start;
+    let mut wrapped = false;
+    while at < end {
+        if let Some((_, hole_end)) = holes
+            .iter()
+            .copied()
+            .find(|&(hole_start, hole_end)| hole_start <= at && at < hole_end)
+        {
+            at = hole_end;
+            continue;
+        }
+        let segment_end = holes
+            .iter()
+            .copied()
+            .filter(|&(hole_start, _)| hole_start > at && hole_start < end)
+            .map(|(hole_start, _)| hole_start)
+            .min()
+            .unwrap_or(end);
+        let segment = script.get(at..segment_end)?;
+        for (offset, c) in segment.char_indices() {
+            let index = at + offset;
+            match c {
+                '\n' => {
+                    // a backslash immediately before the line break continues it.
+                    let continuation = script.as_bytes().get(index.wrapping_sub(1)) == Some(&b'\\');
+                    if !top_level_newline(statement, index, continuation, holes, budget)? {
+                        return None;
+                    }
+                    while out.ends_with([' ', '\t', '\r']) {
+                        out.pop();
+                    }
+                    // a line continuation disappears with the newline it escapes.
+                    if out.ends_with('\\') {
+                        out.pop();
+                    }
+                    if !out.is_empty() && !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    wrapped = true;
+                }
+                ' ' | '\t' if wrapped => {}
+                _ => {
+                    out.push(c);
+                    wrapped = false;
+                }
+            }
+        }
+        at = segment_end;
+    }
+    let text = out.trim().to_string();
+    (!text.is_empty() && !text.contains('\n')).then_some(text)
+}
+
+/// Whether a line break at `offset` may become a space. Only a heredoc's first
+/// line break, an escaped break, and a break the grammar continues after an
+/// operator (inside a list or pipeline) qualify: any other break separates
+/// operations, and joining it would fabricate one.
+fn top_level_newline(
+    statement: Node,
+    offset: usize,
+    continuation: bool,
+    holes: &[(usize, usize)],
+    budget: &mut Budget,
+) -> Option<bool> {
+    if holes.iter().any(|&(start, _)| start == offset + 1) {
+        return Some(true);
+    }
+    let mut node = statement;
+    loop {
+        budget.spend()?;
+        let mut cursor = node.walk();
+        let mut child_at = None;
+        for child in node.children(&mut cursor) {
+            if child.is_named() && child.start_byte() <= offset && offset < child.end_byte() {
+                child_at = Some(child);
+                break;
+            }
+        }
+        match child_at {
+            Some(child) if compound(child.kind()) => return Some(false),
+            Some(child) if !descend(child.kind()) => return Some(false),
+            Some(child) => node = child,
+            None => return Some(continuation || matches!(node.kind(), "list" | "pipeline")),
+        }
+    }
+}
+
+/// Kinds that carry no statement bodies of their own, so a break inside them
+/// can still be the candidate for a join.
+fn descend(kind: &str) -> bool {
+    matches!(
+        kind,
+        "command"
+            | "pipeline"
+            | "list"
+            | "redirected_statement"
+            | "negated_command"
+            | "test_command"
+            | "declaration_command"
+            | "unset_command"
+            | "variable_assignment"
+            | "variable_assignments"
+            | "array"
+    )
+}
+
+/// A body cut to fit the line says so before the complete omission suffix.
+const CUT: &str = " …";
+
+/// Map control and bidi characters as the other one-line hints do, and keep
+/// the preview within the compact width: a cut body ends with an ellipsis, and
+/// the whole omission suffix always survives so its count is never lost.
+fn compact(body: &str, suffix: &str) -> String {
+    let room = WIDTH.saturating_sub(suffix.chars().count());
+    let cut = body.chars().count() > room;
+    // a suffix wide enough to fill the line would leave no room to mark it.
+    let marker = if cut && room >= CUT.chars().count() {
+        CUT
+    } else {
+        ""
+    };
+    let mut shown: String = body
+        .chars()
+        .take(room.saturating_sub(marker.chars().count()))
+        .map(|c| if invisible(c) { ' ' } else { c })
+        .collect();
+    let end = shown.trim_end().len();
+    shown.truncate(end);
+    shown.push_str(marker);
+    shown.push_str(suffix);
+    let start = shown.len() - shown.trim_start().len();
+    shown.drain(..start);
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(script: &str) -> String {
+        preview(script)
+            .map(String::from)
+            .expect("a faithful preview")
+    }
+
+    #[test]
+    fn setup_statements_are_demoted_only_when_narrow_and_literal() {
+        assert_eq!(
+            shown("set -e\ncargo fmt --check\ncargo test -p ev-session"),
+            "cargo fmt --check; cargo test -p ev-session"
+        );
+        assert_eq!(shown("set -eu -o pipefail\ncargo test"), "cargo test");
+        // no substantive statement remains: the caller keeps the legacy label.
+        assert!(preview("set -euo pipefail").is_none());
+        assert!(preview("set -e\n").is_none());
+        // operands, quirks, redirects, negation and lists stay visible.
+        for script in [
+            "set -- dangerous; echo next",
+            "set -e > file",
+            "set -e && cargo test",
+            "! set -e",
+            "set -o noglob\ncargo test",
+            "set -eu --\ncargo test",
+            "set \"-e\"\ncargo test",
+        ] {
+            let text = shown(script);
+            assert!(
+                text.contains("set") || text.contains('!'),
+                "{script:?}: {text}"
+            );
+        }
+        assert_eq!(
+            shown("set -- dangerous; echo next"),
+            "set -- dangerous; echo next"
+        );
+        assert_eq!(shown("set -e > file"), "set -e > file");
+        assert_eq!(shown("! set -e"), "! set -e");
+        assert_eq!(shown("set \"-e\"\ncargo test"), "set \"-e\"; cargo test");
+    }
+
+    #[test]
+    fn operators_and_terminators_survive_the_outline() {
+        assert_eq!(shown("cargo fmt && cargo test"), "cargo fmt && cargo test");
+        assert_eq!(
+            shown("rg needle src | head -20"),
+            "rg needle src | head -20"
+        );
+        assert_eq!(
+            shown("true ||\n  cargo test |\n  head -20"),
+            "true || cargo test | head -20"
+        );
+        // a background `&` ends its statement: the next one follows with a space.
+        assert_eq!(shown("echo one & echo two"), "echo one & echo two");
+        assert_eq!(shown("sleep 1 &\ncargo test"), "sleep 1 & cargo test");
+        assert_eq!(shown("cargo test \\\n  --all"), "cargo test --all");
+    }
+
+    #[test]
+    fn compound_forms_keep_a_recognizable_header() {
+        assert_eq!(
+            shown("for f in *.rs; do echo \"$f\"; done\ncargo test"),
+            "for f in *.rs; do …; cargo test"
+        );
+        assert_eq!(
+            shown("if true; then echo yes; else echo no; fi"),
+            "if true; then …"
+        );
+        assert_eq!(
+            shown("while read line; do\n  echo \"$line\"\ndone"),
+            "while read line; do …"
+        );
+        assert_eq!(shown("f() {\n  echo body\n}\nf"), "f() { … }; f");
+        assert_eq!(shown("{\n echo grouped\n}"), "{ … }");
+    }
+
+    #[test]
+    fn heredocs_preview_the_invoking_command_only() {
+        assert_eq!(
+            shown("cat <<'EOF' > out\nrm -rf /\nEOF\necho after"),
+            "cat <<'EOF' > out; echo after"
+        );
+        assert_eq!(
+            shown("python3 - <<'PY'\nprint('hi')\nPY"),
+            "python3 - <<'PY'"
+        );
+        assert_eq!(
+            shown("cat <<'EOF' | grep x\nrm -rf /\nEOF"),
+            "cat <<'EOF' | grep x"
+        );
+    }
+
+    #[test]
+    fn assignments_and_cwd_setup_stay_visible() {
+        assert_eq!(
+            shown("x=$(date)\ncd /tmp\ncargo test"),
+            "x=$(date); cd /tmp; cargo test"
+        );
+        // a standalone assignment list is a statement, not a nested form.
+        assert_eq!(shown("x=1 y=2"), "x=1 y=2");
+    }
+
+    #[test]
+    fn comments_inside_a_joined_range_fall_back() {
+        // a comment joined into the preview would swallow the following words.
+        for script in [
+            "true && # why\n  echo next\ncargo test",
+            "if true # why\nthen echo yes\nfi",
+            "for f in a b # why\ndo echo \"$f\"; done",
+        ] {
+            assert_eq!(preview(script), None, "{script:?}");
+        }
+        // comments between statements are not operations and are not joined.
+        assert_eq!(shown("echo a\n# note\necho b"), "echo a; echo b");
+    }
+
+    #[test]
+    fn compound_bodies_are_never_joined_into_one_statement() {
+        for script in [
+            "{ echo a\n echo b; } && echo c",
+            "if true; then\n echo a\nfi && echo b",
+            "{ echo a &&\n echo b; } && echo c",
+        ] {
+            assert_eq!(preview(script), None, "{script:?}");
+        }
+        // one-line forms stay whole: nothing is joined here.
+        assert_eq!(
+            shown("{ echo a; echo b; } && echo c"),
+            "{ echo a; echo b; } && echo c"
+        );
+    }
+
+    #[test]
+    fn a_bare_newline_inside_a_command_is_not_joined() {
+        // bash runs these as two commands; joining them would fabricate one.
+        assert_eq!(preview("x=1 y=2\ncd /tmp"), None);
+    }
+
+    #[test]
+    fn background_setup_is_an_operation_not_a_demoted_setup() {
+        assert_eq!(shown("set -e &\ncargo test"), "set -e & cargo test");
+    }
+
+    #[test]
+    fn omitted_statements_are_counted_not_hidden() {
+        assert_eq!(
+            shown("echo a; echo b; echo c; echo d"),
+            "echo a; echo b; echo c · +1 more"
+        );
+        assert_eq!(shown("echo a\necho b\necho c"), "echo a; echo b; echo c");
+        assert_eq!(
+            shown("echo a\necho b\necho c\necho d\necho e"),
+            "echo a; echo b; echo c · +2 more"
+        );
+    }
+
+    #[test]
+    fn a_full_width_preview_keeps_the_whole_omission_suffix() {
+        let statement = format!("echo {}", "x".repeat(40));
+        let text = shown(&[statement.as_str(); 4].join("\n"));
+        assert!(text.ends_with(" … · +1 more"), "{text:?}");
+        assert!(text.chars().count() <= WIDTH, "{text:?}");
+    }
+
+    #[test]
+    fn a_cut_outline_is_marked_within_the_compact_width() {
+        // three long statements fill the row without an omission suffix.
+        let script = vec![format!("echo {}", "x".repeat(40)); 3].join("\n");
+        let text = shown(&script);
+        assert!(text.ends_with(" …"), "{text:?}");
+        assert!(text.chars().count() <= WIDTH, "{text:?}");
+
+        // the cut body leaves room for the whole +N more suffix.
+        let script = vec![format!("echo {}", "x".repeat(40)); 4].join("\n");
+        let text = shown(&script);
+        assert!(text.ends_with(" … · +1 more"), "{text:?}");
+        assert!(text.chars().count() <= WIDTH, "{text:?}");
+    }
+
+    #[test]
+    fn a_cut_outline_counts_unicode_characters_not_bytes() {
+        let script = vec![format!("echo {}", "é".repeat(41)); 3].join("\n");
+        let text = shown(&script);
+        assert!(text.ends_with(" …"), "{text:?}");
+        assert_eq!(text.chars().count(), WIDTH, "{text:?}");
+
+        // a body that fits the width exactly is not marked.
+        let text = shown(&"é".repeat(WIDTH));
+        assert_eq!(text.chars().count(), WIDTH);
+        assert!(!text.ends_with('…'), "{text:?}");
+    }
+
+    #[test]
+    fn a_header_split_across_lines_keeps_the_fallback() {
+        // the preview names a header only when it fits on one line.
+        for script in [
+            "for f in a b\ndo echo \"$f\"; done",
+            "if true\nthen echo yes; fi",
+        ] {
+            assert_eq!(preview(script), None, "{script:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_or_unfaithful_scripts_keep_the_legacy_label() {
+        for script in [
+            "echo \"unterminated",
+            "echo 'multi\nline'",
+            "echo $(printf 'a\nb')",
+            "x=$(\n echo hi\n)",
+            "# only a comment",
+            "cat <<'EOF'\nno end",
+            "   ",
+            "",
+        ] {
+            assert_eq!(preview(script), None, "{script:?}");
+        }
+        // a set and comments alone have no substantive statement.
+        assert_eq!(preview("#!/bin/bash\n# setup only\nset -e\n"), None);
+        assert_eq!(preview("set -e\n# done\n"), None);
+    }
+
+    #[test]
+    fn previews_are_bounded_in_input_nodes_and_width() {
+        assert_eq!(preview(&"true\n".repeat(4_000)), None, "oversized input");
+        assert_eq!(preview(&"a\n".repeat(3_000)), None, "node budget");
+        let text = shown(&"é".repeat(120));
+        assert_eq!(text.chars().count(), WIDTH);
+        let text = shown("echo \u{202e}value\u{001b}\u{2066}");
+        assert!(!text.chars().any(invisible), "{text:?}");
+        assert_eq!(text, "echo  value");
+        // deeply nested input is bounded by traversal, not by the call stack.
+        let deep = format!("{}true{}", "(".repeat(8_000), ")".repeat(8_000));
+        assert_eq!(preview(&deep), None, "depth budget");
+    }
+}

@@ -30,6 +30,14 @@ fn preview(text: &str) -> &str {
 
 // the header is a preview, never the source for execution or copying.
 fn command_title(command: &str) -> String {
+    if let Some(preview) = crate::shell::preview(command) {
+        return preview.to_string();
+    }
+    legacy_title(command)
+}
+
+// malformed, unsupported or oversized scripts keep the old first-line label.
+fn legacy_title(command: &str) -> String {
     let mut lines = command.lines().skip_while(|line| line.trim().is_empty());
     let first = lines.next().unwrap_or_default();
     let mut title = first.split_whitespace().collect::<Vec<_>>().join(" ");

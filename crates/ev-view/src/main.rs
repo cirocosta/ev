@@ -51,6 +51,7 @@ mod review;
 mod root;
 mod session;
 mod settings;
+mod shell;
 mod shortcuts;
 mod showcase;
 mod skills;

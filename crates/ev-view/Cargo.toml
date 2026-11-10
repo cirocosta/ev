@@ -28,6 +28,9 @@ ttf-parser = "0.25.1"
 rustc-hash = "2.1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+# structural shell previews; already shipped transitively through the editor.
+tree-sitter = "0.26"
+tree-sitter-bash = "0.25"
 
 [dev-dependencies]
 tempfile = "3"
