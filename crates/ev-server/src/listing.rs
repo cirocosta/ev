@@ -4,8 +4,8 @@ use crate::{App, error::ServerError};
 use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
 use ev_store::routine::RunResult;
-use serde::Serialize;
 use serde::ser::SerializeMap as _;
+use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::hash::Hasher as _;
@@ -313,7 +313,7 @@ pub(crate) fn verdict(
     let checking = || json!({"turn":turn,"ended":ended["time"],"verdict":"checking"});
     if let Some(goal) = info
         .get("goal")
-        .and_then(|goal| serde_json::from_value::<Goal>(goal.clone()).ok())
+        .and_then(|goal| Goal::deserialize(goal).ok())
     {
         if let Some(last) = goal.last().filter(|last| last.turn == turn) {
             return serde_json::to_value(last).ok();
