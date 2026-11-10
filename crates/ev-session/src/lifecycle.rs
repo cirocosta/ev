@@ -398,7 +398,7 @@ impl Manager {
         // one write and one sync, as the branch publishes all at once.
         let lines = events
             .iter()
-            .map(|event| Ok(crate::journal::encode(event)?.into()))
+            .map(|event| crate::journal::encode(event))
             .collect::<Result<Vec<_>>>()?;
         Journal::create(&log)?.append_lines(lines, AppendClass::Normal)?;
         let blobs = self.config.directory.join(format!("{target}.blobs"));
@@ -1700,7 +1700,7 @@ mod tests {
         let whole = json!({"seq":next,"time":now(),"type":"meta","meta":{"title":"tail"}});
         let kept = [
             fs::read(&path).unwrap(),
-            crate::journal::encode(&whole).unwrap(),
+            crate::journal::encode(&whole).unwrap().to_vec(),
         ]
         .concat();
         let torn = format!("{{\"seq\":{}", next + 1);

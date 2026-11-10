@@ -302,8 +302,7 @@ mod tests {
     }
     #[test]
     fn turn_requests_follow_appends_restarts_and_turn_changes() {
-        let line =
-            |record: Value| -> bytes::Bytes { crate::journal::encode(&record).unwrap().into() };
+        let line = |record: Value| -> bytes::Bytes { crate::journal::encode(&record).unwrap() };
         let start = |id: &str| line(json!({"type":"turn.start","turn_start":{"id":id}}));
         let input = |text: &str| {
             line(json!({"type":"message","message":{"role":"user","text":text,"input":"i"}}))

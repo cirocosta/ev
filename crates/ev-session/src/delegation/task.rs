@@ -138,7 +138,7 @@ mod tests {
     fn lines(records: &[Value]) -> Vec<bytes::Bytes> {
         records
             .iter()
-            .map(|record| crate::journal::encode(record).unwrap().into())
+            .map(|record| crate::journal::encode(record).unwrap())
             .collect()
     }
     #[test]

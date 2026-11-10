@@ -1819,7 +1819,7 @@ impl Session {
         for (kind, payload, value) in records {
             let event = Self::next_event(owner, kind, payload, value);
             // the group's own bytes count against the size limit.
-            let line = match journal::encode(&event).map(bytes::Bytes::from) {
+            let line = match journal::encode(&event) {
                 Ok(line) => line,
                 Err(error) => {
                     refused = Some(error);
@@ -1924,7 +1924,7 @@ impl Session {
         let Ok(line) = journal::encode(&frame) else {
             return;
         };
-        self.publish(owner, Arc::new(frame), line.into());
+        self.publish(owner, Arc::new(frame), line);
     }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.

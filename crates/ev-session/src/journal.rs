@@ -297,7 +297,7 @@ impl Journal {
         event: &'event Arc<Value>,
         class: AppendClass,
     ) -> Result<EncodedRecord<'event>> {
-        let bytes = Bytes::from(encode(event)?);
+        let bytes = encode(event)?;
         self.check_capacity(bytes.len(), class)?;
         Ok(EncodedRecord {
             event: std::marker::PhantomData,
@@ -356,7 +356,7 @@ impl Journal {
     }
     pub(crate) fn append(&mut self, event: &Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
-        let bytes = Bytes::from(encode(event)?);
+        let bytes = encode(event)?;
         self.check_capacity(bytes.len(), class)?;
         self.commit(vec![bytes]).map(drop)
     }
@@ -493,10 +493,25 @@ pub(crate) fn decode(line: &[u8]) -> Value {
     serde_json::from_slice(line).expect("journaled records decode")
 }
 
-pub(crate) fn encode(event: &Value) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(event)?;
-    bytes.push(b'\n');
-    Ok(bytes)
+/// `event` as one JSON line, in an allocation of exactly its length: a
+/// loaded session keeps every line, and a vector grown while encoding
+/// would keep up to twice the line and reallocate along the way.
+pub(crate) fn encode(event: &Value) -> Result<Bytes> {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    /// Scratch space kept between records; a larger record's is freed.
+    const KEEP: usize = 64 << 10;
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.clear();
+        serde_json::to_writer(&mut *scratch, event)?;
+        scratch.push(b'\n');
+        let line = Bytes::copy_from_slice(scratch);
+        if scratch.capacity() > KEEP {
+            *scratch = Vec::new();
+        }
+        Ok(line)
+    })
 }
 
 /// Make a journal's written bytes, or a directory's new entry, durable
@@ -1024,7 +1039,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let lines = group(2..=4);
         let first = encode(&serde_json::json!({"seq":1,"type":"before"})).unwrap();
-        let whole = [first.clone(), lines.concat()].concat();
+        let whole = [&first[..], &lines.concat()].concat();
         let cut =
             |n: usize| (first.len() + lines[..n].iter().map(Bytes::len).sum::<usize>()) as u64;
         // what a crash between the group's write and its sync can leave: no
