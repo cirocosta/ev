@@ -108,6 +108,11 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 json!({"command":"python3 - <<'PY'\nprint('synthetic heredoc')\nPY"}),
                 Some(json!({"text":json!({"id":"sh5","running":false,"exit_code":0,"output":"synthetic heredoc\n"}).to_string(),"facts":{"shell":{"id":"sh5","exit_code":0}}})),
             );
+            h.call(
+                "shell",
+                json!({"command":"BUILD_PROFILE=synthetic-release FEATURE_SET='viewer terminal' cargo test -p ev-view --bin ev-view"}),
+                Some(json!({"text":json!({"id":"sh6","running":false,"exit_code":0,"output":"Synthetic environment check passed\n"}).to_string(),"facts":{"shell":{"id":"sh6","exit_code":0}}})),
+            );
             h.call("experiment", json!({"command":"cargo test --lib","hypothesis":"the target stays readable","expected":"all cases pass"}), Some(json!({"text":"Synthetic launch failure","failed":true})));
         }
         2 => {
