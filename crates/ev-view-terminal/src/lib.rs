@@ -5,7 +5,6 @@
 
 pub mod actions;
 pub mod element;
-pub mod palette;
 pub mod screen;
 
 use std::{
@@ -21,10 +20,7 @@ use ev_gui::{
 };
 use ev_view_ui::theme;
 
-use crate::{
-    palette::color,
-    screen::{Cursor, Run, Screen, Size, Snapshot, StyleKey},
-};
+use crate::screen::{Cursor, Run, Screen, Size, Snapshot, StyleKey};
 
 /// Pure user intents; no local mode-dependent byte encoding.
 pub enum Intent {
@@ -260,11 +256,8 @@ impl Terminal {
             rows: self.shaped_rows.clone(),
             cursor: self.snapshot.cursor,
             focused: self.focus.is_focused(window),
-            background: self
-                .snapshot
-                .background
-                .unwrap_or(screen::Color::Background),
-            cursor_color: self.snapshot.cursor_color.unwrap_or(screen::Color::Cursor),
+            background: self.snapshot.background,
+            cursor_color: self.snapshot.cursor_color,
         }
     }
 
@@ -611,8 +604,8 @@ pub struct Painted {
     pub rows: Rc<Vec<Vec<Shaped>>>,
     pub cursor: Option<Cursor>,
     pub focused: bool,
-    pub cursor_color: screen::Color,
-    pub background: screen::Color,
+    pub cursor_color: Option<u32>,
+    pub background: Option<u32>,
 }
 
 impl Painted {
@@ -622,6 +615,11 @@ impl Painted {
         }
         (self.bounds.size.width / self.metrics.cell).floor() as usize
     }
+}
+
+/// a color the server resolved, as the window paints it.
+pub(crate) fn color(rgb: u32) -> ev_gui::Hsla {
+    ev_gui::rgb(rgb).into()
 }
 
 /// shape every run of a snapshot, reusing the shapes of runs that repeat.
@@ -858,7 +856,7 @@ mod tests {
         }
     }
     #[ev_gui::test]
-    fn review_startup_and_local_refusals_remain_visible_across_render(cx: &mut TestAppContext) {
+    fn startup_and_local_refusals_remain_visible_across_render(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
             Terminal::remote(
                 cx,
@@ -889,7 +887,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_scroll_preserves_selection_until_anchored_row_is_evicted(cx: &mut TestAppContext) {
+    fn scroll_preserves_selection_until_anchored_row_is_evicted(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
             Terminal::remote(
                 cx,
@@ -923,9 +921,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_internal_resize_failure_does_not_create_or_replace_user_notice(
-        cx: &mut TestAppContext,
-    ) {
+    fn internal_resize_failure_does_not_create_or_replace_user_notice(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
             Terminal::remote(
                 cx,

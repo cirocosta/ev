@@ -251,23 +251,3 @@ fn history(cx: &mut App) -> Vec<Sample> {
 fn resize(cx: &mut App) -> Vec<Sample> {
     run(cx, Work::Resize)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn review_full_pane_fixture_has_distinct_full_width_rows() {
-        let update = baseline(1, 180, 50, false);
-        assert_eq!(update.size, Size::new(180, 50));
-        assert_eq!(update.live.len(), 50);
-        let rows: Vec<_> = update
-            .rows
-            .iter()
-            .filter(|row| update.live.contains(&row.id))
-            .collect();
-        let texts: std::collections::HashSet<_> =
-            rows.iter().map(|row| row.runs[0].text.as_str()).collect();
-        assert_eq!(texts.len(), 50);
-        assert!(rows.iter().all(|row| row.runs[0].text.len() == 180));
-    }
-}

@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-use crate::screen::{Color, CursorShape};
+use crate::screen::CursorShape;
 use ev_gui::{
     App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, IntoElement, LayoutId, MouseButton,
@@ -23,7 +23,7 @@ use ev_gui::{
     TextAlign, Window, fill, point, px, relative, size,
 };
 
-use crate::{Metrics, Painted, Shaped, Terminal, palette::color};
+use crate::{Metrics, Painted, Shaped, Terminal, color};
 
 pub struct TerminalElement {
     pub terminal: Entity<Terminal>,
@@ -117,14 +117,18 @@ impl Element for TerminalElement {
 
         // a row scrolled partly out of view must not draw past the edges.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_quad(fill(bounds, color(painted.background)));
+            // the panel's own color until the terminal's colors arrive.
+            let background = painted
+                .background
+                .map_or_else(|| ev_view_ui::theme::panel().into(), color);
+            window.paint_quad(fill(bounds, background));
             for (index, runs) in rows.iter().enumerate() {
                 let top = bounds.origin.y + metrics.line * index as f32;
                 // backgrounds first, so the cursor sits above them and below
                 // the glyphs it is drawn under.
                 for (x, width, _, style) in runs {
                     // the pane is already filled with its own background.
-                    if style.bg != painted.background {
+                    if Some(style.bg) != painted.background {
                         window.paint_quad(fill(
                             Bounds::new(
                                 point(bounds.origin.x + metrics.cell * *x as f32, top),
@@ -136,15 +140,17 @@ impl Element for TerminalElement {
                 }
                 if let Some(cursor) = cursor
                     && cursor.line == index
+                    && let Some(tint) = painted.cursor_color
                 {
-                    paint_cursor(
-                        window,
-                        point(bounds.origin.x, top),
-                        cursor.column as f32,
-                        metrics,
-                        cursor.shape,
-                        painted.cursor_color,
-                    );
+                    let row = point(bounds.origin.x, top);
+                    let bounds = cursor_bounds(row, cursor.column as f32, metrics, cursor.shape);
+                    // a tint under the glyph keeps the character it sits on readable.
+                    let opacity = if cursor.shape == CursorShape::Block {
+                        0.45
+                    } else {
+                        1.
+                    };
+                    window.paint_quad(fill(bounds, color(tint).opacity(opacity)));
                 }
                 for (x, width, line, _) in runs {
                     let origin = point(bounds.origin.x + metrics.cell * *x as f32, top);
@@ -261,45 +267,23 @@ impl TerminalElement {
     }
 }
 
-/// the mark that shows where typing goes, in the shape the program asked for.
-fn paint_cursor(
-    window: &mut Window,
-    row_origin: Point<Pixels>,
-    column: f32,
-    metrics: Metrics,
-    shape: CursorShape,
-    tint: Color,
-) {
-    if let Some(bounds) = cursor_bounds(row_origin, column, metrics, shape) {
-        // a tint under the glyph keeps the character it sits on readable.
-        let opacity = match shape {
-            CursorShape::Block => 0.45,
-            CursorShape::HollowBlock => 0.2,
-            _ => 1.,
-        };
-        window.paint_quad(fill(bounds, color(tint).opacity(opacity)));
-    }
-}
-
+/// where the mark that shows where typing goes sits, in the shape the
+/// program asked for.
 fn cursor_bounds(
     row_origin: Point<Pixels>,
     column: f32,
     metrics: Metrics,
     shape: CursorShape,
-) -> Option<Bounds<Pixels>> {
+) -> Bounds<Pixels> {
     let origin = row_origin + point(metrics.cell * column, px(0.));
-    let bounds = match shape {
-        CursorShape::Block | CursorShape::HollowBlock => {
-            Bounds::new(origin, size(metrics.cell, metrics.line))
-        }
+    match shape {
+        CursorShape::Block => Bounds::new(origin, size(metrics.cell, metrics.line)),
         CursorShape::Underline => Bounds::new(
             origin + point(px(0.), metrics.line - px(2.)),
             size(metrics.cell, px(2.)),
         ),
         CursorShape::Beam => Bounds::new(origin, size(px(2.), metrics.line)),
-        CursorShape::Hidden => return None,
-    };
-    Some(bounds)
+    }
 }
 
 /// the cell and line the current text style gives.
@@ -337,11 +321,6 @@ mod tests {
                 size(px(8.), px(20.)),
             ),
             (
-                CursorShape::HollowBlock,
-                point(px(0.), px(0.)),
-                size(px(8.), px(20.)),
-            ),
-            (
                 CursorShape::Beam,
                 point(px(0.), px(0.)),
                 size(px(2.), px(20.)),
@@ -353,7 +332,7 @@ mod tests {
             ),
         ] {
             for column in [0., 5., 30.] {
-                let bounds = cursor_bounds(origin, column, metrics, shape).unwrap();
+                let bounds = cursor_bounds(origin, column, metrics, shape);
                 assert_eq!(
                     bounds.origin,
                     origin + point(px(8.) * column, px(0.)) + offset,
@@ -362,6 +341,5 @@ mod tests {
                 assert_eq!(bounds.size, dimensions);
             }
         }
-        assert!(cursor_bounds(origin, 0., metrics, CursorShape::Hidden).is_none());
     }
 }

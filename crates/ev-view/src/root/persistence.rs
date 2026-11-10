@@ -1749,7 +1749,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_restored_terminal_activates_focus_and_owns_new_terminal(cx: &mut TestAppContext) {
+    fn restored_terminal_activates_focus_and_owns_new_terminal(cx: &mut TestAppContext) {
         use super::super::workbench::Surface;
         let key = ("mac".into(), format!("{:032x}", 5));
         let id = "d".repeat(32);
@@ -1781,7 +1781,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_restored_terminal_late_client_does_not_steal_page(cx: &mut TestAppContext) {
+    fn restored_terminal_late_client_does_not_steal_page(cx: &mut TestAppContext) {
         let key = ("mac".into(), format!("{:032x}", 5));
         let id = "e".repeat(32);
         let root = cx.new(|cx| {
@@ -1818,7 +1818,7 @@ mod tests {
         });
     }
     #[ev_gui::test]
-    fn review_restored_terminal_takes_window_focus_without_click(cx: &mut TestAppContext) {
+    fn restored_terminal_takes_window_focus_without_click(cx: &mut TestAppContext) {
         let owner = ("mac".into(), format!("{:032x}", 5));
         let id = "c".repeat(32);
         let (root, cx) = cx.add_window_view(|_, cx| {

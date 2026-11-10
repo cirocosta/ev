@@ -19,28 +19,18 @@ impl Size {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Color {
-    Rgb(u32),
-    Indexed(u8),
-    #[default]
-    Foreground,
-    Background,
-    Cursor,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
-    HollowBlock,
     Underline,
     Beam,
-    Hidden,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[allow(clippy::struct_excessive_bools)] // independent cell attributes
 pub struct StyleKey {
-    pub fg: Color,
-    pub bg: Color,
+    /// both as `0xRRGGBB`, already resolved on the server's palette.
+    pub fg: u32,
+    pub bg: u32,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -68,9 +58,9 @@ pub struct Cursor {
 pub struct Snapshot {
     pub rows: Vec<Row>,
     pub cursor: Option<Cursor>,
-    pub display_offset: usize,
-    pub cursor_color: Option<Color>,
-    pub background: Option<Color>,
+    /// `None` until the first state brings the terminal's colors.
+    pub cursor_color: Option<u32>,
+    pub background: Option<u32>,
 }
 
 /// Adapter DTOs carry symbolically colored runs so palette edits need no history resend.
@@ -277,9 +267,6 @@ impl Screen {
         let model = self.model.borrow();
         model.history.len() - model.viewport()
     }
-    pub fn clear_selection(&self) {
-        self.model.borrow_mut().selection = None;
-    }
     fn point(model: &Model, line: usize, column: usize) -> Option<(u64, usize)> {
         let start = model.viewport();
         model
@@ -375,10 +362,10 @@ impl Screen {
                             });
                             let inverse = (run.flags & 16 != 0) ^ model.reverse ^ selected;
                             let resolve = |c| match c {
-                                0 => Color::Rgb(model.colors[0]),
-                                1 => Color::Rgb(model.colors[1]),
-                                0x100..=0x1ff => Color::Rgb(model.colors[(c - 0x100) as usize + 3]),
-                                _ => Color::Rgb(c & 0xff_ffff),
+                                0 => model.colors[0],
+                                1 => model.colors[1],
+                                0x100..=0x1ff => model.colors[(c - 0x100) as usize + 3],
+                                _ => c & 0xff_ffff,
                             };
                             let (fg, bg) = if inverse {
                                 (run.bg, run.fg)
@@ -421,18 +408,13 @@ impl Screen {
             .collect();
         Snapshot {
             rows,
-            background: model
-                .colors
-                .get(usize::from(!model.reverse))
-                .copied()
-                .map(Color::Rgb),
-            cursor_color: model.colors.get(2).copied().map(Color::Rgb),
+            background: model.colors.get(usize::from(!model.reverse)).copied(),
+            cursor_color: model.colors.get(2).copied(),
             cursor: if model.top.is_none() {
                 model.cursor
             } else {
                 None
             },
-            display_offset: model.history.len() - start.min(model.history.len()),
         }
     }
 }
@@ -639,7 +621,7 @@ mod tests {
         assert_eq!(screen.selection_text().as_deref(), Some("foobar"));
     }
     #[test]
-    fn review_explicit_spaces_copy_without_implicit_row_padding() {
+    fn explicit_spaces_copy_without_implicit_row_padding() {
         let mut update = baseline();
         update.rows[2] = row(3, "foo bar");
         update.rows[3] = row(4, "  ");
@@ -657,7 +639,7 @@ mod tests {
         assert_eq!(screen.selection_text().as_deref(), Some("foo bar\n  "));
     }
     #[test]
-    fn review_complex_clusters_keep_following_ascii_at_authoritative_columns() {
+    fn complex_clusters_keep_following_ascii_at_authoritative_columns() {
         let mut update = baseline();
         update.size.cols = 12;
         update.rows[2].width = 12;
