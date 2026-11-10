@@ -50,9 +50,10 @@ impl SessionView {
         let mut first = None;
         if let Some(goal) = &self.transcript.state.goal {
             for v in &goal.audits {
+                // a judged turn is at or near the end: found from there.
                 if self.jev.put(v)
                     && let Some(entry) =
-                        self.transcript.entries.iter().position(
+                        self.transcript.entries.iter().rposition(
                             |entry| matches!(entry, Entry::Turn(turn) if turn.id == v.turn),
                         )
                 {
@@ -68,6 +69,16 @@ impl SessionView {
             .entries
             .iter()
             .rposition(|entry| matches!(entry, Entry::Turn(_)))
+    }
+
+    /// Whether no turn follows `entry`. Every turn's end row asks: one
+    /// before another turn answers at the entry after it, so only the
+    /// last reads the notes that trail it.
+    fn is_latest_turn(&self, entry: usize) -> bool {
+        self.transcript
+            .entries
+            .get(entry + 1..)
+            .is_some_and(|after| !after.iter().any(|entry| matches!(entry, Entry::Turn(_))))
     }
 
     /// How the goal stands for the box's suggestions.
@@ -238,8 +249,7 @@ impl SessionView {
         };
         match self.transcript.entries.get(entry) {
             Some(Entry::Turn(turn)) => {
-                self.jev
-                    .shape(&turn.id, self.latest_turn_entry() == Some(entry))
+                self.jev.shape(&turn.id, self.is_latest_turn(entry))
                     ^ self.compaction_failure_shape(turn)
             }
             _ => 0,
@@ -264,7 +274,7 @@ impl SessionView {
         let Some(v) = self.jev.get(&turn.id) else {
             return end;
         };
-        let last = self.latest_turn_entry() == Some(entry);
+        let last = self.is_latest_turn(entry);
         let continues = last && self.jev.can_continue && v.verdict != VERDICT_VERIFIED;
         div()
             .flex()
