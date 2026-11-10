@@ -549,3 +549,180 @@ async fn terminal_flood_perf() {
         app.sessions.shutdown().unwrap();
     }
 }
+
+/// Relays TCP with a one-way delay and a byte rate in each direction, so a
+/// loopback run has the shape of a slow link. Its queue is bounded, so the
+/// sender meets backpressure as it would from a real path.
+async fn impaired(
+    upstream: std::net::SocketAddr,
+    delay: Duration,
+    rate: usize,
+) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn pump(
+        mut from: tokio::net::tcp::OwnedReadHalf,
+        mut to: tokio::net::tcp::OwnedWriteHalf,
+        delay: Duration,
+        rate: usize,
+    ) {
+        let (send, mut queue) = tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(4);
+        tokio::spawn(async move {
+            let mut buffer = vec![0; 16 << 10];
+            while let Ok(n) = from.read(&mut buffer).await {
+                if n == 0
+                    || send
+                        .send((tokio::time::Instant::now(), buffer[..n].to_vec()))
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut free = tokio::time::Instant::now();
+        while let Some((arrived, bytes)) = queue.recv().await {
+            tokio::time::sleep_until((arrived + delay).max(free)).await;
+            if to.write_all(&bytes).await.is_err() {
+                break;
+            }
+            let cost = Duration::from_micros((bytes.len() * 1_000_000 / rate) as u64);
+            free = tokio::time::Instant::now().max(free) + cost;
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = tokio::net::TcpStream::connect(upstream).await else {
+                continue;
+            };
+            let _ = client.set_nodelay(true);
+            let _ = server.set_nodelay(true);
+            let (client_read, client_write) = client.into_split();
+            let (server_read, server_write) = server.into_split();
+            tokio::spawn(pump(client_read, server_write, delay, rate));
+            tokio::spawn(pump(server_read, client_write, delay, rate));
+        }
+    });
+    address
+}
+
+/// What a remote reader waits for over a slow link: an echo, the first and
+/// the complete screen of a reattachment, and an interrupt during a flood.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opt-in terminal timings over a delayed, rate-limited loopback relay"]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+async fn terminal_link_perf() {
+    for (name, delay, rate) in [
+        ("25ms+1MB/s", Duration::from_millis(25), 1 << 20),
+        ("50ms+250KB/s", Duration::from_millis(50), 250 << 10),
+    ] {
+        let (_root, app) = fixture_with(
+            "stty -echo; seq 1 20000; printf READY; \
+             while IFS= read -r line; do \
+               if [ \"$line\" = flood ]; then \
+                 stop=; trap 'stop=1' INT; \
+                 while [ -z \"$stop\" ]; do seq 1 100000; done; \
+                 trap - INT; printf STOPPED; \
+               fi; \
+               printf 'RESPONSE:%s\\r\\n' \"$line\"; \
+             done",
+        );
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = tcp.local_addr().unwrap();
+        let mut network_app = app.clone();
+        network_app.trusted = false;
+        let server = tokio::spawn(crate::transport::serve(
+            tcp,
+            crate::network_router(network_app),
+            app.shutdown.subscribe(),
+            Some,
+        ));
+        let address = impaired(upstream, delay, rate).await;
+        let client = Client::new(
+            Endpoint::Remote {
+                url: format!("http://{address}"),
+                token: "secret".into(),
+            },
+            "terminal-perf",
+        );
+        let id = "8".repeat(32);
+        let c = client.clone();
+        let mut request = create(&id);
+        request.size.cols = 180;
+        request.size.rows = 50;
+        tokio::task::spawn_blocking(move || c.create_terminal(&request))
+            .await
+            .unwrap()
+            .unwrap();
+        // a reattachment to a terminal with full scrollback.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let start = std::time::Instant::now();
+        let connection = client.attach_terminal(&id).unwrap();
+        let (mut first, mut history, mut bytes) = (None, 0, 0);
+        let complete = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let frame = connection.frames.recv().await.unwrap().unwrap();
+                bytes += frame.encode().unwrap().len();
+                if let wire::Frame::State(state) = frame {
+                    first.get_or_insert_with(|| start.elapsed());
+                    history += state.history_add.len();
+                    if history >= 4000 {
+                        return start.elapsed();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        println!(
+            "terminal-link {name}: attach first-state={}ms complete={}ms bytes={bytes} history-rows={history}",
+            first.unwrap().as_millis(),
+            complete.as_millis()
+        );
+        let mut times = Vec::new();
+        for index in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let start = std::time::Instant::now();
+            connection
+                .input
+                .send(Input::Text(format!("echo-{index:03}\n")))
+                .unwrap();
+            until_text(&connection, &format!("RESPONSE:echo-{index:03}")).await;
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        println!(
+            "terminal-link {name}: echo p50={}us p95={}us max={}us",
+            times[20], times[38], times[39]
+        );
+        connection
+            .input
+            .send(Input::Text("flood\n".into()))
+            .unwrap();
+        let flood = std::time::Instant::now();
+        let (mut states, mut bytes) = (0usize, 0usize);
+        while flood.elapsed() < Duration::from_secs(4) {
+            let frame = connection.frames.recv().await.unwrap().unwrap();
+            bytes += frame.encode().unwrap().len();
+            states += usize::from(matches!(frame, wire::Frame::State(_)));
+        }
+        let start = std::time::Instant::now();
+        connection.input.send(Input::Text("\x03".into())).unwrap();
+        tokio::time::timeout(Duration::from_secs(60), until_text(&connection, "STOPPED"))
+            .await
+            .unwrap();
+        println!(
+            "terminal-link {name}: flood states={states} ({:.0}/s) bytes={bytes}; interrupt-to-screen={}ms",
+            states as f64 / 4.0,
+            start.elapsed().as_millis()
+        );
+        drop(connection);
+        app.shutdown.send_replace(true);
+        app.terminals.shutdown();
+        app.terminals.tasks.close();
+        app.terminals.tasks.wait().await;
+        server.await.unwrap().unwrap();
+        app.sessions.shutdown().unwrap();
+    }
+}
