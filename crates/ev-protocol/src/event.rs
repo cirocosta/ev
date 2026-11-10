@@ -349,39 +349,22 @@ impl Prompt {
     /// an equal prompt folded before it in this process still holds.
     #[must_use]
     pub fn shared(mut self) -> Self {
-        use std::collections::HashMap;
         use std::hash::{BuildHasher, Hash, Hasher, RandomState};
-        use std::sync::{LazyLock, Mutex, Weak};
-        /// The live copies, by the hash of their content.
-        type Kept<T> = Mutex<HashMap<u64, Vec<Weak<T>>>>;
-        /// The one live copy among `kept`, or `value` kept as it. A copy
-        /// no session holds any more gives up its place.
-        fn share<T: ?Sized + PartialEq>(kept: &Kept<T>, hash: u64, value: Arc<T>) -> Arc<T> {
-            let mut kept = kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let copies = kept.entry(hash).or_default();
-            copies.retain(|copy| copy.strong_count() > 0);
-            if let Some(copy) = copies
-                .iter()
-                .filter_map(Weak::upgrade)
-                .find(|c| *c == value)
-            {
-                return copy;
-            }
-            copies.push(Arc::downgrade(&value));
-            value
-        }
+        use std::sync::{LazyLock, Mutex};
         static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         static TEXTS: LazyLock<Kept<str>> = LazyLock::new(Mutex::default);
         static TOOLS: LazyLock<Kept<[Opaque]>> = LazyLock::new(Mutex::default);
-        /// A text's length and its ends: enough to find the copy to
-        /// compare with, at no cost that grows with tens of kilobytes.
+        /// A text's length and five samples of it, at its ends and
+        /// between them: enough to find the copy to compare with, at no
+        /// cost that grows with tens of kilobytes. texts that differ only
+        /// in a path or a date in their middle mostly differ in a sample.
         fn ends(hasher: &mut impl Hasher, text: &str) {
             let bytes = text.as_bytes();
             bytes.len().hash(hasher);
-            bytes[..bytes.len().min(64)].hash(hasher);
-            bytes[bytes.len().saturating_sub(64)..].hash(hasher);
+            for quarter in 0..=4 {
+                let start = (bytes.len().saturating_sub(64) / 4) * quarter;
+                bytes[start..(start + 64).min(bytes.len())].hash(hasher);
+            }
         }
         let mut text = STATE.build_hasher();
         ends(&mut text, &self.instructions);
@@ -394,6 +377,34 @@ impl Prompt {
         self.tools = share(&TOOLS, tools.finish(), self.tools);
         self
     }
+}
+
+/// The live copies of shared texts, by a hash of their content.
+type Kept<T> = std::sync::Mutex<std::collections::HashMap<u64, Vec<std::sync::Weak<T>>>>;
+/// The one live copy among `kept` equal to `value`, or `value` kept as it.
+fn share<T: ?Sized + PartialEq>(kept: &Kept<T>, hash: u64, value: Arc<T>) -> Arc<T> {
+    use std::sync::Weak;
+    let mut kept = kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(copy) = kept
+        .get(&hash)
+        .into_iter()
+        .flatten()
+        .filter_map(Weak::upgrade)
+        .find(|copy| *copy == value)
+    {
+        return copy;
+    }
+    // a weak reference holds its text's memory until it is dropped: before
+    // another is kept, every one that no prompt holds goes, whichever text
+    // it was of.
+    kept.retain(|_, copies| {
+        copies.retain(|copy| copy.strong_count() > 0);
+        !copies.is_empty()
+    });
+    kept.entry(hash).or_default().push(Arc::downgrade(&value));
+    value
 }
 
 /// A JSON value kept as its text, which only some readers decode: a
@@ -2139,6 +2150,29 @@ pub struct WorkspaceError {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shared_texts_leave_nothing_behind_once_dropped() {
+        let kept = super::Kept::<str>::default();
+        let first: std::sync::Arc<str> = "first".into();
+        let shared = super::share(&kept, 1, first.clone());
+        assert!(std::sync::Arc::ptr_eq(&shared, &first));
+        // an equal text under the same hash is the kept one; another under
+        // that hash is its own.
+        let again = super::share(&kept, 1, "first".into());
+        assert!(std::sync::Arc::ptr_eq(&again, &first));
+        let other = super::share(&kept, 1, "other".into());
+        assert_eq!(&*other, "other");
+        assert_eq!(kept.lock().unwrap()[&1].len(), 2);
+        // a weak reference holds a text's memory: once no prompt holds a
+        // text, keeping any other drops what the table had of it.
+        drop((first, shared, again, other));
+        let later = super::share(&kept, 2, "later".into());
+        let table = kept.lock().unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[&2].len(), 1);
+        drop(later);
+    }
     use super::*;
 
     #[test]
