@@ -70,7 +70,7 @@ impl<'a> Coordinator<'a> {
     }
     fn own_address(&self) -> PeerAddress {
         PeerAddress {
-            session: text(&self.session.info(), "id").into(),
+            session: self.session.id(),
             machine: String::new(),
         }
     }

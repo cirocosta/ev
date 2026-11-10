@@ -122,7 +122,7 @@ impl Session {
     pub(super) fn tree(&self, cancel: &AtomicBool) -> Tree {
         let me = PeerAddress {
             machine: String::new(),
-            session: text(&self.info(), "id").into(),
+            session: self.id(),
         };
         let mut tree = Tree {
             root: me.clone(),

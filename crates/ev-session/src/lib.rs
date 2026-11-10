@@ -1316,10 +1316,17 @@ impl Session {
         tools.map_or_else(Vec::new, |tools| tools.shells())
     }
     pub fn info(&self) -> Value {
+        // a listing or a client reads it: keep the summary current for
+        // the next one.
+        self.summaries_read.store(uptime(), Ordering::Relaxed);
         let shells = self.shells().iter().filter(|s| s.running).count();
         let mut info = self.summary();
         info["shells"] = json!(shells);
         info
+    }
+    /// This session's id, without a copy of its summary.
+    pub(crate) fn id(&self) -> String {
+        self.with_summary(|summary| text(summary, "id").to_owned())
     }
     /// The summary of `info` without its running `shells`.
     fn summary(&self) -> Value {
@@ -1328,7 +1335,6 @@ impl Session {
     /// Reads the summary, which is reused while its version stands, so a
     /// reader that needs one field copies none of it.
     fn with_summary<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
-        self.summaries_read.store(uptime(), Ordering::Relaxed);
         let current = self.summary_version.load(Ordering::Acquire);
         {
             let kept = lock(&self.summary);

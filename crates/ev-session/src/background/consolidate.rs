@@ -193,7 +193,7 @@ impl Background {
                         .map_err(store_unavailable)?,
                 );
             }
-            let id = session.info()["id"].as_str().unwrap_or_default().to_owned();
+            let id = session.id();
             scopes.push(Scope::new(
                 format!("session-{id}"),
                 facts,
@@ -283,9 +283,10 @@ fn apply_plan(store: &Store, scope: &Scope, plan: Plan) -> Result<Summary> {
         let proposal = Proposal {
             kind: "forget".into(),
             fact: fact.id.clone(),
-            session: scope.session.as_ref().map_or_else(String::new, |session| {
-                session.info()["id"].as_str().unwrap_or_default().to_owned()
-            }),
+            session: scope
+                .session
+                .as_ref()
+                .map_or_else(String::new, |session| session.id()),
             level: fact.level.clone(),
             scope: fact.scope.clone(),
             text: fact.text.clone(),
@@ -326,7 +327,7 @@ fn apply_plan(store: &Store, scope: &Scope, plan: Plan) -> Result<Summary> {
         let proposal = Proposal {
             kind: "promote".into(),
             fact: fact.id.clone(),
-            session: session.info()["id"].as_str().unwrap_or_default().to_owned(),
+            session: session.id(),
             level: promote.level,
             scope: target,
             text: fact.text.clone(),
