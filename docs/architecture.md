@@ -192,20 +192,16 @@ past that, so a full session can still end its turn cleanly.
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant H as ev-server
     participant S as Session owner
     participant J as Journal
     participant P as Provider
-    C->>H: POST /v1/sessions/{id}/commands
-    H->>S: submit(client, input)
+    C->>S: command "input.submit"
     S->>J: append "input"
-    H-->>C: {"seq": N}
-    S->>J: append "turn.start" and user "message"
+    S-->>C: {"seq": N}
+    S->>J: append "turn.start" and the user message
     S->>P: complete(request)
-    P-->>S: text deltas
-    S-->>C: live "text" frames
-    S->>J: append assistant "message"
-    S->>J: append tool "message" per result
+    P-->>S: text deltas, then the reply
+    S->>J: append assistant and tool messages
     S->>J: append "turn.end"
     J-->>C: every record, by cursor
 ```
