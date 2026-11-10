@@ -453,6 +453,12 @@ fn weak_references_upgraded_across_unloads_write_nothing_stale() {
                 assert_eq!(error.code, ErrorCode::Closed, "{error:?}");
             }
             drop(session);
+            // the unloader takes the session only between two upgrades,
+            // which a busy machine may never give it: now and then, leave
+            // the session alone until it is gone.
+            if n % 40 == 0 {
+                wait(|| weak.upgrade().is_none());
+            }
             thread::yield_now();
         }
         stop.store(true, Ordering::Release);
