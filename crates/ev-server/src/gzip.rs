@@ -227,7 +227,12 @@ impl GzipBody {
         }
     }
     fn encode(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        let mut output = Vec::new();
+        // a live frame is stored whole behind a few bytes of framing: one
+        // allocation, not a vector grown to it.
+        let mut output = match self.compressor {
+            Some(_) => Vec::new(),
+            None => Vec::with_capacity(bytes.len() + 16),
+        };
         if !self.started {
             output.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 4, 255]);
             self.started = true;
