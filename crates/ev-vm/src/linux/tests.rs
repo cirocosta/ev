@@ -177,7 +177,13 @@ fn state_is_private_and_single_writer_and_symlinks_are_rejected() {
     let owner = Manager::open(&root).unwrap();
     assert!(Manager::open(&root).is_err());
     drop(owner);
-    Manager::open(&root).unwrap();
+    // a process another test forked holds the lock's descriptor until it
+    // execs, so the lock can outlive its owner by a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Err(error) = Manager::open(&root) {
+        assert!(std::time::Instant::now() < deadline, "{error}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let linked = temp.path().join("linked");
     std::os::unix::fs::symlink(&root, &linked).unwrap();
     assert!(Manager::open(&linked).is_err());
