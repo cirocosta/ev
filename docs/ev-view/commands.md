@@ -55,9 +55,24 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Start or End Voice | none | `app.voice` |
 | Focus Message Box | none | `app.focus_composer` |
 
-Toggle Changes does not apply while a terminal has focus: there
-Cmd-Shift-C copies. [Workspace](workspace.md) explains the tab and pane
-actions.
+Three toggles act on the session in focus:
+
+- **Toggle Files** opens the inspector on its **Files** tab, a tree of
+  the session's workspace, and moves focus there. When the inspector
+  already shows **Files**, it hides the inspector.
+- **Toggle Changes** shows or hides the Changes pane, which lists the
+  files that the session and its subagents changed; `/changes` does the
+  same. It does not apply while a terminal has focus: there Cmd-Shift-C
+  copies.
+- **Toggle File Preview** applies to an open Markdown file: it switches
+  between the editor and the rendered preview. For any other file it does
+  nothing.
+
+[Workspace](workspace.md) explains the tab and pane actions,
+[Panels](panels.md) the inspector and Changes, and
+[Documents](documents.md) the file tab. **Start or End Voice** and
+**Focus Message Box** have no default key; run them from the **View** and
+**Go** menus, from the palette, or give them a key.
 
 ## Message box shortcuts
 
@@ -136,9 +151,11 @@ to the menu bar.
 
 A shortcut is one keystroke; the viewer has no chords. These rules apply:
 
-- An application shortcut must include Cmd or Ctrl.
+- An application shortcut must include Cmd or Ctrl. Otherwise:
+  `Application shortcuts require Command or Control to protect typing.`
 - A message box shortcut on a printable key or Space must include Cmd or
-  Ctrl. Keys such as Enter and Esc may stand alone.
+  Ctrl. Keys such as Enter and Esc may stand alone. Otherwise:
+  `Printable composer shortcuts require Command or Control.`
 - A fixed key, a text editing key, or a file editing key is refused:
   `That shortcut is reserved for text editing, file editing, or tab
   navigation.`
@@ -160,8 +177,9 @@ means no key. Keys use lowercase names joined by `-`, such as
 
 You can edit the file by hand and then choose **Retry / Reload** in the
 Shortcuts tab. The viewer checks the whole file with the rules above. An
-unknown ID is an error: `Unknown shortcut ID. Correct the file and
-Reload.` When the file is invalid, the bindings in use do not change. If
+unknown ID is an error, for example `Unknown shortcut app.zoom. Correct
+the file and Reload.` When the file is invalid, the bindings in use do not
+change. If
 the file changes on disk while Settings is open, a save fails with
 `Shortcuts changed on disk. Reload before saving again.`
 
@@ -215,10 +233,10 @@ the box. A click on a suggestion takes it too.
 | `/new` | Start a session in this directory. |
 | `/model NAME` | Switch the model from the next message. |
 | `/effort LEVEL` | Switch the reasoning effort. |
-| `/stop` | Stop the running turn. |
+| `/stop` | Stop the running turn. Without one, the viewer reports `No turn is running`. |
 | `/goal TEXT` | Keep working toward an objective until Jev verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit TEXT`. |
-| `/plan on`, `/plan off`, `/plan implement` | Enter or leave Plan mode, or implement the saved plan. See [Planning](planning.md). |
-| `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. |
+| `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enter or leave Plan mode, or implement the saved plan. `/plan` alone is `/plan on`. See [Planning](planning.md). |
+| `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
 | `/fold`, `/unfold` | Fold or unfold every turn. |
 | `/timeline` | Show or hide the timeline. |
 | `/changes` | Show or hide Changes. |
@@ -227,7 +245,7 @@ the box. A click on a suggestion takes it too.
 | `/fork [PROMPT]` | Open the fork composer from the last message. See [Forks](forks.md). |
 | `/rename` | Rename this session. |
 | `/archive` | Archive this session and remove its managed workspace. |
-| `/help` | List the commands. |
+| `/help` | List the commands: it writes `/` into the message box. |
 
 `/model` and `/effort` suggest the values the session's provider offers
 and mark the one in use. `/goal` and `/voice` offer only what applies
@@ -246,7 +264,8 @@ to take control and stop the turn.` A second Enter takes control and runs
 the command.
 
 Starting or resuming a goal needs a server that supports goals. Otherwise
-the suggestion reads `/goal · unavailable` with the reason. See
+the suggestion reads `/goal · unavailable` with the reason. `/goal pause`
+and `/goal clear` still work on an existing goal. See
 [Decide](../decide.md) for Jev.
 
 ## Source

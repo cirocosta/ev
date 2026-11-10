@@ -44,13 +44,17 @@ Within a group, the most recent session comes first. While the pointer is
 over the sidebar, or the sidebar has keyboard focus, the order holds still
 so rows do not move under you.
 
-Each row can show a dot:
+Each row shows its title and age, then its project and machine. A
+colored status word at the right of the second line is the row's mark:
 
-| Dot | Meaning |
+| Status word | Meaning |
 | --- | --- |
-| Blue | An approval waits, a question waits, or a turn finished since you last looked. |
-| Muted | A turn is running. |
-| Red | The last turn failed. |
+| `Approval` | An approval waits. |
+| `Question` | A question waits. |
+| `Working` | A turn is running. |
+| `New result` | A turn finished since you last looked. The title is also heavier. |
+| `Failed` | The last turn failed. |
+| `Offline` | The viewer cannot list the session's machine; the row is dimmed. |
 | None | Idle and seen, or closed. |
 
 A parent row also shows the most pressing mark of the rows it hides.
@@ -64,7 +68,7 @@ conversation and gets a row of its own. See [Subagents](../subagents.md)
 and [Forks](forks.md).
 
 Closed sessions are archived and leave the sidebar. Open **More >
-Archives...** to browse them.
+Archives...** to browse them. **More** also has **Settings...**.
 
 ### Filters and search
 
@@ -72,7 +76,9 @@ The search box keeps sessions where every word you type appears in the
 title, the machine name, or the project name. The machine and project
 menus narrow the feed to one machine or one project. A search or a project
 filter expands every matching branch. Opening a session that the filters
-hide clears only the filters that hide it.
+hide clears only the filters that hide it. The viewer does not save the
+search text or the filters: each launch starts with all machines and all
+projects.
 
 When nothing shows, the sidebar says why: `Looking for ev servers`,
 `No sessions yet`, or `No matching sessions`. A machine that cannot be
@@ -230,6 +236,8 @@ session.
 | `view-seen.json` | What you last saw of each session, for unread marks. |
 | `view-placement.json` | The machine you last chose for each project. |
 | `view-shortcuts.json` | Changed key bindings; see [Commands](commands.md). |
+| `view-reviews/` | Draft review comments, per session; see [Feed](feed.md). |
+| `view-fork-intents/` | Forks that are not finished yet, so that the viewer can retry them; see [Forks](forks.md). |
 
 The viewer saves the workbench within 750 ms of a change and restores it
 at the next launch. Terminal tabs are restored by identity. File tabs are

@@ -48,13 +48,14 @@ Finder or the Dock. Both paths run the same code.
 | Command | What it does |
 | --- | --- |
 | `ev view` | Opens the window, or brings the running viewer to the front. |
-| `ev view open ID` | Opens the session with that ID, or with an ID that starts with `ID`, on any machine. |
+| `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
 | `ev view settings` | Opens the Settings page. |
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
+| `ev view showcase` | Opens the [feed showcase](showcase.md), a synthetic feed. It needs no server. |
 
 `ev view DIR` prints the session it created or resumed, for example:
 
@@ -62,8 +63,14 @@ Finder or the Dock. Both paths run the same code.
 ev session 0123456789abcdef0123456789abcdef on local | /Users/you/src/app
 ```
 
+`ev view open ID` does not check that a prefix is unique: when several
+sessions match, the viewer opens the first one it lists, so pass enough
+of the ID to name one session. When no session matches, the viewer shows
+no error and opens the session if a machine lists it later.
+
 `--resume` takes a lowercase hexadecimal session ID or a unique prefix of
-one. The session must already use `DIR`; otherwise the command fails with
+one; an ambiguous prefix fails with `session prefix "ID" is ambiguous`.
+The session must already use `DIR`; otherwise the command fails with
 `session ID uses directory OTHER, not DIR`. The words `open`, `settings`,
 `sessions`, `dump`, `perf`, and `showcase` are viewer commands, so write
 `ev view -- NAME` to open a directory with one of those names.

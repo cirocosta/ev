@@ -29,7 +29,21 @@ edit`.
 
 ## Send, steer, or queue
 
-What Enter does depends on whether a turn runs:
+What Enter does depends on what the field holds, who controls the
+session, and whether a turn runs:
+
+```mermaid
+flowchart TD
+    K["Enter or Cmd-Enter"] --> S{"Field holds a slash command?"}
+    S -->|"yes"| R["Run the highlighted command"]
+    S -->|"no"| C{"Another client has control?"}
+    C -->|"yes"| A["Ask first, then take control"]
+    C -->|"no"| T{"A turn runs?"}
+    A --> T
+    T -->|"no"| N["Start a turn"]
+    T -->|"yes, Enter"| E["Steer the running turn"]
+    T -->|"yes, Cmd-Enter"| Q["Queue for the next turn"]
+```
 
 - No turn runs: Enter and Cmd-Enter both start a turn with your message.
 - A turn runs: Enter steers it. The model receives your message at its
@@ -55,7 +69,10 @@ effort that you pick applies from the message you send next.
 If a send fails, the viewer puts the text and images back in the field
 and shows `Could not send: <error>. Your message is back in the box.`
 Send it again yourself: an unchanged retry reuses the same input ID, so a
-message that reached the server after all is not recorded twice.
+message that reached the server after all is not recorded twice. Two
+failures have their own text: `Another client took control first; your
+message is back in the box`, and `This session is closed`. A closed
+session accepts no input.
 
 ### When another client has control
 
@@ -74,8 +91,11 @@ first action and say so beside the control.
 ## Slash commands
 
 Type `/` to list the commands as chips above the field. Keep typing to
-filter. Up and Down move the highlight, and Tab or Enter runs the
-highlighted chip. A command never goes to the model as a message.
+filter. Up and Down move the highlight, Tab or Enter runs the
+highlighted chip, and Esc clears the field. A command runs only from a
+chip, and a command never goes to the model as a message. Text that
+matches no chip is different: `/new later` is not a command, so Enter
+sends it as an ordinary message. [Commands](commands.md) has the rules.
 
 | Command | Action |
 | --- | --- |
@@ -85,7 +105,7 @@ highlighted chip. A command never goes to the model as a message.
 | `/stop` | Stops the running turn. |
 | `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Plan mode](planning.md). |
 | `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
-| `/voice`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). |
+| `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
 | `/timeline`, `/changes`, `/files` | Shows or hides the timeline or Changes, or browses the workspace files. See [Panels](panels.md). |
 | `/search` | Searches this session's feed. |
@@ -144,12 +164,14 @@ drop image files (`png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tif`,
 attached**. Pasted images are named **Screenshot 1**, **Screenshot 2**,
 and so on.
 
-Each image becomes a chip above the field. The viewer scales and encodes
-the image to fit an 8 MiB budget, then uploads it to the session's
-server. The chip shows **Preparing**, an upload percentage, the size when
-ready, or **Failed** with retry and remove controls. A message does not
-send while an image is still uploading or has failed: wait, retry it, or
-remove it.
+Each image becomes a chip above the field. The viewer scales an image
+whose longer side exceeds 2048 pixels down to that size, encodes it to
+fit an 8 MiB budget, and uploads it to the session's server. The chip
+shows **Preparing**, an upload percentage, the size when ready, or
+**Failed** with retry and remove controls. A message does not send while
+an image is still uploading or has failed. The viewer says which, for
+example `NAME is still uploading` or `NAME did not upload. Retry it or
+remove it.` Wait, retry the image, or remove it.
 
 The pencil in the footer (tooltip **Draw a canvas**) opens a blank sheet
 to draw on, which becomes another attachment; see [Canvas](canvas.md).
@@ -159,12 +181,37 @@ to draw on, which becomes another attachment; see [Canvas](canvas.md).
 
 On the new-session screen the composer holds the first message, and the
 hint reads **@ adds project or working context**. Type `@` to open a
-picker of **Projects**, **Repositories (copies)**, **Folders (copies)**,
-**Directory (in place)**, and **Previous work (closed sessions only)**.
-A copy is placed in the new session's working directory; a directory
-session works in place and cannot take copied inputs. Only one project
-can organize a session. [Workspace](workspace.md) describes the
-new-session screen, and [Sessions](../sessions.md) describes inputs.
+picker, and keep typing to filter it. Up and Down move the highlight,
+Enter inserts the highlighted entry as a mention in the text, such as
+`@project:Research`, and Esc dismisses the picker.
+
+| Group | Mention | What it adds |
+| --- | --- | --- |
+| **Projects** | `@project:NAME` | The project that organizes the session. It implies no repository. |
+| **Repositories (copies)** | `@repo:NAME` | A copy of a Git repository. |
+| **Folders (copies)** | `@folder:NAME` | A copy of a folder. |
+| **Directory (in place)** | `@dir:PATH` | An existing directory on the selected machine; the session works in it directly. |
+| **Previous work (closed sessions only)** | `@output:NAME` | The work of a closed session. |
+
+Three buttons under the list add an entry that is not listed yet:
+**Choose folder...** (offered only for the local server),
+**Use existing directory...**, and **Copy Git repository...**, which
+asks for an endpoint, a branch, and optionally a full 40-character
+commit. You can also type a path directly, as in `@dir:~/src/app`.
+
+The viewer refuses combinations that cannot work, and keeps your prompt:
+
+- `Only one project can organize a session. Remove the existing project
+  mention first.`
+- `Only one directory can be used. Remove the existing directory mention
+  first.`
+- `Directory sessions work in place and cannot use copied inputs or
+  managed outputs.`
+
+The new-session screen has no slash commands: a first message that
+starts with `/` is sent as text.
+[Workspace](workspace.md) describes the new-session screen, and
+[Sessions](../sessions.md) describes inputs.
 
 ## Questions and approvals
 
@@ -181,9 +228,9 @@ The form shows one question at a time, with its position, such as
 | Key or control | Action |
 | --- | --- |
 | A letter (`a`, `b`, ...) | Picks that option while the options have focus. A multiple-choice question keeps several picks; picking again removes one. |
-| Esc | Moves between the answer field and the options. |
-| Enter, **Next question** | Goes to the next question. After the last one, **Send answers** sends them. |
-| Left, **Back** | Returns to the previous question. |
+| Esc | Moves focus from the answer field to the options. Click the field to type again. |
+| Enter, **Next question** | Goes to the next question. On the last one the button reads **Send answers**, and Enter sends them. |
+| Left (while the options have focus), **Back** | Returns to the previous question. |
 | **Message mode** | Leaves the form and returns to your message draft. |
 
 You can write your own answer in the field instead of, or in addition to,
