@@ -410,9 +410,21 @@ impl Center {
             }
         }
         // forgetting a deleted session drops its marker; this bound only
-        // keeps leaked ones from growing the file without limit.
+        // keeps leaked ones from growing the file without limit. session
+        // markers are the ones that leak, and they go first: taking the
+        // first key of all dropped the machine and memory markers, whose
+        // dismissed notifications then came back on the next pass.
         while saved.dismissed.len() > 10_000 {
-            saved.dismissed.pop_first();
+            let leaked = saved
+                .dismissed
+                .range("session/".to_owned()..)
+                .next()
+                .map(|(slot, _)| slot.clone())
+                .filter(|slot| slot.starts_with("session/"));
+            match leaked {
+                Some(slot) => saved.dismissed.remove(&slot),
+                None => saved.dismissed.pop_first().map(|(_, state)| state),
+            };
         }
         // a retry comes within seconds, long before this many more actions;
         // keys are random, so the oldest go by time.
