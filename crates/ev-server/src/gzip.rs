@@ -172,15 +172,20 @@ fn whole(bytes: &[u8]) -> io::Result<Vec<u8>> {
         let mut chunks = bytes.chunks(bytes.len().div_ceil(parts).max(1));
         // this thread takes the first part, so a small body starts none.
         let first = chunks.next().unwrap_or_default();
+        // a part whose thread the system refuses is deflated here, after
+        // the first: the body is answered either way.
         let others: Vec<_> = chunks
-            .map(|chunk| scope.spawn(move || part(chunk)))
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || part(chunk))
+                    .map_err(|_| chunk)
+            })
             .collect();
         std::iter::once(part(first))
-            .chain(
-                others
-                    .into_iter()
-                    .map(|other| other.join().expect("compressor")),
-            )
+            .chain(others.into_iter().map(|other| match other {
+                Ok(other) => other.join().expect("compressor"),
+                Err(chunk) => part(chunk),
+            }))
             .collect::<io::Result<Vec<_>>>()
     })?;
     let mut output = Vec::with_capacity(deflated.iter().map(Vec::len).sum::<usize>() + 23);
