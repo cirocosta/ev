@@ -29,14 +29,20 @@ pub(crate) struct Cache(Mutex<Kept>, crate::gzip::Memo);
 #[derive(Default)]
 struct Kept {
     listed: Option<Listed>,
-    entries: HashMap<String, Entry>,
+    /// By the address of the summary each holds, which names it while
+    /// held: a listing finds a session's entry without reading its
+    /// summary, whose keys are a cache miss each.
+    entries: HashMap<usize, Entry>,
     /// When the sessions' origins are read again; `None` reads them now.
     origins_due: Option<Instant>,
 }
 /// A session's encoded entry and what it was decorated from. It holds
 /// the summary, so an unchanged one keeps its address.
 struct Entry {
+    #[expect(dead_code, reason = "held for its address, which keys the entry")]
     summary: Arc<Value>,
+    /// The directory whose origin it shows, and that origin.
+    cwd: Option<String>,
     repo: Option<String>,
     results: u64,
     decisions: bool,
@@ -130,40 +136,41 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let mut tag = 0u64;
     let mut origins = app.repositories.origins();
     for info in &infos {
-        let id = info["id"].as_str().unwrap_or_default();
+        let address = Arc::as_ptr(info) as usize;
+        let held = kept.entries.remove(&address);
+        let cwd = match &held {
+            Some(entry) => entry.cwd.as_deref(),
+            None => crate::repositories::directory(info),
+        };
         // a directory read too long ago, as one that left the listing and
         // came back, is read again before its origin is shown.
-        let repo = match origins.read(info, started) {
+        let repo = match origins.at(cwd, started) {
             (_, true) if !refreshed => {
                 drop(origins);
                 refreshed = true;
                 refresh(&mut kept);
                 origins = app.repositories.origins();
-                origins.of(info)
+                origins.at(cwd, Instant::now()).0
             }
             (repo, _) => repo,
         };
-        let reused = kept.entries.remove_entry(id).filter(|(_, entry)| {
-            Arc::ptr_eq(&entry.summary, info)
-                && entry.repo.as_deref() == repo
+        let reused = held.filter(|entry| {
+            entry.repo.as_deref() == repo
                 && entry.results == key.results
                 && entry.decisions == decisions
                 && entry.lapses.is_none_or(|at| started < at)
         });
-        let (id, entry) = match reused {
+        let entry = match reused {
             Some(reused) => reused,
-            None => (
-                id.to_owned(),
-                decorate(
-                    app,
-                    info,
-                    repo.map(str::to_owned),
-                    key.results,
-                    decisions,
-                    now,
-                    started,
-                )?,
-            ),
+            None => decorate(
+                app,
+                info,
+                repo.map(str::to_owned),
+                key.results,
+                decisions,
+                now,
+                started,
+            )?,
         };
         if let Some(at) = entry.lapses {
             until = until.min(at);
@@ -173,7 +180,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
         }
         body.extend_from_slice(&entry.bytes);
         tag = tag.wrapping_add(entry.hash);
-        entries.insert(id, entry);
+        entries.insert(address, entry);
     }
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
@@ -219,6 +226,7 @@ fn decorate(
     hash.write(&bytes);
     Ok(Entry {
         summary: info.clone(),
+        cwd: crate::repositories::directory(info).map(str::to_owned),
         repo,
         results,
         decisions,

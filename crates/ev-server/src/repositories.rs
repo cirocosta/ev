@@ -149,17 +149,24 @@ impl Origins<'_> {
     /// The origin of `info`, and whether its directory is due a read at
     /// `now`: it was never read, or not for `REFRESH`.
     pub fn read(&self, info: &Value, now: Instant) -> (Option<&str>, bool) {
-        if info["workspace"].is_object() {
-            return (None, false);
-        }
-        let Some(cwd) = info["cwd"].as_str().filter(|cwd| !cwd.is_empty()) else {
-            return (None, false);
-        };
-        match self.0.get(cwd) {
-            Some((at, repo)) => (Some(repo), now.saturating_duration_since(*at) >= REFRESH),
-            None => (None, true),
+        self.at(directory(info), now)
+    }
+    /// [`Self::read`] of the session whose [`directory`] is `cwd`.
+    pub fn at(&self, cwd: Option<&str>, now: Instant) -> (Option<&str>, bool) {
+        match cwd.map(|cwd| self.0.get(cwd)) {
+            None => (None, false),
+            Some(Some((at, repo))) => (Some(repo), now.saturating_duration_since(*at) >= REFRESH),
+            Some(None) => (None, true),
         }
     }
+}
+
+/// The directory whose origin `info` shows; none for a managed workspace.
+pub(crate) fn directory(info: &Value) -> Option<&str> {
+    if info["workspace"].is_object() {
+        return None;
+    }
+    info["cwd"].as_str().filter(|cwd| !cwd.is_empty())
 }
 
 #[cfg(test)]
