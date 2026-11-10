@@ -62,6 +62,9 @@ pub enum Input {
     Paste(String),
     Resize(Size),
     Resync,
+    /// The viewer has taken the state of this revision. The owner paces
+    /// what it sends by these reports, not by what a socket buffer accepts.
+    Seen(u64),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
@@ -299,6 +302,10 @@ impl Command {
                 w.size(*s);
             }
             Input::Resync => w.byte(4),
+            Input::Seen(revision) => {
+                w.byte(5);
+                w.long(*revision);
+            }
         }
         let bytes = w.finish()?;
         // enforce the same domain limits on locally produced messages.
@@ -330,6 +337,7 @@ impl Command {
             2 => Input::Paste(r.text(MAX_INPUT)?),
             3 => Input::Resize(r.size()?),
             4 => Input::Resync,
+            5 => Input::Seen(r.long()?),
             _ => return Err(Invalid),
         };
         r.end()?;
@@ -589,6 +597,7 @@ mod tests {
             }),
             Input::Paste("a\n日\x1b".into()),
             Input::Resync,
+            Input::Seen(u64::MAX),
         ] {
             let c = Command {
                 attachment: 3,

@@ -38,8 +38,8 @@ unstarted queued input and resize commands at the PTY owner. Only an already
 partially written front intent finishes contiguously before new-controller bytes,
 so takeover cannot cut a bracketed paste or escape sequence in half. Server query
 replies remain queued. Bytes already written cannot be recalled. Disconnects never
-replay uncertain input, and an input acknowledgement means owner admission, not
-consumption by the child or crash-safe execution.
+replay uncertain input. Input is not acknowledged: admission by the owner is
+neither consumption by the child nor crash-safe execution.
 
 ## Where execution belongs
 
@@ -72,10 +72,21 @@ expires after 150 ms rather than stopping the PTY.
 The owner gathers up to 64 KiB of ready output per turn and paces what it
 publishes. A quiet terminal may publish 32 states at once, so an echo or a
 command's output is never delayed; sustained output earns one state per 8 ms,
-and a withheld state goes out after 1 ms without output. When more than 256
-history rows changed since the last state, the state carries only the visible
-rows and the scrollback follows at most every 250 ms and when output stops.
-Scrolling back during such a flood can show older history until then.
+and a withheld state goes out after 1 ms without output.
+
+A state carries the visible rows and at most 256 rows of history. A larger
+backlog, after a reattachment, a resize or output that scrolls faster than a
+reader follows, reaches the viewer oldest first over later states: at once
+while the screen is still, every 250 ms while it changes. A baseline with such
+a backlog carries the screen alone, so it paints before the scrollback arrives.
+Scrolling back meanwhile can show older history.
+
+The viewer reports each state it takes. The owner keeps a window of unreported
+states: it grows while reports arrive within the path's least recent round
+trip, halves when one is late, and never falls below two. A slow link thus
+gets the newest screen at the rate it can carry instead of a queue of stale
+ones; history is held to the same window. A state unreported for 5 s no
+longer counts, so a viewer that reports nothing is slowed, not stopped.
 
 Authenticated binary WebSockets use the existing HTTP listener. A baseline carries
 retained history, visible row identities, cursor, title and colors. Later patches
@@ -168,9 +179,9 @@ controller. EOF detaches without closing the terminal.
 The version-1 codec is defined in
 [terminal.rs](../../crates/ev-protocol/src/terminal.rs). Baselines and dependent row
 patches carry attachment, identity epoch and monotonic render revision. Semantic
-key, committed-text, paste, resize and resync commands carry attachment and
-sequence; stale controllers are fenced at owner admission. Acknowledgement does
-not mean child consumption. Uncertain input is never replayed. Frames are bounded
+key, committed-text, paste, resize, resync and seen-revision commands carry
+attachment and sequence; stale controllers are fenced at owner admission. The
+owner does not acknowledge input. Uncertain input is never replayed. Frames are bounded
 to 8 MiB; text/paste to 64 KiB, with bounded queued and partially written bytes.
 At most two state frames remain outstanding, including a send in progress.
 Continuously progressing baselines have no total send deadline; writes stalled
@@ -188,8 +199,8 @@ refusing new creation. Dimensions are 2-500 columns, 1-200 rows and at most 50,0
 live cells. History uses a 1 MiB engine byte budget and at most 5,000 replicated
 rows. A binary frame is at most 8 MiB. Input/reply credit is 256 KiB total, with
 ordinary input limited to 128 KiB; client pending input is also limited to 128 KiB.
-At most two state frames are outstanding, including a send in progress. Advisory
-acknowledgements may be dropped under saturation. Writes stalled for 30 s expire;
+At most two state frames are outstanding at the socket, including a send in
+progress, and at most 64 unreported by the viewer. Writes stalled for 30 s expire;
 a progressing baseline has no absolute message deadline. Final admission refusals
 have a 2 s delivery bound plus a 2 s close/drain handshake capped at 128 messages
 or 1 MiB. Drained commands are never admitted. After an input write failure the

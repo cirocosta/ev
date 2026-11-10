@@ -35,10 +35,18 @@ const FRAME_BURST: u32 = 32;
 /// how long output must pause before a withheld state is sent regardless of
 /// the frame interval: the end of a command's output is not a flood.
 const QUIET: Duration = Duration::from_millis(1);
-/// the least time between two wholesale history changes. Output that scrolls
-/// past faster than this sends the visible rows each frame and the scrollback
-/// at this interval, and once more when it stops.
+/// the least time between two chunks of backlogged history while the screen
+/// is also changing. Output that scrolls past faster than the viewer can
+/// follow sends the visible rows each frame; the scrollback follows chunk
+/// by chunk at this interval, and without it once the screen is still.
 const HISTORY: Duration = Duration::from_millis(250);
+/// the fewest and the most states in flight to a viewer, and how long a
+/// state may go unreported before the viewer is taken not to report.
+const WINDOW: usize = 2;
+const UNSEEN: usize = 64;
+const UNSEEN_LIMIT: Duration = Duration::from_secs(5);
+/// how long a low round trip is believed after it was last measured.
+const ROUND_TRIP_WINDOW: Duration = Duration::from_secs(10);
 /// how long synchronized output may withhold a state.
 const HOLD: Duration = Duration::from_millis(150);
 #[derive(Default)]
@@ -65,6 +73,34 @@ impl Budget {
 impl Drop for Credit {
     fn drop(&mut self) {
         self.budget.0.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+/// The least time a state recently took to be reported seen. Two windows,
+/// so a path that got longer is believed once its old low has aged out,
+/// while delays that are only queueing never raise the estimate.
+#[derive(Default)]
+struct RoundTrip {
+    current: Option<(Duration, Instant)>,
+    previous: Option<Duration>,
+}
+impl RoundTrip {
+    fn sample(&mut self, sample: Duration) {
+        match &mut self.current {
+            Some((least, since)) if since.elapsed() < ROUND_TRIP_WINDOW => {
+                *least = (*least).min(sample);
+            }
+            current => {
+                self.previous = current.map(|(least, _)| least);
+                *current = Some((sample, Instant::now()));
+            }
+        }
+    }
+    fn least(&self) -> Option<Duration> {
+        let current = self.current.map(|(least, _)| least);
+        current
+            .zip(self.previous)
+            .map(|(a, b)| a.min(b))
+            .or(current)
     }
 }
 struct Pending {
@@ -96,6 +132,12 @@ struct Viewer {
     refusal: Option<String>,
 }
 impl Viewer {
+    /// Whether the viewer has as many states outstanding as it may.
+    fn saturated(&self) -> bool {
+        self.states.load(Ordering::Acquire) >= 2
+            || self.sender.capacity() == 0
+            || self.budget.0.load(Ordering::Acquire) + wire::MAX_FRAME > 2 * wire::MAX_FRAME
+    }
     fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
         self.enqueue(bytes, false)
     }
@@ -263,8 +305,18 @@ struct Engine {
     hold: Option<Instant>,
     /// the states that may be published now, and when that was last counted.
     frames: (u32, Instant),
-    /// when the viewer's history last matched the screen's.
+    /// when a state last carried backlogged history.
     history: Instant,
+    /// the states the viewer has not reported seeing: revision, and when sent.
+    unseen: VecDeque<(u64, Instant)>,
+    /// how long the viewer's path takes to report a state when nothing queues.
+    round_trip: RoundTrip,
+    /// how many states may be unseen at once; `None` until the viewer first
+    /// reports, when only history waits for it.
+    window: Option<usize>,
+    /// the newest state sent when the window last shrank: later reports of
+    /// states sent before it describe the same queue.
+    shrunk: u64,
 }
 impl Engine {
     fn new(size: wire::Size, budget: Arc<Budget>) -> io::Result<Self> {
@@ -306,6 +358,10 @@ impl Engine {
             hold: None,
             frames: (FRAME_BURST, Instant::now()),
             history: Instant::now(),
+            unseen: VecDeque::new(),
+            round_trip: RoundTrip::default(),
+            window: None,
+            shrunk: 0,
         })
     }
     fn parse(&mut self, bytes: &[u8]) -> Result<usize, String> {
@@ -338,6 +394,10 @@ impl Engine {
         }
         self.attachment += 1;
         self.last_sequence = 0;
+        self.unseen.clear();
+        self.round_trip = RoundTrip::default();
+        self.window = None;
+        self.shrunk = 0;
         // complete only the started front intent: cutting a paste/escape in half
         // would let the next controller's bytes change its meaning.
         let mut front = true;
@@ -420,6 +480,10 @@ impl Engine {
                 self.dirty = true;
                 Vec::new()
             }
+            Input::Seen(revision) => {
+                self.seen(revision);
+                Vec::new()
+            }
         };
         if bytes.len() > credit.bytes {
             self.refuse(
@@ -435,18 +499,54 @@ impl Engine {
                 attachment: Some(self.attachment),
             });
         }
-        // no acknowledgement promises child consumption or crash-safe delivery.
-        if let Some(viewer) = &self.viewer {
-            let ack = Frame::Ack {
-                attachment: self.attachment,
-                sequence: command.sequence,
-            }
-            .encode()
-            .map_err(|e| e.to_string())?;
-            // acknowledgements are advisory; saturation must not fence input.
-            let _ = viewer.send(ack);
-        }
         Ok(())
+    }
+    /// The viewer took every state up to `revision`. How long the one it names
+    /// took, against the least any took lately, says whether states queue on
+    /// the way: on time, one more may be in flight; late, half as many.
+    fn seen(&mut self, revision: u64) {
+        let newest = self.unseen.back().map_or(revision, |(sent, _)| *sent);
+        while let Some(&(sent, at)) = self.unseen.front() {
+            if sent > revision {
+                break;
+            }
+            self.unseen.pop_front();
+            if sent != revision {
+                continue;
+            }
+            let took = at.elapsed();
+            self.round_trip.sample(took);
+            let least = self.round_trip.least().unwrap_or(took);
+            let window = self.window.get_or_insert(WINDOW);
+            if took <= least + least / 4 + FRAME / 2 {
+                *window = (*window + 1).min(UNSEEN);
+            } else if took > least + least / 2 + FRAME && sent > self.shrunk {
+                *window = (*window / 2).max(WINDOW);
+                self.shrunk = newest;
+            }
+        }
+    }
+    /// Whether another state would only queue behind those in flight. A
+    /// socket accepts far more than a slow link delivers, so what was written
+    /// says nothing about what arrived: only the viewer's reports do. The
+    /// window they set keeps the newest screen close behind the viewer, and
+    /// history, which nothing waits for, from getting ahead of the screen.
+    fn congested(&mut self) -> bool {
+        // a viewer that stopped reporting must not stop the terminal for good.
+        while self
+            .unseen
+            .front()
+            .is_some_and(|(_, at)| at.elapsed() > UNSEEN_LIMIT)
+        {
+            self.unseen.pop_front();
+        }
+        let window = match self.window {
+            Some(window) => window,
+            // until its first report, a viewer's screen is not held back.
+            None if self.dirty => UNSEEN,
+            None => WINDOW,
+        };
+        self.unseen.len() >= window
     }
     fn refuse(&mut self, reason: &str) {
         if let Some(viewer) = &mut self.viewer {
@@ -466,12 +566,13 @@ impl Engine {
             }
             return;
         }
-        // a deferred history change is owed even when the screen is unchanged.
-        let history = force || self.history.elapsed() >= HISTORY;
-        if !(self.dirty || self.projection.behind && history) {
+        // history the viewer lacks is owed even when the screen is unchanged,
+        // and is all there is to send then.
+        if !(self.dirty || self.projection.behind) {
             return;
         }
-        if self.viewer.is_none() || (!force && self.wait().is_some()) {
+        let history = !self.dirty || self.history.elapsed() >= HISTORY;
+        if self.viewer.is_none() || self.congested() || (!force && self.wait().is_some()) {
             return;
         }
         let Some(viewer) = &self.viewer else {
@@ -483,21 +584,19 @@ impl Engine {
         }
         // coalesce before projection constructs a patch. A queued dependent
         // patch is never replaced or dropped. A slow socket cannot stop parsing.
-        if viewer.states.load(Ordering::Acquire) >= 2
-            || viewer.sender.capacity() == 0
-            || viewer.budget.0.load(Ordering::Acquire) + wire::MAX_FRAME > 2 * wire::MAX_FRAME
-        {
+        if viewer.saturated() {
             return;
         }
-        let frame = Frame::State(self.projection.state(
+        let state = self.projection.state(
             self.parser.screen(),
             self.size,
             self.attachment,
             &self.title,
             self.baseline,
             history,
-        ));
-        let Ok(bytes) = frame.encode() else {
+        );
+        let revision = state.revision;
+        let Ok(bytes) = Frame::State(state).encode() else {
             self.fault = Some("terminal render frame exceeded its bound".into());
             self.dirty = false;
             return;
@@ -506,21 +605,24 @@ impl Engine {
             self.dirty = false;
             self.baseline = false;
             self.frames.0 = self.frames.0.saturating_sub(1);
-            if !self.projection.behind {
+            self.unseen.push_back((revision, Instant::now()));
+            if history {
                 self.history = Instant::now();
             }
         }
     }
-    /// How long until this terminal has something to publish with no further
-    /// output: a withheld state, or the history a flood left behind.
+    /// How long until this terminal can publish with no further output: a
+    /// withheld state, or history the viewer still lacks. `None` when there
+    /// is nothing to publish, or when only the viewer's capacity is awaited,
+    /// which wakes the owner by itself.
     fn due(&mut self) -> Option<Duration> {
-        self.viewer.as_ref()?;
-        if self.dirty {
-            return self.wait();
+        if !(self.dirty || self.projection.behind)
+            || self.viewer.as_ref().is_none_or(Viewer::saturated)
+            || self.congested()
+        {
+            return None;
         }
-        self.projection
-            .behind
-            .then(|| HISTORY.saturating_sub(self.history.elapsed()))
+        Some(self.wait().unwrap_or_default())
     }
     /// How long a pending state must still wait: for synchronized output to
     /// end, and for the frame interval to allow another. `None` is now.
@@ -701,8 +803,8 @@ fn run(
         } else if let Some(left) = due {
             // poll counts whole milliseconds: round a deadline up, but not
             // the pause, which is already the least it can wait.
-            let left = if pausing && left > QUIET {
-                QUIET
+            let left = if left.is_zero() || (pausing && left > QUIET) {
+                left.min(QUIET)
             } else {
                 left + Duration::from_millis(1)
             };
@@ -744,8 +846,12 @@ fn finish(
                 Err(_) => break,
             }
         }
+        // as many states as the viewer may have outstanding: the screen, then
+        // the history it still lacks, before the final frame.
+        engine.publish(true);
         engine.publish(true);
         if !engine.dirty
+            && !engine.projection.behind
             && !sent
             && let Some(viewer) = &engine.viewer
             && viewer.send(bytes.clone()).is_ok()
@@ -820,6 +926,7 @@ fn set_graphics(parser: &mut Parser, size: wire::Size) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::projection::HISTORY_CHUNK;
     fn size() -> wire::Size {
         wire::Size {
             cols: 20,
@@ -1149,36 +1256,51 @@ mod tests {
             self.rows.retain(|id| named.contains(id));
         }
     }
+    fn advance(e: &mut Engine, viewer: &mut Replica, baseline: bool, history: bool) -> wire::State {
+        let state = e
+            .projection
+            .state(e.parser.screen(), e.size, 1, &e.title, baseline, history);
+        viewer.apply(&state);
+        state
+    }
     #[test]
     fn a_flood_defers_history_without_naming_a_row_the_viewer_lacks() {
         let mut e = engine();
         let mut viewer = Replica::default();
-        let mut next = |e: &mut Engine, history| {
-            let state = e
-                .projection
-                .state(e.parser.screen(), e.size, 1, &e.title, false, history);
-            viewer.apply(&state);
-            state
-        };
         feed(&mut e, b"first\r\nsecond\r\nthird\r\nfourth\r\n");
-        let before = next(&mut e, false).history_add.len();
+        let before = advance(&mut e, &mut viewer, false, false).history_add.len();
         assert!(before > 0, "ordinary scrolling is sent with its state");
         assert!(!e.projection.behind);
         for round in 0..3 {
             feed(&mut e, format!("flood-{round}\r\n").repeat(400).as_bytes());
-            let state = next(&mut e, false);
+            let state = advance(&mut e, &mut viewer, false, false);
             assert!(state.history_add.is_empty() && state.history_drop == 0);
             assert!(e.projection.behind);
             assert!(state.rows.len() <= usize::from(e.size.rows));
         }
-        let state = next(&mut e, true);
-        assert!(!e.projection.behind);
-        // only what scrolled past since the viewer's newest history row.
-        assert_eq!((state.history_drop, state.history_add.len()), (0, 1200));
+        // the backlog follows in chunks, oldest first, however it is asked for.
+        let mut added = 0;
+        while e.projection.behind {
+            let state = advance(&mut e, &mut viewer, false, true);
+            assert!(state.history_add.len() <= HISTORY_CHUNK && state.history_drop == 0);
+            assert!(state.rows.len() <= HISTORY_CHUNK + 1);
+            added += state.history_add.len();
+        }
+        assert_eq!(added, 1200);
         feed(&mut e, b"after\r\n");
-        let state = next(&mut e, false);
+        let state = advance(&mut e, &mut viewer, false, false);
         assert_eq!(state.history_add.len(), 1);
         assert!(!e.projection.behind);
+        // a baseline with a backlog carries the screen alone, then the rest.
+        let state = advance(&mut e, &mut viewer, true, true);
+        assert_eq!((state.base, state.history_add.len()), (0, 0));
+        assert_eq!(state.rows.len(), usize::from(e.size.rows));
+        let mut added = 0;
+        while e.projection.behind {
+            added += advance(&mut e, &mut viewer, false, true).history_add.len();
+        }
+        assert_eq!(added, before + 1201);
+        assert_eq!(viewer.history.len(), before + 1201);
     }
     #[tokio::test]
     async fn sustained_output_is_held_to_the_frame_interval_but_an_echo_is_not() {
@@ -1220,6 +1342,64 @@ mod tests {
                 .iter()
                 .flat_map(|r| &r.runs)
                 .any(|r| r.text.contains("echo"))
+        );
+    }
+    #[tokio::test]
+    async fn late_reports_shrink_the_window_and_nothing_is_sent_into_a_queue() {
+        fn revision(output: &Output) -> u64 {
+            match Frame::decode(&output.bytes).unwrap() {
+                Frame::State(state) => state.revision,
+                frame => panic!("{frame:?}"),
+            }
+        }
+        let mut e = engine();
+        let (send, recv) = oneshot::channel();
+        e.attach(send);
+        let mut attachment = recv.await.unwrap().unwrap();
+        let baseline = revision(&attachment.frames.recv().await.unwrap());
+        assert_eq!(e.window, None, "nothing is held back before a report");
+        e.seen(baseline);
+        assert_eq!(e.window, Some(WINDOW + 1), "an on-time report widens it");
+        let mut flight = Vec::new();
+        for turn in 0..10 {
+            feed(&mut e, format!("\r{turn}").as_bytes());
+            e.publish(true);
+            while let Ok(output) = attachment.frames.try_recv() {
+                flight.push(revision(&output));
+            }
+        }
+        assert_eq!(
+            flight.len(),
+            WINDOW + 1,
+            "the window bounds what is in flight"
+        );
+        assert!(
+            e.dirty && e.due().is_none(),
+            "the newest screen waits for a report"
+        );
+        // far later than the round trip the baseline measured: states queue.
+        std::thread::sleep(Duration::from_millis(30));
+        e.seen(flight[0]);
+        assert_eq!(e.window, Some(WINDOW));
+        e.publish(true);
+        assert!(
+            attachment.frames.try_recv().is_err(),
+            "two are still unseen"
+        );
+        // the rest of that queue is one signal, not one each.
+        e.seen(flight[WINDOW]);
+        assert_eq!(e.window, Some(WINDOW));
+        e.publish(true);
+        let output = attachment.frames.try_recv().expect("room for the newest");
+        let Frame::State(state) = Frame::decode(&output.bytes).unwrap() else {
+            panic!()
+        };
+        assert!(
+            state
+                .rows
+                .iter()
+                .flat_map(|r| &r.runs)
+                .any(|r| r.text.starts_with('9'))
         );
     }
     #[tokio::test]

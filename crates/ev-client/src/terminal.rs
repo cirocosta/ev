@@ -123,12 +123,13 @@ impl Client {
         };
         let endpoint = self.endpoint.clone();
         let stopping = cancel.clone();
+        let seen = input.clone();
         crate::http::runtime()?.spawn(async move {
             tokio::select! {
                 ()=stopping.cancelled()=>{},
                 result=async {
                     let stream=tokio::time::timeout(std::time::Duration::from_secs(10),connect(endpoint,request)).await.map_err(|_|"terminal connection timed out".to_owned())??;
-                    exchange(stream,incoming,&frames,attachment).await
+                    exchange(stream,incoming,&frames,attachment,&seen).await
                 }=>{if let Err(error)=result{tokio::select!{()=stopping.cancelled()=>{},_=frames.send(Err(error))=>{}}}},
             }
         });
@@ -259,6 +260,7 @@ async fn exchange(
     mut incoming: mpsc::Receiver<Pending>,
     frames: &async_channel::Sender<Result<Frame, String>>,
     attachment: Arc<AtomicU64>,
+    seen: &TerminalInput,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = ws.split();
     let write = async {
@@ -287,12 +289,20 @@ async fn exchange(
             match message {
                 Message::Binary(bytes) => {
                     let frame = Frame::decode(&bytes).map_err(|e| e.to_string())?;
-                    if let Frame::State(state) = &frame {
-                        let old = attachment.load(Ordering::Acquire);
-                        if old != 0 && old != state.attachment {
-                            return Err("terminal attachment changed unexpectedly".into());
+                    let mut revision = None;
+                    match &frame {
+                        Frame::State(state) => {
+                            let old = attachment.load(Ordering::Acquire);
+                            if old != 0 && old != state.attachment {
+                                return Err("terminal attachment changed unexpectedly".into());
+                            }
+                            attachment.store(state.attachment, Ordering::Release);
+                            revision = Some(state.revision);
                         }
-                        attachment.store(state.attachment, Ordering::Release);
+                        // nothing reads an input acknowledgement; do not
+                        // wake the viewer for one.
+                        Frame::Ack { .. } => continue,
+                        Frame::Exit { .. } | Frame::Error(_) => {}
                     }
                     if matches!(frame, Frame::Exit { .. } | Frame::Error(_)) {
                         // return final status before GUI backpressure can let a
@@ -303,6 +313,13 @@ async fn exchange(
                         .send(Ok(frame))
                         .await
                         .map_err(|_| "terminal viewer detached".to_owned())?;
+                    // reported once the viewer has room for it, so a viewer
+                    // that falls behind slows the owner instead of queueing
+                    // states. A report lost to a full input queue is covered
+                    // by the next one.
+                    if let Some(revision) = revision {
+                        let _ = seen.send(Input::Seen(revision));
+                    }
                 }
                 Message::Ping(_) | Message::Pong(_) => {}
                 Message::Close(_) => break,
@@ -576,8 +593,16 @@ mod tests {
             }))
             .await
             .unwrap();
+        let (unused, _reports) = mpsc::channel(1);
+        let seen = TerminalInput {
+            sender: unused,
+            attachment: Arc::new(AtomicU64::new(1)),
+            sequence: Arc::default(),
+            budget: Arc::default(),
+            order: Arc::default(),
+        };
         let task = tokio::spawn(async move {
-            exchange(ws, incoming, &frames, Arc::new(AtomicU64::new(1))).await
+            exchange(ws, incoming, &frames, Arc::new(AtomicU64::new(1)), &seen).await
         });
         server
             .send(Message::Binary(

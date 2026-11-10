@@ -3,9 +3,10 @@ use ev_protocol::terminal as wire;
 use fux_vt::{Color, Mode, Row, RowId, Screen};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// the most history rows a state carries without regard to when history was
-/// last sent: ordinary scrolling, well under one frame of a flood.
-const DEFERRED_HISTORY: usize = 256;
+/// the most history rows one state carries. Scrollback beyond this reaches
+/// the viewer over several states, so no state is much larger than a screen
+/// and the visible rows never queue behind a whole scrollback on a slow link.
+pub(super) const HISTORY_CHUNK: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Projection {
@@ -21,7 +22,7 @@ pub(super) struct Projection {
     alternate: bool,
     reset: bool,
     colors: Vec<u32>,
-    /// whether the viewer's history lags the screen's, after a deferred change.
+    /// whether the viewer still lacks history rows the screen retains.
     pub behind: bool,
     pub projected_rows: u64,
     pub reconciliations: u64,
@@ -59,6 +60,7 @@ impl Projection {
         full: bool,
         live_set: &HashSet<RowId>,
         changed: &mut Vec<wire::Row>,
+        limit: usize,
     ) -> (usize, Vec<u64>) {
         let history_len = screen.history_len();
         let first = history_len.saturating_sub(wire::MAX_ROWS);
@@ -98,7 +100,7 @@ impl Projection {
         for row in screen
             .rows()
             .skip(begin)
-            .take(history_len.saturating_sub(begin))
+            .take(history_len.saturating_sub(begin).min(limit))
         {
             self.history.push_back(row.id());
             self.history_set.insert(row.id());
@@ -121,10 +123,11 @@ impl Projection {
             .filter(|index| *index >= first && *index < history_len)
             .map_or(history_len - first, |index| history_len - index - 1)
     }
-    /// The next state. With `history` unset, a history change larger than
-    /// [`DEFERRED_HISTORY`] rows is left for a later state: output that
-    /// scrolls faster than the viewer can read would otherwise resend the
-    /// whole scrollback in every frame.
+    /// The next state. It carries the visible rows as they are now and at
+    /// most [`HISTORY_CHUNK`] rows of history: all of an ordinary scroll, or
+    /// the next rows of a larger backlog when `history` allows, oldest first.
+    /// A baseline with a larger backlog carries none, so it is small enough
+    /// to paint at once. [`Self::behind`] says whether history is still owed.
     pub fn state(
         &mut self,
         screen: &Screen,
@@ -162,12 +165,26 @@ impl Projection {
         let mut changed = Vec::new();
         let live: Vec<_> = screen.rows().skip(history_len).map(|r| r.id()).collect();
         let live_set: HashSet<_> = live.iter().copied().collect();
-        self.behind = !(full || history || self.pending_history(screen) <= DEFERRED_HISTORY);
-        let (drop, additions) = if self.behind {
+        let pending = if full {
+            history_len.min(wire::MAX_ROWS)
+        } else {
+            self.pending_history(screen)
+        };
+        let limit = if pending <= HISTORY_CHUNK {
+            pending
+        } else if full || !history {
+            0
+        } else {
+            HISTORY_CHUNK
+        };
+        // a deferred patch leaves the viewer's history as it is; a deferred
+        // baseline empties it, as the viewer does.
+        let (drop, additions) = if limit == 0 && pending > 0 && !full {
             (0, Vec::new())
         } else {
-            self.reconcile_history(screen, full, &live_set, &mut changed)
+            self.reconcile_history(screen, full, &live_set, &mut changed, limit)
         };
+        self.behind = additions.len() < pending;
         for row in screen.rows().skip(history_len) {
             self.row(row, &mut changed);
         }
@@ -190,21 +207,7 @@ impl Projection {
         };
         let base = if full { 0 } else { self.revision };
         self.revision += 1;
-        let (row, col) = screen.cursor_position();
-        let cursor = wire::Cursor {
-            row,
-            col,
-            shape: if screen.mode(Mode::ShowCursor) {
-                match screen.cursor_shape() {
-                    fux_vt::CursorShape::SteadyUnderline
-                    | fux_vt::CursorShape::BlinkingUnderline => 2,
-                    fux_vt::CursorShape::SteadyBar | fux_vt::CursorShape::BlinkingBar => 3,
-                    _ => 1,
-                }
-            } else {
-                0
-            },
-        };
+        let cursor = cursor(screen);
         self.alternate = alternate;
         self.reset = false;
         wire::State {
@@ -226,6 +229,22 @@ impl Projection {
             reverse: screen.mode(Mode::ReverseVideo),
             colors: update_colors,
         }
+    }
+}
+fn cursor(screen: &Screen) -> wire::Cursor {
+    let (row, col) = screen.cursor_position();
+    wire::Cursor {
+        row,
+        col,
+        shape: if screen.mode(Mode::ShowCursor) {
+            match screen.cursor_shape() {
+                fux_vt::CursorShape::SteadyUnderline | fux_vt::CursorShape::BlinkingUnderline => 2,
+                fux_vt::CursorShape::SteadyBar | fux_vt::CursorShape::BlinkingBar => 3,
+                _ => 1,
+            }
+        } else {
+            0
+        },
     }
 }
 fn color(c: Color, default: u32) -> u32 {
