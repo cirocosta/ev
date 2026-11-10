@@ -133,9 +133,11 @@ prompt sections, and `codemode-tool.md` replaces the tool description.
 
 ## Checks
 
-Keep each document in `docs/` at most 300 lines. Describe current behavior from
-source and tests, and update links when moving a topic. Run `make docs-check`
-after changing guides or navigation. This optional check needs uv and Python
+Aim for at most 300 lines in each document in `docs/`. A document may
+reach 500 lines, the limit the check enforces, when important information
+needs the room. Describe current behavior from source and tests, and
+update links when moving a topic. Run `make docs-check` after changing
+guides or navigation. This optional check needs uv and Python
 3.10 or later. It runs a pinned Markdown parser to check lengths, local files,
 and heading links. It does not fetch link targets. The first run may download
 the parser dependency.
