@@ -157,7 +157,7 @@ impl std::ops::Deref for Manager {
 }
 mod manager_state {
     use super::{
-        Arc, AtomicBool, AtomicU64, BTreeMap, Config, HashMap, Mutex, Session, Shared, Stamped,
+        Arc, AtomicBool, AtomicU64, Config, Environment, HashMap, Mutex, Session, Shared, Stamped,
         attach, delegation, operations, origins, peers, pods, summaries,
     };
 
@@ -188,7 +188,11 @@ mod manager_state {
         /// The environments of sessions unloaded while idle: a session's
         /// journal does not keep its environment, which can hold secrets, so a
         /// reload takes it from here. A restart loses it, as before.
-        pub(crate) environments: Mutex<HashMap<String, BTreeMap<String, String>>>,
+        pub(crate) environments: Mutex<HashMap<String, Arc<Environment>>>,
+        /// The environments sessions hold, by a hash of their content.
+        /// Sessions with equal ones, as most on one server have, hold the
+        /// same copy: a few kilobytes each, loaded or waiting above.
+        pub(crate) environment_copies: Mutex<HashMap<u64, Vec<std::sync::Weak<Environment>>>>,
         /// Bumped after anything a listing shows may have changed: a loaded
         /// session's summary or shells, or which sessions are loaded.
         pub(crate) generation: Arc<AtomicU64>,
@@ -230,6 +234,7 @@ impl Manager {
             ids: Mutex::default(),
             compute: Arc::default(),
             environments: Mutex::default(),
+            environment_copies: Mutex::default(),
             generation: Arc::default(),
             summaries_read: Arc::default(),
             dormancy: Arc::default(),
@@ -560,17 +565,10 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         // a session unloaded while idle keeps the environment it had.
-        let environment = lock(&self.environments)
-            .get(id)
-            .map_or_else(|| std::env::vars().collect(), Clone::clone);
-        let session = Session::new(
-            self,
-            journal,
-            environment
-                .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect(),
-        );
+        let kept = lock(&self.environments).get(id).cloned();
+        let environment =
+            kept.unwrap_or_else(|| self.share_environment(std::env::vars().collect()));
+        let session = Session::with_environment(self, journal, environment);
         {
             let mut owner = lock(&session.inner);
             owner.state = state;
@@ -608,6 +606,33 @@ impl Manager {
     /// waits for, such as that session's lock during a sync.
     pub(crate) fn loaded(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
+    }
+    /// The copy of `environment` that sessions with an equal one hold, or
+    /// `environment` as the first of them.
+    fn share_environment(&self, environment: Environment) -> Arc<Environment> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&environment);
+        let mut copies = lock(&self.environment_copies);
+        if let Some(copy) = copies
+            .get(&hash)
+            .into_iter()
+            .flatten()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(|copy| **copy == environment)
+        {
+            return copy;
+        }
+        // a weak reference holds its allocation: those no session holds go.
+        copies.retain(|_, held| {
+            held.retain(|copy| copy.strong_count() > 0);
+            !held.is_empty()
+        });
+        let environment = Arc::new(environment);
+        copies
+            .entry(hash)
+            .or_default()
+            .push(Arc::downgrade(&environment));
+        environment
     }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         lock(&self.stamped).loaded.insert(id.to_owned());
@@ -1160,7 +1185,7 @@ struct Inner {
     activity: String,
     decision: Option<bool>,
     answer: Option<Value>,
-    environment: BTreeMap<String, String>,
+    environment: Arc<Environment>,
     requests: context::TurnRequests,
     /// When a record was last appended or a client last claimed,
     /// subscribed, or left: an idle session unloads after a while.
@@ -1286,6 +1311,13 @@ impl Session {
             .into_iter()
             .filter_map(|s| s.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
             .collect();
+        Self::with_environment(manager, journal, manager.share_environment(environment))
+    }
+    fn with_environment(
+        manager: &Manager,
+        journal: Journal,
+        environment: Arc<Environment>,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             inner: Mutex::new(Inner {
@@ -2440,6 +2472,8 @@ impl PartialEq for Source {
 }
 
 /// Each journal's shared summary, in the order of its id, or why not.
+/// A session's environment variables.
+type Environment = BTreeMap<String, String>;
 type Described = Vec<Result<(Arc<Value>, Head)>>;
 /// The summaries alone.
 type Summaries = Vec<Result<Arc<Value>>>;

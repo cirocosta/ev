@@ -476,6 +476,39 @@ fn weak_references_upgraded_across_unloads_write_nothing_stale() {
 }
 
 #[test]
+fn sessions_with_one_environment_share_it_loaded_and_unloaded() {
+    let (root, manager, _, _) = idle_fixture();
+    let create = |environment: &str| {
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec![environment.into()],
+                settings_for_test(),
+                None,
+            )
+            .unwrap();
+        let id = text(&session.info(), "id").to_owned();
+        let environment = lock(&session.inner).environment.clone();
+        (id, environment)
+    };
+    let (first, shared) = create("SOAK=1");
+    let (_, again) = create("SOAK=1");
+    let (_, other) = create("SOAK=2");
+    assert!(Arc::ptr_eq(&shared, &again));
+    assert!(!Arc::ptr_eq(&shared, &other));
+    assert_eq!(shared["SOAK"], "1");
+    // unloaded, a session waits with the same copy, and loads with it.
+    wait(|| !manager.unload_idle(Duration::ZERO).is_empty() && manager.loaded(&first).is_none());
+    assert!(Arc::ptr_eq(&lock(&manager.environments)[&first], &shared));
+    let loaded = manager.get(&first).unwrap();
+    assert!(Arc::ptr_eq(&lock(&loaded.inner).environment, &shared));
+    drop(loaded);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_session_unloaded_again_lists_its_new_summary() {
     let (root, manager, id, _) = idle_fixture();
     wait(|| manager.unload_idle(Duration::ZERO).len() == 1);

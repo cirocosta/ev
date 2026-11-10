@@ -244,7 +244,7 @@ impl Session {
             .get_or_init(|| {
                 let (description, environment) = {
                     let owner = lock(&self.inner);
-                    (owner.state.session.clone(), owner.environment.clone())
+                    (owner.state.session.clone(), (*owner.environment).clone())
                 };
                 let cwd = PathBuf::from(text(&description, "cwd"));
                 let id = text(&description, "id").to_owned();
