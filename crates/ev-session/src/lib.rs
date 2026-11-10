@@ -1964,7 +1964,6 @@ impl Session {
         for ((_, event), line) in admitted.iter().zip(lines) {
             self.publish(owner, Arc::clone(event), line);
         }
-        self.keep_summary(owner);
         self.changed.notify_all();
         self.touch_follower();
         for (kind, _) in &admitted {
@@ -1974,6 +1973,8 @@ impl Session {
         if damaged && let Err(error) = &refused {
             Self::restore_durable(owner, error);
         }
+        // after any restore: the summary kept is of the state that stands.
+        self.keep_summary(owner);
         refused
     }
     /// Return the state to the journal's durable records. If they do not
