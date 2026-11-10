@@ -11,6 +11,12 @@ Several pages open from the sidebar's **More** menu. Its entries include
 and one **Machine: NAME** entry for each connected machine. Key bindings
 named here are defaults; [Commands](commands.md) lists and rebinds them.
 
+**Two actions on this page remove data. Archiving a session starts at
+once, with no confirmation, and removes the session's managed workspace.
+Deleting an archived session removes its history for good. Read
+[Archive a session](#archive-a-session) and
+[Delete archived sessions](#delete-archived-sessions) first.**
+
 | Surface | Open it with |
 | --- | --- |
 | Machine page | **More** > **Machine: NAME**, or a machine result in the palette |
@@ -19,8 +25,8 @@ named here are defaults; [Commands](commands.md) lists and rebinds them.
 | Memory | Inspector, machine page, or a memory notification |
 | Settings | `cmd-,`, or **More** > **Settings…** |
 | Notifications | The bell |
-| Archives | **More** > **Archives…** |
-| Archive review | `/archive`, or **Archive** in a session's menu |
+| Archives | **More** > **Archives…**, or the sidebar's **Archive** row |
+| Archive review | Opens when an archive needs a decision, or **Review this archive** in Archives |
 | Changes | `cmd-shift-c`, or `/changes` |
 | Inspector | `cmd-r` |
 | Timeline | `/timeline` |
@@ -58,10 +64,20 @@ SSH configuration. Listing hosts contacts nothing: `No hosts are contacted
 until you connect`.
 
 **Connect** checks whether ev runs on the host and does not change the
-remote machine. If ev is missing or stopped, the dialog offers **Install
-and start** or **Start Ev** as a separate step that you confirm.
+remote machine. If ev is missing or stopped, the dialog offers a separate
+step that you confirm:
+
+- **Install and start** copies the worker that ships with the viewer to
+  `~/.local/share/ev/ssh/bin/` on the host and starts it. The dialog
+  states its bounds: `No sudo, downloads or credentials copied. Existing
+  installations stay unchanged.`
+- **Start Ev** starts the server that is already installed: `No
+  installation or upgrade.`
+
 **Advanced** exposes the connection name, an SSH config path, and the
-remote socket path.
+remote socket path. A connection that succeeds is saved as an SSH worker
+in the viewer's settings file (see Settings below), where **SSH workers**
+lists it and **Remove worker** removes it.
 
 ## Projects
 
@@ -70,11 +86,24 @@ the sidebar. It is independent of repositories: the page says `Organize
 sessions. Repositories and folders are optional working-copy inputs,
 selected when writing a prompt.`
 
-On the page you create a project (**New project**), rename or describe it
-(**Save**), delete it (**Delete**, then **Confirm delete**), and bring an
-archived one back (**Restore project**). To move a conversation, open a
-session's menu and choose **Move to project...**. Only the conversation
-moves: `Working directories and files never move.`
+The catalog of projects is stored by each machine's server; with several
+machines, pick the machine first. On the page you create a project (**New
+project**), rename or describe it (**Save**), and bring an archived one
+back (**Restore project**). **Delete**, then **Confirm delete**, removes
+the project's catalog entry. It does not archive or delete the sessions
+that were in the project, and it touches no files.
+
+To move a conversation, open a session's menu and choose **Move to
+project...**. Only the conversation moves: `Working directories and files
+never move.` Only a top-level session can move, and only to a project
+that is not archived, on the machine that runs the session.
+
+**More** > **Archive selected project…** appears while the sidebar is
+filtered to one project. It lists the project's conversations on every
+connected machine (`Nothing has been archived` at that point), and after
+**Confirm frozen scope** it takes you through one archive review per
+conversation, then marks the project archived. Sessions that join the
+project after the list was captured are not included.
 
 ## Memory
 
@@ -92,11 +121,14 @@ In the panel you can:
 
 - add a fact with **Remember something** (one or two sentences);
 - edit a fact in place;
-- **Forget** a fact, and take it back with **Undo** within 10 seconds;
-- **Move to** another scope;
-- **Accept** or **Reject** a suggested fact;
-- **Restore** a forgotten fact, or **Undo** a merge that consolidation
-  applied.
+- forget a fact with the X on its row. A `Forgot` line then offers
+  **Undo** for 10 seconds. Forgetting marks the fact; it is not erased;
+- move a fact with the arrow on its row, then **Move to** and a scope;
+- **Accept** or **Reject** a suggestion from consolidation, the
+  background routine that tidies memory. A suggestion reads `Suggested:
+  Move to <scope>` or `Suggested: Forget`;
+- in a session's panel, **Restore** a fact that was forgotten since the
+  session used it, or **Undo** a merge that consolidation applied.
 
 A panel draws 40 facts and then offers **Show N more**.
 
@@ -122,55 +154,148 @@ disk since the window loaded it, the save stops with `Settings changed on
 disk. Reload before saving`.
 
 **Reload discards your unsaved edits in that tab; the button asks for a
-second click to confirm.**
+second click to confirm.** Closing Settings with unsaved edits asks
+**Keep editing** or **Discard and close**. On the Providers tab, **Log
+out** changes the machine's stored login at once, and **Remove
+connection** takes effect when you save.
 
 ## Notifications
 
-Servers raise a notification when a session needs you: an approval, a
-question, a finished or failed turn. A notification appears as a toast and
-stays in the notification center behind the bell, grouped under **Today**
-and **Earlier**. From a toast or the center you can **Approve** or
-**Deny** a tool call, answer a question, open the session, or **Dismiss**.
-**Mark all read** clears the unread state; an empty center reads `All
-caught up`.
+Servers raise a notification when a session needs you. The viewer adds
+its own entries for the outcome of an operation, such as a deletion. A
+notification appears as a toast and stays in the notification center
+behind the bell, grouped under **Today** and **Earlier**. Click one to
+open its session. The buttons depend on the kind:
+
+| Notification | Buttons |
+| --- | --- |
+| `Approval needed` | **Approve**, **Deny** |
+| `Question` | The question's options |
+| `Goal paused` | **Resume**, **Clear** |
+| `Turn failed` | **Retry**, which sends a message that asks the model to check what the turn left done and try again |
+| `Jev: not done`, `Jev: uncertain` (the goal judge; see [Plan mode](planning.md)) | **Continue**, **Dismiss** |
+| `Finished` | None |
+
+A button acts on the session at once. When another client controls the
+session, the first click only arms the button (`Another client has
+control; click again to take it`), and the second click takes control and
+acts. **Mark all read** clears the unread state on the viewer and on the
+servers; an empty center reads `All caught up`.
+
+## Archive a session
+
+Archiving closes a session and keeps its record. Start it with `/archive`,
+with **Archive** in a session's menu, with the archive icon that appears
+when you hover a session in the sidebar, or by dragging a session onto
+the sidebar's **Archive** row.
+
+**Archiving starts at once. There is no confirmation and no undo. It
+stops active work in the session and in its subagent sessions that are
+not archived yet, closes them, and removes each one's managed workspace
+(the Git checkout that ev prepared for it). The history stays.**
+
+```mermaid
+flowchart TD
+    A["/archive or an Archive control"] --> B["Stop work and close: subagents first, then the session"]
+    B --> C{"Managed workspace clean?"}
+    C -->|"yes, or none"| D["Workspace removed, tab closes"]
+    C -->|"uncommitted files or unpushed commits"| E["Workspace kept, archive review opens"]
+    E -->|"Discard changes…, Discard permanently"| D
+    E -->|"Back to chat"| F["Session stays closed, workspace stays, cleanup pending"]
+```
+
+The session's auto-generated summary, when it has one, is stored as the
+archive's summary.
+A session without a managed workspace, for example one that works in a
+directory you chose, loses no files: its directory is left alone.
+
+When the archive cannot finish, the archive review opens with the reason
+(see [Archive review](#archive-review)). Common cases:
+
+| Notice | What to do |
+| --- | --- |
+| `Workspace kept: uncommitted files or unpushed commits prevent cleanup.` | The session is already closed. **Inspect workspace** opens its files. To keep the work, commit and push it, then choose **Retry archive cleanup** in the session's menu or **Finish archive cleanup** in Archives. To drop it, discard as described below. |
+| `Another client has control. Click the archive button again to take control and archive.` | Click the archive button again. |
+
+**Discard changes… deletes work. It asks `Discard uncommitted files and
+unpushed commits permanently for MACHINE / SESSION? This cannot be
+undone.` Keep changes goes back. Discard permanently removes that one
+workspace with everything in it that was not pushed; it responds to a
+mouse click only, not to the keyboard. Each other workspace asks again.**
 
 ## Archives
 
-Archiving closes a session and keeps its record. The Archives page is the
-library of those records: `A place for work worth revisiting`. Search the
-records, select one, and choose:
+The Archives page is the library of archived sessions: `A place for work
+worth revisiting`. Type in **Search records** to filter by title,
+summary, label, machine, or repository. A row reads `Reviewed`, `Not
+reviewed`, or `Cleanup pending`. Select a record and choose:
 
 | Control | Shows or does |
 | --- | --- |
-| **Summary** | The approved summary and labels |
-| **Full record** | The session's full record |
+| **Summary** | The stored summary and labels |
+| **Full record** | The session's full conversation, read-only |
 | **Execution timeline** | The session's timeline |
-| **Start from context** | Starts a new session whose prompt cites the archived summary as reference material |
-| **Review this archive** | Opens the archive review for a record that was never reviewed |
+| **Start from context** | Opens the new-session page with a context block that cites the archived summary as reference material. Shown for a reviewed record. |
+| **Review this archive** | Opens the archive review for a record that has no summary yet |
 | **Finish archive cleanup** | Retries a workspace cleanup that did not complete |
 
-**Delete in the library permanently removes the session's history, not
-only the library entry.**
-
 A record does not depend on its workspace: `Workspace removed · Full
-session record retained`.
+session record retained`. A record of an offline machine stays listed,
+but its full record needs a connection.
+
+### Delete archived sessions
+
+**Deleting removes a session's history and attachments from its server
+for good. Nothing keeps a copy, and the library entry goes with it.**
+
+Only an archived session can be deleted. There are three ways to ask:
+
+- In Archives, check records (click a row's box, or `cmd`-click a row;
+  `shift`-click checks a range; **Select all** checks every record the
+  search shows), then click **Delete**.
+- In the sidebar, hover an archived session and click the trash icon.
+- In an archived session's menu, choose **Delete...**.
+
+Each opens a dialog, `Delete this archived session?` or `Delete N
+sessions?`, that says what goes: `Its history and attachments are removed
+for good.`, `Includes N subagents.` when subagent sessions go with it,
+and `Workspace files are not removed.` Deleting a session also deletes the
+archived subagent sessions under it. **Delete permanently** deletes;
+**Cancel**, Esc, or a click outside the dialog leaves everything as it
+was. If a session in the selection has an unsaved file draft, the dialog
+adds `Unsaved file drafts in these sessions will also be discarded.`
+
+The viewer refuses a deletion it cannot do safely and says why:
+
+| Message | Cause |
+| --- | --- |
+| `Archive the parent session before deleting its subagent` | The session's parent is not archived. |
+| `Active subagent history cannot be deleted; archive it separately first` | A subagent session under it is not archived. |
+| `Refresh all machines before deleting; a peer is offline` | A connected machine is offline and could hide a subagent session. |
+| `Its journal is damaged; repair or remove the file on the server` | The server could not read the session's record. |
 
 ## Archive review
 
-The review is the step between asking to archive a session and the
-archive itself. It shows a suggested summary and labels that you can
-rewrite (**Refresh draft** asks for a new suggestion and keeps your
-edits), and it lists what the archive covers, including subagent
-sessions.
+The archive review is a page with the summary and labels that an archive
+stores, and with the state of its workspace cleanup. It opens in three
+cases: an archive could not finish (above), you chose **Review this
+archive** or **Finish archive cleanup** in Archives, or you are archiving
+a project.
 
-**Archiving stops active work in the session and its listed descendants,
-and removes their managed workspaces after cleanup checks. The history
-stays.**
+While the record has no stored summary, you can write the summary (at
+most 16 KiB) and add up to 12 labels of at most 40 characters each.
+**Refresh draft** asks the server for a new suggestion; if you already
+edited the summary, your text is kept. **Archive session** stores the
+summary and labels and runs the same archive as above, with the same
+effect on work and workspaces: `History stays. Archiving stops active
+work and removes any managed workspaces in scope after cleanup checks.`
+The page also counts the subagent sessions in scope.
 
-A workspace with uncommitted files or unpushed commits is kept, and the
-review says so. **Discard changes…** followed by **Discard permanently**
-deletes that work for one workspace; it cannot be undone. **Cancel** or
-**Back to chat** leaves the session as it was.
+**Details** lists each workspace as `Removed:` or `Changes remain:`,
+with the error text. **Full record** and **Timeline** open the session.
+**Back to chat** leaves the page. It does not undo anything that already
+happened: a session that was closed stays closed, and a workspace that
+was removed stays removed.
 
 ## Changes
 
@@ -184,7 +309,9 @@ who changed it. Select a file and choose a view:
 | **Steps** | Each edit in order; **Show in transcript** jumps to the tool call |
 
 **Edit** opens the file in the editor; see [Documents](documents.md). A
-diff preview shows its first 10 lines, then **Show N more lines**.
+diff preview shows its first 10 lines, then **Show N more lines**. With
+the pane focused, `j` and `k` or the arrow keys pick a file, Enter
+switches between **Net** and **Steps**, and Esc closes the pane.
 
 You can review from here. **Add comment** or **Suggest edit** on a diff
 line or range creates a draft comment; comments also attach to parts of an
@@ -203,11 +330,13 @@ session loaded.
 
 ## Timeline
 
-The timeline shows where a session's time went. It has three views:
-**Chart** (operations over time), **Graph** (aggregate call time, where
-`parallel work adds`), and **Processes**. In the chart, drag to focus a
-time slice and double-click a span to zoom; **Back** and **Reset** undo
-the zoom. Selecting an operation offers **Show in transcript**.
+The timeline shows where a session's time went. It has two views:
+**Chart** (operations over time, with a **Processes** lane for the shell
+commands that ran) and **Graph** (`Aggregate call time; parallel work
+adds`). In the chart, drag to focus a time slice and double-click a span
+to zoom; **Back** and **Reset** undo the zoom. Selecting an operation
+offers **Zoom** and **Show in transcript**. **Subagent details: on** or
+**off** includes or hides the operations of subagent sessions.
 
 ## For contributors
 
@@ -232,7 +361,14 @@ All paths are under `crates/ev-view/src/`.
 - [notify.rs](../../crates/ev-view/src/notify.rs): the inbox, toasts, and
   notification center.
 - [archives.rs](../../crates/ev-view/src/archives.rs) and
-  [archive_review.rs](../../crates/ev-view/src/archive_review.rs).
+  [archive_review.rs](../../crates/ev-view/src/archive_review.rs): the
+  library and the review page.
+  [root/archive_review.rs](../../crates/ev-view/src/root/archive_review.rs)
+  sends the archive requests, children first;
+  [root/delete.rs](../../crates/ev-view/src/root/delete.rs) plans,
+  confirms, and sends deletions; and
+  [root/project_archive.rs](../../crates/ev-view/src/root/project_archive.rs)
+  archives a project.
 - [changes.rs](../../crates/ev-view/src/changes.rs),
   [session/changing.rs](../../crates/ev-view/src/session/changing.rs),
   [diff.rs](../../crates/ev-view/src/diff.rs),
