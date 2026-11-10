@@ -413,7 +413,13 @@ fn subagent(app: &App, info: &Value) -> Result<(), ServerError> {
     if parent.is_empty() {
         return Ok(());
     }
-    let parent = app.sessions.describe(parent).ok();
+    let parent = match app.sessions.describe(parent) {
+        Ok(parent) => Some(parent),
+        // a deleted parent's notification was forgotten with it: a child
+        // that outlives it must not raise it again.
+        Err(error) if error.code == ev_session::ErrorCode::NotFound => return Ok(()),
+        Err(_) => None,
+    };
     let slot = format!("subagents/{}", text(&info["parent"], "session"));
     let previous = app.notifications.projection_previous(&slot)?;
     if let Some(next) = child_notification(info, parent.as_ref(), previous.as_ref()) {
