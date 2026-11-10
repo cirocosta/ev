@@ -65,7 +65,13 @@ impl Key {
             _ => typed(self)?,
         };
         if control {
-            Some(control_text(text))
+            // meta applies on top of control: ctrl-alt-e is ESC then ^E.
+            let folded = control_text(text);
+            Some(if alt {
+                [&[0x1b][..], &folded].concat()
+            } else {
+                folded
+            })
         } else {
             Some(prefixed(&text, alt))
         }
@@ -177,6 +183,11 @@ fn editing(name: &str, count: u8, application_cursor: bool) -> Option<Vec<u8>> {
     }
     Some(if count == 1 {
         format!("\x1b[{number}~").into_bytes()
+    } else if (11..=14).contains(&number) {
+        // held with a modifier, f1..f4 keep their letter, as xterm's
+        // terminfo describes them; the numbered form names no key there.
+        let letter = (b'P' + (number - 11)) as char;
+        format!("\x1b[1;{count}{letter}").into_bytes()
     } else {
         format!("\x1b[{number};{count}~").into_bytes()
     })
@@ -206,6 +217,9 @@ mod tests {
             ("f5", 0, "\x1b[15~"),
             ("f1", 0, "\x1bOP"),
             ("right", 4, "\x1b[1;5C"),
+            ("e", 6, "\x1b\x05"),
+            ("f1", 1, "\x1b[1;2P"),
+            ("f5", 1, "\x1b[15;2~"),
             ("é", 0, "é"),
         ] {
             assert_eq!(
