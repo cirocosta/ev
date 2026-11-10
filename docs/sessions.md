@@ -30,7 +30,7 @@ prints the answer, and exits. Both take the session flags:
 | `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
 | `--permissions MODE` | `full-access` or `ask`. Fixed for the life of the session. | `full-access` |
 | `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
-| `--id ID` | A session to retry (with `--input`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
+| `--id ID` | A session to retry (with `--input`, `--pod`, or `--on`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
 | `--compact=false` | Shows expanded tool output in the terminal client. | Compact |
 | `--remote NAME` | Uses another server; see [Remote work](remote.md). | The local server |
 | `--pod`, `--on`, `--image` | Run the session's tools in a pod: a container, a Kubernetes pod, or a directory on another machine; see [Remote work](remote.md). | None |
@@ -119,8 +119,10 @@ header:
 ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE
 ```
 
-`PARENT` is the ID of the session that started this one as a subagent, or
-`-`; see [Subagents](subagents.md). `UPDATED` is in your local time zone,
+`MACHINE` is the server that holds the session; for a pod session, the
+pod's context follows it after a `/`. `PARENT` is the ID of the session
+that started this one as a subagent, or `-`; see
+[Subagents](subagents.md). `UPDATED` is in your local time zone,
 as month-day and hour:minute. Within a machine, the most recently updated
 session comes first. `TITLE` is the session's title, or else the first
 line of its first input.
@@ -181,9 +183,9 @@ have and no `--remote`, ev also looks on the other machines your server
 knows.
 
 `--provider`, `--model`, and `--effort` change the setting from the next
-turn. `--permissions`, `--input`, and `--id` are refused: an existing
-session keeps its permission mode and its directory. A closed session
-cannot be resumed.
+turn. `--permissions`, `--input`, `--id`, and the pod flags are refused:
+an existing session keeps its permission mode and its directory. A closed
+session cannot be resumed.
 
 Resuming does not stop a running turn. Press Esc in the client to
 interrupt it.
@@ -208,7 +210,8 @@ the session's status is STATUS; ev ask --id needs it idle; ev resume ID shows it
 ```
 
 `--provider`, `--model`, and `--effort` apply here as they do for
-`ev resume`. `--cwd` and `--permissions` are refused. Without `--id`,
+`ev resume`. `--cwd` and `--permissions` are refused, so `last` always
+means the latest session of the current directory. Without `--id`,
 `ev ask` always creates a new session, and prints its ID on standard
 error as `ev: session ID`.
 

@@ -66,7 +66,8 @@ make install
 Set `BINDIR` to install somewhere else, and make sure that directory is on
 your `PATH`. On macOS it also builds the viewer and installs it as
 `~/Applications/ev.app`; set `APPDIR` to change that directory, or run
-`make install INSTALL_VIEW=` to install only the CLI.
+`make install INSTALL_VIEW=` to install only the CLI. On Linux it installs
+only the CLI. `ev version` prints the installed build.
 
 ## First session
 
