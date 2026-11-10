@@ -26,16 +26,20 @@ is why closing a client does not stop the work.
 
 ## What you get
 
-- Sessions that outlive their clients: start in the terminal, detach, and
-  resume later from the terminal or the viewer.
-- A native macOS viewer with tabs and columns for several sessions side by
-  side, drawn with ev's own UI framework.
-- Tools for the model: files, shell, a browser, desktop control, and
-  external tools through the Model Context Protocol (MCP).
-- Subagents: a session can delegate bounded work to child sessions.
-- Work on other machines, in Docker containers, or in Kubernetes pods,
-  with the session still owned by your server.
-- Git inputs that give each session its own checkout.
+- [Sessions](docs/sessions.md) that outlive their clients: start in the
+  terminal, detach, and resume later from the terminal or the viewer.
+- A native macOS [viewer](docs/ev-view/README.md) with tabs and columns
+  for several sessions side by side, drawn with ev's own UI framework.
+- [Tools](docs/tools.md) for the model: files, shell, a browser,
+  [desktop control](docs/computer.md), and external tools through the
+  Model Context Protocol ([MCP](docs/mcp.md)).
+- [Subagents](docs/subagents.md): a session can delegate bounded work to
+  child sessions.
+- Work on [other machines](docs/remote.md), in Docker containers, or in
+  Kubernetes pods, with the session still owned by a server you run.
+- Git [inputs](docs/sessions.md#inputs) that give each session its own
+  checkout.
+- [Memory](docs/memory.md): short facts that later sessions start with.
 
 | Component | Platforms |
 | --- | --- |
@@ -90,13 +94,16 @@ the account that runs the server.**
 
 ## Documentation
 
-[Documentation](docs/README.md) lists every guide. It separates guides for
-using ev from guides for working on its code.
+[Getting started](docs/getting-started.md) explains the concepts and walks
+through a first session. [Documentation](docs/README.md) lists every
+guide: using ev, the desktop viewer, the HTTP API, and working on the
+code.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change the code. The
-main checks are:
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change the code, and
+[Architecture](docs/architecture.md) for a map of it. The main checks
+are:
 
 ```sh
 make fmt check test
