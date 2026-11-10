@@ -1,0 +1,299 @@
+# Session tools
+
+A tool is a function that the model can call during a turn: read a file,
+run a command, open a web page. ev offers each session a fixed set of
+tools, checks every call against the session's permission mode, runs it,
+and records the call and its result in the session's journal. You do not
+call tools yourself. You ask for work, and the model picks the tools:
+
+```sh
+ev --permissions ask "run the tests and fix the first failure"
+```
+
+With `--permissions ask`, ev stops before each command or file change and
+shows what the call does, for example `run cargo test in /home/me/project`
+(an example), and waits for your answer.
+
+**Tools are not sandboxed. They run with the access of the account that
+runs the ev server, in either permission mode. Sessions start in
+`full-access` unless you pass `--permissions ask`.**
+
+## Tool availability
+
+| Tool | What it does | Offered |
+| --- | --- | --- |
+| `shell` | Runs a bash command; polls, stops, and lists background processes | Always |
+| `experiment` | Runs a bash command with a stated hypothesis and expected observation | Always |
+| `read_file` | Reads numbered UTF-8 lines; 200 lines by default, 2000 at most | Always |
+| `write_file` | Creates or atomically replaces a file, creating parent directories | Always |
+| `edit_file` | Replaces one exact occurrence of a string, or applies an ordered list of such edits, all or none | Always |
+| `glob_files` | Lists files that match a glob | Always |
+| `grep_files` | Searches UTF-8 files with a regular expression | Always |
+| `plan` | Replaces the task plan that clients show | Always |
+| `codemode` | Runs a small program that composes other tools; see [Code mode](#code-mode) | Always |
+| `session_self`, `session_list`, `session_read`, `session_send`, `session_attention`, `session_context` | Inspect this session and other sessions, and send them mail; see [Subagents](subagents.md) | Always |
+| `skill` | Reads an installed skill; see [Skills](#skills) | When the session found at least one skill |
+| `ask` | Asks you one to four questions and waits | Sessions that are not subagents |
+| `memory` | Keeps short durable facts; see [Memory](memory.md) | Unless memory is turned off |
+| `subagent` | Delegates a task to a child session; see [Subagents](subagents.md) | Not in a pod |
+| `present_plan` | Presents the saved plan draft for your review; see [Plan mode](ev-view/planning.md) | Not in a pod |
+| `browser` | Drives a private headless Chrome; see [Browser](#browser) | Not in a pod |
+| `computer` | Controls native desktop windows | Not in a pod |
+| `record` | Records a region of the main display to a video file (macOS only) | Not in a pod |
+| `view_artifact` | Shows the model a PNG, JPEG, or GIF from the session directory | Not in a pod |
+| `mcp_search`, `mcp_select_tool` | Find and enable tools from external servers | Not in a pod |
+| `decide`, `verify_claim`, `rank_evidence` | Ask the Decisions model for a typed second opinion; see [ev decide](decide.md) | Not in a pod, and only when a Decisions provider with a key is configured |
+| `report_bug` | Queues an investigation of a suspected ev defect | Not in a pod |
+
+The `computer` tool has its own guide, [Computer control](computer.md).
+The Model Context Protocol (MCP) tools are covered in [MCP servers](mcp.md).
+
+Two things change the set.
+
+**Where the session runs.** Most sessions run their tools on the server
+machine, in the session's working directory. A pod session runs them
+elsewhere: in a Docker container, a Kubernetes pod, or on a machine over
+SSH (see [Remote work](remote.md)). There, the shell and file tools run
+inside the pod's working directory. The tools marked "Not in a pod" act on
+the server machine itself, so a pod session does not get them.
+
+**The provider.** The table describes sessions whose provider lets ev run
+the tool loop. A provider connection that uses the `claude` adapter is
+different: Claude Code runs its own Read, Edit, Write, Bash, and search
+tools on the server, and ev offers none of the tools above. ev still
+applies the permission mode to each of Claude's tool calls. Such a
+provider cannot work in a pod; the turn fails with "Claude runs its own
+tools on the server, so it cannot work in a pod; choose another provider
+for this session". See [Providers](providers.md).
+
+**`report_bug` can publish.** It queues an investigation of the session's
+recorded evidence that may open an issue in the public `cirocosta/ev`
+repository through the `gh` command on the server. In `ask` mode you
+approve the report first. In `full-access` mode you are not asked.
+
+## Permission checks and approvals
+
+Before a call runs, ev asks the tool what the call would change. A call
+that changes nothing runs at once. A call with an effect runs at once in
+`full-access` mode. In `ask` mode, ev records an approval request that
+names the effect and waits for your decision.
+
+| Call | Effect shown for approval |
+| --- | --- |
+| `shell` or `experiment` that runs a command | `run COMMAND in DIRECTORY` |
+| `shell` with `action: "stop"` | `stop ID` |
+| `write_file` | `write PATH` |
+| `edit_file` | `edit PATH`, plus `(a link to TARGET)` when the path is a symbolic link |
+| `browser` actions that act on a page | `browser ACTION URL SELECTOR TAB` |
+| A selected MCP tool | `call MCP tool TOOL on SERVER` |
+| `record` | `record region X,Y WxH for N s into .agi.local/computer-recordings/` |
+| `report_bug` with a new report | The investigation and possible public issue |
+
+These never ask: `read_file`, `glob_files`, `grep_files`, `plan`, `skill`,
+`view_artifact`, `mcp_search`, `mcp_select_tool`, the Decisions tools,
+`memory`, `subagent`, `shell` with `poll` or `list`, and the `browser`
+actions `snapshot`, `wait`, `read`, `screenshot`, `tabs`, `console`, and
+`errors`. A subagent needs no approval to start because the child session
+inherits the parent's permission mode and asks for its own approvals.
+
+In the terminal, the prompt changes to `approve [y/N]> `. `y` or `yes`
+approves; an empty line, `n`, or `no` declines. When you decline, the
+model receives "the user declined this action; do not retry it unchanged"
+with a reminder that reads still work. If the turn ends before you
+decide, the request is recorded as declined. `ev ask` runs without anyone
+to answer, so it refuses each request and prints
+`ev: refused TOOL: no one attends this session to approve it`.
+
+The session tools follow a separate policy, `approvals.sessions`, which
+can require your approval even in `full-access` mode. See
+[Subagents](subagents.md).
+
+## How calls run
+
+ev runs the calls of one model response in order. A call to a tool that
+the session does not offer fails without running. Consecutive calls that
+only read (`read_file`, `glob_files`, `grep_files`, `skill`, and `shell`
+with `list` or `poll`) run together, up to four at a time. Every other
+call runs alone, after its approval.
+
+A result holds at most 64 KiB of text. A longer result keeps its start
+and end, with `[N bytes omitted]` in the middle.
+
+## Shell and background processes
+
+`shell` runs `bash` in its own process group, in the session's working
+directory unless the call gives `cwd`. A call waits for the command for
+`yield_ms` milliseconds: 10000 by default, 30000 at most. If the command
+is still running then, the call returns with `running: true`, an `id`
+such as `sh1`, and the output so far. The process keeps running in the
+background.
+
+| Action | What it does |
+| --- | --- |
+| `run` | Starts `command`. This is the default when `command` is given. |
+| `poll` | Returns the output produced since the last observation of `id`, waiting up to `yield_ms`. |
+| `stop` | Sends `SIGTERM` to the process group, waits up to 2 seconds, then sends `SIGKILL`. `force: true` sends `SIGKILL` at once. |
+| `list` | Lists the session's process handles. |
+
+Background processes belong to the session and outlive the turn that
+started them. They end when the session closes or unloads, or when the
+server stops. A session with a running process, with process output that
+nothing has read, or with an open browser does not unload.
+
+| Limit | Value |
+| --- | --- |
+| Processes running at once | 8; a ninth fails with "8 shell processes are running; stop one first" |
+| Handles kept | 32; older finished ones are evicted, read ones first |
+| Unread output kept for one process | 1 MiB; past that the middle is dropped |
+
+`experiment` runs a command the same way and shares the same handles. It
+also requires `hypothesis` and `expected`, each 1 to 2000 characters, so
+the journal records what the model expected before it saw the output.
+
+## Skills
+
+A skill is a directory with a `SKILL.md` file: reusable instructions for
+one kind of task, plus any files the instructions refer to. A YAML header
+gives the name and description that the model sees. Without a `name`, the
+directory name is used.
+
+```text
+---
+name: release-notes
+description: Draft release notes from merged pull requests.
+---
+Steps the model follows, in Markdown.
+```
+
+ev discovers skills once, when the session is created, and stores the
+catalog in the session. A skill that you add later appears in new
+sessions only. It looks in these places:
+
+1. `~/.ev/skills` (`$EV_HOME/skills` when `EV_HOME` is set).
+2. In the working directory and in each directory above it, stopping
+   before your home directory: `.ev/skills`, `.agents/skills`,
+   `.codex/skills`, `.claude/skills`, `.opencode/skills`, `.claw/skills`,
+   `.fx/skills`, and `skills`.
+
+A session whose working directory ev manages (a server-owned workspace or
+a [volume](volumes.md)) searches only the working directory itself in
+step 2, and skips a skill that resolves outside it with the warning
+"repository skill escapes the workspace; remove the symlink".
+
+Under each of those directories, ev searches for `SKILL.md` files up to
+four directory levels down, skipping `.git` and `node_modules`. Two
+skills can have the same name. A file found through two paths counts
+once. Discovery problems do not stop the session; each one is added to the
+session's instructions as `Skill discovery warning (skipped): ...`.
+
+Skills load in two ways:
+
+- The session's instructions list each skill's name, description, and the
+  exact path of its `SKILL.md`. When a skill fits the task, the model
+  calls `skill` with that path as `location` and receives the file. It
+  passes `resource`, a path relative to the skill directory, to read
+  another file of the skill. Reads cannot leave the skill directory.
+- You write `$name` in a message, for example `$release-notes`. ev adds
+  that skill's `SKILL.md` to the conversation before the turn starts. A
+  name that matches two skills fails the turn with an error that ends in
+  `is ambiguous; use the skill tool with an exact location`. One turn can
+  name at most 16 skills and load at most 1 MiB of them.
+
+A skill file must be a regular UTF-8 file of at most 65536 bytes. A skill
+is text for the model. It cannot grant permissions: its tool calls go
+through the same checks as any other call.
+
+## Code mode
+
+Code mode is the `codemode` tool. The model writes one expression in a
+small Lisp-like language, and ev evaluates it on the server. The program
+calls other tools, filters and combines their data, and returns only its
+final value. This keeps large intermediate output, such as a whole JSON
+file, out of the conversation.
+
+```text
+(let reply (call "read_file" {"path":"rows.json"})
+     rows (json (get reply "data" "content"))
+     {"count":(len rows) "sum":(sum row rows (get row "n"))})
+```
+
+Each `call` runs one tool and returns `{"text":..., "data":...}`. Calls
+run one after another, and each goes through the same permission check as
+a direct call, so in `ask` mode you approve each command or write inside
+a program. A failed or declined call stops the program. Effects that
+already happened are not rolled back, and the error lists the calls that
+completed.
+
+A program cannot call `codemode`, `plan`, `present_plan`, `ask`,
+`subagent`, `memory`, `report_bug`, or the `session_*` tools.
+
+| Limit | Value |
+| --- | --- |
+| Program source | 64 KiB |
+| Evaluation steps | 16 million |
+| Values | 1 million |
+| Data held | 64 MiB |
+| Tool calls per program | 32 |
+| Arguments of one call | 8 MiB |
+| Structured data of one call | 2 MiB; a finished shell command is exempt |
+| Result | 1 MiB; over 64 KiB the middle is dropped |
+| Wait for a `shell` command | 30000 ms by default and at most; `yield_ms` under 100 is rejected |
+
+Inside a program, `read_file` returns the whole file as exact text rather
+than 200 numbered lines. A command that is still running when its wait
+ends fails the call and stops the program; the command keeps running, and
+the error names the `id` to poll or stop.
+
+Two forms relax the serial rule for local files. `try-call` continues
+past a failed `read_file`, `write_file`, `edit_file`, `glob_files`, or
+`grep_files`. `defer` and `resolve` run reads and searches up to four at
+a time. Pod sessions reject both. The tool's description in
+[codemode/mod.rs](../crates/ev-tools/src/codemode/mod.rs) is the language
+reference.
+
+## Browser
+
+The `browser` tool gives each session a private headless Chrome for
+testing `http://` and `https://` pages, including `localhost`. Nothing
+starts until the first `open` or `tab_new` call. That call launches
+Chrome with a new temporary profile, a 1280x720 window, the session's
+working directory, and the session's environment. `close` ends the
+browser and removes its state; the next `open` starts a fresh one.
+
+ev looks for the Chrome binary in this order:
+
+1. `EV_BROWSER_CHROME` in the session's environment, which must be an
+   absolute path to an executable file.
+2. `google-chrome`, `chromium`, `chromium-browser`, or `chrome` in the
+   absolute directories of the session's `PATH`.
+3. On macOS, `/Applications/Google Chrome.app` and
+   `/Applications/Chromium.app`.
+
+Otherwise the call fails with "install Chrome or Chromium on the session
+PATH, or set EV_BROWSER_CHROME to an absolute executable path".
+
+| Actions | Purpose |
+| --- | --- |
+| `open`, `back`, `forward`, `reload` | Navigate the active tab |
+| `snapshot`, `read`, `screenshot`, `console`, `errors` | Observe the page: its accessibility tree with `@ref` handles, its text, an image of the viewport, console messages, page errors |
+| `click`, `fill`, `select`, `press`, `scroll` | Act on an element, named by a snapshot `@ref` or a CSS selector |
+| `wait` | Wait for exactly one of a CSS selector, text, or a URL; 10000 ms by default, 30000 at most |
+| `tabs`, `tab_new`, `tab_switch`, `tab_close` | Manage tabs; 32 at most |
+| `viewport` | Resize to a width and height between 240 and 2560 |
+| `close` | End the browser |
+
+Text observations hold at most 32 KiB, and a screenshot at most 8 MiB. A
+navigation that starts a download fails instead of saving the file. Page
+content is untrusted input: the model is told to treat it as data, and
+the permission check still applies to every action that changes a page.
+
+## Related
+
+- [Sessions](sessions.md): starting sessions and choosing `--permissions`
+- [Subagents](subagents.md): child sessions and the session tools
+- Source: [schemas.rs](../crates/ev-tools/src/schemas.rs),
+  [integrations.rs](../crates/ev-tools/src/integrations.rs),
+  [shell.rs](../crates/ev-tools/src/shell.rs),
+  [skills.rs](../crates/ev-tools/src/skills.rs),
+  [runtime.rs](../crates/ev-session/src/runtime.rs),
+  [ev-browser](../crates/ev-browser/src/lib.rs)
