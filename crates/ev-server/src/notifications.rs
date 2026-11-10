@@ -87,15 +87,15 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
                         if let Err(error) = refresh(&app, &info, enabled) {
                             eprintln!("ev: notifications: {error}");
                         }
-                        for child in children.of(&id) {
-                            if let Ok(info) = app.sessions.describe(&child) {
-                                let _ = subagent(&app, &info);
-                            }
+                        if let Err(error) = subagents(&app, &info, &children.of(&id)) {
+                            eprintln!("ev: notifications: {error}");
                         }
                     }
                     Err(error) if error.code == ev_session::ErrorCode::NotFound => {
                         children.forget(&id);
                         let _ = app.notifications.forget(&format!("session/{id}"));
+                        // what its children finished is of no session now.
+                        let _ = app.notifications.forget(&format!("subagents/{id}"));
                     }
                     Err(error) => eprintln!("ev: notifications: {error}"),
                 }
@@ -382,6 +382,31 @@ impl Children {
             .get(id)
             .map_or_else(Vec::new, |children| children.iter().cloned().collect())
     }
+}
+/// Notes which of `parent`'s children finished, when the parent changed.
+/// Nothing is raised while the parent works, so its children are read
+/// only once it is idle or closed, and then they share one read of what
+/// was raised before and one write: a parent of thousands otherwise paid
+/// for each child squared on every event, and a write per child.
+fn subagents(app: &App, parent: &Value, children: &[String]) -> Result<(), ServerError> {
+    if children.is_empty() || !matches!(text(parent, "status"), "idle" | "closed") {
+        return Ok(());
+    }
+    let slot = format!("subagents/{}", text(parent, "id"));
+    let mut raised = app.notifications.projection_previous(&slot)?;
+    let mut changed = false;
+    for child in children {
+        if let Ok(info) = app.sessions.listed(child)
+            && let Some(next) = child_notification(&info, Some(parent), raised.as_ref())
+        {
+            raised = Some(next);
+            changed = true;
+        }
+    }
+    if changed {
+        app.notifications.set(&slot, raised)?;
+    }
+    Ok(())
 }
 fn subagent(app: &App, info: &Value) -> Result<(), ServerError> {
     let parent = text(&info["parent"], "session");
