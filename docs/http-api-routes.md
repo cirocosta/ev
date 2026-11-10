@@ -1,0 +1,263 @@
+# HTTP API routes
+
+This page lists every route of the ev server's HTTP API, grouped by
+resource. Read [HTTP API](http-api.md) first: it explains how to reach
+the server, the `X-Ev-Client` header, the error format, and event
+streams. To check that a server answers:
+
+```sh
+sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+curl --unix-socket "$sock" http://localhost/v1/info
+```
+
+The table of record is `table()` in
+[routes.rs](../crates/ev-server/src/routes.rs). The first matching route
+wins, and a request is matched and admitted before its body is read.
+
+## How to read the tables
+
+`{id}` and similar names are path parameters. The **Access** column uses
+these values:
+
+| Access | `X-Ev-Client` required | Listeners |
+| --- | --- | --- |
+| open | No | All |
+| open, local | No | Unix socket only |
+| client | Yes | All |
+| local | Yes | Unix socket only |
+
+A local route called over TCP or the tailnet answers `403` with
+`perform this operation on the executing machine`. Local routes read or
+change things that belong to the server's own machine and account:
+provider credentials, SSH configuration, cluster listings, and Model
+Context Protocol (MCP) server definitions.
+
+Unless a row says otherwise, a route with a body takes a JSON object of
+at most 2 MiB and refuses unknown fields, and a route without a body
+ignores one. The server runs at most 256 blocking handlers at once; more
+requests wait.
+
+## Server
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, and a `host` report. |
+| `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
+| `GET /v1/server/machine` | client | Health report of the server's machine. |
+| `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
+| `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
+| `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
+
+## Providers and models
+
+See [Providers](providers.md) for what the settings mean.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/models` | client | The provider catalog: providers, their models, and efforts. |
+| `GET /v1/providers/metrics` | client | Provider request metrics. `?window=` is `15m` (default) or `1h`. |
+| `GET /v1/providers/settings` | client | Provider settings with a `revision`. `can_manage` is true only on the Unix socket. |
+| `PUT /v1/providers/settings` | local | Replaces the provider configuration. Body: `revision`, `config`. |
+| `PUT /v1/providers/defaults` | client | Replaces the default role assignments. Body: `revision`, `defaults`. |
+| `PUT /v1/providers/{name}/credentials` | local | Sets a provider's credential. Body: `revision`, `source`, `key`. |
+| `DELETE /v1/providers/{name}/credentials` | local | Logs the provider out. Body: `revision`. |
+
+The settings writes are compare-and-swap: send the `revision` that you
+read, and a stale one answers `409`. A malformed body answers `400` with
+`invalid provider settings request` and no detail, so that an error
+never echoes a credential.
+
+## Sessions
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/sessions` | client | All sessions, as one JSON array. Returns an `ETag`; `If-None-Match` answers `304`. |
+| `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. See below. |
+| `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. |
+| `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
+| `GET /v1/sessions/{id}/events` | client | The event stream. `?after=N` is the cursor. NDJSON. |
+| `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`. A repeat succeeds. |
+| `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
+| `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
+| `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
+| `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
+| `GET /v1/sessions/{id}/changes` | client | Files the session changed, as `{"files": [...]}`. |
+| `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
+
+`POST /v1/sessions` body fields, all optional except `id`:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Client-chosen session id: 32 lowercase hexadecimal characters. |
+| `cwd` | Working directory on the server. Defaults to the server's own. A leading `~` expands to the server account's home. |
+| `provider`, `model`, `effort` | Override the server defaults. |
+| `permissions` | `full-access` or `ask`. |
+| `general` | `true` for a session without a directory of its own; `cwd` and `parent` are then refused. |
+| `project_id` | The work project to group the session under. |
+| `env` | Environment as `NAME=value` strings. Honored only on the Unix socket; other callers get the server's environment. |
+| `parent` | Links a child session to its parent: `session`, `machine`, `call`. |
+
+**`permissions` defaults to the server's default, which is `full-access`
+unless configured otherwise. Pass `"permissions": "ask"` if the session
+must ask before it runs commands or changes files.**
+
+## Session files
+
+These routes read and write the session's working directory. `path` is a
+query parameter, relative to that directory. The skill variants take a
+second query parameter, `skill`, the location of an installed skill, and
+operate on that skill's directory instead.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with `git_head` when the file is in a Git work tree. |
+| `PUT /v1/sessions/{id}/file` | client | Saves a text file. Body: `path`, `content`, `version`, `git_head`; at most 6 MiB plus 64 KiB. A `version` that is no longer current answers `409`. |
+| `GET /v1/sessions/{id}/files` | client | One directory's entries (`name`, `directory`). At most 2000 entries; `truncated` says when more exist. |
+| `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
+| `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |
+| `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
+| `POST /v1/sessions/{id}/blobs` | client | Uploads an attachment for `input.submit`. The body is the raw bytes, at most 16 MiB. The response includes `ref`, the SHA-256 of the bytes. |
+| `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
+| `GET /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
+| `PUT /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
+| `GET /v1/sessions/{id}/skill/files` | client | As `files`, inside a skill. |
+| `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
+| `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
+
+## Terminals
+
+A terminal is a shell that the server runs in a session's working
+directory. See [Terminal tab](ev-view/terminal.md).
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `POST /v1/terminals` | client | Starts a terminal. Body: `id`, `session`, `size` (`cols`, `rows`). A closed session answers `410`. |
+| `GET /v1/terminals` | client | Live terminals, as `{"terminals": [...]}`. |
+| `GET /v1/terminals/{id}` | client | One terminal: `id`, `session`, `cwd`, `exited`. |
+| `GET /v1/terminals/{id}/attach` | client | Upgrades the connection to a WebSocket that carries the terminal's input and output. Requires an HTTP/1.1 upgrade. |
+| `DELETE /v1/terminals/{id}` | client | Closes the terminal and ends its shell. |
+
+The server holds at most 32 terminals and 128 attachments at once; past
+either limit it answers `409`. Terminals do not survive a server restart.
+The binary frame format is defined in
+[terminal.rs](../crates/ev-protocol/src/terminal.rs).
+
+## Work projects
+
+A work project groups sessions. It is a label, independent of any
+directory or repository.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/projects` | client | The project catalog. |
+| `PUT /v1/projects/{id}` | client | Creates or updates a project. Body: `definition` (`id`, `name`, optional `description`, `archived`) and `previous`, the definition that you read, or `null` to create. |
+| `DELETE /v1/projects/{id}` | client | Removes a project. Body: `previous`. |
+
+`previous` makes both writes compare-and-swap. The `id` in the body must
+match the path.
+
+## Memory
+
+Memory holds durable facts at three levels: `session`, `project`, and
+`machine`. See [Memory](memory.md). Every route in this table answers
+`404` with `memory is off on this server` when memory is disabled.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/memory/facts` | client | Facts. Give `?session=ID` for everything a session sees, or `?level=project` or `machine` with `?scope=`. `?all=1` includes forgotten facts. |
+| `POST /v1/memory/facts` | client | Adds a fact. Body: `level`, `scope`, `text`, `tags`, `pinned`, `force`. |
+| `PATCH /v1/memory/facts/{id}` | client | Edits, moves, or forgets a fact. Body: any of `text`, `tags`, `pinned`, `forgotten`, `level`, `scope`, `verify`, `reason`, `session`. |
+| `POST /v1/memory/facts/{id}/revert` | client | Returns a fact to its version at time `to`. Body: `to`, `session`, `reason`. |
+| `GET /v1/memory/facts/{id}/history` | client | The fact's versions. `?session=ID` adds the versions that the session keeps. |
+| `GET /v1/memory/proposals` | client | Open proposals to forget or promote a fact. |
+| `PUT /v1/memory/proposals/{id}/decision` | client | Accepts or rejects a proposal. Body: `accept`. The same decision again returns the recorded one; the opposite answers `409`. |
+| `GET /v1/memory/digest` | client | Per-project digests. |
+| `GET /v1/memory/versions` | client | Versions of one project's facts. `?project=`. |
+| `GET /v1/memory/watch` | client | NDJSON stream of fact versions after `?after=N`, then live changes. |
+
+## Peers
+
+Peer routes let sessions find and message each other. They read
+committed logs without loading or waking a session.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/peers` | client | A page of sessions as peers. `?after=`, `?limit=` (1 to 20, default 10). |
+| `GET /v1/peers/{id}` | client | A page of one session's records. `?after=`, `?limit=` (0 to 20, default 10). |
+| `POST /v1/peers/{id}/mail` | client | Delivers mail to session `id`. Body: `id`, `key`, `from`, `to`, `text`, `evidence`. `to.session` must equal the path. |
+
+## Volumes
+
+A volume is a directory that the server owns and can give to a session.
+See [Volumes](volumes.md). A volume handle is 32 or 64 lowercase
+hexadecimal characters.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/volumes` | client | All volumes, as `{"volumes": [...]}`. |
+| `GET /v1/volumes/{handle}` | client | One volume. |
+| `PUT /v1/volumes/{handle}` | client | Creates the volume from a tar stream in the request body. At most 16 GiB; fails if no bytes arrive for one minute. Uploading a handle that already exists returns it. |
+| `DELETE /v1/volumes/{handle}` | client | Removes the volume. |
+| `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
+| `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
+| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
+
+Over the network, `POST /v1/volume-sessions` refuses an input that
+copies the server's own files (a `directory`, or a `repository` given as
+an absolute path or a `file://` URL) with `403`, and ignores `env`. The
+two streaming routes report their outcome in the last NDJSON frame, not
+in the HTTP status; at most 64 such jobs and volume transfers run at
+once.
+
+## Notifications and voice
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/notifications/events` | client | NDJSON stream: a `snapshot` of current notifications, then changes. |
+| `POST /v1/notifications/read` | client | Marks notifications read. Body: `ids` and `all`. |
+| `POST /v1/notifications/{id}/act` | client | Runs one of a notification's actions. Body: `state` and `action` as the notification shows them, a client-chosen `key` (32 lowercase hex), and optional `claim`. |
+| `GET /v1/voice` | local | The voice service's state. |
+| `PATCH /v1/voice` | local | Starts, stops, mutes, or unmutes voice. Body: exactly one of `active` or `muted` (booleans), plus optional `machine` and `session`. |
+| `GET /v1/voice/events` | local | NDJSON stream: a `state` frame, then changes. |
+
+The `key` of `act` makes a retry safe: the same key for the same action
+succeeds without running it twice, and the same key for another action
+answers `409`. If the notification's `state` changed since you read it,
+the server answers `409` with
+`the notification changed; act on its current state`.
+
+## MCP servers
+
+These routes manage MCP server definitions; see [MCP servers](mcp.md).
+Each takes an optional `?cwd=` that names the workspace whose
+configuration to use; the default is the server's working directory.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/mcp-servers` | client | Usable servers. A network caller sees no fingerprints and no error detail. |
+| `POST /v1/mcp-servers/probe` | local | The same list plus `health`, from connecting to each server, within 20 seconds. |
+| `GET /v1/mcp-servers/{name}` | local | One server's entry and definition. |
+| `PUT /v1/mcp-servers/{name}` | local | Adds a server. The body is its definition. |
+| `PATCH /v1/mcp-servers/{name}` | local | Enables or disables it. Body: `enabled`. |
+| `DELETE /v1/mcp-servers/{name}` | local | Removes it. |
+| `PUT /v1/mcp-servers/{name}/trust` | local | Approves or rejects a project server's exact definition. Body: `fingerprint`, `approved`. |
+
+## SSH
+
+These routes set up servers on machines reached over SSH; see
+[Remote servers](remote.md).
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/ssh/aliases` | local | Host aliases from `~/.ssh/config` and `/etc/ssh/ssh_config`. |
+| `POST /v1/ssh/operations` | local | Begins an operation and answers `202`. Body: `id`, `host`, `config`, `socket`, `action`, `previous`. An `id` reused for another request answers `409`. |
+| `GET /v1/ssh/operations/{id}` | local | The operation's current state. |
+| `DELETE /v1/ssh/operations/{id}` | local | Cancels the operation. |
+
+## Related
+
+- [HTTP API](http-api.md)
+- [Session commands](http-api-commands.md)
+- The official client, which calls each of these routes:
+  [ev-client](../crates/ev-client/src/lib.rs)
