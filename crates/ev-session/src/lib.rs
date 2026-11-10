@@ -302,7 +302,7 @@ impl Manager {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
             }
-            if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+            if let Some(session) = self.loaded(&id) {
                 return Ok(session);
             }
             let reservation = self.operations.reserve(operation, &id);
@@ -314,7 +314,7 @@ impl Manager {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
             }
-            if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+            if let Some(session) = self.loaded(&id) {
                 return Ok(session);
             }
             if self.path(&id).exists() {
@@ -333,7 +333,7 @@ impl Manager {
             // may have been archived or unloaded since.
             let mut parent = None;
             if let Some(parent_id) = parent_id {
-                parent = lock(&self.sessions).get(parent_id).cloned();
+                parent = self.loaded(parent_id);
                 if parent.is_none() {
                     // the load needs a slot of its own; holding this one
                     // could exhaust the bound and deadlock.
@@ -368,7 +368,7 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
-        if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+        if let Some(session) = self.loaded(&id) {
             return Ok(session);
         }
         let path = self.path(&id);
@@ -381,7 +381,7 @@ impl Manager {
         }
         let mut parent = None;
         if let Some(parent_id) = local_parent(&description) {
-            let loaded = lock(&self.sessions).get(parent_id).cloned();
+            let loaded = self.loaded(parent_id);
             parent = Some(match loaded {
                 Some(parent) => parent,
                 None => self.load_locked(parent_id)?,
@@ -494,11 +494,11 @@ impl Manager {
     /// reservation of `id`.
     pub fn get(&self, id: &str) -> Result<Arc<Session>> {
         validate_id(id)?;
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             return Ok(session);
         }
         let operation = self.admit(id);
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             return Ok(session);
         }
         if self.stopped.load(Ordering::Acquire) {
@@ -508,7 +508,7 @@ impl Manager {
         let running = reservation.run();
         // a fence (fork, delete) may have loaded `id` while this waited for
         // a slot.
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             return Ok(session);
         }
         let session = self.open_session(id)?;
@@ -601,6 +601,13 @@ impl Manager {
         }
         Ok(())
     }
+    /// The loaded session `id`. The map's lock is released before this
+    /// returns: looked up in an `if let`, the guard would live through the
+    /// block, and every other lookup would wait for whatever the block
+    /// waits for, such as that session's lock during a sync.
+    pub(crate) fn loaded(&self, id: &str) -> Option<Arc<Session>> {
+        lock(&self.sessions).get(id).cloned()
+    }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
@@ -651,7 +658,7 @@ impl Manager {
         if let Err(error) = validate_id(id) {
             return Some(Err(error));
         }
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             // read before the summary: a change between them re-describes
             // the session next time rather than going unseen.
             let source = Source::Loaded {
@@ -736,7 +743,7 @@ impl Manager {
     #[cfg(test)]
     pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
         validate_id(id)?;
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             return Ok(session.events());
         }
         Journal::snapshot(&self.path(id))
@@ -932,7 +939,7 @@ impl Manager {
     /// is not shared, or a fold of it, shared as kept at the stamp it
     /// read rather than at whatever another thread kept since.
     fn describe_cold(&self, id: &str) -> Result<(Option<Source>, Arc<Value>)> {
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             return Ok((None, Arc::new(session.info())));
         }
         let (stamp, summary) = match self.fold_summary(id) {

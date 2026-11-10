@@ -342,7 +342,7 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let loaded = { lock(&self.sessions).get(id).cloned() };
+        let loaded = { self.loaded(id) };
         if let Some(session) = loaded {
             if lock(&session.inner).state.delete.is_some() {
                 return Err(SessionError::closed());
@@ -357,7 +357,7 @@ impl Manager {
     }
 
     pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
-        let loaded = { lock(&self.sessions).get(id).cloned() };
+        let loaded = { self.loaded(id) };
         if let Some(session) = loaded {
             let owner = lock(&session.inner);
             if let Some(error) = &owner.broken {

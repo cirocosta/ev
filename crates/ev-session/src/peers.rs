@@ -147,7 +147,7 @@ impl Manager {
         read: impl FnOnce(PeerSummary, &CoordinationIdentity, &[Bytes]) -> T,
     ) -> Result<T> {
         validate_id(id)?;
-        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+        if let Some(session) = self.loaded(id) {
             let owner = lock(&session.inner);
             if owner.state.delete.is_some() {
                 return Err(SessionError::not_found());
@@ -281,7 +281,7 @@ impl Manager {
         mail.check().map_err(SessionError::invalid)?;
         let id = mail.to.session.as_str();
         validate_id(id)?;
-        let loaded = lock(&self.sessions).get(id).cloned();
+        let loaded = self.loaded(id);
         if let Some(session) = loaded {
             return session.receive_mail(mail);
         }
@@ -289,7 +289,7 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let loaded = lock(&self.sessions).get(id).cloned();
+        let loaded = self.loaded(id);
         if let Some(session) = loaded {
             drop(operation);
             return session.receive_mail(mail);
@@ -308,7 +308,7 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let loaded = lock(&self.sessions).get(id).cloned();
+        let loaded = self.loaded(id);
         if let Some(session) = loaded {
             drop(running);
             drop(reservation);

@@ -210,7 +210,7 @@ impl Manager {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
             }
-            let loaded = lock(&self.sessions).get(id).cloned();
+            let loaded = self.loaded(id);
             let session = match loaded {
                 Some(session) => session,
                 None => match self.attach_unloaded(id, after)? {

@@ -430,7 +430,7 @@ impl crate::Manager {
             });
         }
         if matches!(&request, Request::Members {})
-            && let Some(session) = crate::lock(&self.sessions).get(id).cloned()
+            && let Some(session) = self.loaded(id)
         {
             let owner = crate::lock(&session.inner);
             if owner.state.delete.is_some() {
