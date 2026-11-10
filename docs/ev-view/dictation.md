@@ -25,7 +25,8 @@ message box is a separate feature; see [Composer](composer.md).
 stateDiagram-v2
     [*] --> Idle
     Idle --> Starting: hold left Option + Space
-    Starting --> Idle: release before the microphone opens
+    Starting --> Idle: release or Esc before the microphone opens
+    Starting --> Error: failure
     Starting --> Listening: microphone ready
     Listening --> Transcribing: release, or 5 minute limit
     Listening --> Idle: Esc
@@ -50,7 +51,8 @@ fixed; it is not in the viewer's shortcut settings.
 
 ev types with synthetic key events, not the clipboard. Each update is
 compared with what the dictation has typed so far; ev sends one Backspace
-for each character that changed and then types the new tail. Line breaks
+for each character after the first difference and then types the new
+tail. Line breaks
 in a transcript become single spaces, so dictation does not submit a chat
 box or a form.
 
@@ -113,11 +115,15 @@ microphone, so a disabled role never records.
 ## What leaves your machine
 
 - **Keys.** The tap receives key-down, key-up, and modifier events for
-  the whole login session. It reads each event's key code, modifier flags,
-  and repeat flag to detect the hotkey. It does not read the typed
-  characters, and it passes every event through unchanged except the
-  hotkey's Space and the Esc that cancels. With the setting off, ev
-  creates no tap and requests no grant.
+  the whole login session. It reads each event's key code and modifier
+  flags, the repeat flag of a key-down, and a marker field that
+  identifies the keys ev itself typed. It does not read the typed
+  characters, and it does not store or send what it reads. It passes
+  every event through unchanged except the hotkey's Space and the Esc
+  that cancels. If the setting is off when the viewer starts, ev creates
+  no tap and requests no grant. If you turn the setting off while the
+  viewer runs, the tap that is already installed stays until you quit ev,
+  but it returns every event without reading it.
 - **Audio captured.** The microphone opens when you press the hotkey and
   closes when you release it or cancel. Audio is converted to 16-bit mono
   PCM at 24 kHz. One dictation records at most 5 minutes; at the limit ev
@@ -134,7 +140,9 @@ microphone, so a disabled role never records.
 
 ## Troubleshooting
 
-Errors appear in the menu bar line and in the log.
+Errors appear in the menu bar line and in the log. An error from the
+transcription side that names no next step has `; try again` appended,
+for example `dictation provider role is disabled; try again`.
 
 | Message | Cause and fix |
 | --- | --- |

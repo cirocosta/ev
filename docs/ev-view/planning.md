@@ -93,13 +93,14 @@ material risks or assumptions.
    it revises it.
 4. Wait for **Plan ready**.
 
-The Plan line reports where the draft stands:
+The Plan line starts with a state label, followed by the draft's path
+or a note about the file:
 
 | Plan line | Meaning |
 | --- | --- |
 | **Plan mode** | The mode is on, and no presented plan is ready. |
 | **Plan ready** | The model presented the plan, the saved file still matches what it presented, and the session is idle. |
-| **Plan changed; review and present it again** | The file changed after the model presented it. |
+| **Plan changed; review and present it again** | Shown after the path: the file changed after the model presented it. |
 | **Plan draft not created yet** | The file does not exist. |
 | **Plan draft check failed** | The viewer could not read the file. |
 | **Plan** | The mode is off, no goal is in progress, and the draft from earlier is still available. |
@@ -165,8 +166,11 @@ session and gives a verdict:
 | Uncertain, or the judge is unavailable | The goal pauses with the reason. |
 
 The goal also pauses when you stop a turn (`The turn was stopped`), when
-a turn fails, and when the server restarts (`The server restarted;
-inspect the current state before resuming`).
+a turn fails (`The turn failed: ...`), and when the server restarts (`The
+server restarted; inspect the current state before resuming`). The
+Decisions role has an hourly budget; when it is spent, the goal pauses
+with `The completion auditor is disabled or its hourly budget is
+exhausted`.
 
 A goal header sits above the feed while the goal is not cleared:
 

@@ -8,9 +8,9 @@ workspace, show a Markdown file as a rendered preview, and edit and save
 it.
 
 To try it, open a session, press `cmd-p`, and pick a Markdown file. The
-file opens in the editor; press `cmd-shift-v` to switch between **Edit**
-and the rendered preview. Both keys are defaults; see
-[Commands](commands.md).
+file opens in the editor; press `cmd-shift-v` (**Toggle File Preview**)
+to switch between the editor and the rendered preview. Both keys are
+defaults; see [Commands](commands.md).
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
@@ -68,7 +68,7 @@ unavailable: <reason>. Use Edit.`
 | Document size | 256 KiB |
 | Lines | 4000 |
 | Nesting | 32 levels |
-| Mermaid diagrams | 8, each at most 2048 bytes |
+| Mermaid diagrams | 8, each at most 2048 bytes and 96 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
 | List | 128 items |
 | Table | 128 rows, 16 columns |
 | One block | 16 KiB |
@@ -98,10 +98,12 @@ skill.
 | --- | --- |
 | Starts with `/` | `Image paths must be document-relative` |
 | Climbs above the workspace root with `..` | `Image escapes the document root` |
-| Contains a backslash, a control character, or starts with `//` | `Invalid image path` |
+| Contains a backslash, a colon in a path, a control character, or starts with `//` | `Invalid image path` |
 | `file:`, `data:`, or another scheme; a URL with a user name or password | `Only HTTP(S) and document-relative images are supported` |
 
-The viewer downloads an `http` or `https` image itself, from your Mac. It
+The viewer downloads an `http` or `https` image itself, from your Mac,
+as soon as the preview draws: opening a preview of a document you do not
+trust tells the image's host your address. It
 resolves the host first and refuses any address that is not public
 (loopback, private, link-local, and similar ranges), so a document cannot
 make the viewer fetch from your local network. It follows at most 5
@@ -143,11 +145,12 @@ file`.
 | `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` | Move; a count such as `5j` repeats |
 | `d` `c` `y` with a motion, `dd` `cc` `yy` | Delete, change, yank |
 | `x` `s` `D` `C` `S` `J` `r` | Single-key edits |
-| `p` `P` | Paste the yanked text |
+| `p` `P` | Paste from the system clipboard, where yanked and deleted text goes |
 | `v` `V` `ctrl-v` | VISUAL, VISUAL LINE, VISUAL BLOCK |
 | `u`, `ctrl-r` | Undo, redo |
 | `/`, then `n` `N` | Search, next and previous match |
-| Arrows, `alt-left` `alt-right`, `cmd-left` `cmd-right`, `cmd-up` `cmd-down` | Move by character, word, line end, document end; add Shift to select |
+| `kj` typed within 200 ms in INSERT mode | Return to NORMAL mode, like Esc |
+| Arrows, `alt-left` `alt-right`, `cmd-left` `cmd-right`, `cmd-up` `cmd-down` | Move by character, word, line end, document end; add Shift to select (not with `cmd-up` and `cmd-down`) |
 | `cmd-c` `cmd-x` `cmd-v` `cmd-a` `cmd-z` | Copy, cut, paste, select all, undo |
 
 ### Save and close
@@ -174,8 +177,8 @@ stays in the editor, and the notice names what to do:
 | Another client controls the session | **Take control to save** |
 | Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
 
-The editor accepts UTF-8 text files of at most 1 MB. Binary files and
-larger files do not open.
+The editor accepts UTF-8 text files of at most 1 MiB (the server's error
+says `1 MB`). Binary files and larger files do not open.
 
 ## For contributors
 

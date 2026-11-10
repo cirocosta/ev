@@ -34,9 +34,14 @@ the viewer disconnects.
 
 The shell is always a process on the server's host. It does not start
 inside a pod or on another machine that the session's tools use; see
-[Remote work](../remote.md) for those. The session's directory must exist
-on the server's host: there is no fallback to a home directory, and the
-terminal fails to start when the directory is missing.
+[Remote work](../remote.md) for those. For a pod session, the directory
+is the session's volume on the server's host, which holds the pod's files
+as the server last copied them back, not the pod's live workspace. For a
+shell inside the pod, use `ev pod SESSION_ID`.
+
+The session's directory must exist on the server's host: there is no
+fallback to a home directory, and the terminal fails to start when the
+directory is missing.
 
 The server starts `$SHELL -l` (a login shell), or `/bin/sh -l` when
 `SHELL` is not set, with the server's environment plus:
