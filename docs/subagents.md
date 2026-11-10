@@ -103,10 +103,10 @@ own tools; see [Session tools](tools.md).
 | Instructions and skills | Discovered for the child's own working directory, as for any new session |
 | Tools | The same as any session, except `ask` |
 
-A child cannot ask you questions. Its `ask` call fails with "only the
-root session may ask the user; return the decision to your parent", and
-its instructions tell it to report open decisions in its final answer.
-A child can delegate to children of its own.
+A child cannot ask you questions. It is not offered the `ask` tool, and
+its instructions tell it to return open decisions to its parent, which
+can ask you if it is the root. A child can delegate to children of its
+own.
 
 In the `ask` permission mode, a child still needs your approval for
 commands and file changes. The server forwards the child's pending
@@ -150,7 +150,10 @@ The server refuses to close a session while one of its children is
 unfinished: "subagent ID is STATUS; wait for it, stop it through its
 immediate parent, or reconnect before closing or archiving". Closing a
 root also requires that the whole tree has no active subagent. Once a
-root is closed, its tree admits no new tasks.
+root is closed, its tree admits no new tasks: a delegation from a member
+that is still open ends with status `error` and "tree root is closed;
+this task was not admitted; fork this session to start a new independent
+tree".
 
 Children appear in `ev sessions` like any other session. The `PARENT`
 column holds the parent's session ID, and `-` for a root:
