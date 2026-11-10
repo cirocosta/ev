@@ -375,14 +375,21 @@ impl Prompt {
         static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         static TEXTS: LazyLock<Kept<str>> = LazyLock::new(Mutex::default);
         static TOOLS: LazyLock<Kept<[Opaque]>> = LazyLock::new(Mutex::default);
-        self.instructions = share(
-            &TEXTS,
-            STATE.hash_one(&*self.instructions),
-            self.instructions,
-        );
+        /// A text's length and its ends: enough to find the copy to
+        /// compare with, at no cost that grows with tens of kilobytes.
+        fn ends(hasher: &mut impl Hasher, text: &str) {
+            let bytes = text.as_bytes();
+            bytes.len().hash(hasher);
+            bytes[..bytes.len().min(64)].hash(hasher);
+            bytes[bytes.len().saturating_sub(64)..].hash(hasher);
+        }
+        let mut text = STATE.build_hasher();
+        ends(&mut text, &self.instructions);
+        self.instructions = share(&TEXTS, text.finish(), self.instructions);
         let mut tools = STATE.build_hasher();
-        for tool in &*self.tools {
-            tool.get().hash(&mut tools);
+        self.tools.len().hash(&mut tools);
+        for tool in self.tools.first().into_iter().chain(self.tools.last()) {
+            ends(&mut tools, tool.get());
         }
         self.tools = share(&TOOLS, tools.finish(), self.tools);
         self
