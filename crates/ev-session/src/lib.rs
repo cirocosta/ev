@@ -788,7 +788,7 @@ impl Manager {
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Arc<[String]>, Vec<Result<Arc<Value>>>)> {
+    fn describe_journals(&self) -> Result<(Arc<[String]>, Summaries)> {
         let (ids, described) = self.describe_journals_with(false)?;
         let described = described.into_iter().map(|d| d.map(|(summary, _)| summary));
         Ok((ids, described.collect()))
@@ -2333,6 +2333,8 @@ impl PartialEq for Source {
 
 /// Each journal's shared summary, in the order of its id, or why not.
 type Described = Vec<Result<(Arc<Value>, Head)>>;
+/// The summaries alone.
+type Summaries = Vec<Result<Arc<Value>>>;
 
 /// The first bytes of a summary's `updated` time, zero padded: listings
 /// order by it, and by the whole time only where heads are equal, which
