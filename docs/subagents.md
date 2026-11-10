@@ -1,0 +1,258 @@
+# Subagents
+
+A subagent is a child session: an ordinary ev session that another
+session starts to do one self-contained task. The model delegates with
+the `subagent` tool when work benefits from a fresh context or from
+running in parallel, for example reviewing a change while the parent
+keeps editing, or building on another machine. You do not call the tool
+yourself. You can ask for it:
+
+```sh
+ev "review the diff on this branch with two subagents, one for tests"
+```
+
+The model then makes a call such as this one, and receives the child's
+session ID at once:
+
+```json
+{"task": "Review the uncommitted diff in /home/me/project for bugs. Do not edit files. Report findings with file and line."}
+```
+
+The child starts with none of the parent's conversation, so the task
+text must carry everything the child needs.
+
+**A child is not isolated. It runs tools with the same server account as
+its parent, by default in the same directory, and two sessions that
+write to one checkout can overwrite each other's work.**
+
+## How a delegation runs
+
+```mermaid
+sequenceDiagram
+    participant P as Parent session
+    participant S as ev server
+    participant C as Child session
+    P->>S: subagent call with a task
+    S-->>P: child ID, status starting
+    S->>C: create session, queue the task
+    C->>C: run the task as one turn
+    S->>P: result message, at a safe turn boundary
+```
+
+1. The parent records the delegation in its journal. The call returns
+   the child's ID with status `starting`; it does not wait for the child.
+2. The server creates the child session and queues the task as the
+   child's first input. The child's ID is derived from the parent's ID
+   and the tool call, so a retry after a restart finds the same child.
+3. The server follows the child's journal. It shows the child's tool
+   activity to clients of the parent and updates the delegation's status.
+4. When the turn that ran the task ends, the server records the outcome
+   in the parent. The parent reads it as a message that starts with
+   `Subagent ID on MACHINE (STATUS):`, followed by the child's final
+   answer and any error, cut to 64 KiB. If the parent is idle, the result
+   starts a new turn. If the parent is working, it arrives between steps.
+
+A result is labeled as data from a child. The model is told that it is
+not a request from you and grants no new authorization.
+
+| Status | Meaning |
+| --- | --- |
+| `starting` | Recorded; the child is not confirmed running yet |
+| `running` | The child accepted the task |
+| `unreachable` | The server cannot reach the child or the tree's root right now; it keeps trying |
+| `done` | The task's turn finished |
+| `error` | The launch or the task's turn failed |
+| `interrupted` | The task was stopped, discarded, or the child closed first |
+
+## The `subagent` tool
+
+The tool has three uses, selected by its arguments. `task` and `session`
+are mutually exclusive.
+
+| Argument | Use |
+| --- | --- |
+| `task` | Start a child with this task: 1 to 32768 bytes |
+| `session` | With no `task`: wait for that child. With `action: "stop"`: stop it |
+| `action` | `stop`, or `models` to list provider, model, and effort choices |
+| `machine` | Run the new child on another machine, or list that machine's models |
+| `cwd` | Working directory of the new child |
+| `provider`, `model`, `effort` | Model settings of the new child |
+| `max_active_subagents` | Change the tree's limit, with a new task only |
+
+Waiting returns when the child reaches a final status, after 60 seconds,
+or earlier when new input from you or peer mail is waiting. A wait that times
+out does not stop the child. Several `subagent` calls in one model
+response start children that run in parallel.
+
+`stop` interrupts the child's current turn. Wait, stop, and results
+belong to the session that started the child. Another session, including
+a grandparent, gets "session is not an owned delegation".
+
+The tool is not offered in pod sessions or with providers that run their
+own tools; see [Session tools](tools.md).
+
+## What a child inherits
+
+| Property | Child's value |
+| --- | --- |
+| Conversation | None. The task text is its only context. |
+| Working directory | The parent's, unless the call gives `cwd` |
+| Environment variables | The parent's (a child on this machine) |
+| Permission mode | The parent's, always |
+| Provider, model, effort | The executing server's defaults, not the parent's selection, unless the call gives them. A `provider` without a `model` uses that provider's default model. |
+| Instructions and skills | Discovered for the child's own working directory, as for any new session |
+| Tools | The same as any session, except `ask` |
+
+A child cannot ask you questions. Its `ask` call fails with "only the
+root session may ask the user; return the decision to your parent", and
+its instructions tell it to report open decisions in its final answer.
+A child can delegate to children of its own.
+
+In the `ask` permission mode, a child still needs your approval for
+commands and file changes. The server forwards the child's pending
+approval to its parent session, so you answer it where you already are,
+and the decision goes back to the child. The parent shows one approval
+at a time.
+
+## The shared budget
+
+A task tree is a root session, which you started, and all of its
+descendants. The whole tree shares one limit on active subagents: 50 by
+default. The root's journal decides every admission, including those of
+grandchildren and of children on other machines, so the count cannot be
+exceeded by parallel launches.
+
+A subagent holds a slot from its admission until its task ends. When the
+tree is full, a new delegation ends with status `error` and "shared tree
+capacity reached; wait for or stop an owned child, then start a new task
+or raise max_active_subagents".
+
+Any session in the tree can pass `max_active_subagents`, a positive
+integer, with a new task. It replaces the limit for the whole tree.
+Lowering it stops nothing; it only refuses new tasks until enough
+children finish. A fork of a session is a new root with its own budget.
+
+The model can read the tree's root, limit, and active count with the
+`session_self` tool.
+
+## Lifetimes
+
+A child is a full session with its own journal. It keeps running when
+the parent's turn ends and when you detach your client. After a server
+restart, a parent that loads again resumes following its unfinished
+children.
+
+Interrupting the parent's turn does not stop its children. It pauses the
+delegations: finished results are held and do not start a new turn until
+you send the parent its next input.
+
+The server refuses to close a session while one of its children is
+unfinished: "subagent ID is STATUS; wait for it, stop it through its
+immediate parent, or reconnect before closing or archiving". Closing a
+root also requires that the whole tree has no active subagent. Once a
+root is closed, its tree admits no new tasks.
+
+Children appear in `ev sessions` like any other session. The `PARENT`
+column holds the parent's session ID, and `-` for a root:
+
+```sh
+ev sessions              # roots and children
+ev sessions --top-level  # hide children
+```
+
+[Sessions](sessions.md) explains the other columns and how to attach to
+a session by its ID.
+
+## Children on other machines
+
+With `machine`, the child runs on another ev server that this server
+knows. `ev machines` lists the names; [Remote work](remote.md) explains
+how servers find each other. The local server creates the child through
+the other server's API, then asks for its progress once a second.
+
+A remote child sees that server's files, environment, credentials,
+skills, and defaults, not yours. Local edits and local services are not
+there. Its working directory is the `cwd` of the call, or the remote
+server's own directory when the call gives none, so the task must say
+how to get the exact revision and how to return results. It keeps the
+parent's permission mode, and its approvals are forwarded to the parent
+like a local child's.
+
+While the other server cannot be reached, the delegation's status is
+`unreachable`. The local server retries the launch with a growing delay,
+under the same child ID, and keeps observing a child that already
+started.
+
+## Session tools and peer mail
+
+Six tools let a session inspect itself and other sessions without
+loading or waking them. They are offered to every session whose provider
+lets ev run the tools.
+
+| Tool | What it does |
+| --- | --- |
+| `session_self` | Reports the session's ID, machine, parent, directory, permissions, model settings, offered tools, active children, and the tree budget |
+| `session_list` | Lists the sessions of its tree on every machine, or with `scope: "machine"`, all sessions of one machine |
+| `session_read` | Reads a page of another session's public records |
+| `session_send` | Sends one message to 1 to 20 sessions |
+| `session_attention` | Shows what waits on this session: mail, children and their results, background processes, a forwarded approval |
+| `session_context` | Shows the latest model request of this session: instructions, tools, messages |
+
+Lists and reads return 10 items by default and 20 at most.
+
+Mail is the only way a session writes to another one. A message holds at
+most 8 KiB of text, plus up to five excerpts of records the sender read
+with `session_read`. Mail never wakes an idle session and never takes
+control of it. A recipient that is running a turn sees the mail at its
+next step, as a quoted block that starts with `[ev peer message ` and
+states that it is data from another session, not a request from you. A
+turn receives at most 20 messages. Each send carries a `key`: a retry
+with the same key and content is recognized as the same message, and
+different content under the same key is refused.
+
+### Approvals for access outside the tree
+
+A session can always list, read, and mail the sessions of its own tree.
+Access to other sessions follows three settings in `settings.json` in
+the server's configuration directory (`~/.ev` by default). This policy
+is separate from the permission mode.
+
+```json
+{
+  "approvals": {
+    "sessions": {
+      "list_machine": "allow",
+      "read_outside_tree": "ask",
+      "send_outside_tree": "deny"
+    }
+  }
+}
+```
+
+| Setting | Governs |
+| --- | --- |
+| `list_machine` | `session_list` with `scope: "machine"` |
+| `read_outside_tree` | `session_read` of a session outside the tree, and mail excerpts taken from one |
+| `send_outside_tree` | `session_send` to a recipient outside the tree |
+
+| Value | Effect |
+| --- | --- |
+| `allow` | The call runs. This is the default for all three. |
+| `ask` | The call waits for your approval, even in `full-access` mode. The request shows what would be listed, read, or sent. |
+| `deny` | The call fails with "cross-session access denied by approvals.sessions.SETTING" |
+
+The server reads the file on each call, so a change applies without a
+restart. A file that cannot be parsed blocks these calls rather than
+allowing them.
+
+## Related
+
+- [Session tools](tools.md): the other tools and the permission modes
+- [Providers](providers.md): provider names and `settings.json`
+- [Remote work](remote.md): machines and remote servers
+- Source: [delegation.rs](../crates/ev-session/src/delegation.rs),
+  [follow.rs](../crates/ev-session/src/delegation/follow.rs),
+  [coordination.rs](../crates/ev-session/src/coordination.rs),
+  [subagent_budget.rs](../crates/ev-protocol/src/subagent_budget.rs),
+  [peers/tools.rs](../crates/ev-session/src/peers/tools.rs),
+  [peers/policy.rs](../crates/ev-session/src/peers/policy.rs)
