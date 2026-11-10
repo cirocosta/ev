@@ -57,21 +57,32 @@ async fn export_tar(app: App, handle: String) -> Result<Response, ServerError> {
     tokio::task::spawn_blocking(move || manager.exportable(&checked)).await??;
     let (sender, receiver) = tokio::sync::mpsc::channel::<io::Result<Bytes>>(4);
     let manager = app.sessions.clone();
-    // a transfer holds a blocking thread for as long as its peer takes.
-    let permit = app.transfers.clone().acquire_owned().await;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let mut out = Chunks {
-            sender: sender.clone(),
-            buffer: Vec::with_capacity(CHUNK),
+    // a transfer holds a blocking thread for as long as its peer takes, so
+    // it waits for a place. the answer's head goes out meanwhile: a caller
+    // waits for the head only briefly, and for the body as long as it must.
+    let transfers = app.transfers.clone();
+    let mut shutdown = app.shutdown.subscribe();
+    tokio::spawn(async move {
+        let permit = tokio::select! {
+            permit = transfers.acquire_owned() => permit,
+            () = sender.closed() => return,
+            _ = shutdown.changed() => return,
         };
-        let result = manager
-            .export_volume(&handle, &mut out)
-            .map_err(|error| io::Error::other(error.to_string()))
-            .and_then(|()| out.flush());
-        if let Err(error) = result {
-            let _ = sender.blocking_send(Err(error));
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut out = Chunks {
+                sender: sender.clone(),
+                buffer: Vec::with_capacity(CHUNK),
+            };
+            let result = manager
+                .export_volume(&handle, &mut out)
+                .map_err(|error| io::Error::other(error.to_string()))
+                .and_then(|()| out.flush());
+            if let Err(error) = result {
+                let _ = sender.blocking_send(Err(error));
+            }
+        })
+        .await;
     });
     Ok((
         [
@@ -121,7 +132,13 @@ async fn upload_tar(
         });
     let reader = tokio_util::io::StreamReader::new(Box::pin(stream));
     let manager = app.sessions.clone();
-    let permit = app.transfers.clone().acquire_owned().await;
+    let mut shutdown = app.shutdown.subscribe();
+    let permit = tokio::select! {
+        permit = app.transfers.clone().acquire_owned() => permit,
+        _ = shutdown.changed() => {
+            return Err(ev_session::SessionError::closed().into());
+        }
+    };
     let volume = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let archive = ev_store::volume::Bounded::new(

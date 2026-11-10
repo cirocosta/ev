@@ -69,7 +69,8 @@ impl Cache {
             listed.insert(id);
             // a session at rest since before `since` did nothing in it:
             // its journal is not read to learn that. after a restart this
-            // spares reading every old journal for the first request.
+            // spares reading every old journal for the first request. a
+            // span its journal never closed shows only once it is tracked.
             let rested = matches!(info["status"].as_str(), Some("idle" | "closed"))
                 && info["updated"]
                     .as_str()
