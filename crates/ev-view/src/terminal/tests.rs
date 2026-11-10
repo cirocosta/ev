@@ -337,9 +337,28 @@ fn command_titles_preview_operations_not_shell_setup() {
         "cargo fmt --check; cargo test -p ev-session"
     );
     assert_eq!(
+        command_title("LONG_ENVIRONMENT=literal cargo test --all"),
+        "env(1) · cargo test --all"
+    );
+    assert_eq!(
+        command_title("LONG_ENVIRONMENT=literal OTHER=value\ncargo test"),
+        "LONG_ENVIRONMENT=literal OTHER=value · +1 lines"
+    );
+    assert_eq!(
         command_title("python3 - <<'PY'\nprint('synthetic heredoc')\nPY"),
         "python3 · embedded script"
     );
+}
+
+#[ev_gui::test]
+fn environment_preview_keeps_the_expanded_command_exact(cx: &mut ev_gui::TestAppContext) {
+    let command = "LONG_ENVIRONMENT='literal value' cargo test --all";
+    let (view, cx) =
+        cx.add_window_view(|_, _| Terminal::new(command, Rc::new(|_| {}), Rc::new(|_| {})));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.command, format!("$ {command}"));
+    });
+    assert_eq!(command_title(command), "env(1) · cargo test --all");
 }
 
 #[ev_gui::test]

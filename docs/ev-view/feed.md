@@ -106,10 +106,19 @@ retaining the optional `-u` and `-B` flags when each appears once. The
 quoted delimiter must contain only letters, digits or underscores. Other
 options, arguments, redirects, operators and unquoted delimiters keep the
 usual structural preview. This label describes the syntax, not the script's
-purpose or execution. A script with more statements ends with `+N more`,
-which is never cut; a body cut to fit the line ends with an ellipsis,
-before that count when both appear. A multiline header or body that the
-preview cannot read
+purpose or execution. A single foreground simple command with literal
+command-scoped assignments shows `env(N) ·` before the command when its
+assignment prefix exceeds 24 Unicode characters, including separating
+whitespace. `N` counts assignments, including duplicates and empty values.
+Short prefixes stay visible. Plain names use ASCII letters, digits and
+underscores, and cannot start with a digit. Unquoted values accept letters,
+digits and `_-./,:@%`; literal single- and double-quoted values are also
+accepted. Double-quoted expansions and escapes, unquoted tilde, ambiguous
+escapes, dynamic commands, redirects, lists and pipelines keep the usual
+structural preview. This is not redaction: the original command remains
+available. A script with more statements ends with `+N more`, which is never
+cut; a body cut to fit the line ends with an ellipsis, before that count
+when both appear. A multiline header or body that the preview cannot read
 with confidence falls back rather than joining lines: a standalone
 `for f in a b` with `do … done` below it, or `if true` with `then … fi`
 below it, keeps the first-line fallback. In the terminal surface title,

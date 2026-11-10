@@ -92,7 +92,7 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 | Scenario | Events it holds |
 | --- | --- |
 | **Files & search** | File reads with a short and a very long path, `grep_files`, `glob_files`, an edit and a new file with diffs |
-| **Lifecycle** | Tool calls that succeeded, failed, were interrupted, were skipped, and are still running; five `shell` runs (exit 0, exit 1, background, a multiline script, and a heredoc); a failed `experiment` |
+| **Lifecycle** | Tool calls that succeeded, failed, were interrupted, were skipped, and are still running; six `shell` runs (exit 0, exit 1, background, a multiline script, a heredoc, and a long environment prefix); a failed `experiment` |
 | **Structured tools** | A code-mode program, a browser snapshot, two `computer` calls, a Jira issue and a generic result from Model Context Protocol (MCP) tools, `session_read`, `memory` |
 | **Conversation & plan** | Markdown with a list, code block, and table; a thinking block; a `plan` call; a long assistant reply |
 | **Approvals** | Approved, denied, and pending approvals; a pending question |

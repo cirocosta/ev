@@ -52,6 +52,12 @@ pub(crate) fn preview(script: &str) -> Option<SharedString> {
     {
         return Some(compact(&label, "").into());
     }
+    if substantive.len() == 1
+        && let Some(label) =
+            literal_environment(&substantive[0], script, &comments, &holes, &budget)
+    {
+        return Some(compact(&label, "").into());
+    }
     let mut body = String::new();
     for (index, statement) in substantive.iter().take(SHOWN).enumerate() {
         // a background `&` ends its own statement: the next one follows with a
@@ -299,6 +305,108 @@ fn embedded_python(statement: &Statement, script: &str) -> Option<String> {
     }
     label.push_str(" · embedded script");
     Some(label)
+}
+
+/// Hide only a proven literal assignment prefix on a single simple command.
+fn literal_environment(
+    statement: &Statement,
+    script: &str,
+    comments: &[(usize, usize)],
+    holes: &[(usize, usize)],
+    budget: &Budget,
+) -> Option<String> {
+    let node = statement.node;
+    if statement.background || node.kind() != "command" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let mut children = node.children(&mut cursor);
+    let mut count = 0;
+    let mut previous_end = node.start_byte();
+    let name = loop {
+        let child = children.next()?;
+        if child.is_extra() {
+            return None;
+        }
+        if count > 0 {
+            let gap = script.get(previous_end..child.start_byte())?;
+            if gap.is_empty() || !gap.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+                return None;
+            }
+        }
+        if child.kind() == "command_name" {
+            break child;
+        }
+        if child.kind() != "variable_assignment"
+            || !literal_assignment(child.utf8_text(script.as_bytes()).ok()?)
+        {
+            return None;
+        }
+        count += 1;
+        previous_end = child.end_byte();
+    };
+    if count == 0
+        || script
+            .get(node.start_byte()..name.start_byte())?
+            .chars()
+            .count()
+            <= 24
+    {
+        return None;
+    }
+    let executable = name.utf8_text(script.as_bytes()).ok()?;
+    if executable.is_empty()
+        || !executable
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+    {
+        return None;
+    }
+    if children.any(|child| child.kind().contains("redirect")) {
+        return None;
+    }
+    // literal values and horizontal gaps cannot hide prefix line breaks.
+    // a declined recognizer must leave the structural walk's budget untouched.
+    let mut validation_budget = Budget(budget.0);
+    let command = render(
+        node,
+        name.start_byte(),
+        node.end_byte(),
+        script,
+        comments,
+        holes,
+        &mut validation_budget,
+    )?;
+    Some(format!("env({count}) · {command}"))
+}
+
+fn literal_assignment(text: &str) -> bool {
+    let Some((name, value)) = text.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.bytes();
+    if !chars
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        || !chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return false;
+    }
+    let mut quote = None;
+    for c in value.chars() {
+        match (quote, c) {
+            (None, '\'') => quote = Some('\''),
+            (None, '"') => quote = Some('"'),
+            (Some(q), c) if q == c => quote = None,
+            (Some('\''), c) if !c.is_control() => {}
+            (Some('"'), c) if !c.is_control() && !matches!(c, '$' | '`' | '\\') => {}
+            (None, c)
+                if c.is_alphanumeric()
+                    || matches!(c, '_' | '-' | '.' | '/' | ',' | ':' | '@' | '%') => {}
+            _ => return false,
+        }
+    }
+    quote.is_none()
 }
 
 fn summarize(
@@ -766,16 +874,118 @@ mod tests {
     #[test]
     fn embedded_python_rejects_escaped_option_separators() {
         for space in ['\t', '\x0b', '\x0c'] {
-            for command in [
-                format!("python3\\{space}-u - <<'PY'\nx\nPY"),
-                format!("python3 -u\\{space}-B - <<'PY'\nx\nPY"),
+            for (command, expected) in [
+                (
+                    format!("python3\\{space}-u - <<'PY'\nx\nPY"),
+                    "python3\\ -u - <<'PY'",
+                ),
+                (
+                    format!("python3 -u\\{space}-B - <<'PY'\nx\nPY"),
+                    "python3 -u\\ -B - <<'PY'",
+                ),
             ] {
-                let label = preview(&command).map(String::from);
-                assert!(
-                    !label
-                        .as_deref()
-                        .is_some_and(|label| label.contains("embedded script")),
-                    "escaped whitespace is not an argv separator: {command:?}: {label:?}"
+                assert_eq!(
+                    preview(&command).map(String::from),
+                    Some(expected.to_string()),
+                    "escaped whitespace must retain the structural source: {command:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_literal_environment_prefixes_reveal_the_command() {
+        assert_eq!(
+            shown("LONG_ENVIRONMENT=literal cargo test --all"),
+            "env(1) · cargo test --all"
+        );
+        assert_eq!(
+            shown(&format!("A={} cargo test", "x".repeat(21))),
+            format!("A={} cargo test", "x".repeat(21))
+        );
+        assert_eq!(
+            shown(&format!("A={} cargo test", "x".repeat(22))),
+            "env(1) · cargo test"
+        );
+        assert_eq!(
+            shown(&format!("A={} cargo test", "é".repeat(22))),
+            "env(1) · cargo test"
+        );
+        assert_eq!(
+            shown("A='literal quoted value' A= EMPTY= cargo test"),
+            "env(3) · cargo test"
+        );
+        assert_eq!(
+            shown("A=\"literal quoted value\" cargo test"),
+            "env(1) · cargo test"
+        );
+        assert_eq!(shown("GOOS=linux cargo test"), "GOOS=linux cargo test");
+        assert_eq!(
+            shown("LONG_ENVIRONMENT=literal cargo \\\n  test --all"),
+            "env(1) · cargo test --all"
+        );
+        let text = shown(&format!(
+            "LONG_ENVIRONMENT=literal cargo test {}",
+            "é".repeat(100)
+        ));
+        assert!(text.starts_with("env(1) · cargo test "));
+        assert!(text.ends_with(" …"));
+        assert_eq!(text.chars().count(), WIDTH);
+    }
+
+    #[test]
+    fn environment_compaction_declines_effects_and_non_simple_commands() {
+        for script in [
+            "LONG_ENVIRONMENT=$(date) cargo test",
+            "LONG_ENVIRONMENT=\"$HOME\" cargo test",
+            "LONG_ENVIRONMENT=$((1+2)) cargo test",
+            "LONG_ENVIRONMENT=<(echo x) cargo test",
+            "LONG_ENVIRONMENT=~/long/path cargo test",
+            "LONG_ENVIRONMENT=path:~/other cargo test",
+            "LONG_ENVIRONMENT=long\\ value cargo test",
+            "LONG_ENVIRONMENT+=(longvalue) cargo test",
+            "LONG_ENVIRONMENT[0]=longvalue cargo test",
+            "LONG_ENVIRONMENT=(longvalue) cargo test",
+            "LONG_ENVIRONMENT=literal $(echo cargo) test",
+            "LONG_ENVIRONMENT=literal cargo test | cat",
+            "LONG_ENVIRONMENT=literal cargo test && echo done",
+            "LONG_ENVIRONMENT=literal cargo test >out",
+            "LONG_ENVIRONMENT=literal cargo test &",
+            "LONG_ENVIRONMENT=literal",
+        ] {
+            assert_eq!(
+                preview(script).map(String::from),
+                Some(script.to_string()),
+                "{script:?}"
+            );
+        }
+        assert_eq!(
+            shown("LONG_ENVIRONMENT=literal cargo test; echo one; echo two; echo three"),
+            "LONG_ENVIRONMENT=literal cargo test; echo one; echo two · +1 more"
+        );
+        assert_eq!(
+            preview("LONG_ENVIRONMENT=literal OTHER=value\ncargo test"),
+            None
+        );
+        for space in ['\t', '\x0b', '\x0c'] {
+            for (script, expected) in [
+                (
+                    format!("LONG_ENVIRONMENT=literal\\{space}cargo test"),
+                    "LONG_ENVIRONMENT=literal\\ cargo test",
+                ),
+                (
+                    format!("LONG_ENVIRONMENT=literal\\{space}OTHER=value cargo test"),
+                    "LONG_ENVIRONMENT=literal\\ OTHER=value cargo test",
+                ),
+                (
+                    format!("LONG_ENVIRONMENT=literal OTHER=value\\{space}cargo test"),
+                    "LONG_ENVIRONMENT=literal OTHER=value\\ cargo test",
+                ),
+            ] {
+                assert_eq!(
+                    preview(&script).map(String::from),
+                    Some(expected.to_string()),
+                    "{script:?}"
                 );
             }
         }

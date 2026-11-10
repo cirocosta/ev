@@ -398,6 +398,21 @@ mod tests {
         let call = shell(command);
         assert_eq!(shell_hint(&call), "python3 · embedded script");
         assert_eq!(argument(&call, "command"), command);
+        let command = "LONG_ENVIRONMENT=literal cargo test --all";
+        let call = shell(command);
+        assert_eq!(shell_hint(&call), "env(1) · cargo test --all");
+        assert_eq!(argument(&call, "command"), command);
+        assert!(
+            matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
+        );
+        let command = "LONG_ENVIRONMENT=literal OTHER=value\ncargo test";
+        assert_eq!(
+            shell_hint(&shell(command)),
+            "LONG_ENVIRONMENT=literal OTHER=value ..."
+        );
+        let remote = shell("ssh xps 'LONG_ENVIRONMENT=literal cargo test'");
+        assert_eq!(shell_host(&remote), Some("xps"));
+        assert_eq!(shell_hint(&remote), "LONG_ENVIRONMENT=literal cargo test");
         let remote = shell("ssh xps \"python3 - <<'PY'\"");
         assert_eq!(shell_host(&remote), Some("xps"));
         assert_eq!(shell_hint(&remote), "python3 - <<'PY'");
