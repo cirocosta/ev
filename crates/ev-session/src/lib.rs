@@ -180,6 +180,9 @@ mod manager_state {
         /// summaries stand without a `stat` each: over tens of thousands of
         /// journals those took most of a listing.
         pub(crate) stamped: Mutex<Stamped>,
+        /// The directory's journal ids as last read, with its modification
+        /// time then and when they were read.
+        pub(crate) ids: Mutex<Option<(std::time::SystemTime, std::time::Instant, Arc<[String]>)>>,
         /// The last `ev compute` listing, and the checks it runs.
         pub(crate) compute: Arc<pods::Listing>,
         /// The environments of sessions unloaded while idle: a session's
@@ -221,6 +224,7 @@ impl Manager {
             }),
             listing: Mutex::default(),
             stamped: Mutex::default(),
+            ids: Mutex::default(),
             compute: Arc::default(),
             environments: Mutex::default(),
             generation: Arc::default(),
@@ -775,12 +779,12 @@ impl Manager {
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Vec<String>, Described)> {
+    fn describe_journals(&self) -> Result<(Arc<[String]>, Described)> {
         self.describe_journals_with(false)
     }
     /// [`Self::describe_journals`], sharing nothing from the last listing
     /// when `fresh`.
-    fn describe_journals_with(&self, fresh: bool) -> Result<(Vec<String>, Described)> {
+    fn describe_journals_with(&self, fresh: bool) -> Result<(Arc<[String]>, Described)> {
         let ids = self.journal_ids()?;
         let mut listing = lock(&self.listing);
         let started = Instant::now();
@@ -812,8 +816,21 @@ impl Manager {
         }
         Ok((ids, described))
     }
-    /// The ids of the directory's journals, in order.
-    pub(crate) fn journal_ids(&self) -> Result<Vec<String>> {
+    /// The ids of the directory's journals, in order. Reading tens of
+    /// thousands of entries takes milliseconds, and a directory's
+    /// modification time moves when an entry is added, removed, or
+    /// renamed, not when a journal grows: the ids last read stand while
+    /// it does, for as long as kept summaries stand unstamped.
+    pub(crate) fn journal_ids(&self) -> Result<Arc<[String]>> {
+        let modified = fs::metadata(&self.config.directory)?.modified()?;
+        let mut kept = lock(&self.ids);
+        if let Some((at, read, ids)) = &*kept
+            && *at == modified
+            && read.elapsed() < RESTAMP_EVERY
+        {
+            return Ok(ids.clone());
+        }
+        let began = std::time::SystemTime::now();
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
             .filter_map(std::result::Result::ok)
             .filter_map(|entry| {
@@ -826,6 +843,13 @@ impl Manager {
             })
             .collect();
         ids.sort();
+        let ids: Arc<[String]> = ids.into();
+        // a coarse file clock gives a change within a tick of the last one
+        // the same time: ids read that soon after a change are not kept.
+        *kept = began
+            .duration_since(modified)
+            .is_ok_and(|age| age >= RACY)
+            .then(|| (modified, Instant::now(), ids.clone()));
         Ok(ids)
     }
     /// Describe sessions in `ids` order. Kept summaries are served on this
@@ -2337,6 +2361,9 @@ fn watched(mut summary: Arc<Value>, watchers: usize) -> Arc<Value> {
 /// It bounds how long a journal another process wrote goes unlisted, as
 /// the server's listing cache already does.
 const RESTAMP_EVERY: Duration = Duration::from_secs(60);
+/// How long a directory must have stood before its entries are kept by
+/// its modification time.
+const RACY: Duration = Duration::from_secs(2);
 
 /// When a listing last stamped every kept journal, and the sessions
 /// loaded or sent mail since, whose kept summaries it cannot trust.

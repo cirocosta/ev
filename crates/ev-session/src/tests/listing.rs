@@ -144,6 +144,49 @@ fn loading_and_unloading_move_the_generation() {
 }
 
 #[test]
+fn journal_ids_are_kept_while_the_directory_stands() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let directory = root.join("sessions");
+    let stand = |ago: Duration| {
+        let time = std::time::SystemTime::now() - ago;
+        fs::File::open(&directory)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    // a directory that just changed is read each time.
+    let first = manager.journal_ids().unwrap();
+    assert_eq!(*first, [id.clone()]);
+    assert!(!Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
+    // one that stood a while is read once.
+    stand(Duration::from_secs(10));
+    let kept = manager.journal_ids().unwrap();
+    assert!(Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
+    // a new journal moves its time: the ids are read again.
+    let other = new_id();
+    fs::copy(
+        directory.join(format!("{id}.jsonl")),
+        directory.join(format!("{other}.jsonl")),
+    )
+    .unwrap();
+    let mut both = vec![id, other];
+    both.sort();
+    assert_eq!(*manager.journal_ids().unwrap(), both);
+    // and kept ids are read again once summaries are stamped again.
+    stand(Duration::from_secs(10));
+    let kept = manager.journal_ids().unwrap();
+    assert!(Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
+    if let Some((_, read, _)) = lock(&manager.ids).as_mut() {
+        *read = Instant::now().checked_sub(RESTAMP_EVERY).unwrap();
+    }
+    assert!(!Arc::ptr_eq(&kept, &manager.journal_ids().unwrap()));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unloaded_sessions_list_no_shells_rather_than_none() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
