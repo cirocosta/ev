@@ -2155,6 +2155,17 @@ fn remote_follower_reserves_before_launch_and_lost_reply_retries_released_work_w
     machines.1.store(true, Ordering::Release);
     assert!(!delegate(&root,"remote",json!({"task":"remote task","machine":"far","cwd":directory,"provider":"test","model":"remote","max_active_subagents":70})).failed);
     let child_id = ev_protocol::child_id(&id_of(&root), "remote");
+    // the launch's reply was lost, so the follower tries again in two
+    // seconds. the retry must find the work released: the child's task
+    // ends well before then, and a reconcile after it releases the slot.
+    // without this one, whether an earlier reconcile came after the task
+    // ended was a matter of timing.
+    wait(|| {
+        far.get(&child_id)
+            .is_ok_and(|child| child.events().iter().any(|e| e["type"] == "turn.end"))
+    });
+    root.reconciled_subagent_budget(&AtomicBool::new(false))
+        .unwrap();
     wait(|| delegation_terminal(&root, &child_id));
     let child = far.get(&child_id).unwrap();
     let grand_id = ev_protocol::child_id(&child_id, "back");
