@@ -398,7 +398,7 @@ impl Manager {
         // one write and one sync, as the branch publishes all at once.
         let lines = events
             .iter()
-            .map(|event| crate::journal::encode(event))
+            .map(crate::journal::encode)
             .collect::<Result<Vec<_>>>()?;
         Journal::create(&log)?.append_lines(lines, AppendClass::Normal)?;
         let blobs = self.config.directory.join(format!("{target}.blobs"));

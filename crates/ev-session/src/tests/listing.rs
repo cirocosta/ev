@@ -158,7 +158,7 @@ fn journal_ids_are_kept_while_the_directory_stands() {
     };
     // a directory that just changed is read each time.
     let first = manager.journal_ids().unwrap();
-    assert_eq!(*first, [id.clone()]);
+    assert_eq!(*first, *std::slice::from_ref(&id));
     assert!(!Arc::ptr_eq(&first, &manager.journal_ids().unwrap()));
     // one that stood a while is read once.
     stand(Duration::from_secs(10));

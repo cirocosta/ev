@@ -182,7 +182,7 @@ mod manager_state {
         pub(crate) stamped: Mutex<Stamped>,
         /// The directory's journal ids as last read, with its modification
         /// time then and when they were read.
-        pub(crate) ids: Mutex<Option<(std::time::SystemTime, std::time::Instant, Arc<[String]>)>>,
+        pub(crate) ids: Mutex<Option<super::KeptIds>>,
         /// The last `ev compute` listing, and the checks it runs.
         pub(crate) compute: Arc<pods::Listing>,
         /// The environments of sessions unloaded while idle: a session's
@@ -2361,6 +2361,9 @@ fn watched(mut summary: Arc<Value>, watchers: usize) -> Arc<Value> {
 /// It bounds how long a journal another process wrote goes unlisted, as
 /// the server's listing cache already does.
 const RESTAMP_EVERY: Duration = Duration::from_secs(60);
+/// A directory's journal ids, with its modification time when they were
+/// read and when that was.
+type KeptIds = (std::time::SystemTime, Instant, Arc<[String]>);
 /// How long a directory must have stood before its entries are kept by
 /// its modification time.
 const RACY: Duration = Duration::from_secs(2);

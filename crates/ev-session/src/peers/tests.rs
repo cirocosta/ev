@@ -1012,7 +1012,7 @@ impl crate::RemoteChildren for Machines {
         let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
         let lines = events
             .iter()
-            .map(|event| crate::journal::encode(event).unwrap().into())
+            .map(|event| crate::journal::encode(event).unwrap())
             .collect::<Vec<_>>();
         let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
             "{}/task",

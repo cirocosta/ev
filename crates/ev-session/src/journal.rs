@@ -918,10 +918,7 @@ mod tests {
     }
     fn group(seqs: std::ops::RangeInclusive<u64>) -> Vec<Bytes> {
         seqs.map(|seq| {
-            Bytes::from(
-                encode(&serde_json::json!({"seq":seq,"type":"future","text":"line\nbreak"}))
-                    .unwrap(),
-            )
+            encode(&serde_json::json!({"seq":seq,"type":"future","text":"line\nbreak"})).unwrap()
         })
         .collect()
     }
