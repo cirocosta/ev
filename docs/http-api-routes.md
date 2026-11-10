@@ -246,7 +246,7 @@ configuration to use; the default is the server's working directory.
 ## SSH
 
 These routes set up servers on machines reached over SSH; see
-[Remote servers](remote.md).
+[Remote work](remote.md).
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |

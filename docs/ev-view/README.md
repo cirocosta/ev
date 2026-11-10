@@ -99,7 +99,7 @@ install it beside ev, as make install does on macOS only`.
 Only one viewer runs for a given combination of `EV_STATE`, settings file,
 `CODEX_HOME`, and `HOME`. A second launch hands its request (activate,
 open a session, open Settings) to the running viewer and exits. To reach
-servers on other machines, see [Remote servers](../remote.md).
+servers on other machines, see [Remote work](../remote.md).
 
 ## Tour of the window
 

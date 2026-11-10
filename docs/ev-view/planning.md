@@ -70,7 +70,7 @@ material risks or assumptions.
   `Pause or clear the goal before changing Plan mode`. You cannot start
   or resume a goal while Plan mode is on.
 - `present_plan` is not available in a pod session (a session whose tools
-  run in a container or Kubernetes pod; see [Remote](../remote.md)) or
+  run in a container or Kubernetes pod; see [Remote work](../remote.md)) or
   with a provider that uses the `claude` adapter. Without it a plan
   cannot become ready, so it cannot be implemented from Plan mode.
 - Implementing needs the judge. It is on when the Decisions role is

@@ -127,7 +127,7 @@ knows about. It lists sessions every 5 seconds and looks for machines
 every 60 seconds. **More** has one **Machine: NAME** entry per machine,
 which opens that machine's page in the middle area, and **Connect
 machine...**, which sets up a machine over SSH. See
-[Remote servers](../remote.md).
+[Remote work](../remote.md).
 
 ## Open and create sessions
 

@@ -248,7 +248,7 @@ allowing them.
 ## Related
 
 - [Session tools](tools.md): the other tools and the permission modes
-- [Providers](providers.md): provider names and `settings.json`
+- [Providers](providers.md): provider names and the configuration files
 - [Remote work](remote.md): machines and remote servers
 - Source: [delegation.rs](../crates/ev-session/src/delegation.rs),
   [follow.rs](../crates/ev-session/src/delegation/follow.rs),

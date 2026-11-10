@@ -68,7 +68,7 @@ curl -H "Authorization: Bearer $token" http://127.0.0.1:7000/v1/info
 ```
 
 The server speaks plain HTTP. Put it behind a tunnel or a TLS proxy before
-you expose it beyond a trusted network; see [Remote servers](remote.md).
+you expose it beyond a trusted network; see [Remote work](remote.md).
 
 ### Tailnet
 
@@ -292,7 +292,7 @@ call -N "http://localhost/v1/sessions/$id/events?after=0"
 
 - [HTTP API routes](http-api-routes.md)
 - [Session commands](http-api-commands.md)
-- [Remote servers](remote.md)
+- [Remote work](remote.md)
 - [Architecture](architecture.md)
 - Source: [routes.rs](../crates/ev-server/src/routes.rs),
   [auth.rs](../crates/ev-server/src/auth.rs),

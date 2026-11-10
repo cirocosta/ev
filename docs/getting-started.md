@@ -66,7 +66,7 @@ exits.
 
 | Command | Effect |
 | --- | --- |
-| `ev serve` | Runs the server in the foreground. Use it to see the server's output directly or to pass network flags; see [Remote servers](remote.md). |
+| `ev serve` | Runs the server in the foreground. Use it to see the server's output directly or to pass network flags; see [Remote work](remote.md). |
 | `ev stop` | Asks the local server to shut down and waits up to 15 seconds for it to exit. Succeeds when no server runs. |
 | `ev restart` | Stops the local server and starts a new one. Refuses when sessions have active work. |
 | `ev restart --force` | Restarts even with active work. |
@@ -251,7 +251,7 @@ test, see [ev decide](decide.md).
 
 - [Sessions](sessions.md): session flags, inputs, listing, resuming,
   closing, and deleting.
-- [Providers](providers.md): model providers and `settings.json`.
+- [Providers](providers.md): model providers, credentials, and the configuration files.
 - [Tools](tools.md): what the model can do in a session.
 - [Viewer overview](ev-view/README.md): the desktop viewer.
 - Source: [paths.rs](../crates/ev-cli/src/paths.rs) starts and stops the
