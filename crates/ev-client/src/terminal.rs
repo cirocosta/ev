@@ -310,6 +310,44 @@ async fn connect_with(
         .map(|(ws, response)| (ws, response.headers().contains_key(wire::DEFLATE_HEADER)))
         .map_err(|e| format!("terminal WebSocket: {e}"))
 }
+/// Writes queued input in order, and a ping whenever a third of `liveness`
+/// passes, so a healthy path always has something to answer.
+async fn send_input(
+    writer: &mut futures_util::stream::SplitSink<Socket, Message>,
+    incoming: &mut mpsc::Receiver<Pending>,
+    liveness: std::time::Duration,
+) -> Result<(), String> {
+    let mut ping = tokio::time::interval(liveness / 3);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let mut pending = tokio::select! {
+            pending = incoming.recv() => match pending {
+                Some(pending) => pending,
+                None => return Ok(()),
+            },
+            _ = ping.tick() => {
+                // a ping that cannot be written is the reader's to report.
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    writer.send(Message::Ping(Vec::new().into())),
+                )
+                .await;
+                continue;
+            }
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            writer.send(Message::Binary(std::mem::take(&mut pending.bytes).into())),
+        )
+        .await
+        .map_err(|_| {
+            "terminal input write timed out; delivery is uncertain; not replayed".to_owned()
+        })?
+        .map_err(|e| {
+            format!("terminal input write failed: {e}; delivery is uncertain; not replayed")
+        })?;
+    }
+}
 async fn exchange(
     ws: Socket,
     mut incoming: mpsc::Receiver<Pending>,
@@ -320,39 +358,7 @@ async fn exchange(
     liveness: std::time::Duration,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = ws.split();
-    let write = async {
-        let mut ping = tokio::time::interval(liveness / 3);
-        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            let mut pending = tokio::select! {
-                pending = incoming.recv() => match pending {
-                    Some(pending) => pending,
-                    None => break,
-                },
-                _ = ping.tick() => {
-                    // a ping that cannot be written is the reader's to report.
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(2),
-                        writer.send(Message::Ping(Vec::new().into())),
-                    )
-                    .await;
-                    continue;
-                }
-            };
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                writer.send(Message::Binary(std::mem::take(&mut pending.bytes).into())),
-            )
-            .await
-            .map_err(|_| {
-                "terminal input write timed out; delivery is uncertain; not replayed".to_owned()
-            })?
-            .map_err(|e| {
-                format!("terminal input write failed: {e}; delivery is uncertain; not replayed")
-            })?;
-        }
-        Ok::<(), String>(())
-    };
+    let write = send_input(&mut writer, &mut incoming, liveness);
     let read = async {
         loop {
             let Ok(message) = tokio::time::timeout(liveness, reader.next()).await else {
