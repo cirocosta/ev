@@ -1,0 +1,247 @@
+# Diagrams
+
+ev draws two kinds of visuals inside a message: Mermaid diagrams and
+static SVG images. Both are written as fenced code blocks in Markdown, and
+both are drawn natively: ev has no browser, no JavaScript, and no network
+access in this path. Read this page to learn what renders, or before you
+change one of the three crates that do the work.
+
+A fence with the language `mermaid` becomes a diagram, and a fence with
+the language `svg` becomes an image:
+
+````markdown
+```mermaid
+flowchart LR
+    A["Client"] --> B["Server"]
+```
+````
+
+The fence must be closed. While the model is still streaming a fence, the
+viewer shows it as an ordinary code block and switches to the drawing when
+the closing fence arrives. The language name is not case-sensitive.
+
+## How the pieces fit
+
+```mermaid
+flowchart LR
+    M["Assistant message"] --> V["ev-validate"]
+    V --> ME["ev-mermaid"]
+    V --> VI["ev-visuals"]
+    S["ev-session"] -->|"check, then repair"| V
+    D["ev-view-document"] -->|"draw"| ME
+    D -->|"draw"| VI
+```
+
+| Crate | Role |
+| --- | --- |
+| [ev-mermaid](../crates/ev-mermaid/src/lib.rs) | Parses Mermaid source and lays it out into a `Scene`. It has no dependencies. |
+| [ev-visuals](../crates/ev-visuals/src/lib.rs) | Checks an SVG against a bounded subset and prepares it for rasterizing. |
+| [ev-validate](../crates/ev-validate/src/lib.rs) | Finds the `mermaid` and `svg` fences in a Markdown text and reports an error for each one that will not draw. |
+
+`ev-validate` exists so that the server and the viewer agree. The session
+checks a message with the same code the viewer uses to decide whether a
+fence is closed and whether its content draws.
+
+## Mermaid
+
+`ev_mermaid::parse` reads the first word of the source to choose a parser:
+
+| Header keyword | Diagram |
+| --- | --- |
+| `flowchart`, `graph` | Flowchart |
+| `sequenceDiagram` | Sequence diagram |
+| `stateDiagram`, `stateDiagram-v2` | State diagram |
+| `erDiagram` | Entity-relationship diagram |
+| `classDiagram`, `classDiagram-v2` | Class diagram |
+| `eventmodeling` | Event modeling |
+| `gantt` | Gantt chart |
+| `swimlane-beta` | Swimlane |
+
+Any other keyword fails. For example, a `pie` chart gives
+`pie diagrams are not supported yet`. Within a supported type, ev accepts
+the syntax its own parser knows, which is less than upstream Mermaid.
+Syntax it does not know fails with the line number, for example
+`line 3: unsupported or malformed edge`. ev does not fall back to a
+partial drawing.
+
+Before parsing, `source::prepare` in
+[source.rs](../crates/ev-mermaid/src/source.rs) drops blank lines, `%%`
+comments, a leading `---` front matter block, and `%%{init}%%`
+directives. These only style a diagram in Mermaid, so ev skips them and
+uses its own theme. Two class diagram settings are read from them because
+they change the layout: `hierarchicalNamespaces` and
+`hideEmptyMembersBox`.
+
+Input is bounded:
+
+| Limit | Value |
+| --- | --- |
+| Source size | 50,000 bytes |
+| Nodes, participants, or classes | 500 |
+| Edges, messages, or relationships | 1,000 |
+| Sequence diagram events | 2,000 |
+| Nesting depth (subgraphs, fragments, namespaces) | 32 |
+
+### From source to scene
+
+Rendering has three steps, and each has one entry point in
+[lib.rs](../crates/ev-mermaid/src/lib.rs):
+
+1. `parse(source)` returns a `Diagram`, one variant per diagram type.
+   Parsing is cheap, so a caller can learn whether a diagram draws before
+   it has fonts.
+2. `Diagram::layout(measure)` returns a `Scene`. The caller passes a
+   `Measure`, which answers how wide a string is in a given font, so the
+   layout fits the fonts that the window draws with.
+3. The caller paints the scene.
+
+A `Scene`, defined in [scene.rs](../crates/ev-mermaid/src/scene.rs), has a
+width, a height, and a flat list of items: rectangles, paths made of line
+and cubic segments, and single lines of text. Items carry no colors. Each
+fill, stroke, and text names a `Role`, such as `Canvas`, `Text`, `Line`,
+`Surface`, or `Border`, and the painter maps roles to its theme: the
+viewer does this in `diagram` in
+[theme.rs](../crates/ev-view-ui/src/theme.rs).
+
+The graph layout, edge routing, and shapes are ported from
+[Pele](https://github.com/obsidianmd/pele); see the crate's
+[NOTICE](../crates/ev-mermaid/NOTICE).
+
+### The ev-mermaid command
+
+The crate also builds a small binary for use without the viewer. `make
+install` does not install it; run it through Cargo from the repository
+root:
+
+```sh
+cargo run -p ev-mermaid -- validate diagram.mmd
+cargo run -p ev-mermaid -- convert diagram.mmd diagram.svg
+```
+
+| Command | Behavior |
+| --- | --- |
+| `validate FILE...` | Parses each file and prints `FILE: accepted by ev's parser` or `FILE: <error>` to standard error. |
+| `convert INPUT OUTPUT.svg` | Writes the laid out diagram as SVG. The output name must end in `.svg`. |
+| `--help`, `--version` | Prints usage or the version. |
+
+Use `-` for standard input or standard output. The input is Mermaid
+source alone, not Markdown with fences. The exit status is 0 for success,
+1 for an input, parse, or output error, and 2 for a usage error.
+
+`convert` is an approximation of what the viewer shows: it uses a fixed
+dark palette and estimates text width from the character count instead of
+measuring real fonts. `validate` reports acceptance by ev's parser. It
+does not tell you whether upstream Mermaid accepts the same source.
+
+## SVG
+
+`ev_visuals::prepare` accepts a static SVG subset. The intent is that an
+SVG from a model can draw shapes and text and nothing else: it cannot
+load a resource, run a script, or make the renderer do unbounded work.
+
+Allowed elements: `svg`, `g`, `path`, `rect`, `circle`, `ellipse`,
+`line`, `polyline`, `polygon`, `text`, `tspan`, `defs`, `linearGradient`,
+`radialGradient`, `stop`, `clipPath`, `title`, and `desc`. The root must
+be `svg`, and a nested `svg` is refused.
+
+Allowed attributes are geometry (`x`, `y`, `width`, `height`, `viewBox`,
+`d`, `points`, `transform`, and the like), paint (`fill`, `stroke`,
+`opacity`, and their variants), text (`font-family`, `font-size`,
+`font-weight`, `font-style`, `text-anchor`, and spacing), gradients, and
+`clip-path`. `allowed_attribute` in
+[lib.rs](../crates/ev-visuals/src/lib.rs) is the complete list.
+
+What ev refuses, and what to write instead:
+
+| Not accepted | Use instead |
+| --- | --- |
+| `<style>`, `class`, and `style` attributes | Presentation attributes such as `fill` and `font-size`; share them on a `<g>` |
+| `<image>`, `<use>`, `<a>`, `<script>`, `<foreignObject>`, filters, masks, markers, patterns, animation | Draw the shapes directly |
+| `href`, event handlers such as `onclick`, any namespaced attribute | None |
+| `<!DOCTYPE>`, entities, processing instructions | Plain XML |
+| `url(...)` to anything but a local `#id`, or inside `defs`, a gradient, or a `clipPath` | `fill="url(#id)"` on a drawn element |
+| The characters `\`, `@`, `;`, `/`, `&` in an attribute value | Plain values |
+
+A namespace declaration is not an attribute, so the usual root still
+works: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">`.
+An element in any other namespace is refused.
+
+Text draws in the fonts bundled with the viewer, IBM Plex Sans and IBM
+Plex Mono, whatever `font-family` names. An error names the element or
+attribute and its position, for example
+`Unsupported SVG attribute: onclick at line 4, column 5`.
+
+| Limit | Value |
+| --- | --- |
+| Source size | 256 KiB |
+| Nodes | 1,024 |
+| Nesting depth | 32 |
+| One `d` or `points` value | 8,192 bytes |
+| All `d` and `points` values together | 32,768 bytes |
+| Text inside `text` and `tspan` | 4 KiB |
+| `stroke-dasharray` value | 256 bytes |
+| Raster size | 1,600 pixels on the longer side and 2,000,000 pixels in total |
+| Layer scratch memory (groups with opacity or a clip) | 32 MiB |
+
+`prepare` also estimates how many dashes a dashed stroke draws and refuses
+a document past 50,000, because short dashes on long paths are cheap to
+write and slow to draw.
+
+An SVG with a pixel `width` or `height` on its root shows at its own
+size. One with only a `viewBox` shows 800 logical pixels wide, with the
+height that keeps its aspect ratio.
+
+## Validation
+
+`ev_validate::check` takes a request with a `version` (currently 1) and a
+`markdown` string, and returns one block per closed `mermaid` or `svg`
+fence. An example response:
+
+```json
+{"version":1,"blocks":[{"index":1,"language":"mermaid","source":"pie\n  title A","error":"pie diagrams are not supported. Use flowchart, sequenceDiagram, stateDiagram, erDiagram, classDiagram, eventmodeling, gantt, or swimlane-beta."}]}
+```
+
+`index` counts the visual fences from 1, and `error` is empty when the
+block draws. An error is cut to 4,096 bytes. The request itself fails,
+instead of blaming a diagram, when the Markdown is over 4 MiB (`visual
+validation request exceeds 4 MiB`) or holds more than 64 visual fences.
+
+`ev-validate` is a library. It has no binary of its own; for a headless
+check of Mermaid source, use the `ev-mermaid` command above.
+
+## In sessions and the viewer
+
+In ev's own model loop, a session checks the final assistant message of a
+turn, the one without tool calls, with `ev_validate::check`. Sessions
+that run through the Claude Code adapter skip this step. When a block has
+an error,
+`repair_diagrams` in
+[diagrams.rs](../crates/ev-session/src/diagrams.rs) asks the model for a
+replacement. It records a `diagram.repair` event with the status
+`requested`, the source, and the diagnostic, then sends a request with no
+tools and at most 4,096 output tokens. The reply must be exactly one
+closed fence in the same language that validates. The outcome is another
+`diagram.repair` event with the status `corrected`, `stopped`, or
+`unavailable`.
+
+A turn makes at most two repair requests in total. Cancelling the turn or
+sending steering input stops a repair. Each request is a model call, so it
+adds to the turn's usage. Every attempt stays in the journal, and the
+viewer shows each one as a note in its turn.
+
+In the viewer, [markdown.rs](../crates/ev-view-document/src/markdown.rs)
+turns closed fences into diagram and SVG blocks. For Mermaid, the block is
+parsed when the message is parsed, a worker lays it out with the
+application's fonts the first time it is drawn, and later frames paint
+the cached scene scaled down to fit the column; see
+[diagram.rs](../crates/ev-view-document/src/diagram.rs). A diagram that
+does not parse shows its source with the reason below it, as
+`mermaid: <error>`. For SVG, a worker validates and rasterizes the image,
+and the result shows at most 600 logical pixels tall; see
+[svg.rs](../crates/ev-view-document/src/svg.rs). Both panels can switch
+between the drawing and its source.
+
+## Related
+
+- [Documents in the viewer](ev-view/documents.md)
+- [Architecture](architecture.md)
