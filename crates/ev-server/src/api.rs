@@ -14,6 +14,11 @@ use crate::{App, error::ServerError};
 /// runtime's blocking pool (512 by default), which streams, admission, and
 /// the sessions' own work also need.
 pub(crate) const BLOCKING_HANDLERS: usize = 256;
+/// How many preparations and volume transfers run at once. Each holds a
+/// blocking thread for up to an hour, outside the handlers' bound; a
+/// burst of volume sessions would otherwise take the threads that stream
+/// attaches, admission and shutdown need.
+pub(crate) const LONG_WORKERS: usize = 64;
 
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;

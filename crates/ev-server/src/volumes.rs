@@ -57,7 +57,10 @@ async fn export_tar(app: App, handle: String) -> Result<Response, ServerError> {
     tokio::task::spawn_blocking(move || manager.exportable(&checked)).await??;
     let (sender, receiver) = tokio::sync::mpsc::channel::<io::Result<Bytes>>(4);
     let manager = app.sessions.clone();
+    // a transfer holds a blocking thread for as long as its peer takes.
+    let permit = app.transfers.clone().acquire_owned().await;
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let mut out = Chunks {
             sender: sender.clone(),
             buffer: Vec::with_capacity(CHUNK),
@@ -118,7 +121,9 @@ async fn upload_tar(
         });
     let reader = tokio_util::io::StreamReader::new(Box::pin(stream));
     let manager = app.sessions.clone();
+    let permit = app.transfers.clone().acquire_owned().await;
     let volume = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let archive = ev_store::volume::Bounded::new(
             io::BufReader::with_capacity(
                 buffer_capacity,
