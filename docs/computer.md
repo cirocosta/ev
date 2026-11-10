@@ -26,8 +26,9 @@ the [computer control reference](computer-reference.md).
 ## When a session has it
 
 Every session whose tools run on the server's own machine has `computer`,
-`view_artifact`, and `record`. A session that runs in a Kubernetes pod
-does not. No flag turns the tools on.
+`view_artifact`, and `record`. A pod session, whose tools run in a
+container, a Kubernetes pod, or a directory on another machine, does not.
+No flag turns the tools on.
 
 Actions that only read have no approval effect: `diagnostics`, `windows`,
 `wait_window`, `snapshot`, `find`, `wait`, `get`, and `screenshot`. Every

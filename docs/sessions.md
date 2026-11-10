@@ -32,8 +32,8 @@ prints the answer, and exits. Both take the session flags:
 | `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
 | `--id ID` | A session to retry (with `--input`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
 | `--compact=false` | Shows expanded tool output in the terminal client. | Compact |
-| `--remote NAME` | Uses another server; see [Remote servers](remote.md). | The local server |
-| `--pod`, `--on`, `--image` | Run the session's tools in a Kubernetes pod; see [Remote servers](remote.md). | None |
+| `--remote NAME` | Uses another server; see [Remote work](remote.md). | The local server |
+| `--pod`, `--on`, `--image` | Run the session's tools in a pod: a container, a Kubernetes pod, or a directory on another machine; see [Remote work](remote.md). | None |
 
 **In `full-access`, tool calls run without asking. Pass
 `--permissions ask` to approve each call that has an effect. Neither mode
@@ -92,7 +92,7 @@ Rules:
   or ev's own state or configuration is refused.
 - With `--remote`, a relative `dir:` path is refused, because the server
   would read its own directory of that name; see
-  [Remote servers](remote.md).
+  [Remote work](remote.md).
 
 When the session starts, ev prints its ID and where the volume is:
 
@@ -129,7 +129,7 @@ line of its first input.
 | --- | --- |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |
-| `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote servers](remote.md). |
+| `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote work](remote.md). |
 
 ```sh
 ev sessions --status approval,question --top-level

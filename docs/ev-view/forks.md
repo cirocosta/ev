@@ -41,7 +41,7 @@ chose.
 A managed workspace is a Git checkout that ev prepared for a session, a
 volume is a server-owned session directory ([Volumes](../volumes.md)),
 and a pod is a container that runs a session's tools
-([Remote](../remote.md)). The fork still uses the same directory path,
+([Remote work](../remote.md)). The fork still uses the same directory path,
 but the origin remains the owner of these.
 
 If the chosen message falls in the middle of work, the server closes that

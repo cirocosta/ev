@@ -240,11 +240,11 @@ effect.
 
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |
-| `tailscale` | Boolean. Whether the server also serves its API to your Tailscale network. `ev serve --tailscale=false` overrides it. | `true` | [Remote servers](remote.md), [HTTP API](http-api.md) |
+| `tailscale` | Boolean. Whether the server also serves its API to your Tailscale network. `ev serve --tailscale=false` overrides it. | `true` | [Remote work](remote.md), [HTTP API](http-api.md) |
 | `memory` | Boolean. `false` turns durable memory off, as does `EV_MEMORY=off`. | on | [Memory](memory.md) |
 | `approvals.sessions` | Object with `list_machine`, `read_outside_tree`, and `send_outside_tree`, each `allow`, `ask`, or `deny`: what a session may do to sessions outside its own tree | `allow` | [Subagents](subagents.md) |
-| `compute` | Object of named compute pools for pod sessions | none | [Remote servers](remote.md) |
-| `ssh_workers` | Array of machines the server reaches over SSH | none | [Remote servers](remote.md) |
+| `compute` | Object of named compute pools for pod sessions | none | [Remote work](remote.md) |
+| `ssh_workers` | Array of machines the server reaches over SSH | none | [Remote work](remote.md) |
 | `dictation` | Boolean. Computer-wide dictation in the viewer | `false` | [Dictation](ev-view/dictation.md) |
 | `notification_sounds` | Boolean. Viewer notification sounds | `true` | [Viewer](ev-view/README.md) |
 
