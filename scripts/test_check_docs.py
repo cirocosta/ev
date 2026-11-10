@@ -47,10 +47,10 @@ class DocumentationChecks(unittest.TestCase):
         self.assertEqual(check(self.root), [])
 
     def test_line_limit_is_inclusive_and_covers_root_entry_points(self):
-        self.write("README.md", "line\n" * 300)
+        self.write("README.md", "line\n" * 500)
         self.assertEqual(check(self.root), [])
-        self.write("README.md", "line\n" * 301)
-        self.assertIn("README.md:301", check(self.root)[0])
+        self.write("README.md", "line\n" * 501)
+        self.assertIn("README.md:501", check(self.root)[0])
 
     def test_reference_labels_normalize_internal_whitespace(self):
         self.write(
