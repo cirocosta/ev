@@ -142,5 +142,7 @@ pub(crate) fn activity(call: &Call) -> Reply {
     ))
 }
 
+#[cfg(all(test, feature = "perf"))]
+mod perf;
 #[cfg(test)]
 mod tests;
