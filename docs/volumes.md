@@ -25,6 +25,13 @@ ev: volume 9a41... at /home/you/.local/state/ev/volumes/live/9a41.../data
 The session's working directory is the volume, and the repository is in
 its `app` subdirectory.
 
+Because every input lands in a named subdirectory, a repository's own
+`AGENTS.md` and its skill directories, such as `app/.ev/skills`, are one
+level below the volume root and are not loaded automatically. The server
+reads only the `AGENTS.md` and the skill directories at the root of the
+volume, next to those of its configuration directory.
+[Context](context.md) explains what a session reads and when.
+
 ## How inputs fill a volume
 
 ```mermaid

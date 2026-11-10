@@ -41,7 +41,7 @@ flowchart TD
 | | `ev-browser` | A Chrome browser that a session starts on first use. |
 | | `ev-computer` | Native desktop control. |
 | | `ev-mcp` | Model Context Protocol (MCP) clients, their configuration, and trust. |
-| | `ev-voice` | Dictation and bounded local audio capture. |
+| | `ev-voice` | Voice: the realtime voice conversation with a session (WebRTC media, its controller, and the one-per-server attachment), speech transcription for dictation, and bounded local audio capture. |
 | | `ev-dictation` | Computer-wide hold-to-talk dictation, hosted by the viewer on macOS. |
 | Storage | `ev-store` | Host-owned stores: projects, volumes, durable memory, notifications. It never stores session state. |
 | Providers | `ev-provider` | Model transports, machine credentials, and the Claude Code adapter. |
@@ -126,6 +126,52 @@ its journal through the fold, unloads it after 10 minutes without use
 (`UNLOAD_AFTER` in [unload.rs](../crates/ev-session/src/unload.rs)), and
 loads it again on the next request. The session listing keeps summaries of
 unloaded journals; they are a cache derived from the files.
+
+### Event types
+
+These are the `type` values a journal can hold. The payload field has the
+same name with `.` replaced by `_`, except `archive.review`, whose field
+is `review`.
+
+| Type | Meaning |
+| --- | --- |
+| `session` | First record: id, directory, settings, and what the session is (child, fork, volume, pod) |
+| `workspace_base` | The source commit pinned for a managed workspace; no current code path writes it |
+| `workspace_ready` | The session's volume is filled and any pod started; carries the instructions and skill catalog found there |
+| `workspace_error` | Preparing the volume failed |
+| `pod.restart` | The pod was gone and the server started another from the session's volume |
+| `project.association` | The session moved to another work project |
+| `settings` | Provider, model, or effort changes from the next turn on |
+| `meta` | A person's edit of the session's title or other naming fields |
+| `planning` | Plan mode changed, without starting a turn |
+| `goal` | A goal was set, edited, paused, resumed, cleared, or audited |
+| `input` | Input accepted, to steer the running turn or to queue |
+| `discard` | Queued input that will not run |
+| `turn.start`, `turn.end` | A turn opened; a turn closed with its status and usage |
+| `prompt` | The exact instructions and tool specifications of a turn |
+| `message` | One user, assistant, or tool message |
+| `thinking` | Readable reasoning from the provider, kept out of the conversation |
+| `approval`, `decision` | A tool call waits for permission; the answer |
+| `question`, `answer` | An `ask` call waits for the reader; the answer |
+| `compact.attempt`, `compact` | A compaction started or finished; the summary that replaces older messages |
+| `codemode.call`, `codemode.result` | A tool call that a code-mode program made, and its result; neither enters the model conversation |
+| `shell.lifecycle` | A shell process started, was asked to stop, or exited, as the server measured it |
+| `file.edit` | A person saved a file from a client, as opposed to a model tool call |
+| `diagram.repair` | Harness feedback about a diagram block that failed validation |
+| `delegation`, `delegation.budget` | A change to a subagent task; a reservation against the subagent budget |
+| `mail`, `mail.sent` | Mail received from another session, which never starts a turn; the outbox record of mail about to be delivered |
+| `memory` | A person's change to one of the session's memory facts |
+| `voice` | A voice attachment started or ended, or a final line was spoken |
+| `observation` | The label routine's title, summary, and milestones |
+| `bug.report` | A step of a bug report made from the session |
+| `fork.created`, `fork.origin` | In the origin, a receipt that a fork exists; in the fork, the boundary after the inherited history |
+| `close` | The session closed |
+| `archive`, `archive.review` | The archive's workspace choice and whether cleanup finished; the reviewed summary |
+| `delete` | Deletion started; the journal file is removed last |
+
+Two more types, `companion.exchange` and `companion.boundary`, appear
+only in the label routine's own journals under `sessions/companions/`.
+The live frame types are listed under [The life of a turn](#the-life-of-a-turn).
 
 ### The journal file
 
