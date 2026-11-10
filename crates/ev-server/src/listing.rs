@@ -126,13 +126,18 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let mut origins = app.repositories.origins();
     for info in &infos {
         let id = info["id"].as_str().unwrap_or_default();
-        if !refreshed && origins.of(info).is_none() && origins.unread(info) {
-            drop(origins);
-            refreshed = true;
-            refresh(&mut kept);
-            origins = app.repositories.origins();
-        }
-        let repo = origins.of(info);
+        // a directory read too long ago, as one that left the listing and
+        // came back, is read again before its origin is shown.
+        let repo = match origins.read(info, started) {
+            (_, true) if !refreshed => {
+                drop(origins);
+                refreshed = true;
+                refresh(&mut kept);
+                origins = app.repositories.origins();
+                origins.of(info)
+            }
+            (repo, _) => repo,
+        };
         let reused = kept.entries.remove_entry(id).filter(|(_, entry)| {
             Arc::ptr_eq(&entry.summary, info)
                 && entry.repo.as_deref() == repo

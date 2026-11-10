@@ -142,20 +142,23 @@ impl Cache {
 pub(crate) struct Origins<'a>(std::sync::MutexGuard<'a, HashMap<String, (Instant, String)>>);
 
 impl Origins<'_> {
-    /// Whether `info` names a directory whose origin was never read.
-    pub fn unread(&self, info: &Value) -> bool {
-        !info["workspace"].is_object()
-            && info["cwd"]
-                .as_str()
-                .is_some_and(|cwd| !cwd.is_empty() && !self.0.contains_key(cwd))
-    }
     /// The origin `decorate` gives `info`.
     pub fn of(&self, info: &Value) -> Option<&str> {
+        self.read(info, Instant::now()).0
+    }
+    /// The origin of `info`, and whether its directory is due a read at
+    /// `now`: it was never read, or not for `REFRESH`.
+    pub fn read(&self, info: &Value, now: Instant) -> (Option<&str>, bool) {
         if info["workspace"].is_object() {
-            return None;
+            return (None, false);
         }
-        let (_, repo) = self.0.get(info["cwd"].as_str()?)?;
-        Some(repo)
+        let Some(cwd) = info["cwd"].as_str().filter(|cwd| !cwd.is_empty()) else {
+            return (None, false);
+        };
+        match self.0.get(cwd) {
+            Some((at, repo)) => (Some(repo), now.saturating_duration_since(*at) >= REFRESH),
+            None => (None, true),
+        }
     }
 }
 
