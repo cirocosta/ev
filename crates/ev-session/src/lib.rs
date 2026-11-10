@@ -765,8 +765,13 @@ impl Manager {
                 Err(e) => return Err(e),
             }
         }
-        list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
-        Ok(list)
+        // newest first. the key is looked up once per session, not twice
+        // per comparison: thousands of sessions make over a hundred
+        // thousand comparisons.
+        let updated: Vec<&str> = list.iter().map(|info| text(info, "updated")).collect();
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by(|a, b| updated[*b].cmp(updated[*a]));
+        Ok(order.into_iter().map(|at| list[at].clone()).collect())
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
