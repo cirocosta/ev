@@ -465,7 +465,8 @@ ev sessions --remote ev1:...   # any command takes the link as its remote
 The other machine needs only `ev`. `ev join` attaches to the link's
 session; a link with no session starts one where the server runs. It needs
 a terminal and takes the session flags, as `--user`. It stores nothing and
-starts no local server. A link that cannot work fails at once:
+starts no local server. A link that cannot work fails within about five
+seconds:
 
 | Message | Meaning |
 | --- | --- |
@@ -479,8 +480,8 @@ through the relay, and switch when it works, without dropping the
 connection. Home and office networks that keep the source port of
 outgoing packets connect directly within about half a second. Networks
 with hard NATs, or that block UDP, stay on the relay, which works over
-TCP, only slower. A direct path that goes silent for about six seconds
-falls back to the relay.
+TCP, only slower. A direct path that goes silent falls back to the relay
+after about seven seconds, and returns within about twenty.
 
 ## Related
 
