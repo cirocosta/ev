@@ -231,7 +231,8 @@ async fn run(app: App, link: Link, key: [u8; 32], mut stopped: oneshot::Receiver
             () = &mut relay_change => {
                 up = !up;
                 eprintln!("{}", if up { "ev: relay connection is back" } else { "ev: relay connection lost; retrying" });
-                relay_change = Box::pin(peer.relay_is(up));
+                // next, the change away from what it is now.
+                relay_change = Box::pin(peer.relay_is(!up));
             }
             stream = peer.accept() => {
                 let Ok(stream) = stream else { break };
