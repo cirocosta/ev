@@ -4,14 +4,22 @@
 //! service and no third-party relay is configured, so no one else is
 //! contacted. Anyone who knows the id and relay may connect; the bearer token
 //! in the HTTP layer admits them.
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use iroh::{
-    Endpoint, EndpointAddr, RelayConfig, RelayMode, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, RelayConfig, RelayMode, RelayUrl, SecretKey, Watcher,
     endpoint::{ConnectError, ConnectWithOptsError, Connection, RecvStream, SendStream, presets},
+    tls::CaTlsConfig,
 };
-use iroh_relay::server::{RelayConfig as ServerRelayConfig, Server, ServerConfig};
+use iroh_relay::{
+    RelayQuicConfig,
+    server::{
+        CertConfig, QuicConfig, RelayConfig as ServerRelayConfig, Server, ServerConfig, TlsConfig,
+    },
+};
 use tokio::{io::Join, sync::mpsc, time::timeout};
+
+use crate::{Identity, tls::pinned};
 
 const ALPN: &[u8] = b"ev/1";
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
@@ -34,17 +42,37 @@ fn other(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl Peer {
-    /// Binds an endpoint that uses only the relay at `relay`. The `Minimal`
+    /// Binds an endpoint that uses only the relay at `relay`. An `https://`
+    /// relay must present the certificate whose fingerprint is `pin` (see
+    /// `Identity::fingerprint`), whatever its name; no CA is trusted. It also
+    /// answers QUIC address discovery on the UDP port equal to the URL's TCP
+    /// port. `pin` does not apply to an `http://` relay. The `Minimal`
     /// preset sets just the crypto provider, and the builder starts with no
     /// address lookup, so nothing but the relay is contacted. Waits until the
     /// relay accepts the endpoint, so a link made from `id` works at once.
-    pub async fn bind(relay: &str, secret: Option<[u8; 32]>) -> io::Result<Self> {
+    pub async fn bind(
+        relay: &str,
+        pin: Option<&str>,
+        secret: Option<[u8; 32]>,
+    ) -> io::Result<Self> {
         let relay: RelayUrl = relay
             .parse()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        // QAD runs only against a TLS relay.
+        let quic = (relay.scheme() == "https")
+            .then(|| relay.port_or_known_default().map(RelayQuicConfig::new))
+            .flatten();
         let mut builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Custom(
-            RelayConfig::new(relay.clone(), None).into(),
+            RelayConfig::new(relay.clone(), quic).into(),
         ));
+        if let Some(pin) = pin {
+            let pin = pin.to_owned();
+            // checked here so a bad pin fails now, not at the first handshake.
+            pinned(&pin, Arc::new(rustls::crypto::ring::default_provider()))?;
+            builder = builder.ca_tls_config(CaTlsConfig::custom_server_cert_verifier(Arc::new(
+                move |provider| pinned(&pin, provider),
+            )));
+        }
         if let Some(secret) = secret {
             builder = builder.secret_key(SecretKey::from_bytes(&secret));
         }
@@ -57,6 +85,17 @@ impl Peer {
             relay,
             incoming: None,
         })
+    }
+
+    /// The address the relay saw this endpoint's UDP from, which is what
+    /// another network sees: `None` when the relay does no address discovery
+    /// (plain HTTP) or does not answer within 5 s.
+    pub async fn public_addr(&self) -> Option<SocketAddr> {
+        let mut report = self.endpoint.net_report();
+        let report = timeout(Duration::from_secs(5), report.initialized())
+            .await
+            .ok()?;
+        report.global_v4.map(SocketAddr::from)
     }
 
     /// The key to persist so the id stays the same.
@@ -173,22 +212,47 @@ fn is_missing(e: &ConnectError) -> bool {
 /// A running iroh relay server.
 pub struct RelayHandle(Server);
 
-/// Serves iroh's relay over plain HTTP on `listen`. Without TLS the hop to
-/// the relay shows who talks to whom, but the endpoints' own keys still
-/// encrypt and authenticate everything they send. There is no QUIC address
-/// discovery, which needs a certificate: endpoints learn their own addresses
-/// from their interfaces and from each other.
-pub async fn serve_relay(listen: SocketAddr) -> io::Result<RelayHandle> {
+/// Serves iroh's relay on `listen`: HTTPS on that TCP port and QUIC address
+/// discovery on the same UDP port, both with `identity`'s certificate, which
+/// clients pin by fingerprint, so no domain name or CA is needed. Without an
+/// identity it serves plain HTTP and no address discovery, so endpoints learn
+/// only their interface addresses. Either way the endpoints' own keys
+/// encrypt and authenticate everything they send; TLS hides who talks to
+/// whom from the network. Port 0 binds different ports for HTTPS and QUIC.
+pub async fn serve_relay(
+    listen: SocketAddr,
+    identity: Option<&Identity>,
+) -> io::Result<RelayHandle> {
     let mut config = ServerConfig::default();
-    config.relay = Some(ServerRelayConfig::new(listen));
+    let mut relay = ServerRelayConfig::new(listen);
+    if let Some(identity) = identity {
+        let cert = CertConfig::Manual {
+            server_config: identity.server_config(),
+        };
+        relay.tls = Some(TlsConfig::new(listen, cert));
+        // iroh insists on a plain HTTP listener for captive-portal probes; keep
+        // it on loopback.
+        relay.http_bind_addr = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        config.quic = Some(QuicConfig::new(listen));
+    }
+    config.relay = Some(relay);
     Ok(RelayHandle(Server::spawn(config).await.map_err(other)?))
 }
 
 impl RelayHandle {
-    /// The bound address; the relay URL is `http://` plus it.
+    /// The relay's bound address, HTTPS when it has an identity.
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
-        self.0.http_addr().expect("the relay serves http")
+        self.0
+            .https_addr()
+            .or(self.0.http_addr())
+            .expect("the relay serves http")
+    }
+
+    /// The UDP address of QUIC address discovery, when it runs.
+    #[must_use]
+    pub fn quic_addr(&self) -> Option<SocketAddr> {
+        self.0.quic_addr()
     }
 
     pub async fn shutdown(self) {

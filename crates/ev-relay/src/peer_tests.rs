@@ -11,19 +11,29 @@ use crate::{Identity, Link, Peer, PeerConnection, RelayHandle, forward, serve_re
 
 const WAIT: Duration = Duration::from_secs(10);
 
-async fn relay() -> (RelayHandle, String) {
-    let handle = serve_relay("127.0.0.1:0".parse().unwrap()).await.unwrap();
-    let url = format!("http://{}", handle.addr());
-    (handle, url)
+/// A TLS relay on a free port: address discovery needs its UDP port to equal
+/// the HTTPS port, so the port cannot be 0. Returns its URL and the pin.
+async fn relay() -> (RelayHandle, String, String) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let identity = Identity::generate().unwrap();
+    let handle = serve_relay(([127, 0, 0, 1], port).into(), Some(&identity))
+        .await
+        .unwrap();
+    let url = format!("https://{}", handle.addr());
+    (handle, url, identity.fingerprint().to_owned())
 }
 
 /// Serves `handler` on each stream; returns the server's id.
-async fn serve<F, Fut>(url: &str, handler: F) -> [u8; 32]
+async fn serve<F, Fut>(url: &str, pin: &str, handler: F) -> [u8; 32]
 where
     F: Fn(crate::PeerStream) -> Fut + Send + Copy + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let mut server = Peer::bind(url, None).await.unwrap();
+    let mut server = Peer::bind(url, Some(pin), None).await.unwrap();
     let id = server.id();
     tokio::spawn(async move {
         while let Ok(stream) = server.accept().await {
@@ -40,8 +50,8 @@ async fn echo(stream: crate::PeerStream) {
     let _ = w.shutdown().await;
 }
 
-async fn dial(url: &str, id: [u8; 32]) -> PeerConnection {
-    let client = Peer::bind(url, None).await.unwrap();
+async fn dial(url: &str, pin: &str, id: [u8; 32]) -> PeerConnection {
+    let client = Peer::bind(url, Some(pin), None).await.unwrap();
     let conn = client.connect(id).await.unwrap();
     drop(client);
     conn
@@ -49,9 +59,9 @@ async fn dial(url: &str, id: [u8; 32]) -> PeerConnection {
 
 #[tokio::test]
 async fn streams_carry_bytes_both_ways() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let conn = dial(&url, id).await;
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let conn = dial(&url, &pin, id).await;
     let mut stream = conn.open().await.unwrap();
     // the opener writes first, or the server never sees the stream.
     stream.write_all(b"hello").await.unwrap();
@@ -83,9 +93,9 @@ async fn streams_carry_bytes_both_ways() {
 
 #[tokio::test]
 async fn twenty_streams_share_one_connection() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let conn = dial(&url, id).await;
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let conn = dial(&url, &pin, id).await;
     let tasks: Vec<_> = (0..20u8)
         .map(|n| {
             let conn = conn.clone();
@@ -106,9 +116,9 @@ async fn twenty_streams_share_one_connection() {
 
 #[tokio::test]
 async fn half_close_leaves_the_other_direction_open() {
-    let (_relay, url) = relay().await;
+    let (_relay, url, pin) = relay().await;
     // reads to EOF, then answers: the client's half-close must not stop it.
-    let id = serve(&url, |mut s| async move {
+    let id = serve(&url, &pin, |mut s| async move {
         let mut got = Vec::new();
         let _ = s.read_to_end(&mut got).await;
         got.reverse();
@@ -116,7 +126,7 @@ async fn half_close_leaves_the_other_direction_open() {
         let _ = s.shutdown().await;
     })
     .await;
-    let conn = dial(&url, id).await;
+    let conn = dial(&url, &pin, id).await;
     let mut s = conn.open().await.unwrap();
     s.write_all(b"abc").await.unwrap();
     s.shutdown().await.unwrap();
@@ -130,8 +140,8 @@ async fn half_close_leaves_the_other_direction_open() {
 
 #[tokio::test]
 async fn the_server_can_half_close_first() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, |mut s| async move {
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, |mut s| async move {
         let mut one = [0; 1];
         let _ = s.read_exact(&mut one).await;
         let _ = s.write_all(b"done").await;
@@ -142,7 +152,7 @@ async fn the_server_can_half_close_first() {
         assert_eq!(rest, b"yz");
     })
     .await;
-    let conn = dial(&url, id).await;
+    let conn = dial(&url, &pin, id).await;
     let mut s = conn.open().await.unwrap();
     s.write_all(b"x").await.unwrap();
     let mut got = Vec::new();
@@ -161,10 +171,10 @@ async fn the_server_can_half_close_first() {
 
 #[tokio::test]
 async fn a_dropped_stream_ends_for_the_other_side() {
-    let (_relay, url) = relay().await;
+    let (_relay, url, pin) = relay().await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let id = {
-        let mut server = Peer::bind(&url, None).await.unwrap();
+        let mut server = Peer::bind(&url, Some(&pin), None).await.unwrap();
         let id = server.id();
         tokio::spawn(async move {
             while let Ok(stream) = server.accept().await {
@@ -173,7 +183,7 @@ async fn a_dropped_stream_ends_for_the_other_side() {
         });
         id
     };
-    let conn = dial(&url, id).await;
+    let conn = dial(&url, &pin, id).await;
     let mut s = conn.open().await.unwrap();
     s.write_all(b"x").await.unwrap();
     drop(s);
@@ -200,9 +210,9 @@ async fn a_dropped_stream_ends_for_the_other_side() {
 
 #[tokio::test]
 async fn closing_the_connection_ends_its_streams() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let conn = dial(&url, id).await;
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let conn = dial(&url, &pin, id).await;
     let mut s = conn.open().await.unwrap();
     s.write_all(b"x").await.unwrap();
     let mut b = [0; 1];
@@ -215,9 +225,9 @@ async fn closing_the_connection_ends_its_streams() {
 
 #[tokio::test]
 async fn two_clients_reach_one_server() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let (a, b) = (dial(&url, id).await, dial(&url, id).await);
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let (a, b) = (dial(&url, &pin, id).await, dial(&url, &pin, id).await);
     for (conn, word) in [(a, b"aa"), (b, b"bb")] {
         let mut s = conn.open().await.unwrap();
         s.write_all(word).await.unwrap();
@@ -232,9 +242,9 @@ async fn two_clients_reach_one_server() {
 
 #[tokio::test]
 async fn an_unknown_id_is_not_found() {
-    let (_relay, url) = relay().await;
-    let client = Peer::bind(&url, None).await.unwrap();
-    let other = Peer::bind(&url, None).await.unwrap().id();
+    let (_relay, url, pin) = relay().await;
+    let client = Peer::bind(&url, Some(&pin), None).await.unwrap();
+    let other = Peer::bind(&url, Some(&pin), None).await.unwrap().id();
     let started = Instant::now();
     let error = client
         .connect_within(other, Duration::from_secs(1))
@@ -247,8 +257,8 @@ async fn an_unknown_id_is_not_found() {
 
 #[tokio::test]
 async fn only_our_relay_is_configured() {
-    let (_relay, url) = relay().await;
-    let peer = Peer::bind(&url, None).await.unwrap();
+    let (_relay, url, pin) = relay().await;
+    let peer = Peer::bind(&url, Some(&pin), None).await.unwrap();
     assert!(peer.endpoint.address_lookup().unwrap().is_empty());
     let relays = peer.endpoint.home_relay_status().get();
     assert_eq!(relays.len(), 1);
@@ -256,19 +266,71 @@ async fn only_our_relay_is_configured() {
 }
 
 #[tokio::test]
+async fn address_discovery_runs_against_the_tls_relay() {
+    let (relay, url, pin) = relay().await;
+    assert_eq!(relay.quic_addr().unwrap().port(), relay.addr().port());
+    let peer = Peer::bind(&url, Some(&pin), None).await.unwrap();
+    let mut report = peer.endpoint.net_report();
+    let report = timeout(WAIT, report.initialized()).await.unwrap();
+    // on loopback the "public" address is the local one; this shows only that
+    // the QUIC round trip to the relay completed, which needs the pin to match.
+    assert!(report.udp_v4, "{report:?}");
+    assert!(report.global_v4.is_some());
+}
+
+#[tokio::test]
+async fn a_wrong_pin_does_not_reach_the_relay() {
+    let (_relay, url, _) = relay().await;
+    let other = Identity::generate().unwrap();
+    let bound = timeout(
+        Duration::from_secs(3),
+        Peer::bind(&url, Some(other.fingerprint()), None),
+    )
+    .await;
+    assert!(bound.is_err() || bound.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn a_plain_http_relay_still_works() {
+    let handle = serve_relay("127.0.0.1:0".parse().unwrap(), None)
+        .await
+        .unwrap();
+    let url = format!("http://{}", handle.addr());
+    assert!(handle.quic_addr().is_none());
+    let mut server = Peer::bind(&url, None, None).await.unwrap();
+    let id = server.id();
+    tokio::spawn(async move {
+        while let Ok(stream) = server.accept().await {
+            tokio::spawn(echo(stream));
+        }
+    });
+    let client = Peer::bind(&url, None, None).await.unwrap();
+    let mut s = client.connect(id).await.unwrap().open().await.unwrap();
+    s.write_all(b"hi").await.unwrap();
+    let mut got = [0; 2];
+    timeout(WAIT, s.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got, b"hi");
+}
+
+#[tokio::test]
 async fn the_secret_keeps_the_id() {
-    let (_relay, url) = relay().await;
-    let a = Peer::bind(&url, None).await.unwrap();
-    let b = Peer::bind(&url, Some(a.secret())).await.unwrap();
+    let (_relay, url, pin) = relay().await;
+    let a = Peer::bind(&url, Some(&pin), None).await.unwrap();
+    let b = Peer::bind(&url, Some(&pin), Some(a.secret()))
+        .await
+        .unwrap();
     assert_eq!(a.id(), b.id());
 }
 
 #[tokio::test]
 async fn relay_tls_and_iroh_share_one_process() {
-    let (_relay, url) = relay().await;
+    let (_relay, url, pin) = relay().await;
     let identity = Identity::generate().unwrap();
-    let id = serve(&url, echo).await;
-    let _ = dial(&url, id).await;
+    let id = serve(&url, &pin, echo).await;
+    let _ = dial(&url, &pin, id).await;
     let (a, b) = tokio::io::duplex(1024);
     let (server, client) = tokio::join!(
         identity.accept(a),
@@ -280,9 +342,10 @@ async fn relay_tls_and_iroh_share_one_process() {
 
 #[tokio::test]
 async fn forward_reaches_a_peer_link() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let link = Link::new_peer(&url, id, None).unwrap();
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let mut link = Link::new_peer(&url, id, None).unwrap();
+    link.fingerprint = pin;
     let addr = forward(link).await.unwrap();
     let ask = |word: &'static str| async move {
         let mut local = TcpStream::connect(addr).await.unwrap();
@@ -348,9 +411,9 @@ fn damaged_peer_links_are_rejected() {
 #[tokio::test]
 #[ignore = "prints timings"]
 async fn local_relay_timings() {
-    let (_relay, url) = relay().await;
-    let id = serve(&url, echo).await;
-    let client = Peer::bind(&url, None).await.unwrap();
+    let (_relay, url, pin) = relay().await;
+    let id = serve(&url, &pin, echo).await;
+    let client = Peer::bind(&url, Some(&pin), None).await.unwrap();
     let started = Instant::now();
     let conn = client.connect(id).await.unwrap();
     let mut s = conn.open().await.unwrap();

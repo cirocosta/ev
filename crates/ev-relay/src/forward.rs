@@ -22,7 +22,8 @@ async fn tunnel(link: &Link) -> io::Result<TlsStream<Stream>> {
 /// link's, another kind when the relay cannot be used.
 pub async fn forward(link: Link) -> io::Result<SocketAddr> {
     if link.peer.is_some() {
-        let peer = Peer::bind(&link.relay, None).await?;
+        let pin = (!link.fingerprint.is_empty()).then_some(link.fingerprint.as_str());
+        let peer = Peer::bind(&link.relay, pin, None).await?;
         return forward_peer(link, peer).await;
     }
     let first = tunnel(&link).await?;

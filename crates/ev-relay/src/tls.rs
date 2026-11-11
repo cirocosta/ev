@@ -30,6 +30,7 @@ fn fail(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 pub struct Identity {
     pem: String,
     fingerprint: String,
+    config: Arc<rustls::ServerConfig>,
     acceptor: TlsAcceptor,
 }
 
@@ -50,10 +51,12 @@ impl Identity {
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key)
             .map_err(fail)?;
+        let config = Arc::new(config);
         Ok(Self {
             pem: pem.to_owned(),
             fingerprint: HEXLOWER.encode(&Sha256::digest(&cert)[..FINGERPRINT]),
-            acceptor: TlsAcceptor::from(Arc::new(config)),
+            acceptor: TlsAcceptor::from(config.clone()),
+            config,
         })
     }
 
@@ -68,6 +71,11 @@ impl Identity {
     #[must_use]
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// The same certificate for a server that takes a `rustls` config.
+    pub(crate) fn server_config(&self) -> rustls::ServerConfig {
+        (*self.config).clone()
     }
 
     pub async fn accept<S>(&self, stream: S) -> io::Result<TlsStream<S>>
@@ -142,22 +150,30 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// A verifier that accepts exactly the certificate `fingerprint` names.
+pub(crate) fn pinned(
+    fingerprint: &str,
+    provider: Arc<CryptoProvider>,
+) -> io::Result<Arc<dyn ServerCertVerifier>> {
+    let fingerprint = HEXLOWER
+        .decode(fingerprint.as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    Ok(Arc::new(Pinned {
+        fingerprint,
+        provider,
+    }))
+}
+
 pub async fn tls_connect<S>(stream: S, fingerprint: &str) -> io::Result<TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let fingerprint = HEXLOWER
-        .decode(fingerprint.as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let provider = provider();
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(fail)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Pinned {
-            fingerprint,
-            provider,
-        }))
+        .with_custom_certificate_verifier(pinned(fingerprint, provider)?)
         .with_no_client_auth();
     // the name is not checked; the handshake needs one.
     let name = ServerName::try_from("ev").map_err(fail)?;
