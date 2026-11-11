@@ -13,14 +13,17 @@ import sys
 import time
 from pathlib import Path
 
-COUNTS = [
-    "allocs_per_event",
-    "alloc_bytes_per_event",
+# always printed, so the timing rounds supply them.
+ALLOCS = ["allocs_per_event", "alloc_bytes_per_event"]
+# printed only under EV_PERF_COUNTS=1, because measuring them costs two system
+# calls beside every timed sample; one extra run per side supplies them.
+SYSTEM = [
     "syncs_per_event",
     "read_calls_per_event",
     "write_calls_per_event",
     "switches_per_event",
 ]
+COUNTS = ALLOCS + SYSTEM
 # switches vary most between runs, so they never mark a row alone.
 NOISY = "switches_per_event"
 CARGO = [
@@ -46,8 +49,12 @@ def parse_bench(text):
     return rows
 
 
-def combine(rounds):
-    """Maps (workload, case) to the least disturbed time and median counts."""
+def combine(rounds, counted=()):
+    """Maps (workload, case) to the least disturbed time and median counts.
+
+    Times and allocation counts come from the timing rounds. System counts
+    come from the rows of the counts run alone, whose times are ignored.
+    """
     seen = {}
     for rows in rounds:
         for row in rows:
@@ -58,12 +65,22 @@ def combine(rounds):
             "ns": min(r["ns_median"] for r in runs),
             "ns_min": min(r["ns_min"] for r in runs),
         }
-        for name in COUNTS:
+        for name in ALLOCS:
             values = [r[name] for r in runs if name in r]
             if values:
                 entry[name] = statistics.median(values)
         combined[key] = entry
+    for row in counted:
+        entry = combined.get((row["workload"], row["case"]))
+        for name in SYSTEM:
+            if entry is not None and name in row:
+                entry[name] = row[name]
     return combined
+
+
+def unreported(combined):
+    """Returns the system count keys that no row reports."""
+    return [n for n in SYSTEM if not any(n in e for e in combined.values())]
 
 
 def count_differs(name, base, head):
@@ -73,10 +90,11 @@ def count_differs(name, base, head):
 
 
 def compare(base, head, warn=5.0, regress=10.0):
-    """Returns (key, base ns, head ns, change %, flags, kind) per row.
+    """Returns (key, base ns, head ns, change %, flags, kind, marked) per row.
 
     kind is one of slower, warn, noisy, faster, counts, only, or "" for a
-    quiet row. A time flag wins over count changes as the row's kind.
+    quiet row. A time flag wins over count changes as the row's kind. marked
+    is true when a count other than switches changed.
     """
     out = []
     for key in sorted(base.keys() | head.keys()):
@@ -84,7 +102,7 @@ def compare(base, head, warn=5.0, regress=10.0):
             side = "base" if key in base else "head"
             side_row = (base if key in base else head)[key]
             ns = (side_row["ns"], None) if side == "base" else (None, side_row["ns"])
-            out.append((key, *ns, None, [f"only in {side}"], "only"))
+            out.append((key, *ns, None, [f"only in {side}"], "only", False))
             continue
         b, h = base[key], head[key]
         change = (h["ns"] - b["ns"]) / b["ns"] * 100 if b["ns"] else 0.0
@@ -96,10 +114,14 @@ def compare(base, head, warn=5.0, regress=10.0):
         elif change < -warn:
             kind = "faster"
         # load inflates the median far more than the minimum, so a slowdown
-        # counts only when the minimum rose too.
-        if kind in ("slower", "warn") and b["ns_min"]:
-            if (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 <= warn:
-                kind = "noisy"
+        # counts only when the minimum rose too. The limit: a slowdown that
+        # touches only slow samples (a tail) leaves the minimum alone and
+        # reads as noisy, so a noisy row needs a rerun before either reading.
+        min_change = (
+            (h["ns_min"] - b["ns_min"]) / b["ns_min"] * 100 if b["ns_min"] else 100
+        )
+        if kind in ("slower", "warn") and min_change <= warn:
+            kind = "noisy"
         if kind:
             flags.append(kind)
         changed = []
@@ -111,7 +133,7 @@ def compare(base, head, warn=5.0, regress=10.0):
         if loud and not kind:
             kind = "counts"
         flags += [f"({text})" for name, text in changed if name == NOISY]
-        out.append((key, b["ns"], h["ns"], change, flags, kind))
+        out.append((key, b["ns"], h["ns"], change, flags, kind, bool(loud)))
     return out
 
 
@@ -127,7 +149,7 @@ def fmt_ns(ns):
 def render(rows, show_all):
     shown = [r for r in rows if show_all or r[5]]
     table = [("workload", "case", "base", "head", "change", "flags")]
-    for (workload, case), b, h, change, flags, _ in shown:
+    for (workload, case), b, h, change, flags, _, _ in shown:
         pct = "" if change is None else f"{change:+.1f}%"
         table.append((workload, case, fmt_ns(b), fmt_ns(h), pct, "; ".join(flags)))
     widths = [max(len(r[i]) for r in table) for i in range(5)]
@@ -138,7 +160,7 @@ def render(rows, show_all):
     compared = len(rows) - kinds.count("only")
     lines.append(
         f"{compared} compared, {kinds.count('slower')} slower, {kinds.count('warn')} warn, "
-        f"{kinds.count('noisy')} noisy, {kinds.count('faster')} faster, {sum(1 for r in rows if any(' -> ' in f for f in r[4]))} "
+        f"{kinds.count('noisy')} noisy, {kinds.count('faster')} faster, {sum(r[6] for r in rows)} "
         f"with count changes, {kinds.count('only')} only on one side"
     )
     return "\n".join(lines)
@@ -146,7 +168,7 @@ def render(rows, show_all):
 
 def run(cmd, **kwargs):
     print("+", " ".join(map(str, cmd)), file=sys.stderr, flush=True)
-    return subprocess.run(cmd, **kwargs)
+    return subprocess.run(cmd, check=False, **kwargs)
 
 
 def git(*args, cwd=None):
@@ -157,8 +179,13 @@ def git(*args, cwd=None):
 
 
 def prepare_base(commit, directory):
+    # a deleted target/ leaves a stale registration that fails `worktree add`.
+    git("worktree", "prune")
     if (directory / ".git").exists():
-        git("checkout", "--detach", commit, cwd=directory)
+        # the worktree belongs to this tool: --force drops local changes, such
+        # as a rewritten lock file, so they neither leak into the base nor
+        # fail the checkout.
+        git("checkout", "--detach", "--force", commit, cwd=directory)
     else:
         git("worktree", "add", "--detach", str(directory), commit)
 
@@ -211,21 +238,39 @@ def wait_quiet(load, wait):
         print(f"waited {waited:.0f}s for a quiet host")
 
 
-def bench(side, exes, scratch, case, cpus, load, wait):
+def bench(side, exes, scratch, case, cpus, load, wait, counts=False):
+    """Runs each binary once and returns its EV_BENCH rows.
+
+    counts asks for system counts and skips the quiet-host wait: counts do
+    not move with load.
+    """
     scratch.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, EV_PERF_DIR=str(scratch))
+    env.pop("EV_PERF_COUNTS", None)
+    if counts:
+        env["EV_PERF_COUNTS"] = "1"
     pin = ["taskset", "-c", cpus] if cpus and shutil.which("taskset") else []
     rows = []
     for exe in exes:
-        wait_quiet(load, wait)
+        if not counts:
+            wait_quiet(load, wait)
         cmd = [*pin, exe, "--ignored", "--nocapture", "--test-threads=1", case]
         cmd += ["--skip", "bench_server_scale"]
+        # stderr stays apart so a diagnostic cannot corrupt an EV_BENCH line.
         result = run(
-            cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         if result.returncode:
-            tail = "\n".join(result.stdout.splitlines()[-20:])
-            sys.exit(f"{side} bench {exe} exited {result.returncode}:\n{tail}")
+            out = "\n".join(result.stdout.splitlines()[-20:])
+            err = "\n".join(result.stderr.splitlines()[-20:])
+            sys.exit(
+                f"{side} bench {exe} exited {result.returncode}:\n"
+                f"stdout:\n{out}\nstderr:\n{err}"
+            )
         rows += parse_bench(result.stdout)
     return rows
 
@@ -268,7 +313,27 @@ def main():
                     wait,
                 )
             )
-    rows = compare(combine(runs["base"]), combine(runs["head"]), warn, regress)
+    combined = {}
+    for side in ("base", "head"):
+        if not combine(runs[side]):
+            sys.exit(f"{side} printed no EV_BENCH rows for CASE={case}")
+        print(f"counts round: {side}")
+        counted = bench(
+            side,
+            exes[side],
+            target / f"scratch-{side}",
+            case,
+            env("CPUS"),
+            load,
+            wait,
+            counts=True,
+        )
+        combined[side] = combine(runs[side], counted)
+    for side in ("base", "head"):
+        missing = unreported(combined[side])
+        if missing:
+            print(f"{side} does not report {', '.join(missing)}: not compared")
+    rows = compare(combined["base"], combined["head"], warn, regress)
     print(render(rows, bool(env("ALL"))))
 
 
