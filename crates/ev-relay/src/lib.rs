@@ -2,10 +2,12 @@
 //! both dial out, and the relay forwards binary WebSocket messages between
 //! them. It holds no ev state; what it forwards is opaque.
 pub mod dial;
+mod forward;
 mod link;
 mod stream;
 mod tls;
 
+pub use forward::forward;
 pub use link::Link;
 pub use stream::Stream;
 pub use tls::{Identity, TlsStream, tls_connect};
@@ -312,5 +314,7 @@ async fn pump(
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod forward_tests;
 #[cfg(test)]
 mod tests;

@@ -14,7 +14,7 @@ rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { version = "1", features = ["net", "sync", "time", "macros", "io-util"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros", "io-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 # the version axum's ws feature already uses, so the relay and its clients share one.
 tokio-tungstenite = "0.29"
