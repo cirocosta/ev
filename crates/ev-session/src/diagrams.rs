@@ -224,6 +224,7 @@ impl Session {
             if self.repair_interrupted(cancel) {
                 linked.store(true, Ordering::Release);
             }
+            let _regime = crate::timing::enter(crate::timing::Regime::Model);
             provider.complete(request, &linked, &mut |_| {})
         })
     }

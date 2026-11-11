@@ -1990,8 +1990,10 @@ async fn timing_route_serves_consistent_histograms() {
     let read = |app: App| async move {
         let response = request(app, "GET", "/v1/server/timing", "").await;
         assert_eq!(response.status(), StatusCode::OK);
-        let timing: ev_protocol::timing::Timing =
-            serde_json::from_value(value(response).await).unwrap();
+        let body = value(response).await;
+        // defaults would hide a missing field when decoding
+        assert!(body["turn"]["model_ns"].is_u64() && body["sessions"].is_array());
+        let timing: ev_protocol::timing::Timing = serde_json::from_value(body).unwrap();
         for histogram in [&timing.journal_sync, &timing.lock_wait] {
             assert_eq!(histogram.counts.len(), 24);
             assert_eq!(histogram.upper_ns.len(), 23);

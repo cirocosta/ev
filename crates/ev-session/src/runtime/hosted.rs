@@ -97,7 +97,9 @@ impl Session {
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
+            let model = crate::timing::enter(crate::timing::Regime::Model);
             let result = runtime.run(&request, &cwd, &environment, cancel, &mut host);
+            drop(model);
             if let Err(error) =
                 self.finish_thinking(result.is_err() || cancel.load(Ordering::Acquire))
             {

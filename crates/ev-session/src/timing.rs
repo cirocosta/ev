@@ -1,6 +1,7 @@
 //! Always-on duration histograms: journal syncs, and the time threads
 //! block on a contended lock in the session code (most often a session's
-//! own), read through `GET /v1/server/timing`.
+//! own), read through `GET /v1/server/timing`. The same route splits each
+//! turn thread's time into `Regime`s.
 //!
 //! A record costs two relaxed atomic adds. A sync adds one clock pair
 //! around the fsync. An uncontended lock reads no clock; only a lock that
@@ -8,9 +9,12 @@
 //! `wait_timeout` does not go through `lock`, and syncs made outside the
 //! journal code, such as blobs and stores, do not pass the journal's
 //! `sync`.
-use ev_protocol::timing::{Histogram as Wire, Timing};
+use ev_protocol::timing::{Histogram as Wire, Regimes, Timing};
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BUCKETS: usize = 24;
 
@@ -59,10 +63,133 @@ pub static SYNC: Histogram = Histogram::new();
 /// Contended waits in `lock`.
 pub static LOCK_WAIT: Histogram = Histogram::new();
 
+/// What a turn thread spends its time on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Regime {
+    Other,
+    Model,
+    Tools,
+    Human,
+    Journal,
+    Lock,
+}
+
+/// One session's turn-thread nanoseconds by regime. Only totals live
+/// here; the moving state belongs to the thread's `Clock`.
+#[derive(Default)]
+pub struct Slots {
+    ns: [AtomicU64; 6],
+}
+
+impl Slots {
+    pub(crate) fn read(&self) -> Regimes {
+        let ns = |regime: Regime| self.ns[regime as usize].load(Relaxed);
+        Regimes {
+            other_ns: ns(Regime::Other),
+            model_ns: ns(Regime::Model),
+            tools_ns: ns(Regime::Tools),
+            human_ns: ns(Regime::Human),
+            journal_ns: ns(Regime::Journal),
+            lock_ns: ns(Regime::Lock),
+        }
+    }
+}
+
+/// Every session's slots added together.
+static TOTAL: Slots = Slots {
+    ns: [const { AtomicU64::new(0) }; 6],
+};
+
+fn charge(slots: &Slots, regime: Regime, elapsed: Duration) {
+    let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+    slots.ns[regime as usize].fetch_add(ns, Relaxed);
+    TOTAL.ns[regime as usize].fetch_add(ns, Relaxed);
+}
+
+/// A turn thread's clock: the slots it charges, its current regime and
+/// when it last switched.
+struct Clock {
+    slots: Arc<Slots>,
+    regime: Regime,
+    since: Instant,
+}
+
+impl Clock {
+    /// Charge the time since the last switch to the current regime, make
+    /// `to` current, and return the one it replaces.
+    fn switch(&mut self, to: Regime) -> Regime {
+        let now = Instant::now();
+        charge(&self.slots, self.regime, now - self.since);
+        self.since = now;
+        std::mem::replace(&mut self.regime, to)
+    }
+}
+
+thread_local! {
+    static CLOCK: RefCell<Option<Clock>> = const { RefCell::new(None) };
+}
+
+/// Guards belong to the thread that made them.
+type NotSend = PhantomData<*const ()>;
+
+/// A clock on this thread, until dropped. Other regime time on the thread
+/// is charged to `slots`.
+pub(crate) struct Installed(NotSend);
+
+pub(crate) fn install(slots: Arc<Slots>) -> Installed {
+    let clock = Clock {
+        slots,
+        regime: Regime::Other,
+        since: Instant::now(),
+    };
+    let _ = CLOCK.try_with(|cell| *cell.borrow_mut() = Some(clock));
+    Installed(PhantomData)
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        // try_with: a lock taken while the thread's locals are torn down
+        // must not panic.
+        let _ = CLOCK.try_with(|cell| {
+            if let Some(mut clock) = cell.borrow_mut().take() {
+                clock.switch(Regime::Other);
+            }
+        });
+    }
+}
+
+/// Time on this thread goes to a regime until dropped, then to the one
+/// before it. Does nothing on a thread without a clock.
+pub(crate) struct Entered(Option<Regime>, NotSend);
+
+pub(crate) fn enter(regime: Regime) -> Entered {
+    let previous = CLOCK
+        .try_with(|cell| cell.borrow_mut().as_mut().map(|clock| clock.switch(regime)))
+        .ok()
+        .flatten();
+    Entered(previous, PhantomData)
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0 {
+            let _ = CLOCK.try_with(|cell| {
+                if let Some(clock) = cell.borrow_mut().as_mut() {
+                    clock.switch(previous);
+                }
+            });
+        }
+    }
+}
+
+/// The histograms and process totals; the manager adds its sessions.
 pub fn snapshot() -> Timing {
     Timing {
         journal_sync: SYNC.read(),
         lock_wait: LOCK_WAIT.read(),
+        turn: TOTAL.read(),
+        sessions: Vec::new(),
     }
 }
 
@@ -163,5 +290,71 @@ mod tests {
         assert!(mutex.is_poisoned());
         assert_eq!(*crate::lock_into(&mutex, &waits), 7);
         assert_eq!(waits.read().count, 0);
+    }
+
+    fn nap() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_clock_charges_every_nanosecond_once() {
+        let slots = Arc::new(Slots::default());
+        let elapsed = std::thread::spawn({
+            let slots = slots.clone();
+            move || {
+                let start = Instant::now();
+                let installed = install(slots);
+                nap();
+                {
+                    let _model = enter(Regime::Model);
+                    nap();
+                    {
+                        let _journal = enter(Regime::Journal);
+                        nap();
+                    }
+                }
+                {
+                    let _tools = enter(Regime::Tools);
+                    nap();
+                }
+                drop(installed);
+                start.elapsed()
+            }
+        })
+        .join()
+        .unwrap();
+        let read = slots.read();
+        let floor = 30_000_000;
+        assert!(read.other_ns >= floor && read.model_ns >= floor);
+        assert!(read.journal_ns >= floor && read.tools_ns >= floor);
+        assert_eq!((read.human_ns, read.lock_ns), (0, 0));
+        let sum = read.other_ns + read.model_ns + read.tools_ns + read.journal_ns;
+        let measured = u64::try_from(elapsed.as_nanos()).unwrap();
+        assert!(sum <= measured, "{sum} > {measured}");
+        assert!(sum >= measured - measured / 100, "{sum} << {measured}");
+    }
+
+    #[test]
+    fn enter_without_a_clock_charges_nothing() {
+        let slots = Arc::new(Slots::default());
+        std::thread::scope(|scope| {
+            // a thread without a clock
+            scope.spawn(|| drop(enter(Regime::Model)));
+            // a clock on this thread is not charged by another one
+            let installed = std::thread::spawn({
+                let slots = slots.clone();
+                move || {
+                    let installed = install(slots);
+                    std::thread::sleep(Duration::from_millis(50));
+                    drop(installed);
+                }
+            });
+            scope.spawn(|| {
+                let _model = enter(Regime::Model);
+                nap();
+            });
+            installed.join().unwrap();
+        });
+        assert_eq!(slots.read().model_ns, 0);
     }
 }

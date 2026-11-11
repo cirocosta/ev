@@ -10,6 +10,34 @@ pub struct Timing {
     /// Time threads blocked on a contended lock in the session code, most
     /// often a session's own.
     pub lock_wait: Histogram,
+    /// Turn-thread time by regime since the server started, all sessions.
+    pub turn: Regimes,
+    /// The same for each loaded session that has spent any, by id.
+    pub sessions: Vec<SessionTiming>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTiming {
+    pub id: String,
+    pub turn: Regimes,
+}
+/// How a turn thread's wall time splits. Work a turn hands to other
+/// threads stays in the regime the turn thread waits in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Regimes {
+    /// Everything outside the other regimes.
+    pub other_ns: u64,
+    /// Provider calls: model turns, compaction, diagram repair, goal audit.
+    pub model_ns: u64,
+    /// Tool calls, including a subagent wait inside one.
+    pub tools_ns: u64,
+    /// Waiting for a person's approval or answer.
+    pub human_ns: u64,
+    /// Writing and syncing journal records.
+    pub journal_ns: u64,
+    /// Blocked on a contended lock in the session code.
+    pub lock_ns: u64,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

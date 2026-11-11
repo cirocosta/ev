@@ -374,6 +374,7 @@ impl Journal {
             self.storage.write_all(&bytes[..length.min(bytes.len())])?;
             return Err(std::io::Error::other("injected write failure").into());
         }
+        let journal = crate::timing::enter(crate::timing::Regime::Journal);
         write_lines(self.storage.as_mut(), records)?;
         // every admitted command is durable before execution or publication.
         #[cfg(test)]
@@ -381,6 +382,7 @@ impl Journal {
             return Err(std::io::Error::other("injected sync failure").into());
         }
         self.storage.sync()?;
+        drop(journal);
         #[cfg(test)]
         {
             self.syncs += 1;
