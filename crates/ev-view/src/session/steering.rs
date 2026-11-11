@@ -1,20 +1,14 @@
-//! Calls that need control: sending, stopping, answering, closing. They
-//! run one at a time, in the order the reader made them, on one worker
-//! that claims control first when the call says so.
+//! Calls that steer the session: sending, stopping, answering, closing.
+//! They run one at a time, in the order the reader made them, on one
+//! worker.
 
 use ev_client::Client;
 use ev_gui::{Context, Task};
 
 use super::SessionView;
-use crate::cards;
-use crate::composer::{self, Control};
 
-/// What the view knows of control, and the calls that need it.
+/// The calls this viewer made that have yet to settle.
 pub(super) struct Steering {
-    /// The client that controls the session, as the server last said.
-    pub(super) controller: String,
-    /// Counts the frames that named a controller.
-    pub(super) frames: u64,
     /// The turn this viewer asked to stop, until it ends.
     pub(super) stopping: Option<String>,
     /// The approval this viewer answered, until the decision arrives.
@@ -28,8 +22,6 @@ impl Steering {
     pub(super) fn new(cx: &mut Context<SessionView>) -> Self {
         let (jobs, rx) = async_channel::unbounded();
         Self {
-            controller: String::new(),
-            frames: 0,
             stopping: None,
             deciding: None,
             discarding: std::collections::HashSet::default(),
@@ -50,47 +42,23 @@ impl Steering {
             self.deciding = None;
         }
     }
-
-    /// Notes a refusal: another client took control, which it did not name.
-    pub(super) fn taken(&mut self) {
-        self.controller = UNKNOWN.into();
-    }
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
 type Done = Box<dyn FnOnce(&mut SessionView, Outcome, &mut Context<SessionView>)>;
 pub(super) type Outcome = Result<(), ev_client::Error>;
 
-/// A call that needs control and what to do with its result.
+/// A call and what to do with its result.
 struct Job {
-    claim: bool,
     call: Call,
     done: Done,
 }
 
-/// The controller after a refusal named none: another client has it.
-const UNKNOWN: &str = "?";
-
 impl SessionView {
-    /// Who has control: this viewer, nobody, or another client.
-    pub(super) fn control(&self) -> Control {
-        Control::of(&self.steering.controller, self.client.id())
-    }
-
-    /// Who has control, as the reader reads it, when another client has
-    /// it: an action here takes control first.
-    pub(super) fn takes(&self) -> Option<&'static str> {
-        match self.control() {
-            Control::Other(client) => Some(composer::who(&client)),
-            Control::Mine | Control::Free => None,
-        }
-    }
-
-    /// Queues a call that needs control. Calls run one at a time, in the
-    /// order the reader made them, each claiming first when `claim` says.
+    /// Queues a call. Calls run one at a time, in the order the reader
+    /// made them.
     pub(super) fn run(
         &mut self,
-        claim: bool,
         call: impl FnOnce(&Client, &str) -> Outcome + Send + 'static,
         done: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
     ) {
@@ -98,7 +66,6 @@ impl SessionView {
             return;
         }
         let job = Job {
-            claim,
             call: Box::new(call),
             done: Box::new(done),
         };
@@ -109,26 +76,17 @@ impl SessionView {
     fn worker(rx: async_channel::Receiver<Job>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(job) = rx.recv().await {
-                let Ok((frames, client, session)) = this.read_with(cx, |view, _| {
-                    (view.steering.frames, view.client.clone(), view.id.clone())
-                }) else {
+                let Ok((client, session)) =
+                    this.read_with(cx, |view, _| (view.client.clone(), view.id.clone()))
+                else {
                     return;
                 };
-                let Job { claim, call, done } = job;
+                let Job { call, done } = job;
                 let result = cx
                     .background_executor()
                     .spawn(async move { call(&client, &session) })
                     .await;
                 let applied = this.update(cx, |view, cx| {
-                    // a control frame names the controller; without one
-                    // since the call started, a call that took control,
-                    // or found nobody with it, leaves this viewer in control.
-                    if result.is_ok()
-                        && view.steering.frames == frames
-                        && (claim || view.steering.controller.is_empty())
-                    {
-                        view.steering.controller = view.client.id().to_string();
-                    }
                     done(view, result, cx);
                     cx.notify();
                 });
@@ -140,12 +98,7 @@ impl SessionView {
     }
 
     pub(super) fn failed(&mut self, what: &str, err: &ev_client::Error) {
-        self.notice = Some(if err.code() == Some("not_controller") {
-            self.steering.taken();
-            format!("Could not {what}: another client took control first")
-        } else {
-            format!("Could not {what}: {err}")
-        });
+        self.notice = Some(format!("Could not {what}: {err}"));
     }
 
     /// Esc dismisses overlays first, then stops without leaving or sending the draft.
@@ -159,8 +112,7 @@ impl SessionView {
         self.interrupt(cx);
     }
 
-    /// Stops the running turn, taking control first when another client
-    /// has it; the button that calls this says so.
+    /// Stops the running turn.
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {
         self.interrupt_draft(None, cx);
     }
@@ -172,9 +124,7 @@ impl SessionView {
         let turn = self.transcript.state.turn.clone().unwrap_or_default();
         self.steering.stopping = Some(turn.clone());
         self.notice = None;
-        let claim = self.takes().is_some();
         self.run_draft(
-            claim,
             draft,
             move |client, session| client.interrupt(session, &turn),
             |view, result, _| {
@@ -187,8 +137,7 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Answers an approval, taking control first when another client has
-    /// it; the row that calls this says so.
+    /// Answers an approval.
     pub fn decide(&mut self, approval: String, approved: bool, cx: &mut Context<Self>) {
         if self.showcase.offline() {
             return;
@@ -201,9 +150,7 @@ impl SessionView {
             approved,
             reason: String::new(),
         };
-        let claim = self.takes().is_some();
         self.run(
-            claim,
             move |client, session| client.decide(session, &decision),
             |view, result, _| {
                 if let Err(err) = result {
@@ -214,9 +161,4 @@ impl SessionView {
         );
         cx.notify();
     }
-}
-
-/// Says who has control, then what the reader can do about it.
-pub(super) fn has_control(who: &str, then: &str) -> String {
-    format!("{} has control. {then}", cards::capitalize(who))
 }

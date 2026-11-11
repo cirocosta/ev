@@ -84,6 +84,7 @@ const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | session
 
 fn main() {
     perf::started();
+    settings::go_by_saved();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()

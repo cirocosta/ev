@@ -102,7 +102,7 @@ impl Root {
                     }
                     Err(error) => {
                         // definite refusals did not accept this request; transport errors retain its identity.
-                        if matches!(error.code(), Some("invalid" | "conflict" | "not_controller" | "closed" | "not_found" | "forbidden")) { root.clear_project_move(&key, &retained); }
+                        if matches!(error.code(), Some("invalid" | "conflict" | "closed" | "not_found" | "forbidden")) { root.clear_project_move(&key, &retained); }
                         root.report("failed", "Could not move conversation", format!("{error}. No local grouping override was applied. If the response was lost, choose the same project again to retry the exact request."), cx);
                     }
                 }

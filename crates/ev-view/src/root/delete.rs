@@ -480,7 +480,7 @@ impl Root {
             .border_color(theme::border())
             .bg(theme::panel())
             .child(
-                crate::notify::button("delete-cancel".into(), "Cancel", false, false)
+                crate::notify::button("delete-cancel".into(), "Cancel", false)
                     .h(px(30.))
                     .px_3()
                     .text_size(px(13.))

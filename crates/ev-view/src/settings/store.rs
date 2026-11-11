@@ -30,6 +30,8 @@ pub struct Form {
     pub sounds_off: bool,
     /// Computer-wide dictation is on (`"dictation": true`), off by default.
     pub dictation_on: bool,
+    /// The name the person goes by (`"user"`), blank for none.
+    pub user: String,
 }
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -107,6 +109,7 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
         routine_model: text(&routines, "model")?,
         budget,
         off,
+        user: text(&root, "user")?,
     };
     Ok(Snapshot { path, bytes, form })
 }
@@ -191,6 +194,7 @@ pub fn validate(form: &Form) -> Result<()> {
     {
         return Err("Hourly budget must be a positive integer or blank".into());
     }
+    ev_protocol::Author::named(&form.user)?;
     validate_workers(&form.ssh_workers)?;
     Ok(())
 }
@@ -210,6 +214,7 @@ pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
         off: form.off,
         sounds_off: form.sounds_off,
         dictation_on: form.dictation_on,
+        user: changed(&original.user, &form.user),
         ssh_workers: if original.ssh_workers == form.ssh_workers {
             Vec::new()
         } else {
@@ -303,6 +308,9 @@ fn save_with(
     }
     if form.effort != snapshot.form.effort {
         set(&mut root, "effort", &form.effort);
+    }
+    if form.user != snapshot.form.user {
+        set(&mut root, "user", &form.user);
     }
     if form.routine_model != snapshot.form.routine_model {
         set(&mut routines, "model", &form.routine_model);
@@ -556,6 +564,38 @@ mod tests {
         );
         fs::write(&path, br#"{"dictation":"yes"}"#).unwrap();
         assert!(load(path.clone()).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn user_saves_trimmed_and_blank_removes_the_key() {
+        let path = fixture();
+        fs::write(&path, br#"{"future":42}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        assert_eq!(snapshot.form.user, "");
+        let mut form = snapshot.form.clone();
+        for bad in ["[Ada]", "Ada\nLovelace", &"a".repeat(65)] {
+            form.user = bad.into();
+            assert!(save(&snapshot, &form).unwrap_err().contains("user name"));
+        }
+        assert_eq!(fs::read(&path).unwrap(), br#"{"future":42}"#);
+        form.user = " Ada Lovelace ".into();
+        let saved = save(&snapshot, &form).unwrap();
+        assert_eq!(saved.form.user, "Ada Lovelace");
+        assert_eq!(load(path.clone()).unwrap().form.user, "Ada Lovelace");
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["user"], "Ada Lovelace");
+        assert_eq!(value["future"], 42);
+        // a stale snapshot still conflicts.
+        assert!(
+            save(&snapshot, &form)
+                .unwrap_err()
+                .contains("changed on disk")
+        );
+        form.user = "  ".into();
+        let cleared = save(&saved, &form).unwrap();
+        assert_eq!(cleared.form.user, "");
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(value.get("user").is_none());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]

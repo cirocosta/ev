@@ -61,7 +61,7 @@ fn replay(events: &[ev_protocol::Event]) -> Vec<Followed> {
     let seq = events.last().map_or(0, |e| e.seq) + 1;
     let live = serde_json::json!({
         "type": "live", "seq": seq, "time": "2026-10-18T12:00:00Z",
-        "live": {"controller": "terminal", "status": {"activity": "idle"}}
+        "live": {"status": {"activity": "idle"}}
     });
     batch.push(Followed::Signal(Signal::Event(Box::new(
         serde_json::from_value(live).unwrap(),
@@ -78,12 +78,11 @@ fn state(view: &SessionView) -> String {
         keys
     };
     format!(
-        "label {:?}\nactivity {:?} compaction {:?} replayed {} controller {:?}\nopen {:?}\nconnection {:?}\nauto {:?} preview {:?} full {:?}",
+        "label {:?}\nactivity {:?} compaction {:?} replayed {}\nopen {:?}\nconnection {:?}\nauto {:?} preview {:?} full {:?}",
         view.label,
         view.activity,
         view.compaction,
         view.replayed,
-        view.steering.controller,
         {
             let mut open: Vec<_> = view.folds.open.iter().copied().collect();
             open.sort_unstable();

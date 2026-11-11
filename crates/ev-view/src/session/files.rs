@@ -1571,7 +1571,7 @@ mod tests {
             assert_eq!(
                 view.files.target.as_ref().unwrap().client.endpoint(),
                 replacement.endpoint(),
-                "dirty file save/claim/reload must use refreshed endpoint"
+                "dirty file save/reload must use refreshed endpoint"
             );
         });
     }
@@ -2731,7 +2731,7 @@ mod tests {
         assert!(cx.debug_bounds("session-composer").is_none());
         view.update(cx, |v, cx| {
             v.editor.update(cx, |e, cx| e.set_text("do not send", cx));
-            v.send(false, false, cx);
+            v.send(false, cx);
             assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
         });
         view.update(cx, |v, cx| {

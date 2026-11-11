@@ -105,12 +105,7 @@ impl SessionView {
         }
     }
 
-    pub(super) fn implement_plan(
-        &mut self,
-        claim: bool,
-        draft: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn implement_plan(&mut self, draft: Option<u64>, cx: &mut Context<Self>) {
         self.settle_plan_attempt();
         let composer = self.editor.read(cx).text().trim();
         let command_draft =
@@ -172,7 +167,6 @@ impl SessionView {
         self.notice = None;
         let sent = input.clone();
         self.run(
-            claim,
             move |client, session| client.submit(session, &sent),
             move |view, result, cx| {
                 let accepted = result.is_ok() || view.transcript.state.seen(&input.id);
@@ -183,9 +177,10 @@ impl SessionView {
                     view.plan_draft.submitting = false;
                     if !accepted {
                         view.failed("implement the plan", &error);
-                        if error.code().is_some_and(|code| {
-                            matches!(code, "conflict" | "invalid" | "not_controller")
-                        }) {
+                        if error
+                            .code()
+                            .is_some_and(|code| matches!(code, "conflict" | "invalid"))
+                        {
                             view.plan_draft.attempt = None;
                         }
                         view.refresh_plan(cx);
@@ -518,19 +513,19 @@ mod tests {
                 v.command(crate::commands::Command::Plan, Some("implement".into()), cx);
                 assert!(v.plan_draft.submitting);
                 // repeated clicks never enqueue a second identity.
-                v.implement_plan(false, None, cx);
+                v.implement_plan(None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
                 assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
                 let attempt = v.plan_draft.attempt.clone().unwrap();
                 v.set_box("keep my draft", cx);
-                v.implement_plan(false, None, cx);
+                v.implement_plan(None, cx);
                 assert!(!v.plan_draft.submitting);
                 assert_eq!(v.box_text(cx), "keep my draft");
                 assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
                 v.set_box("", cx);
-                v.implement_plan(false, None, cx);
+                v.implement_plan(None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
@@ -548,7 +543,7 @@ mod tests {
                 );
                 v.set_box("/plan implement", cx);
                 let (revision, _) = v.editor.read(cx).draft_snapshot().unwrap();
-                v.implement_plan(false, Some(revision), cx);
+                v.implement_plan(Some(revision), cx);
                 if let Some(text) = newer_draft {
                     v.set_box(text, cx);
                 }
@@ -564,11 +559,7 @@ mod tests {
                     cx,
                 );
                 assert!(v.transcript.state.seen(&input.id));
-                v.run(
-                    false,
-                    |_, _| Ok(()),
-                    move |_, _, _| completed.send(()).unwrap(),
-                );
+                v.run(|_, _| Ok(()), move |_, _, _| completed.send(()).unwrap());
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             while completion.try_recv().is_err() {

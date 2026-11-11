@@ -185,6 +185,52 @@ fn remote(id: &str) -> ToolCallItem {
 }
 
 #[test]
+fn outcomes_name_who_settled_them_only_when_they_went_by_a_name() {
+    let alice = ev_protocol::Author {
+        name: "Alice".into(),
+    };
+    let decision = |approved, reason: &str, author: Option<&ev_protocol::Author>| Decision {
+        author: author.cloned(),
+        approved,
+        reason: reason.into(),
+        ..Decision::default()
+    };
+    for (approved, reason, plain, named) in [
+        (true, "", "Approved", "Approved by Alice"),
+        (false, "", "Denied", "Denied by Alice"),
+        (false, "cancelled", "Cancelled", "Cancelled by Alice"),
+    ] {
+        assert_eq!(
+            approval_state(Some(&decision(approved, reason, None))).0,
+            plain
+        );
+        assert_eq!(
+            approval_state(Some(&decision(approved, reason, Some(&alice)))).0,
+            named
+        );
+    }
+    assert_eq!(approval_state(None).0, "Requested approval");
+    let mut turn = Turn {
+        id: "turn".into(),
+        start: chrono::Utc::now().fixed_offset(),
+        end: None,
+        items: vec![],
+        calls: vec![],
+        prompts: 0..0,
+    };
+    assert_eq!(turn_state(&turn).unwrap().0, "running");
+    let mut end = ev_protocol::TurnEnd {
+        status: "interrupted".into(),
+        ..Default::default()
+    };
+    turn.end = Some((turn.start, end.clone()));
+    assert_eq!(turn_state(&turn).unwrap().0, "interrupted");
+    end.by = Some(alice);
+    turn.end = Some((turn.start, end));
+    assert_eq!(turn_state(&turn).unwrap().0, "interrupted by Alice");
+}
+
+#[test]
 fn approval_identity_requires_both_call_id_and_callable_in_this_turn() {
     let tool = remote("first");
     let mut approval = Approval {

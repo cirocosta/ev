@@ -130,7 +130,7 @@ fn footer(
     let (open_key, open_handle) = (key.clone(), handle.clone());
     footer = footer
         .child(
-            super::toasts::button_base(open_id.clone(), "Open session", false, false)
+            super::toasts::button_base(open_id.clone(), "Open session", false)
                 .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .debug_selector(move || open_id.clone())
                 .border_0()
@@ -155,8 +155,6 @@ fn footer(
         "Answered"
     } else if draft.sending {
         "Sending…"
-    } else if response.is_some_and(|r| r.confirm) {
-        "Take control & send"
     } else if draft.step + 1 == question.questions.len() {
         "Send answer"
     } else {
@@ -264,7 +262,7 @@ fn step_button(
         key.0,
         key.1
     );
-    super::toasts::button_base(id.clone(), label, primary, false)
+    super::toasts::button_base(id.clone(), label, primary)
         .debug_selector(move || id.clone())
         .min_h(px(28.))
         .py_0p5()

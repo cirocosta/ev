@@ -1,5 +1,5 @@
 //! The box under a transcript where the reader writes to the session,
-//! with what waits to run above it and who has control below it.
+//! with what waits to run above it.
 
 use ev_gui::{
     AnyElement, BoxShadow, ClickEvent, Corner, ElementId, Entity, Focusable, FontWeight,
@@ -161,41 +161,6 @@ impl Mode {
     }
 }
 
-/// Who may send input to the session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Control {
-    /// This viewer.
-    Mine,
-    /// Nobody; the first client to act takes control.
-    Free,
-    /// Another client, by its id.
-    Other(String),
-}
-
-impl Control {
-    pub fn of(controller: &str, me: &str) -> Self {
-        match controller {
-            "" => Control::Free,
-            c if c == me => Control::Mine,
-            c => Control::Other(c.to_string()),
-        }
-    }
-}
-
-/// A client id in words: terminals use plain ids, viewers and subagent
-/// runners a prefix.
-pub fn who(client: &str) -> &'static str {
-    if client == "?" {
-        "another client"
-    } else if client.starts_with("ev-view-") {
-        "another viewer"
-    } else if client.starts_with("subagent-") {
-        "its parent session"
-    } else {
-        "a terminal"
-    }
-}
-
 /// Input on its way to the session or waiting there to run.
 pub struct Waiting {
     pub input: Option<String>,
@@ -248,7 +213,6 @@ pub struct Composer<'a> {
     pub attachments: Option<AnyElement>,
     /// The voice's bar, while the voice is on the session.
     pub voice: Option<AnyElement>,
-    pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
     /// What shows above the box, such as the question a resume asks.
@@ -323,7 +287,7 @@ impl Composer<'_> {
                 mode.footer_indicator()
             }
         });
-        metadata(&self.control, settings, hint, draw, actions, indicator)
+        metadata(settings, hint, draw, actions, indicator)
     }
 
     pub fn render(mut self, send: OnClick, window: &Window, cx: &ev_gui::App) -> AnyElement {
@@ -346,7 +310,7 @@ impl Composer<'_> {
         let waiting = self
             .waiting
             .iter()
-            .map(|w| waiting_row(w, &self.control, self.choice.view));
+            .map(|w| waiting_row(w, self.choice.view));
         let unavailable = match &self.chips {
             Chips::Commands { items, at } => items
                 .get(*at)
@@ -364,7 +328,7 @@ impl Composer<'_> {
             cx,
             action_row(
                 stop,
-                submit_button(&self.control, self.send_disabled, send, self.submit_label)
+                submit_button(self.send_disabled, send, self.submit_label)
                     .when_some(self.send_focus.as_ref(), |button, focus| {
                         button.track_focus(focus)
                     }),
@@ -449,7 +413,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &ev_gui::App) -> Option<
                     .flex_none()
                     .text_color(theme::text())
                     .hover(|c| c.bg(theme::hover()))
-                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.send(false, false, cx)))
+                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.send(false, cx)))
                     .child(format!("{} · Send review", crate::review::count(count))),
             )
             .child(
@@ -529,7 +493,7 @@ fn chip(id: impl Into<ElementId>, highlighted: bool) -> ev_gui::Stateful<ev_gui:
 }
 
 /// A line for input on its way or waiting to run.
-fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> ev_gui::Div {
+fn waiting_row(w: &Waiting, view: &Entity<SessionView>) -> ev_gui::Div {
     div()
         .flex()
         .items_center()
@@ -562,7 +526,7 @@ fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> ev
         .children(w.input.as_ref().map(|input| {
             let input = input.clone();
             let view = view.clone();
-            let disabled = w.remove_disabled(control);
+            let disabled = w.remove_disabled();
             let tip = disabled.unwrap_or("Remove pending input");
             clickable(ElementId::Name(format!("discard-{input}").into()))
                 .ml_1()
@@ -584,11 +548,9 @@ fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> ev
 }
 
 impl Waiting {
-    fn remove_disabled(&self, control: &Control) -> Option<&'static str> {
+    fn remove_disabled(&self) -> Option<&'static str> {
         if self.input.is_none() {
             Some("Input is still sending")
-        } else if matches!(control, Control::Other(_)) {
-            Some("Take control first to remove pending input")
         } else if self.removing {
             Some("Removing pending input")
         } else {
@@ -796,20 +758,11 @@ fn menu(
     }))
 }
 
-fn control_status(control: &Control) -> Option<String> {
-    match control {
-        Control::Other(client) => Some(format!("Control retained by {}", who(client))),
-        Control::Mine | Control::Free => None,
-    }
-}
-
 fn submit_button(
-    control: &Control,
     send_disabled: bool,
     send: OnClick,
     label: Option<&'static str>,
 ) -> ev_gui::Stateful<ev_gui::Div> {
-    let taking = matches!(*control, Control::Other(_));
     let arrow = if send_disabled {
         theme::faint()
     } else {
@@ -828,20 +781,14 @@ fn submit_button(
         .rounded_md()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        // takeover and fork submission name their destination explicitly.
+        // fork submission names its destination explicitly.
         .when(label.is_some(), |b| {
             b.min_h(px(30.))
                 .px_3()
                 .py_1()
                 .child(label.unwrap_or_default())
         })
-        .when(label.is_none() && taking, |b| {
-            b.min_h(px(28.))
-                .px_3()
-                .py_1()
-                .child("Take control and send")
-        })
-        .when(label.is_none() && !taking, |b| {
+        .when(label.is_none(), |b| {
             b.min_h(px(30.))
                 .px_3()
                 .gap_1p5()
@@ -866,15 +813,15 @@ fn submit_button(
                     },
                 ))
         })
-        .when((taking || label.is_some()) && send_disabled, |b| {
+        .when(label.is_some() && send_disabled, |b| {
             b.bg(theme::hover()).text_color(theme::faint())
         })
-        .when((taking || label.is_some()) && !send_disabled, |b| {
+        .when(label.is_some() && !send_disabled, |b| {
             b.bg(theme::accent())
                 .text_color(theme::raised())
                 .hover(|b| b.opacity(0.9))
         })
-        .when(label.is_none() && !taking && !send_disabled, |b| {
+        .when(label.is_none() && !send_disabled, |b| {
             b.hover(|b| b.opacity(0.9))
         })
         .on_key_down(ev_view_ui::controls::tab_navigation)
@@ -903,7 +850,6 @@ pub fn search_footer(
     stop: Option<AnyElement>,
 ) -> ev_gui::Div {
     metadata(
-        &Control::Mine,
         div()
             .text_color(theme::muted())
             .child(format!("{model}  {effort}")),
@@ -947,7 +893,6 @@ fn footer_action(
 }
 
 fn metadata(
-    control: &Control,
     pickers: ev_gui::Div,
     hint: SharedString,
     draw: Option<OnClick>,
@@ -975,15 +920,6 @@ fn metadata(
                 .when(!has_indicator, ev_gui::Styled::flex_1),
         )
         .children(indicator.map(|indicator| div().flex_none().mr_auto().pr_3().child(indicator)))
-        .children(control_status(control).map(|status| {
-            div()
-                .debug_selector(|| "composer-control-status".into())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::faint())
-                .child(status)
-        }))
         .child(
             div()
                 .debug_selector(|| "composer-shortcut-hint".into())
@@ -1055,18 +991,16 @@ mod tests {
     use ev_gui::{Context, IntoElement, Render, TestAppContext, Window};
 
     fn footer(
-        control: &Control,
         send_disabled: bool,
         send: OnClick,
         pickers: ev_gui::Div,
         hint: SharedString,
     ) -> ev_gui::Div {
         metadata(
-            control,
             pickers,
             hint,
             None,
-            action_row(None, submit_button(control, send_disabled, send, None)),
+            action_row(None, submit_button(send_disabled, send, None)),
             None,
         )
     }
@@ -1279,64 +1213,8 @@ mod tests {
         }
     }
 
-    struct FooterFixture(Control);
-
-    impl Render for FooterFixture {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            footer(
-                &self.0,
-                false,
-                Box::new(|_, _, _| {}),
-                div()
-                    .debug_selector(|| "composer-picker-actions".into())
-                    .child("Model"),
-                "Ctrl+Enter".into(),
-            )
-        }
-    }
-
-    fn assert_footer(
-        cx: &mut TestAppContext,
-        control: &Control,
-        has_status: bool,
-    ) -> ev_gui::Bounds<ev_gui::Pixels> {
-        let (_, cx) = cx.add_window_view(|_, _| FooterFixture(control.clone()));
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert_eq!(
-            cx.debug_bounds("composer-control-status").is_some(),
-            has_status,
-            "unexpected status visibility for {control:?}"
-        );
-        for selector in [
-            "composer-picker-actions",
-            "composer-shortcut-hint",
-            "composer-send-button",
-        ] {
-            assert!(
-                cx.debug_bounds(selector).is_some(),
-                "{selector} remains visible"
-            );
-        }
-        let footer = cx
-            .debug_bounds("composer-footer")
-            .expect("footer row remains visible");
-        let send = cx.debug_bounds("composer-send-button").unwrap();
-        assert_eq!(send.right(), footer.right(), "send remains right-aligned");
-        footer
-    }
-
-    #[ev_gui::test]
-    fn control_status_only_renders_for_another_controller(cx: &mut TestAppContext) {
-        let free = assert_footer(cx, &Control::Free, false);
-        let mine = assert_footer(cx, &Control::Mine, false);
-        let other = assert_footer(cx, &Control::Other("ev-view-peer".into()), true);
-        assert_eq!(free.size.height, mine.size.height);
-        assert!(other.size.height >= px(28.));
-    }
-
     struct CompactFooter {
         view: Entity<SessionView>,
-        control: Control,
         sent: std::rc::Rc<std::cell::Cell<usize>>,
         inset: bool,
     }
@@ -1345,7 +1223,6 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let sent = self.sent.clone();
             let body = footer(
-                &self.control,
                 false,
                 Box::new(move |_, _, _| sent.set(sent.get() + 1)),
                 pickers(&Choice {
@@ -1374,100 +1251,74 @@ mod tests {
             let view = cx.new(|cx| crate::session::closed_view("m", "s", cx));
             CompactFooter {
                 view,
-                control: Control::Mine,
                 sent: sent.clone(),
                 inset: false,
             }
         });
         for inset in [false, true] {
-            for control in [Control::Mine, Control::Free, Control::Other("peer".into())] {
-                fixture.update(cx, |fixture, cx| {
-                    fixture.control = control.clone();
-                    fixture.inset = inset;
-                    cx.notify();
-                });
-                for width in [84., 160., 240., 364., 624.] {
-                    let pad = if inset { theme::READING_INSET } else { 0. };
-                    cx.simulate_resize(ev_gui::size(px(width + 2. * pad), px(400.)));
-                    cx.run_until_parked();
-                    for selector in [
-                        "composer-picker-Model",
-                        "composer-picker-Effort",
-                        "composer-send-button",
-                    ] {
-                        let bounds = cx.debug_bounds(selector).unwrap();
-                        assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");
-                        assert!(
-                            bounds.left() >= px(pad) && bounds.right() <= px(width + pad),
-                            "{control:?}, width {width}, {selector}: {bounds:?}"
-                        );
-                    }
-                    let button = cx.debug_bounds("composer-send-button").unwrap();
-                    assert_eq!(
-                        button.right(),
-                        px(width + pad),
-                        "{control:?}: button {button:?}, footer {:?}",
-                        cx.debug_bounds("composer-footer")
+            fixture.update(cx, |fixture, cx| {
+                fixture.inset = inset;
+                cx.notify();
+            });
+            for width in [84., 160., 240., 364., 624.] {
+                let pad = if inset { theme::READING_INSET } else { 0. };
+                cx.simulate_resize(ev_gui::size(px(width + 2. * pad), px(400.)));
+                cx.run_until_parked();
+                for selector in [
+                    "composer-picker-Model",
+                    "composer-picker-Effort",
+                    "composer-send-button",
+                ] {
+                    let bounds = cx.debug_bounds(selector).unwrap();
+                    assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");
+                    assert!(
+                        bounds.left() >= px(pad) && bounds.right() <= px(width + pad),
+                        "width {width}, {selector}: {bounds:?}"
                     );
-                    for selector in ["composer-picker-Model", "composer-picker-Effort"] {
-                        let picker = cx.debug_bounds(selector).unwrap();
-                        assert!(
-                            button.left() >= picker.right() || button.top() >= picker.bottom(),
-                            "{control:?}, inset {inset}, width {width}: picker {picker:?}, send {button:?}"
-                        );
-                    }
-                    if width >= 624. {
-                        let footer = cx.debug_bounds("composer-footer").unwrap();
-                        assert!(
-                            footer.size.height <= px(30.),
-                            "hints must yield before controls wrap: {footer:?}"
-                        );
-                    }
-                    let before = sent.get();
-                    cx.simulate_click(button.center(), ev_gui::Modifiers::default());
-                    assert_eq!(sent.get(), before + 1);
                 }
+                let button = cx.debug_bounds("composer-send-button").unwrap();
+                assert_eq!(
+                    button.right(),
+                    px(width + pad),
+                    "button {button:?}, footer {:?}",
+                    cx.debug_bounds("composer-footer")
+                );
+                for selector in ["composer-picker-Model", "composer-picker-Effort"] {
+                    let picker = cx.debug_bounds(selector).unwrap();
+                    assert!(
+                        button.left() >= picker.right() || button.top() >= picker.bottom(),
+                        "inset {inset}, width {width}: picker {picker:?}, send {button:?}"
+                    );
+                }
+                if width >= 624. {
+                    let footer = cx.debug_bounds("composer-footer").unwrap();
+                    assert!(
+                        footer.size.height <= px(30.),
+                        "hints must yield before controls wrap: {footer:?}"
+                    );
+                }
+                let before = sent.get();
+                cx.simulate_click(button.center(), ev_gui::Modifiers::default());
+                assert_eq!(sent.get(), before + 1);
             }
         }
     }
 
     #[test]
-    fn only_accepted_input_can_be_removed_without_taking_control() {
+    fn only_accepted_input_can_be_removed() {
         let mut waiting = Waiting {
             input: None,
             removing: false,
             label: "Sending",
             text: "message".into(),
         };
-        assert!(waiting.remove_disabled(&Control::Mine).is_some());
+        assert!(waiting.remove_disabled().is_some());
         waiting.input = Some("input-1".into());
         for label in ["Queued", "Steering"] {
             waiting.label = label;
-            assert_eq!(waiting.remove_disabled(&Control::Mine), None);
-            assert_eq!(waiting.remove_disabled(&Control::Free), None);
-            assert_eq!(
-                waiting.remove_disabled(&Control::Other("terminal".into())),
-                Some("Take control first to remove pending input")
-            );
+            assert_eq!(waiting.remove_disabled(), None);
         }
         waiting.removing = true;
-        assert_eq!(
-            waiting.remove_disabled(&Control::Mine),
-            Some("Removing pending input")
-        );
-    }
-
-    #[test]
-    fn control_is_read_from_the_controller_id() {
-        assert_eq!(Control::of("", "me"), Control::Free);
-        assert_eq!(Control::of("me", "me"), Control::Mine);
-        assert_eq!(
-            Control::of("3f2a", "me"),
-            Control::Other("3f2a".to_string())
-        );
-        assert_eq!(who("ev-view-1f-2a"), "another viewer");
-        assert_eq!(who("?"), "another client");
-        assert_eq!(who("subagent-3f2a"), "its parent session");
-        assert_eq!(who("0123456789abcdef0123456789abcdef"), "a terminal");
+        assert_eq!(waiting.remove_disabled(), Some("Removing pending input"));
     }
 }

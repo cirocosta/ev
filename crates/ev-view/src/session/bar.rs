@@ -429,11 +429,7 @@ impl SessionView {
         let fork = self.transcript.state.session.fork.is_some();
         2. * BUTTON
             + if self.transcript.state.can_stop() && self.stop_in_header() {
-                if self.takes().is_some() {
-                    176.
-                } else {
-                    BUTTON + 16.
-                }
+                BUTTON + 16.
             } else {
                 0.
             }
@@ -505,27 +501,14 @@ impl SessionView {
         }
     }
 
-    /// Stops the running turn; it names the take-over when another client
-    /// has control.
+    /// Stops the running turn.
     pub(super) fn stop_button(&self, cx: &mut Context<Self>) -> Div {
-        let label = match (&self.steering.stopping, self.takes()) {
-            (Some(_), _) => "Stopping",
-            (None, Some(_)) => "Take control and stop",
-            (None, None) => "Stop",
-        };
-        // taking control stays spelled out: an icon alone would hide it.
-        let button = cards::icon_button("stop", Icon::Square, theme::danger());
-        let button = if self.steering.stopping.is_none() && self.takes().is_some() {
-            button.child(
-                div()
-                    .ml_1p5()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(label),
-            )
+        let label = if self.steering.stopping.is_some() {
+            "Stopping"
         } else {
-            button
+            "Stop"
         };
+        let button = cards::icon_button("stop", Icon::Square, theme::danger());
         let button = named(button, "stop", label).when(self.steering.stopping.is_some(), |b| {
             b.opacity(0.4).cursor_default()
         });

@@ -123,7 +123,6 @@ impl SessionView {
     pub(super) fn voice_command(
         &mut self,
         arg: Option<&str>,
-        claim: bool,
         draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
@@ -138,7 +137,7 @@ impl SessionView {
         let here = self.voice_here(cx);
         match (arg.map(str::trim).unwrap_or_default(), here) {
             ("" | "on", Here::Off) => {
-                self.start_voice(claim, draft, cx);
+                self.start_voice(draft, cx);
                 return;
             }
             ("" | "on", _) => {
@@ -169,8 +168,7 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Starts the voice here, or ends it when it is here. When another
-    /// client has control, a second press takes control and starts it.
+    /// Starts the voice here, or ends it when it is here.
     pub fn toggle_voice(&mut self, cx: &mut Context<Self>) {
         if self.feed_search.is_some() {
             return;
@@ -181,37 +179,12 @@ impl SessionView {
             }
             return;
         }
-        let again = super::Confirm::Run {
-            command: crate::commands::Command::Voice,
-            value: None,
-            composer: false,
-        };
-        match self.takes() {
-            Some(who) if self.confirm.as_ref() != Some(&again) => {
-                self.confirm = Some(again);
-                self.notice = Some(super::steering::has_control(
-                    who,
-                    &crate::shortcuts::hints::takeover(
-                        "app.voice",
-                        "start voice",
-                        "Use Voice again",
-                        cx,
-                    ),
-                ));
-                cx.notify();
-            }
-            takes => {
-                let claim = takes.is_some();
-                self.confirm = None;
-                self.notice = None;
-                self.start_voice(claim, None, cx);
-            }
-        }
+        self.notice = None;
+        self.start_voice(None, cx);
     }
 
-    /// Starts the voice here; with `claim`, takes control first, since
-    /// the voice sends what the reader asks as this viewer.
-    fn start_voice(&mut self, claim: bool, draft: Option<u64>, cx: &mut Context<Self>) {
+    /// Starts the voice here.
+    fn start_voice(&mut self, draft: Option<u64>, cx: &mut Context<Self>) {
         let Some(hub) = self.hub().cloned() else {
             return;
         };
@@ -229,31 +202,13 @@ impl SessionView {
         if draft.is_some() {
             self.submitting = draft;
         }
-        if !claim {
-            hub.update(cx, |v, cx| {
-                if draft.is_some() {
-                    v.start_draft(target, draft, cx);
-                } else {
-                    v.start(target, cx);
-                }
-            });
-            return;
-        }
-        self.run(
-            true,
-            |_, _| Ok(()),
-            move |view, result, cx| match result {
-                Ok(()) if !hub.read(cx).busy => {
-                    hub.update(cx, |v, cx| v.start_draft(target, draft, cx));
-                }
-                Ok(()) => view.finish_draft(draft, false, cx),
-                Err(err) => {
-                    view.finish_draft(draft, false, cx);
-                    view.failed("take control for voice", &err);
-                }
-            },
-        );
-        cx.notify();
+        hub.update(cx, |v, cx| {
+            if draft.is_some() {
+                v.start_draft(target, draft, cx);
+            } else {
+                v.start(target, cx);
+            }
+        });
     }
 
     fn voice_target(&self) -> Target {

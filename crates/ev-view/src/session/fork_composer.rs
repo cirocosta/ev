@@ -65,7 +65,6 @@ impl SessionView {
             error,
         });
         self.slash = super::composing::Slash::default();
-        self.confirm = None;
         self.sync_placeholder(cx);
         cx.notify();
     }
@@ -446,8 +445,7 @@ fn create(
             .map_err(|error| CreationFailure::Uncertain(error.to_string()))?;
     }
     if !saved.prompt.is_empty() || !saved.attachments.is_empty() {
-        // an unclaimed fork accepts input. a retry already accepted by the
-        // server also succeeds without taking control from another viewer.
+        // a retry already accepted by the server also succeeds.
         client
             .submit(
                 target,
@@ -699,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_fork_neither_claims_nor_submits() {
+    fn empty_fork_does_not_submit() {
         let (client, worker) = server(vec![200]);
         let saved = Saved {
             seq: 7,
@@ -875,13 +873,13 @@ mod tests {
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
             view.set_box("/fork explain this", cx);
-            view.send(false, false, cx);
+            view.send(false, cx);
             let draft = view.fork_composer.as_ref().expect("first Send opens draft");
             assert!(draft.saved.identity.is_none());
             assert!(!draft.pending);
             assert_eq!(view.box_text(cx), "explain this");
             view.set_box("/goal literal edited prompt", cx);
-            view.send(false, false, cx);
+            view.send(false, cx);
         });
         cx.run_until_parked();
         let requests = worker.join().unwrap();

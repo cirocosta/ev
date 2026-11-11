@@ -62,7 +62,6 @@ pub fn session(i: usize) -> SessionInfo {
         "status": status,
         "created": at(ended),
         "updated": at(ended),
-        "controller": if i.is_multiple_of(7) { "ev-term-1" } else { "" },
         "model": "gpt-6", "effort": "high",
         "ended": {"time": at(ended), "status": if i.is_multiple_of(11) { "error" } else { "done" }},
         "plan": {"title": "Ship", "steps": [

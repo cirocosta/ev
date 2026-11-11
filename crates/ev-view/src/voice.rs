@@ -63,7 +63,7 @@ pub struct Problem {
 }
 
 /// The session a voice starts on, and the client of the view that asks,
-/// whose id the voice uses to send input, so that the view keeps control.
+/// whose id the voice uses to send input.
 pub struct Target {
     pub machine: String,
     pub session: String,

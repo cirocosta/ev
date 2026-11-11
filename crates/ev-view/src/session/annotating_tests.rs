@@ -515,16 +515,11 @@ async fn viewing_an_image_is_not_work_until_it_is_marked(cx: &mut TestAppContext
 }
 
 #[ev_gui::test]
-async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut TestAppContext) {
+async fn markup_blocks_send_queue_and_slash_without_touching_draft(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
     open_pending(&view, cx).await;
-    for (text, queue, take) in [
-        ("draft", false, false),
-        ("draft", true, false),
-        ("draft", false, true),
-        ("/plan", false, true),
-    ] {
+    for (text, queue) in [("draft", false), ("draft", true), ("/plan", false)] {
         view.update(cx, |v, cx| {
             v.set_box(text, cx);
             if text.starts_with('/') {
@@ -535,11 +530,10 @@ async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut
                         .is_some_and(|items| !items.is_empty())
                 );
             }
-            v.send(queue, take, cx);
+            v.send(queue, cx);
             assert_eq!(v.editor.read(cx).text(), text);
             assert_eq!(v.sending, vec![]);
             assert!(v.submitting.is_none());
-            assert!(v.confirm.is_none());
             assert!(v.notice.as_ref().unwrap().contains("annotation"));
             assert_eq!(v.attaching.pending.len(), 3);
             assert!(v.attaching.ready().is_err());

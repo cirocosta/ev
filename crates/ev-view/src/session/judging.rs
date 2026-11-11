@@ -148,7 +148,7 @@ impl SessionView {
     }
 
     /// Sends a change of the goal: set, edit, pause, resume, or clear.
-    pub(super) fn change_goal(&mut self, value: &str, claim: bool, draft: Option<u64>) {
+    pub(super) fn change_goal(&mut self, value: &str, draft: Option<u64>) {
         use ev_protocol::command as wire;
         let command = match value.split_once(' ') {
             Some((GOAL_EDIT, objective)) => wire::Command::GoalEdit(wire::GoalEdit {
@@ -165,7 +165,6 @@ impl SessionView {
             }),
         };
         self.run_draft(
-            claim,
             draft,
             move |client, id| client.command(id, &command).map(drop),
             |view, result, cx| {

@@ -24,7 +24,6 @@ struct Applied {
     failures: Vec<String>,
     completed: Vec<Key>,
     dirty_keys: Vec<Key>,
-    takeover_keys: Vec<Key>,
     stored_review: Option<ArchiveReview>,
     owner_known: bool,
 }
@@ -34,16 +33,8 @@ impl Applied {
         if error.code() == Some("workspace_dirty") {
             self.dirty_keys.push(key.clone());
         }
-        if error.code() == Some("not_controller") {
-            self.takeover_keys.push(key.clone());
-            self.failures.push(format!(
-                "{} / {}: Another client has control. Click the archive button again to take control and archive.",
-                key.0, key.1
-            ));
-        } else {
-            self.failures
-                .push(format!("{} / {}: {error}", key.0, key.1));
-        }
+        self.failures
+            .push(format!("{} / {}: {error}", key.0, key.1));
     }
 }
 
@@ -210,7 +201,7 @@ impl Root {
         });
         if session.archive.as_ref().is_some_and(|a| a.complete) {
             view.update(cx, |view, _| {
-                view.confirmation = Some("Confirm resource cleanup for this existing archive. Its workspace retention, review, and controller remain unchanged.".into());
+                view.confirmation = Some("Confirm resource cleanup for this existing archive. Its workspace retention and review remain unchanged.".into());
                 view.confirmation_phase = crate::archive_review::ConfirmationPhase::Ready;
             });
         }
@@ -476,7 +467,6 @@ impl Root {
                         v.dirty = !applied.dirty_keys.is_empty();
                         v.completed.extend(applied.completed);
                         v.dirty_keys = applied.dirty_keys;
-                        v.takeover_keys = applied.takeover_keys;
                         if let Some(stored) = applied.stored_review {
                             v.approved = Some(stored);
                         }

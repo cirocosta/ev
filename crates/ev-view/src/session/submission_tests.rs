@@ -161,7 +161,7 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
             v.pick_slash(0, cx);
             assert!(v.submitting.is_some());
             assert_eq!(v.box_text(cx), draft);
-            v.send(false, false, cx);
+            v.send(false, cx);
             assert_eq!(v.sending, []);
             assert_eq!(v.box_text(cx), draft);
         });
@@ -192,10 +192,10 @@ fn accepted_requests_clear_only_the_unchanged_revision() {
             let view = session(&mut cx, client);
             view.update(&mut cx, |v, cx| {
                 v.set_box(draft, cx);
-                v.send(false, false, cx);
+                v.send(false, cx);
                 assert!(v.submitting.is_some());
                 assert_eq!(v.box_text(cx), draft);
-                v.send(false, false, cx);
+                v.send(false, cx);
                 assert!(v.sending.len() <= 1);
                 if let Some(replacement) = replacement {
                     // editing away and back is not the submitted revision.
@@ -222,7 +222,7 @@ fn sending_preserves_the_readers_follow_intent() {
         view.update(&mut cx, |view, cx| {
             view.at_tail.set(following);
             view.set_box("Continue investigating", cx);
-            view.send(false, false, cx);
+            view.send(false, cx);
             assert!(view.submitting.is_some());
             assert_eq!(view.at_tail.get(), following);
         });
@@ -248,11 +248,11 @@ fn rejected_input_preserves_whitespace_and_attachment_chips() {
         v.set_box(draft, cx);
         v.restore_attachments(std::slice::from_ref(&attachment));
         let key = v.attaching.pending[0].key;
-        v.send(false, false, cx);
+        v.send(false, cx);
         assert!(v.submitting.is_some());
         assert_eq!(v.box_text(cx), draft);
         assert_eq!(v.attaching.pending[0].key, key);
-        v.send(false, false, cx);
+        v.send(false, cx);
         assert_eq!(v.sending.len(), 1);
     });
     cx.run_until_parked();
@@ -277,7 +277,7 @@ fn failed_response_after_input_event_does_not_restore_or_clear_a_newer_draft() {
     let view = session(&mut cx, client);
     view.update(&mut cx, |v, cx| {
         v.set_box("first", cx);
-        v.send(false, false, cx);
+        v.send(false, cx);
         let input = v.sending[0].clone();
         v.set_box("newer draft", cx);
         let event = json!({
@@ -318,7 +318,6 @@ fn unavailable_goal_interactions_never_replace_or_send_the_draft() {
     let view = session(&mut cx, crate::bench_client());
     view.update(&mut cx, |v, cx| {
         v.goals = GoalSupport::Unavailable;
-        v.steering.controller = "terminal".into();
         for draft in ["/goal long objective  ", "/goal long\nobjective"] {
             v.set_box(draft, cx);
             for event in [
@@ -329,10 +328,6 @@ fn unavailable_goal_interactions_never_replace_or_send_the_draft() {
                 v.slash_key(event, cx);
                 assert_eq!(v.box_text(cx), draft);
                 assert!(v.submitting.is_none());
-                assert!(
-                    v.confirm.is_none(),
-                    "unavailable goals must not ask for takeover"
-                );
             }
             v.pick_slash(0, cx);
             assert_eq!(v.box_text(cx), draft);
@@ -353,7 +348,7 @@ fn accepted_input_removes_only_submitted_attachment_chips_and_keeps_new_picks() 
         };
         v.restore_attachments(&[attachment]);
         v.set_box("hello", cx);
-        v.send(false, false, cx);
+        v.send(false, cx);
         v.choice.model = "next model".into();
         let attachment = ev_protocol::Attachment {
             reference: "new".into(),
@@ -387,7 +382,7 @@ fn goal_cleanup_still_reaches_the_server_with_jev_disabled() {
                 ..Default::default()
             });
             v.set_box(&format!("/goal {action}"), cx);
-            v.send(false, false, cx);
+            v.send(false, cx);
             assert!(v.submitting.is_some());
         });
         cx.run_until_parked();
@@ -436,82 +431,6 @@ fn goal_discovery_refreshes_existing_suggestions_and_fails_closed() {
             );
         });
     }
-}
-
-#[test]
-fn header_takeover_does_not_turn_an_unrelated_draft_into_a_command() {
-    let mut cx = TestAppContext::single();
-    let view = session(&mut cx, crate::bench_client());
-    view.update(&mut cx, |v, cx| {
-        v.set_box("unsent message", cx);
-        v.steering.controller = "terminal".into();
-        v.execute_command(
-            crate::commands::Command::Goal,
-            Some("pause".into()),
-            None,
-            cx,
-        );
-        assert_eq!(v.box_text(cx), "unsent message");
-        assert!(v.notice.as_deref().unwrap().contains("again"));
-        assert!(!v.notice.as_deref().unwrap().contains("Click Send"));
-        assert!(v.submitting.is_none());
-    });
-}
-
-#[test]
-fn switching_header_goal_action_requires_its_own_takeover_confirmation() {
-    let mut cx = TestAppContext::single();
-    let view = session(&mut cx, crate::bench_client());
-    view.update(&mut cx, |v, cx| {
-        v.set_box("unrelated draft", cx);
-        v.steering.controller = "terminal".into();
-        for action in ["pause", "clear", "pause"] {
-            v.execute_command(
-                crate::commands::Command::Goal,
-                Some(action.into()),
-                None,
-                cx,
-            );
-            let notice = v.notice.as_deref().expect("confirmation hint");
-            assert!(notice.contains("again") && notice.contains(action));
-            assert_eq!(v.box_text(cx), "unrelated draft");
-            assert!(v.submitting.is_none());
-        }
-    });
-}
-
-#[test]
-fn header_confirmation_cannot_confirm_a_composer_goal_action() {
-    let mut cx = TestAppContext::single();
-    let view = session(&mut cx, crate::bench_client());
-    view.update(&mut cx, |v, cx| {
-        v.set_box("/goal pause", cx);
-        v.steering.controller = "terminal".into();
-        v.execute_command(
-            crate::commands::Command::Goal,
-            Some("pause".into()),
-            None,
-            cx,
-        );
-        let revision = v.editor.read(cx).draft_snapshot().unwrap().0;
-        v.execute_command(
-            crate::commands::Command::Goal,
-            Some("pause".into()),
-            Some(revision),
-            cx,
-        );
-        assert!(matches!(
-            v.confirm,
-            Some(super::composing::Confirm::Run { composer: true, .. })
-        ));
-        assert!(v.notice.as_deref().unwrap().contains("take control"));
-        assert!(
-            v.notice
-                .as_deref()
-                .is_some_and(|hint| hint.contains("again") && hint.contains("goal"))
-        );
-        assert!(v.submitting.is_none());
-    });
 }
 
 #[test]

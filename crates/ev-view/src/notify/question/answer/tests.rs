@@ -214,7 +214,6 @@ fn send_errors_retain_choices(cx: &mut TestAppContext) {
     assert_eq!(requests[0].1["type"], "question.answer");
     inbox.read_with(cx, |inbox, _| {
         let response = &inbox.answers[&key()];
-        assert!(!response.confirm);
         assert!(!response.draft.sending);
         assert!(!response.accepted);
         assert!(response.notice.as_ref().unwrap().contains("Could not send"));
@@ -251,22 +250,18 @@ fn stale_send_completion_cannot_accept_a_replacement_projection(cx: &mut TestApp
 }
 
 #[ev_gui::test]
-fn editing_invalidates_takeover_confirmation(cx: &mut TestAppContext) {
+fn editing_clears_the_notice(cx: &mut TestAppContext) {
     let client = Client::new(Endpoint::Tcp("127.0.0.1:1".into()), "viewer");
     let inbox = inbox(cx, client);
     inbox.update(cx, |inbox, cx| {
         complete(inbox, cx);
         let response = inbox.answers.get_mut(&key()).unwrap();
-        response.confirm = true;
-        response.notice = Some("take control".into());
+        response.notice = Some("try later".into());
         inbox.pick_answer(&key(), "q", 1, 1, cx);
-        assert!(!inbox.answers[&key()].confirm);
         assert!(inbox.answers[&key()].notice.is_none());
         let response = inbox.answers.get_mut(&key()).unwrap();
-        response.confirm = true;
-        response.notice = Some("take control".into());
+        response.notice = Some("try later".into());
         inbox.answer_step(&key(), "q", -1, cx);
-        assert!(!inbox.answers[&key()].confirm);
         assert!(inbox.answers[&key()].notice.is_none());
     });
 }

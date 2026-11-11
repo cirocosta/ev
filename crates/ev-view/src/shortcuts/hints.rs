@@ -94,17 +94,6 @@ pub fn clear(cx: &App) -> String {
     )
 }
 
-pub fn takeover(id: &str, what: &str, fallback: &str, cx: &App) -> String {
-    takeover_with(key(id, cx), what, fallback)
-}
-
-fn takeover_with(key: Option<String>, what: &str, fallback: &str) -> String {
-    key.map_or_else(
-        || format!("{fallback} to take control and {what}."),
-        |k| format!("Press {k} again to take control and {what}."),
-    )
-}
-
 pub fn starting(cx: &App) -> String {
     key("composer.send", cx).map_or_else(
         || "Send shortcut unbound; keep this draft until the session is ready; text only".into(),
@@ -169,14 +158,6 @@ mod tests {
         assert_eq!(
             composer_with(Some("Ctrl-Enter".into()), None),
             "Ctrl-Enter to send, queue shortcut unbound"
-        );
-        assert_eq!(
-            takeover_with(None, "send", "Click Send"),
-            "Click Send to take control and send."
-        );
-        assert_eq!(
-            takeover_with(Some("Cmd-V".into()), "start voice", "Run /voice"),
-            "Press Cmd-V again to take control and start voice."
         );
     }
 

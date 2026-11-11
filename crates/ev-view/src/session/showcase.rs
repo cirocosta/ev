@@ -170,7 +170,6 @@ mod tests {
             view.decide("synthetic-approval".into(), true, cx);
             view.fork_from(4, cx);
             view.run(
-                false,
                 move |_, _| {
                     job_executed.store(true, Ordering::SeqCst);
                     Ok(())

@@ -134,8 +134,8 @@ fn edit_draft_precedes_slash_routing_and_hidden_composer_actions_are_refused(
         view.update(cx, |view, cx| {
             assert!(view.draft.is_some());
             assert!(!view.changing.open, "EditDraft must not execute /changes");
-            for (queue, take) in [(false, false), (true, false), (false, true)] {
-                view.send(queue, take, cx);
+            for queue in [false, true] {
+                view.send(queue, cx);
             }
             assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
             assert!(view.attaching.pending.is_empty());

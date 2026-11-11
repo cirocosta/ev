@@ -1822,3 +1822,49 @@ fn whitespace_live_keeps_previous_answer_latest(cx: &mut TestAppContext) {
         assert!(view.folds.text_full(previous));
     });
 }
+
+#[ev_gui::test]
+fn a_user_message_shows_its_author_only_when_it_has_one(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "answer");
+    let ask = |cx: &mut VisualTestContext, turn: &str, message: serde_json::Value| {
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"turn.start","turn_start":{"id":turn}}),
+        );
+        feed_event(&view, cx, json!({"type":"message","message":message}));
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"turn.end","turn_end":{"id":turn,"status":"done"}}),
+        );
+        draw_laid_out(cx);
+    };
+    ask(cx, "plain", json!({"role":"user","text":"no name"}));
+    assert!(cx.debug_bounds("user-author").is_none());
+    ask(
+        cx,
+        "named",
+        json!({"role":"user","text":"[Ada] with a name","author":{"name":"Ada"}}),
+    );
+    let author = cx.debug_bounds("user-author").expect("the name shows");
+    assert!(author.size.height > px(0.));
+    view.read_with(cx, |view, _| {
+        let texts: Vec<_> = view
+            .transcript
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ev_protocol::Entry::Turn(turn) => turn.items.first(),
+                _ => None,
+            })
+            .filter_map(|item| match item {
+                ev_protocol::Item::User { text, author, .. } => {
+                    Some((text.as_str(), author.as_ref().map(|a| a.name.as_str())))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [("no name", None), ("with a name", Some("Ada"))]);
+    });
+}

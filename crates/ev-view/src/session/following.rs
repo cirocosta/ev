@@ -938,7 +938,6 @@ mod tests {
             });
             // a queued call must resolve its client when it runs, not at tab creation.
             view.run(
-                false,
                 move |client, _| {
                     sent.send(client.endpoint().clone()).unwrap();
                     Ok(())

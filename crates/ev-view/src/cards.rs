@@ -127,6 +127,58 @@ pub fn resize_edge<T: Render + Clone>(
         )
 }
 
+/// `what`, with who did it when they went by a name.
+pub fn by(what: String, author: Option<&ev_protocol::Author>) -> String {
+    match author {
+        Some(author) => format!("{what} by {}", author.name),
+        None => what,
+    }
+}
+
+/// How a turn that is not simply done reads in its header.
+fn turn_state(turn: &Turn) -> Option<(String, ev_gui::Rgba)> {
+    match &turn.end {
+        None => Some(("running".into(), theme::accent())),
+        Some((_, end)) if end.status == TURN_DONE || end.status.is_empty() => None,
+        Some((_, end)) if ev_protocol::turn_failed(&end.status) => {
+            Some(("failed".into(), theme::danger()))
+        }
+        Some((_, end)) => Some((by("interrupted".into(), end.by.as_ref()), theme::muted())),
+    }
+}
+
+/// How an approval reads: what was decided, and by whom.
+fn approval_state(decision: Option<&Decision>) -> (String, ev_gui::Rgba) {
+    let Some(d) = decision else {
+        return ("Requested approval".to_string(), theme::accent());
+    };
+    let (state, color) = if d.approved {
+        ("Approved".to_string(), theme::added())
+    } else if d.reason.is_empty() {
+        ("Denied".to_string(), theme::danger())
+    } else {
+        (capitalize(&d.reason), theme::faint())
+    };
+    (by(state, d.author.as_ref()), color)
+}
+
+/// A person's message under the name they went by.
+pub fn authored(author: &ev_protocol::Author, card: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .debug_selector(|| "user-author".into())
+                .mb_1()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(author.name.clone()),
+        )
+        .child(card)
+        .into_any_element()
+}
+
 pub fn turn_header(
     turn: &Turn,
     number: usize,
@@ -136,14 +188,7 @@ pub fn turn_header(
 ) -> AnyElement {
     let prompt_view = view.clone();
     let view = view.clone();
-    let state = match &turn.end {
-        None => Some(("running", theme::accent())),
-        Some((_, end)) if end.status == TURN_DONE || end.status.is_empty() => None,
-        Some((_, end)) if ev_protocol::turn_failed(&end.status) => {
-            Some(("failed", theme::danger()))
-        }
-        Some(_) => Some(("interrupted", theme::muted())),
-    };
+    let state = turn_state(turn);
     let mut row = clickable(ElementId::NamedInteger("turn".into(), entry as u64))
         .flex()
         .items_center()
@@ -1929,8 +1974,6 @@ pub struct Answer {
     pub open: bool,
     /// An answer is on its way.
     pub busy: bool,
-    /// Who has control, when answering takes it from another client.
-    pub takes: Option<&'static str>,
 }
 
 /// The lines of an approval's effect that show while it waits; a longer
@@ -1984,12 +2027,7 @@ pub fn approval(
     answer: Answer,
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let (state, color) = match decision {
-        Some(d) if d.approved => ("Approved".to_string(), theme::added()),
-        Some(d) if !d.reason.is_empty() => (capitalize(&d.reason), theme::faint()),
-        Some(_) => ("Denied".to_string(), theme::danger()),
-        None => ("Requested approval".to_string(), theme::accent()),
-    };
+    let (state, color) = approval_state(decision);
     let waiting = decision.is_none() && answer.open;
     let label = display_label.unwrap_or(&approval.tool);
     let summary = if waiting {
@@ -2056,15 +2094,6 @@ pub fn approval(
         .items_center()
         .child(button("Approve", true, true))
         .child(div().ml_2().child(button("Deny", false, false)));
-    if let Some(who) = answer.takes {
-        actions = actions.child(
-            div()
-                .ml_3()
-                .text_xs()
-                .text_color(theme::faint())
-                .child(format!("Answering takes control from {who}")),
-        );
-    }
     if answer.busy {
         actions = actions.child(
             div()

@@ -200,7 +200,7 @@ pub struct SessionView {
     editor: Entity<Editor>,
     initial: Option<initial::State>,
     draft: Option<crate::draft_editor::Surface>,
-    /// What the view knows of control, and the calls that need it.
+    /// The calls that steer the session, and those yet to settle.
     steering: Steering,
     /// Input this viewer sent that the server has not yet recorded.
     sending: Vec<Input>,
@@ -210,9 +210,6 @@ pub struct SessionView {
     submitting: Option<u64>,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
-    /// What a second Enter does, after a first one while another client
-    /// had control.
-    confirm: Option<Confirm>,
     /// The answer to the question that waits, as the reader writes it.
     asking: Asking,
     /// What the server's label routine last wrote of the session.
@@ -530,7 +527,6 @@ impl SessionView {
             unsent: None,
             submitting: None,
             notice: None,
-            confirm: None,
             _question: Self::question_events(&asking.editor, cx),
             asking,
             replayed: false,
@@ -852,7 +848,7 @@ mod visuals;
 mod visuals_tests;
 mod voicing;
 
-use composing::{Confirm, PLACEHOLDER, Slash};
+use composing::{PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming, Surface};
 use rows::{Folds, Row, ToolCache};
 use showcase::Mode;

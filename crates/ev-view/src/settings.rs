@@ -62,6 +62,23 @@ pub fn open(cx: &mut App) {
         Err(e) => eprintln!("Settings: {e}"),
     }
 }
+/// Goes by the saved name, unless `EV_USER` names the person, as the
+/// CLI does; a name the server would refuse is no name.
+pub fn go_by(saved: &str) {
+    let name = std::env::var("EV_USER").unwrap_or_else(|_| saved.into());
+    match ev_protocol::Author::named(&name) {
+        Ok(_) => ev_client::set_user(&name),
+        Err(problem) => {
+            eprintln!("ev-view: {problem}");
+            ev_client::set_user("");
+        }
+    }
+}
+/// Goes by the name in the settings file, read once at launch.
+pub fn go_by_saved() {
+    let saved = store::path().and_then(store::load);
+    go_by(saved.as_ref().map_or("", |s| &s.form.user));
+}
 pub struct Closed;
 impl ev_gui::EventEmitter<Closed> for Settings {}
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +103,8 @@ pub struct Settings {
     workers_toggle: ev_gui::FocusHandle,
     workers_open: bool,
     ssh_invalid: Option<String>,
+    /// The name the person goes by, as they write it.
+    user: Entity<Editor>,
     visible: bool,
     tab: Tab,
     providers: Entity<providers::Providers>,
@@ -149,6 +168,7 @@ impl Settings {
             workers_toggle: cx.focus_handle(),
             workers_open: false,
             ssh_invalid: None,
+            user: cx.new(|cx| Editor::new("", cx).single_line()),
             visible: !embedded,
             tab: Tab::General,
             providers: cx.new(providers::Providers::new),
@@ -167,6 +187,8 @@ impl Settings {
         };
         this.subscriptions
             .push(cx.observe(&this.providers, |_, _, cx| cx.notify()));
+        this.subscriptions
+            .push(cx.observe(&this.user, |_, _, cx| cx.notify()));
         if !embedded {
             let weak = cx.weak_entity();
             window.on_window_should_close(cx, move |_, cx| {
@@ -183,6 +205,7 @@ impl Settings {
         self.snapshot.as_ref().is_some_and(|s| {
             s.form.sounds_off != self.sounds_off
                 || s.form.dictation_on != self.dictation_on
+                || s.form.user != self.user.read(cx).text()
                 || s.form.ssh_workers != self.worker_form(cx)
                 || s.form.ssh_invalid != self.ssh_invalid
         })
@@ -280,6 +303,7 @@ impl Settings {
         if let Some(s) = self.snapshot.clone() {
             self.sounds_off = s.form.sounds_off;
             self.dictation_on = s.form.dictation_on;
+            self.user.update(cx, |e, cx| e.set_text(&s.form.user, cx));
             self.reset_workers(&s.form, cx);
         }
         self.confirming = false;
@@ -294,13 +318,18 @@ impl Settings {
     }
     fn sync_workers(&mut self, cx: &mut Context<Self>) {
         let enabled = self.editable();
-        let tab_stop = enabled && self.tab == Tab::General && self.workers_open;
+        let general = enabled && self.tab == Tab::General;
+        let tab_stop = general && self.workers_open;
         for field in self.workers.iter().flat_map(|row| &row.fields) {
             field.update(cx, |e, cx| {
                 e.set_enabled(enabled, cx);
                 e.set_tab_stop(tab_stop);
             });
         }
+        self.user.update(cx, |e, cx| {
+            e.set_enabled(enabled, cx);
+            e.set_tab_stop(general);
+        });
     }
     fn load(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -330,6 +359,8 @@ impl Settings {
                 self.dictation_on = s.form.dictation_on;
                 #[cfg(target_os = "macos")]
                 crate::dictate::apply(s.form.dictation_on);
+                go_by(&s.form.user);
+                self.user.update(cx, |e, cx| e.set_text(&s.form.user, cx));
                 self.reset_workers(&s.form, cx);
                 self.snapshot = Some(s);
                 self.status.clear();
@@ -351,6 +382,7 @@ impl Settings {
         let mut form = snapshot.form.clone();
         form.sounds_off = self.sounds_off;
         form.dictation_on = self.dictation_on;
+        form.user = self.user.read(cx).text().to_string();
         form.ssh_workers = self.worker_form(cx);
         form.ssh_invalid.clone_from(&self.ssh_invalid);
         self.set_busy(true, cx);
@@ -456,6 +488,7 @@ impl Settings {
             let mut handles: Vec<_> = self.controls[..8].to_vec();
             handles.insert(6, self.controls[10].clone());
             if !self.busy && self.snapshot.is_some() {
+                handles.insert(5, self.user.focus_handle(cx));
                 handles.push(self.workers_toggle.clone());
                 if self.workers_open {
                     for row in &self.workers {
@@ -549,13 +582,37 @@ impl Settings {
             .child(label.to_string())
     }
 }
+impl Settings {
+    /// The name field, with who reads the name.
+    fn user_section(&self) -> ev_gui::Div {
+        let hint = if std::env::var_os("EV_USER").is_some() {
+            "The name other people in a session, and the model, see you by. EV_USER is set and is used instead while this app runs."
+        } else {
+            "The name other people in a session, and the model, see you by. Blank for no name."
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_size(px(16.)).child("Name"))
+            .child(hint)
+            .child(
+                div()
+                    .debug_selector(|| "settings-user".into())
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme::panel())
+                    .child(self.user.clone()),
+            )
+    }
+}
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::set_appearance(window.appearance());
         div().size_full().flex().flex_col().font_family(theme::SANS).text_size(px(13.)).bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
             .child(div().px_8().py_3().when(self.embedded,|s|s.pt(px(crate::layout::Panes::chrome_inset(cx)))).child(div().text_size(px(18.)).child("Settings")).child(div().flex().flex_wrap().gap_2().mt_3().children([(0,"General",Tab::General),(1,"Providers",Tab::Providers),(2,"Defaults",Tab::Defaults),(3,"Shortcuts",Tab::Shortcuts)].into_iter().map(|(i,label,tab)|self.button(i,label,!self.confirming,cx).when(self.tab==tab,|s|s.bg(theme::selected())))).child(self.button(4,if self.embedded{"Back"}else{"Close"},true,cx))))
             .when(self.confirming,|s|s.child(div().p_4().bg(theme::raised()).child("Unsaved settings. Keep editing to save in each tab, or discard all edits.").child(div().flex().gap_2().child(self.button(8,"Keep editing",true,cx)).child(self.button(9,"Discard and close",!self.busy&&!self.providers.read(cx).is_busy(),cx)))))
-            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(div().text_size(px(16.)).child("Dictation")).child("Hold left Option-Space in any app and the words are typed into the focused field. Off by default: it asks for Accessibility and Microphone access, and sees every keystroke's keycode and modifiers, never the text.").child(self.button(10,if self.dictation_on{"Dictation: On"}else{"Dictation: Off"},!self.busy&&self.snapshot.is_some(),cx)).child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
+            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(self.user_section()).child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(div().text_size(px(16.)).child("Dictation")).child("Hold left Option-Space in any app and the words are typed into the focused field. Off by default: it asks for Accessibility and Microphone access, and sees every keystroke's keycode and modifiers, never the text.").child(self.button(10,if self.dictation_on{"Dictation: On"}else{"Dictation: Off"},!self.busy&&self.snapshot.is_some(),cx)).child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
             .when(matches!(self.tab,Tab::Providers|Tab::Defaults),|s|s.child(self.providers.clone()))
             .when(self.tab==Tab::Shortcuts,|s|s.child(self.shortcuts.clone()))
     }
@@ -601,6 +658,49 @@ mod tests {
         assert_eq!(saved.form.model, "legacy");
         assert_eq!(saved.form.budget, "0");
         assert!(saved.form.sounds_off);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[ev_gui::test]
+    fn name_saves_reloads_and_refuses_a_bad_one(cx: &mut ev_gui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(Settings::embedded);
+        cx.run_until_parked();
+        let path =
+            std::env::temp_dir().join(format!("ev-user-settings-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"model":"legacy","user":"Ada"}"#).unwrap();
+        let user = |path: &std::path::Path| {
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap()
+                ["user"]
+                .clone()
+        };
+        let write = |name: &'static str, cx: &mut ev_gui::VisualTestContext| {
+            view.update(cx, |s, cx| {
+                s.user.update(cx, |e, cx| e.set_text(name, cx));
+                assert!(s.blocks_close(cx));
+                s.save(cx);
+            });
+            cx.run_until_parked();
+        };
+        view.update(cx, |s, cx| {
+            s.finish(store::load(path.clone()), cx);
+            assert_eq!(s.user.read(cx).text(), "Ada");
+            assert!(!s.dirty(cx));
+        });
+        write("[Grace]", cx);
+        view.update(cx, |s, cx| {
+            assert!(s.status.contains("user name"), "{}", s.status);
+            assert_eq!(s.user.read(cx).text(), "[Grace]", "a refused name stays");
+        });
+        assert_eq!(user(&path), "Ada");
+        write(" Grace ", cx);
+        view.update(cx, |s, cx| {
+            assert_eq!(s.status, "");
+            assert_eq!(s.user.read(cx).text(), "Grace");
+            assert!(!s.dirty(cx));
+        });
+        assert_eq!(user(&path), "Grace");
+        write("", cx);
+        assert!(user(&path).is_null());
+        assert_eq!(store::load(path.clone()).unwrap().form.model, "legacy");
         std::fs::remove_file(path).unwrap();
     }
     #[ev_gui::test]

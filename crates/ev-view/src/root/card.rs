@@ -125,7 +125,6 @@ impl Root {
                     && !root.context_open(cx)
                 {
                     root.card = Some(Card::new(key));
-                    root.armed = None;
                     cx.notify();
                 }
             });
@@ -173,7 +172,6 @@ impl Root {
 
     pub(super) fn hide_card(&mut self, cx: &mut Context<Self>) {
         self.card = None;
-        self.armed = None;
         cx.notify();
     }
 
@@ -184,8 +182,7 @@ impl Root {
         self.hide_card(cx);
     }
 
-    /// Runs `act` on session `key`. An action that takes control from
-    /// another client waits for a second click, as the composer does.
+    /// Runs `act` on session `key`.
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
         if act == Act::CopyId {
             cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(key.1));
@@ -200,7 +197,6 @@ impl Root {
         let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {
             return;
         };
-        self.armed = None;
         match act {
             Act::Open => {
                 self.menu = None;
@@ -241,7 +237,7 @@ impl Root {
         let Some(&root) = all.iter().find(|(m, s)| *m == key.0 && s.id == key.1) else {
             return Vec::new();
         };
-        // cleanup retries must leave active dependents and their control alone.
+        // cleanup retries must leave active dependents alone.
         if archived(root.1) {
             return vec![((root.0.to_string(), root.1.id.clone()), root.1.clone())];
         }
@@ -561,17 +557,9 @@ impl Root {
             })
     }
 
-    /// Whether `act` on `key` waits for a second click.
-    pub(super) fn is_armed(&self, key: &Key, act: &Act) -> bool {
-        self.armed
-            .as_ref()
-            .is_some_and(|(k, a)| k == key && a == act)
-    }
-
-    /// Whether `act` on `key` is on its way, and whether it is armed.
-    fn state(&self, key: &Key, act: &Act) -> (bool, bool) {
-        let busy = self.sending.iter().any(|(k, a)| k == key && a == act);
-        (busy, self.is_armed(key, act))
+    /// Whether `act` on `key` is on its way.
+    fn busy(&self, key: &Key, act: &Act) -> bool {
+        self.sending.iter().any(|(k, a)| k == key && a == act)
     }
 
     /// A solid button that decides: the primary one in attention blue.
@@ -583,7 +571,7 @@ impl Root {
         primary: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (busy, armed) = self.state(key, &act);
+        let busy = self.busy(key, &act);
         let question = matches!(act, Act::Answer(..));
         let id = format!("card/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
@@ -602,12 +590,12 @@ impl Root {
             .rounded(px(6.))
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .when(primary || armed, |b| {
+            .when(primary, |b| {
                 b.bg(theme::attention())
                     .text_color(theme::on_attention())
                     .hover(|b| b.opacity(0.9))
             })
-            .when(!primary && !armed, |b| {
+            .when(!primary, |b| {
                 b.bg(theme::hover())
                     .text_color(theme::text())
                     .hover(|b| b.bg(theme::selected()))
@@ -621,13 +609,7 @@ impl Root {
                 b.w_full().py_1p5().flex_col().items_start().gap_1()
             })
             .child(div().min_w_0().child(SharedString::from(label)))
-            .children((question && (busy || armed)).then(|| {
-                div().text_xs().child(if busy {
-                    "Sending"
-                } else {
-                    "Click again to take control"
-                })
-            }))
+            .children((question && busy).then(|| div().text_xs().child("Sending")))
     }
 
     /// The context menu, where the pointer opened it.
@@ -937,14 +919,9 @@ impl Root {
         hint: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (busy, armed) = self.state(key, &act);
+        let busy = self.busy(key, &act);
         let id = format!("menu/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
-        let label = if armed {
-            format!("{label}: click again to take control")
-        } else {
-            label
-        };
         menu_row(id)
             .when(!busy, |b| {
                 b.on_click(cx.listener(move |root, _, _, cx| {
@@ -952,13 +929,7 @@ impl Root {
                 }))
             })
             .child(icons::icon(icon, 13., theme::muted()))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .when(armed, |d| d.text_color(theme::attention()))
-                    .child(label),
-            )
+            .child(div().flex_1().truncate().child(label))
             .child(
                 div()
                     .text_size(px(META))
@@ -1350,7 +1321,6 @@ mod tests {
             assert!(root.menu.is_none());
             assert_eq!(root.selected.as_ref().unwrap().0, "other");
             assert_eq!(root.sending.len(), 1, "copy sends no RPC");
-            assert!(root.armed.is_none());
         });
     }
 
@@ -1410,7 +1380,7 @@ mod tests {
                     assert_eq!(
                         targets,
                         vec![key.clone()],
-                        "retry must not archive or claim active children"
+                        "retry must not archive active children"
                     );
                 } else {
                     assert_eq!(

@@ -258,9 +258,6 @@ pub struct Root {
     placements: Placements,
     /// The machine the reader last chose for each project.
     prefs: Preferences,
-    /// An action that takes control from another client, armed by a
-    /// first click.
-    armed: Option<(Key, card::Act)>,
     /// The deletion being confirmed or sent.
     deletion: Option<delete::Confirmation>,
     /// Actions on their way.
@@ -541,7 +538,6 @@ impl Root {
             file_path_menu: None,
             placements: Placements::default(),
             prefs: Preferences::default(),
-            armed: None,
             deletion: None,
             sending: HashSet::new(),
             sidebar_view,

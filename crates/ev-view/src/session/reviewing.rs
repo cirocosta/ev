@@ -686,7 +686,7 @@ mod tests {
             view.reviewing
                 .comment_editor
                 .update(cx, |editor, cx| editor.set_text("unfinished comment", cx));
-            view.send(false, true, cx);
+            view.send(false, cx);
             assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
         });
         cx.update(|window, cx| {

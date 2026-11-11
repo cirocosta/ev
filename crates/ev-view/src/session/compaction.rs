@@ -161,10 +161,7 @@ impl SessionView {
         };
         self.sending.push(input.clone());
         let sent = input.clone();
-        // the button says when it takes control.
-        let claim = self.takes().is_some();
         self.run(
-            claim,
             move |client, session| client.submit(session, &sent),
             move |view, result, cx| {
                 if let Err(err) = result {
@@ -231,21 +228,16 @@ impl SessionView {
         block.child(cards::turn_end(turn)).into_any_element()
     }
 
-    /// Resume, spelled out as a take-over when another client has control.
     fn resume_button(&self, turn: &str, view: &Entity<Self>) -> ev_gui::Div {
         let enabled = self.can_resume_compaction(turn);
         let pending = self
             .sending
             .iter()
             .any(|input| input.resume.as_deref() == Some(turn));
-        let label = match (pending, self.takes()) {
-            (true, _) => "Resuming...",
-            (false, Some(_)) => "Take control and resume",
-            (false, None) => "Resume",
-        };
+        let label = if pending { "Resuming..." } else { "Resume" };
         let view = view.clone();
         div().mt_1().flex().child(
-            crate::notify::button("compaction-resume".into(), label, true, false)
+            crate::notify::button("compaction-resume".into(), label, true)
                 .debug_selector(|| "compaction-resume".into())
                 .when(!enabled, |button| button.opacity(0.5).cursor_default())
                 .when(enabled, |button| {

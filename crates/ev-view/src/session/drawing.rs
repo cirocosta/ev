@@ -277,10 +277,11 @@ impl SessionView {
         match item {
             Some(Item::User {
                 text,
+                author,
                 input,
                 attachments,
                 ..
-            }) => self.user_item(ix, key, (text, input, attachments), view),
+            }) => self.user_item(ix, key, (text, author.as_ref(), input, attachments), view),
             Some(Item::Assistant {
                 text,
                 interrupted,
@@ -346,7 +347,6 @@ impl SessionView {
                     Some(_) => cards::Answer {
                         open: false,
                         busy: false,
-                        takes: None,
                     },
                 };
                 let full = self.folds.full.contains(&key);
@@ -512,7 +512,12 @@ impl SessionView {
         &self,
         ix: usize,
         key: Key,
-        (text, input, attachments): (&str, &str, &[ev_protocol::Attachment]),
+        (text, author, input, attachments): (
+            &str,
+            Option<&ev_protocol::Author>,
+            &str,
+            &[ev_protocol::Attachment],
+        ),
         view: &Entity<Self>,
     ) -> AnyElement {
         let mut card = if let Some(review) = self.review_of(input) {
@@ -520,6 +525,9 @@ impl SessionView {
         } else {
             self.user_card(ix, key, text, attachments, view)
         };
+        if let Some(author) = author {
+            card = cards::authored(author, card);
+        }
         if key.call.is_some() {
             return card;
         }
@@ -878,7 +886,6 @@ impl SessionView {
         cards::Answer {
             open: !state.closed && state.approval.as_ref() == Some(approval),
             busy: self.steering.deciding.as_ref() == Some(&approval.id),
-            takes: self.takes(),
         }
     }
 

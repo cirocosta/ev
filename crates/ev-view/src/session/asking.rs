@@ -218,8 +218,7 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Sends the draft, taking control first when another client has it;
-    /// the form says so.
+    /// Sends the draft.
     fn send_answer(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self.asking.draft.as_mut() else {
             return;
@@ -233,9 +232,7 @@ impl SessionView {
         };
         self.notice = None;
         let question_id = draft.id.clone();
-        let claim = self.takes().is_some();
         self.run(
-            claim,
             move |client, session| client.answer(session, &answer),
             move |view, result, _| {
                 if view
@@ -275,7 +272,6 @@ impl SessionView {
             draft,
             editor: &self.asking.editor,
             focus: &self.asking.focus,
-            takes: self.takes(),
             notice: self.notice.as_deref(),
         })
     }

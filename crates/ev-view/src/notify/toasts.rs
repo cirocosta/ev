@@ -354,7 +354,7 @@ pub fn done_line(done: &str) -> Div {
 }
 
 /// A notification's actions as quiet buttons, the primary one first,
-/// wrapping to fit, with a note when one would take control.
+/// wrapping to fit.
 pub fn actions(
     key: &NotificationKey,
     n: &Notification,
@@ -363,25 +363,20 @@ pub fn actions(
     handle: &Entity<Inbox>,
 ) -> Div {
     let question = n.kind == "question";
-    let mut armed_note = None;
     let buttons: Vec<Stateful<Div>> = n
         .actions
         .iter()
         .map(|a| {
-            let (busy, armed) = inbox.state(key, &a.id);
+            let busy = inbox.busy(key, &a.id);
             let suggested = recommended(n, a);
-            if armed.is_some() {
-                armed_note = Some("Another client has control; click again to take it");
-            }
-            let label = match (question, busy, armed) {
-                (true, _, _) => a.label.clone(),
-                (_, true, _) => "Sending".to_string(),
-                (_, _, Some(_)) => "Click again".to_string(),
-                _ => a.label.clone(),
+            let label = if busy && !question {
+                "Sending".to_string()
+            } else {
+                a.label.clone()
             };
             let id = format!("{place}/{}/{}/{}", key.0, key.1, a.id);
             let (key, action, handle) = (key.clone(), a.id.clone(), handle.clone());
-            button(id.clone(), &label, a.primary, armed.is_some())
+            button(id.clone(), &label, a.primary)
                 .debug_selector(move || id.clone())
                 .when(question, |b| {
                     b.w_full()
@@ -391,15 +386,11 @@ pub fn actions(
                         .gap_1()
                         .when(suggested, |b| b.bg(theme::selected()))
                         .children(suggested.then(super::question::suggested))
-                        .children((busy || armed.is_some()).then(|| {
+                        .children(busy.then(|| {
                             div()
                                 .text_xs()
                                 .text_color(theme::attention())
-                                .child(if busy {
-                                    "Sending"
-                                } else {
-                                    "Click again to take control"
-                                })
+                                .child("Sending")
                         }))
                 })
                 .on_click(move |_, _, cx| {
@@ -410,41 +401,30 @@ pub fn actions(
                 })
         })
         .collect();
-    div()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap_1p5()
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .when(question, Styled::flex_col)
-                .when(!question, |row| row.flex_wrap().justify_end())
-                .gap_1p5()
-                .children(buttons),
-        )
-        .children(armed_note.map(|note| {
-            div()
-                .text_size(px(11.5))
-                .text_color(theme::attention())
-                .child(note)
-        }))
+    div().flex().flex_col().items_end().gap_1p5().child(
+        div()
+            .w_full()
+            .flex()
+            .when(question, Styled::flex_col)
+            .when(!question, |row| row.flex_wrap().justify_end())
+            .gap_1p5()
+            .children(buttons),
+    )
 }
 
 /// A quiet button, as the reference toast's Undo: a hairline and the
 /// label, the primary one in full text color.
-pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
-    button_base(id, label, primary, armed)
+pub fn button(id: String, label: &str, primary: bool) -> Stateful<Div> {
+    button_base(id, label, primary)
         .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
 }
 
-pub(super) fn button_base(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
-    let color = match (armed, primary) {
-        (true, _) => theme::attention(),
-        (_, true) => theme::text(),
-        _ => theme::muted(),
+pub(super) fn button_base(id: String, label: &str, primary: bool) -> Stateful<Div> {
+    let color = if primary {
+        theme::text()
+    } else {
+        theme::muted()
     };
     div()
         .id(ev_gui::ElementId::Name(id.into()))
@@ -457,11 +437,7 @@ pub(super) fn button_base(id: String, label: &str, primary: bool, armed: bool) -
         .items_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(if armed {
-            theme::attention()
-        } else {
-            theme::border()
-        })
+        .border_color(theme::border())
         .bg(theme::raised())
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)

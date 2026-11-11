@@ -54,9 +54,6 @@ pub struct Inbox {
     sending: HashSet<String>,
     /// Drafts shared by a question's toast and notification-center card.
     answers: HashMap<NotificationKey, question::Response>,
-    /// An action that takes control from another client, armed by a
-    /// first click: its name, and who has control.
-    armed: Option<(String, String)>,
     /// Why the last action failed.
     pub notice: Option<String>,
 }
@@ -154,7 +151,6 @@ impl Inbox {
             open: false,
             sending: HashSet::new(),
             answers: HashMap::new(),
-            armed: None,
             notice: None,
         }
     }
@@ -424,20 +420,12 @@ impl Inbox {
         cx.notify();
     }
 
-    /// The state of an action's button: whether it is on its way, and
-    /// whether a first click armed it, with who has control.
-    pub fn state(&self, key: &NotificationKey, action: &str) -> (bool, Option<&str>) {
-        let name = action_name(key, action);
-        let armed = self
-            .armed
-            .as_ref()
-            .filter(|(n, _)| *n == name)
-            .map(|(_, who)| who.as_str());
-        (self.sending.contains(&name), armed)
+    /// Whether an action is on its way.
+    pub fn busy(&self, key: &NotificationKey, action: &str) -> bool {
+        self.sending.contains(&action_name(key, action))
     }
 
-    /// Runs an action of a notification. One that would take control
-    /// from another client asks for a second click.
+    /// Runs an action of a notification.
     pub fn act(&mut self, key: &NotificationKey, action: &str, cx: &mut Context<Self>) {
         if key.0.is_empty() {
             return;
@@ -466,7 +454,6 @@ impl Inbox {
             action: action.to_owned(),
             key: ev_client::new_input_id(),
         };
-        self.armed = None;
         self.notice = None;
         let key = key.clone();
         cx.notify();
@@ -475,12 +462,8 @@ impl Inbox {
             move || client.act(&act),
             move |inbox, sent, cx| {
                 inbox.sending.remove(&name);
-                match sent {
-                    Ok(()) => {}
-                    Err(err) if err.code() == Some("not_controller") => {
-                        inbox.armed = Some((name, "another client".into()));
-                    }
-                    Err(err) => inbox.notice = Some(format!("Could not do that: {err}")),
+                if let Err(err) = sent {
+                    inbox.notice = Some(format!("Could not do that: {err}"));
                 }
                 cx.emit(InboxEvent::Changed {
                     machine: key.0.clone(),

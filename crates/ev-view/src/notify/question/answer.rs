@@ -13,7 +13,6 @@ pub(in crate::notify) struct Response {
     pub question: Question,
     pub draft: Draft,
     pub notice: Option<String>,
-    pub confirm: bool,
     pub accepted: bool,
     generation: String,
 }
@@ -24,7 +23,6 @@ impl Response {
             draft: Draft::new(&question),
             question,
             notice: None,
-            confirm: false,
             accepted: false,
             generation: ev_client::new_input_id(),
         }
@@ -83,7 +81,6 @@ impl Inbox {
         response
             .draft
             .pick(&response.question.questions[step], option);
-        response.confirm = false;
         response.notice = None;
         cx.notify();
     }
@@ -109,7 +106,6 @@ impl Inbox {
             return;
         }
         response.draft.step = next;
-        response.confirm = false;
         response.notice = None;
         cx.notify();
     }
@@ -135,7 +131,6 @@ impl Inbox {
             reason: String::new(),
         };
         let generation = response.generation.clone();
-        response.confirm = false;
         response.notice = None;
         response.draft.sending = true;
         let key = key.clone();
@@ -155,13 +150,7 @@ impl Inbox {
                     Ok(()) => response.accepted = true,
                     Err(err) => {
                         response.draft.sending = false;
-                        response.confirm = err.code() == Some("not_controller");
-                        response.notice = Some(if response.confirm {
-                            "Another client has control. Send again to take control and answer."
-                                .into()
-                        } else {
-                            format!("Could not send the answer: {err}")
-                        });
+                        response.notice = Some(format!("Could not send the answer: {err}"));
                     }
                 }
                 cx.emit(InboxEvent::Changed {

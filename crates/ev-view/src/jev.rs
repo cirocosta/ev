@@ -206,7 +206,7 @@ pub fn line(v: &Verdict, open: bool, continues: bool, view: &Entity<SessionView>
     if continues {
         let view = view.clone();
         row = row.child(
-            crate::notify::button("jev-continue".into(), "Continue", true, false)
+            crate::notify::button("jev-continue".into(), "Continue", true)
                 .debug_selector(|| "jev-continue".into())
                 .h(px(22.))
                 .text_size(px(12.))

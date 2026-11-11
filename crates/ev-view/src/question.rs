@@ -121,8 +121,6 @@ pub struct Form<'a> {
     pub draft: &'a Draft,
     pub editor: &'a Entity<Editor>,
     pub focus: &'a FocusHandle,
-    /// Who has control, when answering takes it from another client.
-    pub takes: Option<&'static str>,
     pub notice: Option<&'a str>,
 }
 
@@ -420,12 +418,7 @@ fn actions(question: &Question, form: &Form, view: &Entity<SessionView>) -> Div 
             })
             .child(label)
     };
-    let note = if draft.sending {
-        Some("Sending".to_string())
-    } else {
-        form.takes
-            .map(|who| format!("Answering takes control from {who}"))
-    };
+    let note = draft.sending.then(|| "Sending".to_string());
     let mut row = div()
         .debug_selector(|| "question-actions".into())
         .mt_3()
@@ -490,6 +483,22 @@ fn asked(n: usize) -> String {
     format!("Asked {}", crate::tools::plural(n, "question", "questions"))
 }
 
+/// What became of a question: nothing to say of a plain answer, else
+/// why it has none, and who settled it when they went by a name.
+fn answered_state(answer: &Answer) -> String {
+    let state = if !answer.answers.is_empty() {
+        match &answer.author {
+            Some(_) => "Answered".to_string(),
+            None => return String::new(),
+        }
+    } else if answer.reason.is_empty() {
+        "Not answered".to_string()
+    } else {
+        cards::capitalize(&answer.reason)
+    };
+    cards::by(state, answer.author.as_ref())
+}
+
 /// An answered or withdrawn question as one line; opened, the answers
 /// hang under a thin rule.
 pub fn answered(
@@ -501,15 +510,7 @@ pub fn answered(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let toggle = view.clone();
-    let state = if answer.answers.is_empty() {
-        cards::capitalize(if answer.reason.is_empty() {
-            "not answered"
-        } else {
-            &answer.reason
-        })
-    } else {
-        String::new()
-    };
+    let state = answered_state(answer);
     let line = clickable(ElementId::NamedInteger("asked".into(), row as u64))
         .flex()
         .items_center()
@@ -591,6 +592,26 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_settled_question_names_who_settled_it() {
+        let reply = ev_protocol::Reply::default();
+        let mut answer = Answer {
+            answers: vec![reply],
+            ..Answer::default()
+        };
+        assert_eq!(answered_state(&answer), "");
+        answer.author = Some(ev_protocol::Author {
+            name: "Alice".into(),
+        });
+        assert_eq!(answered_state(&answer), "Answered by Alice");
+        answer.answers.clear();
+        assert_eq!(answered_state(&answer), "Not answered by Alice");
+        answer.author = None;
+        assert_eq!(answered_state(&answer), "Not answered");
+        answer.reason = "withdrawn".into();
+        assert_eq!(answered_state(&answer), "Withdrawn");
     }
 
     #[test]

@@ -29,8 +29,8 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
     assert_eq!(changes.bottom(), body.bottom());
     assert_eq!(changes.size.width, body.size.width);
     view.update(cx, |v, cx| {
-        for (queue, take) in [(false, false), (true, false), (false, true)] {
-            v.send(queue, take, cx);
+        for queue in [false, true] {
+            v.send(queue, cx);
         }
         assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
         assert_eq!(v.editor.read(cx).text(), "keep this draft");

@@ -7,23 +7,11 @@ use ev_protocol::{Input, QUEUE, STEER};
 
 use super::SessionView;
 use super::naming::{Field, Surface};
-use super::steering::{Outcome, has_control};
+use super::steering::Outcome;
 use crate::commands::{self, Command, Pick, Suggestion};
 use crate::composer::{self, Chips, Choice, Composer, Mode, Picker, Waiting};
 use crate::editor::{Editor, EditorEvent};
 use crate::review;
-/// What a second Enter does while another client has control: take
-/// control and send, or take control and run a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Confirm {
-    Send,
-    Run {
-        command: Command,
-        value: Option<String>,
-        composer: bool,
-    },
-}
-
 /// The commands that match the box, while it holds a command.
 #[derive(Default)]
 pub(super) struct Slash {
@@ -109,7 +97,6 @@ impl SessionView {
             self.sending.push(input.clone());
             let sent = input.clone();
             self.run(
-                false,
                 move |client, session| client.submit(session, &sent),
                 move |view, result, cx| view.sent(input, result, cx),
             );
@@ -135,8 +122,8 @@ impl SessionView {
                     view.cancel_fork_composer(cx);
                 }
                 _ if view.slash.items.is_some() => view.slash_key(*e, cx),
-                EditorEvent::Send => view.send(false, false, cx),
-                EditorEvent::Queue => view.send(true, false, cx),
+                EditorEvent::Send => view.send(false, cx),
+                EditorEvent::Queue => view.send(true, cx),
                 EditorEvent::Interrupt => view.escape(cx),
                 EditorEvent::Complete | EditorEvent::Move(_) => {}
             }),
@@ -163,13 +150,8 @@ impl SessionView {
     }
 
     /// Sends what the box holds: now, into the running turn or as a new
-    /// one, or queued for the next turn. When another client has control,
-    /// the reader confirms first, by `take` or by a second Enter.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep submission and draft recovery together"
-    )]
-    pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+    /// one, or queued for the next turn.
+    pub fn send(&mut self, queue: bool, cx: &mut Context<Self>) {
         if self.initial_send(queue, cx) {
             return;
         }
@@ -185,7 +167,7 @@ impl SessionView {
             self.create_composed_fork(cx);
             return;
         }
-        if self.send_slash(take, cx) {
+        if self.send_slash(cx) {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_string();
@@ -216,22 +198,9 @@ impl SessionView {
             cx.notify();
             return;
         }
-        let claim = match self.takes() {
-            Some(who) if !take && self.confirm != Some(Confirm::Send) => {
-                self.confirm = Some(Confirm::Send);
-                self.notice = Some(has_control(
-                    who,
-                    &crate::shortcuts::hints::takeover("composer.send", "send", "Click Send", cx),
-                ));
-                cx.notify();
-                return;
-            }
-            takes => takes.is_some(),
-        };
         let Some((revision, _)) = self.editor.read(cx).draft_snapshot() else {
             return;
         };
-        self.confirm = None;
         self.notice = None;
         let id = self.send_id(&text, &attachments, review.as_ref());
         let input = Input {
@@ -253,7 +222,6 @@ impl SessionView {
         let change = self.change();
         let selection = self.choice.clone();
         self.run(
-            claim,
             move |client, session| {
                 if change != ev_protocol::Change::default() {
                     client.configure(session, &change)?;
@@ -283,22 +251,9 @@ impl SessionView {
         cx.notify();
     }
 
-    fn send_slash(&mut self, take: bool, cx: &mut Context<Self>) -> bool {
-        // a command runs instead; the button that takes control
-        // confirms it as a second Enter would.
-        if let Some(items) = &self.slash.items {
-            if let Some(Suggestion {
-                pick: Pick::Run(command),
-                ..
-            }) = items.get(self.slash.at)
-                && take
-            {
-                self.confirm = Some(Confirm::Run {
-                    command: *command,
-                    value: None,
-                    composer: true,
-                });
-            }
+    fn send_slash(&mut self, cx: &mut Context<Self>) -> bool {
+        // a command runs instead.
+        if self.slash.items.is_some() {
             self.slash_key(EditorEvent::Send, cx);
             return true;
         }
@@ -340,10 +295,6 @@ impl SessionView {
             .update(cx, |editor, cx| editor.set_text(&text, cx));
         self.restore_attachments(&input.attachments);
         self.notice = Some(match err.code() {
-            Some("not_controller") => {
-                self.steering.taken();
-                "Another client took control first; your message is back in the box".into()
-            }
             Some("closed") => "This session is closed".into(),
             _ => format!("Could not send: {err}. Your message is back in the box."),
         });
@@ -392,10 +343,9 @@ impl SessionView {
         queued.chain(mine).collect()
     }
 
-    /// Removes accepted input without taking control or editing the local queue.
+    /// Removes accepted input without editing the local queue.
     pub fn discard(&mut self, input: String, cx: &mut Context<Self>) {
-        if self.takes().is_some()
-            || self.transcript.state.closed
+        if self.transcript.state.closed
             || !self.transcript.state.queue().iter().any(|i| i.id == input)
             || !self.steering.discarding.insert(input.clone())
         {
@@ -404,7 +354,6 @@ impl SessionView {
         self.notice = None;
         let sent = input.clone();
         self.run(
-            false,
             move |client, session| client.discard(session, &sent),
             move |view, result, _| {
                 view.steering.discarding.remove(&input);
@@ -416,14 +365,10 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Follows an edit of the box: a changed text drops what a second
-    /// Enter would have done, and suggests again.
+    /// Follows an edit of the box: a changed text suggests again.
     pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
         if self.editor.read(cx).text() == self.slash.text {
             return;
-        }
-        if self.confirm.take().is_some() {
-            self.notice = None;
         }
         self.slash.at = 0;
         self.suggest(cx);
@@ -545,7 +490,6 @@ impl SessionView {
         if command == Command::Search {
             if self.begin_feed_search(cx) {
                 self.finish_draft(draft, true, cx);
-                self.confirm = None;
                 self.notice = None;
             }
             return;
@@ -557,49 +501,6 @@ impl SessionView {
             self.notice = Some(reason.into());
             return;
         }
-        // starting the voice takes control: it sends what is asked as us.
-        let starts_voice = command == Command::Voice
-            && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
-            && self.voice_here(cx) == crate::session::Here::Off;
-        let needs_control =
-            matches!(command, Command::Stop | Command::Goal | Command::Plan) || starts_voice;
-        let takes = self.takes().filter(|_| needs_control);
-        let claim = takes.is_some();
-        let confirmation = Confirm::Run {
-            command,
-            value: value.clone(),
-            composer: draft.is_some(),
-        };
-        if let Some(who) = takes
-            && self.confirm.as_ref() != Some(&confirmation)
-        {
-            let again = match &value {
-                Some(value) => format!("{} {value}", command.name()),
-                None => command.name().to_string(),
-            };
-            if draft.is_some() {
-                self.set_box(&again, cx);
-            }
-            self.confirm = Some(confirmation);
-            let implementation = value.as_deref().is_some_and(|v| v.starts_with("implement"));
-            let what = match command {
-                Command::Goal => "change the goal",
-                Command::Plan if implementation => "implement the plan",
-                Command::Plan => "change Plan mode",
-                Command::Voice => "start voice",
-                _ => "stop the turn",
-            };
-            let hint = if draft.is_some() {
-                crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx)
-            } else {
-                format!(
-                    "Click {} again to take control and {what}",
-                    value.as_deref().unwrap_or(command.name())
-                )
-            };
-            self.notice = Some(has_control(who, &hint));
-            return;
-        }
         // local UI commands consume the slash text immediately; requests do not.
         if !matches!(
             command,
@@ -607,7 +508,6 @@ impl SessionView {
         ) {
             self.finish_draft(draft, true, cx);
         }
-        self.confirm = None;
         self.notice = None;
         match (command, value) {
             (Command::New, _) => self.create_session(cx),
@@ -631,14 +531,14 @@ impl SessionView {
             (Command::Rename, _) => {
                 self.start_naming(Field::Title, Surface::Bar, cx);
             }
-            (Command::Goal, Some(value)) => self.change_goal(&value, claim, draft),
+            (Command::Goal, Some(value)) => self.change_goal(&value, draft),
             (Command::Plan, Some(value))
                 if matches!(value.trim(), "implement" | "implement goal") =>
             {
-                self.implement_plan(claim, draft, cx);
+                self.implement_plan(draft, cx);
             }
-            (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
-            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
+            (Command::Plan, value) => self.change_planning(value.as_deref(), draft),
+            (Command::Voice, value) => self.voice_command(value.as_deref(), draft, cx),
             _ => {}
         }
     }
@@ -662,7 +562,6 @@ impl SessionView {
 
     pub(super) fn run_draft(
         &mut self,
-        claim: bool,
         draft: Option<u64>,
         call: impl FnOnce(&Client, &str) -> Outcome + Send + 'static,
         done: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
@@ -670,13 +569,13 @@ impl SessionView {
         if draft.is_some() {
             self.submitting = draft;
         }
-        self.run(claim, call, move |view, result, cx| {
+        self.run(call, move |view, result, cx| {
             view.finish_draft(draft, result.is_ok(), cx);
             done(view, result, cx);
         });
     }
 
-    fn change_planning(&mut self, value: Option<&str>, claim: bool, draft: Option<u64>) {
+    fn change_planning(&mut self, value: Option<&str>, draft: Option<u64>) {
         let enabled = match value.map(str::trim) {
             None | Some("" | "on") => true,
             Some("off") => false,
@@ -694,7 +593,7 @@ impl SessionView {
                 Some("Wait for pending saves and messages before changing Plan mode".into());
             return;
         }
-        self.run_draft(claim, draft, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
+        self.run_draft(draft, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
             match result {
                 Err(err) => view.failed("change Plan mode", &err),
                 Ok(()) => view.notice = Some(if enabled {
@@ -909,16 +808,10 @@ impl SessionView {
         if !self.transcript.state.can_stop() {
             return None;
         }
-        let label = match (
-            &self.steering.stopping,
-            self.takes(),
-            self.fork_composer.is_some(),
-        ) {
-            (Some(_), _, _) => "Stopping…",
-            (None, Some(_), true) => "Take control and stop source",
-            (None, Some(_), false) => "Take control and stop",
-            (None, None, true) => "Stop source",
-            (None, None, false) => "Stop",
+        let label = match (&self.steering.stopping, self.fork_composer.is_some()) {
+            (Some(_), _) => "Stopping…",
+            (None, true) => "Stop source",
+            (None, false) => "Stop",
         };
         let button = div()
             .id("composer-stop")
@@ -1015,11 +908,6 @@ impl SessionView {
             planning: self.planning_document(view),
             attachments: self.attachment_row(view),
             voice,
-            control: if self.fork_composer.is_some() {
-                crate::composer::Control::Mine
-            } else {
-                self.control()
-            },
             waiting: self.waiting(),
             notice: if self.submitting.is_some() {
                 Some("Submitting…".into())
@@ -1048,7 +936,7 @@ impl SessionView {
                     .is_some_and(|s| s.pick == Pick::Unavailable),
         }
         .render(
-            Box::new(cx.listener(|view, _, _, cx| view.send(false, true, cx))),
+            Box::new(cx.listener(|view, _, _, cx| view.send(false, cx))),
             window,
             cx,
         )
@@ -1076,7 +964,7 @@ mod tests {
             });
             view.editor
                 .update(cx, |editor, cx| editor.set_text("summary to keep", cx));
-            view.send(false, true, cx);
+            view.send(false, cx);
             assert!(view.notice.as_deref().unwrap().contains("Edit or delete"));
             assert!(view.submitting.is_none());
             assert_eq!(view.sending, []);
@@ -1441,11 +1329,10 @@ mod tests {
     }
 
     #[test]
-    fn archive_review_needs_no_control_and_consumes_only_its_draft() {
+    fn archive_command_consumes_only_its_draft() {
         let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
             let mut view = crate::session::closed_view("machine", "session", cx);
-            view.steering.controller = "terminal".into();
             view.set_box("/archive", cx);
             view
         });
@@ -1461,11 +1348,9 @@ mod tests {
         });
         view.update(&mut cx, |view, cx| {
             view.command(Command::Archive, None, cx);
-            assert!(view.confirm.is_none());
             assert!(view.notice.is_none());
             assert_eq!(view.box_text(cx), "");
             assert!(view.submitting.is_none());
-            assert_eq!(view.steering.controller, "terminal");
             view.set_box("keep this text", cx);
             view.execute_command(Command::Archive, None, None, cx);
             assert_eq!(view.box_text(cx), "keep this text");
@@ -1489,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn planning_commands_require_control_and_idle_without_starting_input() {
+    fn planning_commands_require_idle_without_starting_input() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1505,21 +1390,6 @@ mod tests {
                 rx,
                 cx,
             );
-            view.steering.controller = "terminal".into();
-            view.command(Command::Plan, None, cx);
-            assert_eq!(
-                view.confirm,
-                Some(Confirm::Run {
-                    command: Command::Plan,
-                    value: None,
-                    composer: true,
-                })
-            );
-            assert!(view.notice.as_deref().unwrap().contains("Plan mode"));
-            assert_eq!(view.editor.read(cx).text(), "/plan");
-            assert_eq!(view.sending, []);
-            assert!(view.transcript.state.planning.is_none());
-            view.steering.controller = "viewer".into();
             view.transcript.state.turn = Some("busy".into());
             view.command(Command::Plan, Some("on".into()), cx);
             assert!(view.notice.as_deref().unwrap().contains("idle"));
@@ -1566,7 +1436,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_dispatch_requires_accepted_input_and_never_takes_control() {
+    fn discard_dispatch_requires_accepted_input() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut view = crate::session::closed_view("test", "test", cx);
@@ -1587,11 +1457,6 @@ mod tests {
                     cx,
                 );
             }
-            view.steering.controller = "terminal".into();
-            view.discard("accepted".into(), cx);
-            assert!(view.steering.discarding.is_empty());
-            assert_eq!(view.steering.controller, "terminal");
-            view.steering.controller = view.client.id().into();
             view.discard("not-accepted".into(), cx);
             assert!(view.steering.discarding.is_empty());
             view.discard("accepted".into(), cx);

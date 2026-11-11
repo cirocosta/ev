@@ -90,9 +90,13 @@ fn render_turn(
     for (index, item) in turn.items.iter().enumerate() {
         match item {
             Item::User {
-                text, attachments, ..
+                text,
+                author,
+                attachments,
+                ..
             } => {
-                let _ = writeln!(out, "you: {}", visible_text(text, full));
+                let who = author.as_ref().map_or("you", |a| a.name.as_str());
+                let _ = writeln!(out, "{who}: {}", visible_text(text, full));
                 render_attachments(out, attachments.len(), full);
             }
             Item::Assistant {
