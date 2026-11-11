@@ -1932,12 +1932,8 @@ async fn an_input_records_who_the_request_says_sent_it() {
         .map(|event| event["input"]["author"].clone())
         .collect();
     assert_eq!(authors, [json!({"name":"José"}), Value::Null]);
-    // the same person may send an input again; another may not send it.
-    assert_eq!(
-        submit(first, Some("Jos%C3%A9")).await.unwrap().status(),
-        200
-    );
-    assert_eq!(submit(first, Some("B")).await.unwrap().status(), 409);
+    // an input sent again is the same request, whoever repeats it.
+    assert_eq!(submit(first, Some("B")).await.unwrap().status(), 200);
     // a name is one short line that cannot pass for a label of its own.
     for bad in ["a%0Ab", "[A]", "%FF", &"a".repeat(65)] {
         let bad: &'static str = Box::leak(bad.to_owned().into_boxed_str());

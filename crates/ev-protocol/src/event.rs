@@ -645,6 +645,24 @@ pub struct Author {
     pub name: String,
 }
 
+impl Author {
+    /// The longest name, in bytes.
+    pub const MAX_NAME: usize = 64;
+
+    /// The author a person who goes by `name` is, `None` for a blank
+    /// name. A name is one short line that reads as a name wherever it
+    /// is shown, including in front of what the model reads.
+    pub fn named(name: &str) -> Result<Option<Self>, &'static str> {
+        let name = name.trim();
+        if name.len() > Self::MAX_NAME || name.chars().any(|c| c.is_control() || "[]".contains(c)) {
+            return Err(
+                "a user name takes at most 64 bytes, without brackets or control characters",
+            );
+        }
+        Ok((!name.is_empty()).then(|| Self { name: name.into() }))
+    }
+}
+
 /// Text a client submitted, with the id the client chose for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

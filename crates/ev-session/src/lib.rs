@@ -2467,6 +2467,9 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         return Ok(());
     }
     let mut recorded: Input = serde_json::from_value(recorded.clone())?;
+    // a repeat is the same request whoever sends it: a notification's
+    // action may come again from another of a person's devices.
+    recorded.author.clone_from(&input.author);
     if input.review.is_some() && recorded.review == input.review {
         // older servers recorded only the summary; review metadata is canonical.
         recorded.text.clone_from(&input.text);
