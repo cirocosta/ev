@@ -392,87 +392,74 @@ Linux `ev` to use in place of the bundle.
 
 ## Run a relay
 
-A relay joins two ends that cannot reach each other, such as an ev server
-and a client that both sit behind firewalls. Both ends dial out to the
-relay, which pairs their connections and forwards bytes between them.
+A relay is the meeting point for two machines that cannot reach each other,
+such as an ev server and a client that both sit behind firewalls. Both ends
+connect out to it, find each other by key, and then try to talk directly.
+When the network allows it, they do; when it does not, the relay carries
+their traffic. The relay never sees content: the two ends encrypt and
+authenticate everything with their own keys. It needs one TCP and one UDP
+port, the same number for both, and no domain name or certificate
+authority.
 
 ```sh
-ev relay serve --listen 0.0.0.0:7460
+ev relay serve [--listen ADDR]
+# stdout: ev share --relay https://203.0.113.5:7460#0123456789abcdef
 ```
 
-`--listen` defaults to `0.0.0.0:7460`. The relay prints `ev relay: listening
-on http://ADDR` and serves plain HTTP and WebSocket; put a TLS proxy in
-front of it for `https`. It forwards opaque binary messages, holds no
-session data, and logs no keys or addresses. It does not encrypt: the two
-ends must protect what they send. It stops on SIGINT or SIGTERM.
+`--listen` defaults to `0.0.0.0:7460`. The relay serves HTTPS on that TCP
+port and address discovery on the same UDP port, so open both. On start it
+prints one line on stdout: the `ev share` command to paste, with the
+relay's address and a pin in the URL fragment. The address is the listen
+IP, or, for an unspecified listen address, the machine's primary outbound
+IPv4, found without sending a packet. Replace it with a name or public IP
+if people reach the relay by another address. The relay stops on SIGINT or
+SIGTERM.
 
-A key is a name the server side chooses: 32 to 64 characters of `[a-z0-9]`.
-Anyone who knows a key can register under it or connect to it. All
-endpoints take a WebSocket upgrade.
-
-| Endpoint | Effect |
-| --- | --- |
-| `/v1/serve/KEY` | A server registers. The socket stays open; for each incoming client the relay sends one binary message, `{"incoming":"ID"}`. A newer registration under the same key closes the older socket. |
-| `/v1/connect/KEY` | A client asks for the server under KEY. With none registered the relay answers HTTP 404 and does not upgrade. Otherwise it waits up to 10 seconds for the accept, then closes the socket. |
-| `/v1/accept/ID` | The server opens a data socket for that client. The relay forwards each binary message between the two sockets unchanged and in order, and closes both when either ends. An unknown or expired ID gets HTTP 404. |
-
-A bad key gets HTTP 404, and a connect over a limit gets HTTP 429.
-
-Limits:
-
-- A message holds at most 65 KiB; a larger one, or a text message, closes
-  the socket and its pair.
-- The relay reads from one side only as fast as the other side accepts
-  writes, so it queues at most one message per direction.
-- It pings each socket every 25 seconds and drops one that has sent nothing
-  for 75 seconds. Pings stay between the relay and one socket.
-- Each key has at most 64 pending connects, and at most 256 pending and
-  spliced connects together.
+The pin is the first 8 bytes of the SHA-256 of the relay's self-signed
+certificate. The certificate and key live in `relay.pem` in the state
+directory, mode `0600`, so a restart keeps the pin and links keep working.
+The pin only protects the relay hop: peers authenticate each other by key.
+Nothing third-party is contacted: no public relay, no discovery service.
 
 ## Share your server with a link
 
-When two machines cannot reach each other, the server and the other
-machine can both dial a [relay](#run-a-relay). The server prints a link
-that carries the relay's address and what the other machine needs to
-trust the server.
-
 ```sh
-ev relay serve                  # once, on a machine both can reach
-ev share --relay http://relay.example:7460 [ID|PREFIX|last]
-                                # prints: ev join evr1:...
+ev share --relay https://203.0.113.5:7460#0123456789abcdef [ID|PREFIX|last]
+                                # prints: ev join ev1:...
 ev share --stop                 # ends it
 ```
 
-`ev share` starts the local server if needed, registers it with the relay,
-and prints `ev join LINK` on stdout. The server keeps sharing across
-restarts until `ev share --stop`; the relay and secret live in
-`share.json` in the state directory, mode `0600`. Run `ev share` again to
-print a link for another session: it reuses the same secret, and `--relay`
-is needed only the first time or to move to another relay. With no ID,
-the link names this directory's last session, if it has one. The session
-only says where the joiner lands.
+`ev share` starts the local server if needed, connects it to the relay,
+and prints `ev join LINK` on stdout. The link is about 123 characters, or
+148 when it names a session. The server keeps sharing across restarts
+until `ev share --stop`; the relay URL, the secret, and the server's peer
+key live in `share.json` in the state directory, mode `0600`, so every
+link survives a restart. Run `ev share` again to print a link for another
+session: it reuses the secret, and `--relay` is needed only the first time
+or to move to another relay. With no ID, the link names this directory's
+last session, if it has one. The session only says where the joiner lands.
 
 **A link grants the whole server.** It grants what the `--listen` token
 grants: sessions that run commands as your account, in any directory it can
 reach, with the limits in [What a network caller cannot
 do](#what-a-network-caller-cannot-do). Share it only with people you trust,
-and treat it as a password. `ev share --stop` closes the open tunnels and
-deletes the secret, so every link made before stops working; a new
-`ev share` makes a new secret.
+and treat it as a password. `ev share --stop` closes every open connection
+at once, terminals included, and deletes the secret and key, so every link
+made before stops working; a new `ev share` makes new ones.
 
-Inside the tunnel, the other machine speaks TLS to the server and checks
-the server's certificate against the fingerprint in the link, then
+The other machine connects to the server's key through the relay, then
 authenticates with a token derived from the link's secret. The relay sees
 the addresses on both sides, when they connect, and how much they send.
 It cannot read or change the content, and it never receives the secret.
-A relay on plain `http` is still safe in this respect, but anyone on the
-path sees the same metadata.
+If the relay is down when the server starts, the server retries with a
+growing delay. If it goes away later, the server reconnects by itself; it
+prints `relay connection lost; retrying` and `relay connection is back`.
 
 ### Join with a link
 
 ```sh
-ev join evr1:... --user Bob     # a terminal in the link's session
-ev sessions --remote evr1:...   # any command takes the link as its remote
+ev join ev1:... --user Bob     # a terminal in the link's session
+ev sessions --remote ev1:...   # any command takes the link as its remote
 ```
 
 The other machine needs only `ev`. `ev join` attaches to the link's
@@ -483,9 +470,17 @@ starts no local server. A link that cannot work fails at once:
 | Message | Meaning |
 | --- | --- |
 | `this link's server is not sharing right now (ask for a new link)` | The server stopped sharing or is down. |
-| `cannot reach the relay at URL: REASON` | The relay is down or blocked. |
-| `this link does not match the server it reached` | The certificate is not the link's. |
-| `not a link: REASON` | The text is damaged or is not an `evr1:` link. |
+| `cannot reach the relay at HOST:PORT: REASON` | The relay is down or blocked. |
+| `this link does not match the relay it names` | The relay's certificate is not the link's pin. |
+| `not a link: REASON` | The text is damaged or is not an `ev1:` link. |
+
+Both ends try a direct path through NAT hole punching while traffic flows
+through the relay, and switch when it works, without dropping the
+connection. Home and office networks that keep the source port of
+outgoing packets connect directly within about half a second. Networks
+with hard NATs, or that block UDP, stay on the relay, which works over
+TCP, only slower. A direct path that goes silent for about six seconds
+falls back to the relay.
 
 ## Related
 
@@ -494,7 +489,7 @@ starts no local server. A link that cannot work fails at once:
 - [Subagents](subagents.md): child sessions, including on other machines.
 - [HTTP API](http-api.md): how clients reach and authenticate to a server.
 - [compute.rs](../crates/ev-remote/src/compute.rs): the provider interface.
-- [lib.rs](../crates/ev-relay/src/lib.rs): the relay.
+- [peer.rs](../crates/ev-relay/src/peer.rs): the relay and the peer transport.
 - [pods.rs](../crates/ev-session/src/pods.rs): pod sessions.
 - [pools.rs](../crates/ev-session/src/pods/pools.rs): pool settings.
 - [discovery.rs](../crates/ev-remote/src/discovery.rs): tailnet discovery.

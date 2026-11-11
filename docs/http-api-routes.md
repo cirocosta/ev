@@ -43,7 +43,7 @@ requests wait.
 | --- | --- | --- |
 | `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
-| `POST /v1/share` | local | Shares the server through a relay and answers `{"link": "evr1:..."}`. Body: `relay` (required the first time), `session`. A repeat call reuses the secret; a different `relay` moves the share. `ev share` calls it. |
+| `POST /v1/share` | local | Shares the server through a relay and answers `{"link": "ev1:..."}`. Body: `relay` as `https://HOST:PORT#PIN` (required the first time), `session`. A repeat call reuses the secret and key; a different `relay` moves the share. `ev share` calls it. |
 | `DELETE /v1/share` | local | Stops sharing and invalidates every link made so far. `ev share --stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |

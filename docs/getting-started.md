@@ -214,9 +214,9 @@ People on different networks join through a [relay](remote.md#share-your-server-
 with nothing to set up on the joiner's machine:
 
 ```sh
-ev relay serve                                # on a machine both can reach
-ev share --relay http://relay.example:7460    # Alice: prints ev join evr1:...
-ev join evr1:... --user Bob                   # Bob: joins Alice's session
+ev relay serve                                # on a machine both can reach; prints Alice's command
+ev share --relay https://HOST:7460#PIN        # Alice: prints ev join ev1:...
+ev join ev1:... --user Bob                    # Bob: joins Alice's session
 ```
 
 A link grants the whole server, so share it as you would a password.
