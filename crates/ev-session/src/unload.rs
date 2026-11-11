@@ -17,9 +17,11 @@ use crate::{Arc, AuthoritativeState, Duration, Inner, Manager, Session, lock, op
 use std::sync::{MutexGuard, TryLockError};
 
 /// How long a loaded session stays idle before the background sweep
-/// unloads it. Loading a 10k-record journal again takes about 50 ms, so
-/// sessions people return to within minutes stay loaded, and finished
-/// subagents and left sessions release their memory and descriptor.
+/// unloads it. Loading a 10k-record journal again takes about 84 ms
+/// (`Real 10002`) or 28 ms (`Small 10005`), as `session.load` case
+/// `Manager::get` of `bench_server_session_load` measures, so sessions
+/// people return to within minutes stay loaded, and finished subagents
+/// and left sessions release their memory and descriptor.
 pub const UNLOAD_AFTER: Duration = Duration::from_mins(10);
 
 impl Manager {

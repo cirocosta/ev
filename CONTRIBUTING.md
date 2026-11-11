@@ -85,6 +85,12 @@ archive its session. Share wire types in `ev-protocol` and transport in
 Server components may use the client for genuine outbound operations, such
 as remote child sessions.
 
+A wait treats state as the truth and a wake as a hint. The waiter reads
+the state before it sleeps and again after every wake. Every sleep has a
+bound, such as `RECHECK` (250 ms) in `approve_any` and `ask`, which
+exists for a lost wake, not for normal operation. Prefer an event to a
+poll where a poll would be the only wake source.
+
 Request acceptance differs from execution completion. A lost response does not
 prove a mutation failed. Retry only operations whose identity makes that safe.
 
@@ -146,6 +152,8 @@ Run `make server-perf-compare BASE=<rev>` after changing a server hot path. It
 builds `<rev>` and the working tree, runs `make server-perf` on both, and flags
 slower rows and changed allocation, sync, and system call counts. Its result is
 advice: times move with machine load, so repeat a flagged row before acting.
+A cost stated in a code comment names the bench case that produced it,
+so it can be measured again.
 
 ```sh
 make fmt check test
