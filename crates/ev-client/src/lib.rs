@@ -54,7 +54,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use follow::{Signal, read_events};
-pub use http::{Conn, Endpoint, get_on, set_user};
+pub use http::{Conn, Endpoint, default_user, get_on, set_user, user};
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{Act, Action, Notification, NotifySignal, Target, Verdict};
 pub use voice::*;

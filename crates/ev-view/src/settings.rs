@@ -62,10 +62,13 @@ pub fn open(cx: &mut App) {
         Err(e) => eprintln!("Settings: {e}"),
     }
 }
-/// Goes by the saved name, unless `EV_USER` names the person, as the
-/// CLI does; a name the server would refuse is no name.
+/// Goes by `EV_USER`, else the saved name, else the login at this
+/// machine, as the CLI does; a name the server would refuse is no name.
 pub fn go_by(saved: &str) {
-    let name = std::env::var("EV_USER").unwrap_or_else(|_| saved.into());
+    let name = [std::env::var("EV_USER").unwrap_or_default(), saved.into()]
+        .into_iter()
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or_else(ev_client::default_user);
     match ev_protocol::Author::named(&name) {
         Ok(_) => ev_client::set_user(&name),
         Err(problem) => {
@@ -588,7 +591,7 @@ impl Settings {
         let hint = if std::env::var_os("EV_USER").is_some() {
             "The name other people in a session, and the model, see you by. EV_USER is set and is used instead while this app runs."
         } else {
-            "The name other people in a session, and the model, see you by. Blank for no name."
+            "The name other people in a session, and the model, see you by. Blank for your login and machine, as ciro@studio."
         };
         div()
             .flex()

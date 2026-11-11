@@ -31,20 +31,25 @@ pub(crate) fn go_by(name: &str, source: &str) -> Result<()> {
 }
 
 /// Goes by the name the person declared outside the command line:
-/// `EV_USER`, or else `user` in the settings file. `--user` overrides
-/// both; without any, requests name no one.
+/// `EV_USER`, or else `user` in the settings file, or else the login at
+/// this machine. `--user` overrides all of them. A blank `EV_USER` or
+/// `user` declares nothing.
 fn declared_user(paths: &Paths) -> Result<()> {
-    if let Ok(name) = std::env::var("EV_USER") {
+    let env = std::env::var("EV_USER")
+        .ok()
+        .filter(|n| !n.trim().is_empty());
+    if let Some(name) = env {
         return go_by(&name, "EV_USER");
     }
     let path = paths.config.join("settings.json");
-    let name = std::fs::read(&path)
+    let saved = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|settings| settings["user"].as_str().map(str::to_owned));
-    match name {
+        .and_then(|settings| settings["user"].as_str().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty());
+    match saved {
         Some(name) => go_by(&name, &format!("user in {}", path.display())),
-        None => Ok(()),
+        None => go_by(&ev_client::default_user(), "the default name"),
     }
 }
 

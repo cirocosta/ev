@@ -34,11 +34,59 @@ pub fn set_user(name: &str) {
 }
 
 /// The `X-Ev-User` header value, when the person goes by a name.
-pub(crate) fn user() -> Option<String> {
+pub(crate) fn user_header() -> Option<String> {
     let user = USER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     (!user.is_empty()).then(|| user.clone())
+}
+
+/// The name the person using this process goes by, if any.
+pub fn user() -> Option<String> {
+    user_header().map(|user| {
+        percent_encoding::percent_decode_str(&user)
+            .decode_utf8_lossy()
+            .into_owned()
+    })
+}
+
+/// The name for a person who declared none: their login at this machine,
+/// as `ciro@studio`; empty when either is unknown.
+pub fn default_user() -> String {
+    let login = std::env::var("USER").or_else(|_| std::env::var("LOGNAME"));
+    // macos has no /etc/hostname, so ask the `hostname` command last.
+    let host = std::fs::read_to_string("/etc/hostname")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| {
+            let out = std::process::Command::new("hostname").output()?;
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&out.stdout).into_owned())
+        });
+    login_at(&login.unwrap_or_default(), &host.unwrap_or_default())
+}
+
+/// `login@host` with the host's domain cut off and every character a name
+/// refuses dropped, within the longest name.
+fn login_at(login: &str, host: &str) -> String {
+    let clean = |part: &str| -> String {
+        part.trim()
+            .chars()
+            .filter(|c| !c.is_control() && !"[]@".contains(*c))
+            .collect()
+    };
+    let (login, host) = (
+        clean(login),
+        clean(host.trim().split('.').next().unwrap_or("")),
+    );
+    if login.is_empty() || host.is_empty() {
+        return String::new();
+    }
+    let mut name = format!("{login}@{host}");
+    let mut end = name.len().min(ev_protocol::Author::MAX_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.truncate(end);
+    name
 }
 
 /// Where a server listens.
@@ -505,7 +553,7 @@ impl<'a> Exchange<'a> {
             first,
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{extra}"
         )?;
-        if let Some(user) = user() {
+        if let Some(user) = user_header() {
             write!(first, "X-Ev-User: {user}\r\n")?;
         }
         if let Some(tag) = unless {
@@ -935,6 +983,17 @@ pub(crate) fn echo_body_once(listener: std::net::TcpListener) -> std::thread::Jo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_name_is_login_at_the_short_host() {
+        assert_eq!(login_at("ciro", "studio.local\n"), "ciro@studio");
+        assert_eq!(login_at("a[b]", "h\x07ost"), "ab@host");
+        assert_eq!(login_at("ciro", ""), "");
+        assert_eq!(login_at("", "studio"), "");
+        let long = login_at(&"é".repeat(40), "studio");
+        assert!(long.len() <= ev_protocol::Author::MAX_NAME);
+        assert!(ev_protocol::Author::named(&long).unwrap().is_some());
+    }
 
     fn chunked(raw: &str) -> io::Result<String> {
         let mut out = String::new();

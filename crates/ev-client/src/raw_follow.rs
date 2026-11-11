@@ -235,7 +235,7 @@ where
         ))
         .header("X-Ev-Client", identity)
         .header("Accept", "application/x-ndjson");
-    if let Some(user) = crate::http::user() {
+    if let Some(user) = crate::http::user_header() {
         request = request.header("X-Ev-User", user);
     }
     if !token.is_empty() {
