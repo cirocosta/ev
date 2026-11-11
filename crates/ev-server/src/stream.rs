@@ -212,6 +212,9 @@ async fn send_replay(
 struct ReplayChunks {
     pieces: std::vec::IntoIter<Bytes>,
     piece: Bytes,
+    /// the bytes of `piece` already taken; copying from the slice keeps the
+    /// reference count out of the per-line cost.
+    at: usize,
     /// replay bytes not yet sent, including those in `buffer`.
     left: usize,
     buffer: Vec<u8>,
@@ -225,6 +228,7 @@ impl ReplayChunks {
             left: pieces.iter().map(Bytes::len).sum(),
             pieces: pieces.into_iter(),
             piece: Bytes::new(),
+            at: 0,
             buffer: Vec::new(),
             live: Some(live),
         }
@@ -236,24 +240,27 @@ impl Iterator for ReplayChunks {
     fn next(&mut self) -> Option<Bytes> {
         let live = self.live.as_ref()?;
         loop {
-            if self.piece.is_empty() {
+            if self.at == self.piece.len() {
                 let Some(piece) = self.pieces.next() else {
                     break;
                 };
                 self.piece = piece;
+                self.at = 0;
                 continue;
             }
             // the buffer is empty whenever a chunk is due, so at the tail it
             // holds only tail bytes.
             let due = self.left > Self::CHUNK;
-            if due && self.buffer.is_empty() && self.piece.len() >= Self::CHUNK {
+            let have = self.piece.len() - self.at;
+            if due && self.buffer.is_empty() && have >= Self::CHUNK {
                 self.left -= Self::CHUNK;
-                return Some(self.piece.split_to(Self::CHUNK));
+                self.at += Self::CHUNK;
+                return Some(self.piece.slice(self.at - Self::CHUNK..self.at));
             }
             let take = if due {
-                (Self::CHUNK - self.buffer.len()).min(self.piece.len())
+                (Self::CHUNK - self.buffer.len()).min(have)
             } else {
-                self.piece.len()
+                have
             };
             if self.buffer.is_empty() {
                 self.buffer.reserve_exact(if due {
@@ -262,7 +269,9 @@ impl Iterator for ReplayChunks {
                     self.left + live.len()
                 });
             }
-            self.buffer.extend_from_slice(&self.piece.split_to(take));
+            self.buffer
+                .extend_from_slice(&self.piece[self.at..self.at + take]);
+            self.at += take;
             if due && self.buffer.len() == Self::CHUNK {
                 self.left -= Self::CHUNK;
                 return Some(Bytes::from(std::mem::take(&mut self.buffer)));
