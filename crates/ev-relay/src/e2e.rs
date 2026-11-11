@@ -214,11 +214,11 @@ fn identity_round_trips_through_pem() {
     let a = Identity::generate().unwrap();
     let b = Identity::from_pem(a.to_pem()).unwrap();
     assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_eq!(a.fingerprint().len(), 64);
+    assert_eq!(a.fingerprint().len(), 32);
     assert_ne!(a.fingerprint(), Identity::generate().unwrap().fingerprint());
 }
 
-const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const FP: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
 #[test]

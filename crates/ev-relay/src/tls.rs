@@ -15,6 +15,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub use tokio_rustls::TlsStream;
 
+/// Bytes of the certificate's SHA-256 a link pins.
+const FINGERPRINT: usize = 16;
+
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(default_provider())
 }
@@ -49,7 +52,7 @@ impl Identity {
             .map_err(fail)?;
         Ok(Self {
             pem: pem.to_owned(),
-            fingerprint: HEXLOWER.encode(&Sha256::digest(&cert)),
+            fingerprint: HEXLOWER.encode(&Sha256::digest(&cert)[..FINGERPRINT]),
             acceptor: TlsAcceptor::from(Arc::new(config)),
         })
     }
@@ -60,7 +63,8 @@ impl Identity {
         &self.pem
     }
 
-    /// Lowercase hex SHA-256 of the certificate's DER.
+    /// Lowercase hex of the first 16 bytes of the SHA-256 of the certificate's
+    /// DER: enough that no one can forge a match, short enough to paste.
     #[must_use]
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
@@ -90,7 +94,7 @@ impl ServerCertVerifier for Pinned {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let seen = Sha256::digest(end_entity);
+        let seen = &Sha256::digest(end_entity)[..FINGERPRINT];
         // no early exit, so the comparison time does not tell how much matched.
         let diff = seen
             .iter()

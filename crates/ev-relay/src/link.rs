@@ -12,8 +12,8 @@ const PREFIX: &str = "evr1:";
 pub struct Link {
     /// An `http://` or `https://` URL.
     pub relay: String,
-    pub secret: [u8; 32],
-    /// Lowercase hex SHA-256 of the server's certificate.
+    pub secret: [u8; 16],
+    /// Lowercase hex of the first 16 bytes of the certificate's SHA-256.
     pub fingerprint: String,
     /// 32 lowercase hex characters.
     pub session: Option<String>,
@@ -37,7 +37,7 @@ fn hex_of(len: usize, s: &str) -> Option<Vec<u8>> {
         .filter(|b| b.len() == len)
 }
 
-fn derive(label: &str, secret: &[u8; 32]) -> String {
+fn derive(label: &str, secret: &[u8; 16]) -> String {
     HEXLOWER.encode(
         &Sha256::new()
             .chain_update(label)
@@ -53,7 +53,7 @@ impl Link {
         fingerprint: &str,
         session: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let mut secret = [0; 32];
+        let mut secret = [0; 16];
         getrandom::fill(&mut secret).expect("the system has randomness");
         let link = Self {
             relay: relay.to_owned(),
@@ -65,12 +65,13 @@ impl Link {
         Ok(link)
     }
 
-    fn check(&self) -> Result<(), &'static str> {
+    /// Whether the fields are ones `new` would accept.
+    pub fn check(&self) -> Result<(), &'static str> {
         if !(self.relay.starts_with("http://") || self.relay.starts_with("https://")) {
             return Err("relay is not an http or https url");
         }
-        if hex_of(32, &self.fingerprint).is_none() {
-            return Err("fingerprint is not 64 hex characters");
+        if hex_of(16, &self.fingerprint).is_none() {
+            return Err("fingerprint is not 32 hex characters");
         }
         match &self.session {
             Some(s) if hex_of(16, s).is_none() => Err("session is not 32 hex characters"),
@@ -100,8 +101,8 @@ impl Link {
         let [1, rest @ ..] = &bytes[..] else {
             return Err("link is from another version");
         };
-        let (secret, rest) = rest.split_first_chunk::<32>().ok_or("link is damaged")?;
-        let (fingerprint, rest) = rest.split_first_chunk::<32>().ok_or("link is damaged")?;
+        let (secret, rest) = rest.split_first_chunk::<16>().ok_or("link is damaged")?;
+        let (fingerprint, rest) = rest.split_first_chunk::<16>().ok_or("link is damaged")?;
         let (&n, rest) = rest.split_first().ok_or("link is damaged")?;
         if n != 0 && n != 16 || rest.len() < n.into() {
             return Err("link is damaged");
@@ -123,7 +124,7 @@ impl fmt::Display for Link {
     /// The shareable text, secret included. A link whose fields `new` would
     /// refuse does not format.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let fingerprint = hex_of(32, &self.fingerprint).ok_or(fmt::Error)?;
+        let fingerprint = hex_of(16, &self.fingerprint).ok_or(fmt::Error)?;
         let session = match &self.session {
             Some(s) => hex_of(16, s).ok_or(fmt::Error)?,
             None => Vec::new(),
