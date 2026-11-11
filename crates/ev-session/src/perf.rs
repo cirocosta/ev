@@ -330,13 +330,17 @@ pub mod sys {
     //! Load-independent counts of what one operation asks of the system.
     //! They are process wide: other threads of the test process add to
     //! them, so run the perf tests on one test thread.
+    //!
+    //! They are opt-in: set `EV_PERF_COUNTS=1`. Taking them costs two
+    //! system calls next to each sample, which slows short operations by
+    //! about a microsecond, so timing runs leave them off.
     #![allow(unsafe_code)]
     use std::sync::OnceLock;
 
     /// Counts since process start; `since` gives the change.
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Counts {
-        /// Journal syncs: record syncs plus open and directory syncs.
+        /// Every `journal::sync`, from the always-on sync histogram.
         pub syncs: u64,
         /// Read and write system calls (Linux only; 0 elsewhere).
         pub reads: u64,
@@ -383,11 +387,16 @@ pub mod sys {
         u64::try_from(usage.ru_nvcsw).unwrap_or(0)
     }
 
+    /// Whether `EV_PERF_COUNTS=1` asks for counts; read once.
+    pub fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("EV_PERF_COUNTS").is_some_and(|v| v == "1"))
+    }
+
     pub fn snapshot() -> Counts {
-        let syncs = super::counters::counts();
         let (reads, writes) = io();
         Counts {
-            syncs: syncs.record_syncs + syncs.other_syncs,
+            syncs: crate::timing::SYNC.count(),
             reads,
             writes,
             switches: switches(),
@@ -395,13 +404,19 @@ pub mod sys {
     }
 
     /// Reads one snapshot makes, which the next snapshot counts. Measured
-    /// once, as the `syscr` change between two back-to-back snapshots,
-    /// so it stays right if the read path changes.
+    /// once, as the smallest `syscr` change over three back-to-back
+    /// pairs, so a read by another thread does not inflate it, and it
+    /// stays right if the read path changes.
     fn snapshot_reads() -> u64 {
         static READS: OnceLock<u64> = OnceLock::new();
         *READS.get_or_init(|| {
-            let first = snapshot();
-            snapshot().reads.saturating_sub(first.reads)
+            (0..3)
+                .map(|_| {
+                    let first = snapshot();
+                    snapshot().reads.saturating_sub(first.reads)
+                })
+                .min()
+                .unwrap_or(0)
         })
     }
 
@@ -422,19 +437,20 @@ pub mod sys {
 pub struct Sample {
     pub elapsed: Duration,
     pub alloc: alloc::Count,
-    pub sys: sys::Counts,
+    /// None unless `EV_PERF_COUNTS=1`.
+    pub sys: Option<sys::Counts>,
 }
 
 pub struct Timer {
     start: Instant,
     count: alloc::Count,
-    sys: sys::Counts,
+    sys: Option<sys::Counts>,
 }
 impl Timer {
     pub fn start() -> Self {
-        // the system snapshot reads a file, so it stays outside the
-        // allocation count and the clock.
-        let sys = sys::snapshot();
+        // the snapshot reads a file, so it stays outside the allocation
+        // count and the clock; with counts off nothing sits before them.
+        let sys = sys::enabled().then(sys::snapshot);
         let count = alloc::counted();
         Self {
             start: Instant::now(),
@@ -445,7 +461,7 @@ impl Timer {
     pub fn stop(self) -> Sample {
         let elapsed = self.start.elapsed();
         let now = alloc::counted();
-        let sys = sys::since(self.sys);
+        let sys = self.sys.map(sys::since);
         Sample {
             elapsed,
             alloc: alloc::Count {
@@ -499,6 +515,8 @@ pub fn header(title: &str) {
         "wr/ev",
         "csw/ev"
     );
+    // the four count columns read `-` unless EV_PERF_COUNTS=1: taking
+    // them costs two system calls per sample and slows short operations.
 }
 
 /// Print one row: `events` and `bytes` describe a single sample. Times
@@ -520,13 +538,20 @@ pub fn report(workload: &str, case: &str, events: u64, bytes: u64, samples: &[Sa
     let rate = bytes as f64 / mean.max(1e-12) / 1e6;
     let allocs = samples.iter().map(|s| s.alloc.allocs).sum::<u64>() as f64 / n / events as f64;
     let alloc_bytes = samples.iter().map(|s| s.alloc.bytes).sum::<u64>() as f64 / n / events as f64;
-    let per = |count: fn(&Sample) -> u64| {
-        samples.iter().map(count).sum::<u64>() as f64 / n / events as f64
+    let per = |count: fn(&sys::Counts) -> u64| {
+        let counts: Option<Vec<_>> = samples.iter().map(|s| s.sys.as_ref().map(count)).collect();
+        counts.map(|c| c.iter().sum::<u64>() as f64 / n / events as f64)
     };
-    let (syncs, reads) = (per(|s| s.sys.syncs), per(|s| s.sys.reads));
-    let (writes, switches) = (per(|s| s.sys.writes), per(|s| s.sys.switches));
+    let columns = [
+        per(|c| c.syncs),
+        per(|c| c.reads),
+        per(|c| c.writes),
+        per(|c| c.switches),
+    ];
+    let [syncs, reads, writes, switches] =
+        columns.map(|v| v.map_or_else(|| "-".to_string(), |v| format!("{v:.1}")));
     println!(
-        "{workload:<34} {case:<26} {:>5} {events:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {rate:>9.1} {allocs:>8.1} {alloc_bytes:>9.0} {syncs:>8.1} {reads:>7.1} {writes:>7.1} {switches:>7.1}",
+        "{workload:<34} {case:<26} {:>5} {events:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {rate:>9.1} {allocs:>8.1} {alloc_bytes:>9.0} {syncs:>8} {reads:>7} {writes:>7} {switches:>7}",
         samples.len(),
         size(bytes),
         duration(min.as_secs_f64()),
@@ -534,15 +559,22 @@ pub fn report(workload: &str, case: &str, events: u64, bytes: u64, samples: &[Sa
         duration(p90.as_secs_f64()),
         duration(per_event),
     );
-    println!(
-        "EV_BENCH {}",
-        json!({"workload": workload, "case": case, "samples": samples.len(), "events": events,
-            "bytes": bytes, "ns_min": min.as_nanos(), "ns_median": median.as_nanos(),
-            "ns_p90": p90.as_nanos(), "ns_per_event": per_event * 1e9, "mb_per_s": rate,
-            "allocs_per_event": allocs, "alloc_bytes_per_event": alloc_bytes,
-            "syncs_per_event": syncs, "read_calls_per_event": reads,
-            "write_calls_per_event": writes, "switches_per_event": switches})
-    );
+    let mut line = json!({"workload": workload, "case": case, "samples": samples.len(),
+        "events": events, "bytes": bytes, "ns_min": min.as_nanos(), "ns_median": median.as_nanos(),
+        "ns_p90": p90.as_nanos(), "ns_per_event": per_event * 1e9, "mb_per_s": rate,
+        "allocs_per_event": allocs, "alloc_bytes_per_event": alloc_bytes});
+    // a missing key means "not measured"
+    for (key, value) in [
+        ("syncs_per_event", columns[0]),
+        ("read_calls_per_event", columns[1]),
+        ("write_calls_per_event", columns[2]),
+        ("switches_per_event", columns[3]),
+    ] {
+        if let Some(value) = value {
+            line[key] = json!(value);
+        }
+    }
+    println!("EV_BENCH {line}");
 }
 
 pub fn duration(seconds: f64) -> String {

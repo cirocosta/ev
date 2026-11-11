@@ -47,6 +47,12 @@ impl Histogram {
         self.sum_ns.fetch_add(ns, Relaxed);
     }
 
+    /// Records so far, without allocating.
+    #[cfg(feature = "perf")]
+    pub(crate) fn count(&self) -> u64 {
+        self.counts.iter().map(|c| c.load(Relaxed)).sum()
+    }
+
     fn read(&self) -> Wire {
         let counts: Vec<u64> = self.counts.iter().map(|c| c.load(Relaxed)).collect();
         Wire {
