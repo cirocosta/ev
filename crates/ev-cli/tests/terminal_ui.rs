@@ -152,6 +152,11 @@ fn model_and_effort_changes_are_acknowledged_and_checked_against_the_catalog() {
 }
 
 #[test]
+fn two_terminals_in_one_session_see_who_did_what() {
+    client_notice_case("people");
+}
+
+#[test]
 fn a_closed_stderr_does_not_fail_a_finished_close() {
     client_notice_case("close_stderr");
 }
@@ -169,6 +174,7 @@ binary, root, case = sys.argv[1:]
 for name in ('home', 'codex', 'config', 'data', 'state'):
     os.mkdir(os.path.join(root, name), 0o700)
 
+requests = []
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -182,12 +188,16 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         text = json.dumps(body['messages'])
+        requests.append(text)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
+        elif 'APPROVE-ME' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            arguments = json.dumps({'command':'echo approved-ok'})
+            self.stream({'tool_calls':[{'index':0,'id':'c2','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
@@ -223,18 +233,22 @@ def wait(predicate, label, limit=15):
             pass
     raise AssertionError(label + '\n' + text())
 
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 200, 0, 0))
-raw = bytearray()
+def terminal():
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 200, 0, 0))
+    return master, slave, bytearray()
+master, slave, raw = terminal()
+# every terminal's output is read, whichever one a wait is about.
+screens = {master: raw}
 def pump(timeout):
-    ready, _, _ = select.select([master], [], [], timeout)
-    if ready:
-        try: raw.extend(os.read(master, 65536))
+    ready, _, _ = select.select(list(screens), [], [], timeout)
+    for fd in ready:
+        try: screens[fd].extend(os.read(fd, 65536))
         except OSError: pass
-def text(start=0):
-    return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw[start:])).decode(errors='replace')
-def client(*args):
-    return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+def text(start=0, screen=raw):
+    return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(screen[start:])).decode(errors='replace')
+def client(*args, tty=slave):
+    return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=tty, stdout=tty, stderr=tty, start_new_session=True)
 def session_id(start=0):
     return re.search(r'ev session ([a-f0-9]+)', text(start)).group(1)
 def session(id):
@@ -244,13 +258,13 @@ def ended(process, label):
     assert process.returncode == 0, (label, process.returncode)
     pump(0.1)
 
-def enter(line, expected):
+def enter(line, expected, master=master, raw=raw):
     # enter waits for session replay and keeps the draft until then.
     mark = len(raw)
     os.write(master, line)
     deadline = time.monotonic() + 15
-    while expected not in text(mark):
-        assert time.monotonic() < deadline, (expected, text(mark))
+    while expected not in text(mark, raw):
+        assert time.monotonic() < deadline, (expected, text(mark, raw))
         os.write(master, b'\r')
         pump(0.2)
 
@@ -300,6 +314,54 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def people():
+    # alice and bob are two terminals on one session; each has its own pty.
+    alice = client('--user', 'Alice', '--permissions', 'ask', 'first question')
+    wait(lambda: 'fixture-answer' in text(), 'alice answered')
+    id = session_id()
+    wait(lambda: session(id)['status'] == 'idle', 'idle')
+    bob_master, bob_slave, bob_raw = terminal()
+    screens[bob_master] = bob_raw
+    bob = client('resume', '--user', 'Bob', id, tty=bob_slave)
+    wait(lambda: '> first question' in text(0, bob_raw), 'bob replayed the session')
+    # bob's first input: alice sees his name and the notice, the model his name in brackets.
+    mark, bob_mark = len(raw), len(bob_raw)
+    enter(b'bob says hello', 'fixture-answer', bob_master, bob_raw)
+    wait(lambda: 'Bob> bob says hello' in text(mark), 'alice sees bob')
+    wait(lambda: '· Several people now write in this session' in text(mark), 'the notice is context')
+    assert '> Several' not in text(mark), text(mark)
+    assert any('[Bob] bob says hello' in r for r in requests), requests
+    wait(lambda: session(id)['status'] == 'idle', 'idle after bob')
+    # an approval that bob settles from his terminal.
+    mark = len(raw)
+    os.write(master, b'APPROVE-ME\r')
+    wait(lambda: 'approve [y/N]' in text(mark) and 'approve [y/N]' in text(bob_mark, bob_raw), 'both are asked')
+    mark = len(raw)
+    os.write(bob_master, b'y\r')
+    wait(lambda: 'approved by Bob' in text(mark), 'alice told bob approved')
+    wait(lambda: 'approved-ok' in text(mark) and session(id)['status'] == 'idle', 'the command ran')
+    assert 'approve [y/N]' not in text(mark), text(mark)
+    decisions = [e['decision'] for e in journal(id) if e['type'] == 'decision']
+    assert len(decisions) == 1 and decisions[0]['approved'] and decisions[0]['author']['name'] == 'Bob', decisions
+    # an interrupt from bob while a turn is held by the provider.
+    mark = len(raw)
+    os.write(master, b'HANG\r')
+    wait(lambda: session(id)['status'] == 'running' and any('HANG' in r for r in requests[-1:]), 'turn held')
+    os.write(bob_master, b'\x1b')
+    wait(lambda: 'turn interrupted by Bob' in text(mark), 'alice told bob interrupted')
+    wait(lambda: session(id)['status'] == 'idle', 'idle after interrupt')
+    ends = [e['turn_end'] for e in journal(id) if e['type'] == 'turn.end']
+    assert ends[-1]['by']['name'] == 'Bob' and all('by' not in e for e in ends[:-1]), ends
+    for who, tty in ((alice, master), (bob, bob_master)):
+        os.write(tty, b'/quit\r')
+        ended(who, 'quit')
+    os.close(bob_master)
+    os.close(bob_slave)
+
+def journal(id):
+    with open('%s/state/sessions/%s.jsonl' % (root, id)) as file:
+        return [json.loads(line) for line in file if line.strip()]
 
 def outage():
     start = len(raw)
