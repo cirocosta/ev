@@ -51,6 +51,26 @@ impl Client {
         self.post("/v1/shutdown", &serde_json::json!({}))
     }
 
+    /// Shares the server through a relay, or through the one it already
+    /// uses when `relay` is none, and answers the link. Only the local
+    /// socket may ask.
+    pub fn share(&self, relay: Option<&str>, session: Option<&str>) -> Result<String, Error> {
+        #[derive(serde::Deserialize)]
+        struct Shared {
+            link: String,
+        }
+        let shared: Shared = self.send(
+            "/v1/share",
+            &serde_json::json!({"relay": relay, "session": session}),
+        )?;
+        Ok(shared.link)
+    }
+
+    /// Stops sharing; every link made so far stops working.
+    pub fn stop_sharing(&self) -> Result<(), Error> {
+        self.delete("/v1/share")
+    }
+
     /// Lists redacted MCP configuration and, only when `connect`, probes
     /// each server, which only the local socket may ask.
     pub fn mcp_list(&self, cwd: &str, connect: bool) -> Result<Value, Error> {

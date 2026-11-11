@@ -16,9 +16,11 @@ ev-remote = { path = "../ev-remote" }
 ev-mcp = { path = "../ev-mcp" }
 ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
+ev-relay = { path = "../ev-relay" }
 fs2 = "0.4"
 flate2 = { version = "1", features = ["zlib-rs"] }
 crc32fast = "1"
+data-encoding = "2"
 http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }

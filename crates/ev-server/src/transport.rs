@@ -20,7 +20,7 @@ use tokio::{
 };
 use tower::ServiceExt;
 
-const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCAL_SEND_BUFFER: usize = 1 << 20;
@@ -139,6 +139,48 @@ impl<S> Handler for S where
 {
 }
 
+/// Serves one connection until it ends or `shutdown` asks it to finish.
+pub(crate) async fn serve_connection<I, S>(
+    stream: I,
+    router: S,
+    peer: Option<SocketAddr>,
+    mut shutdown: watch::Receiver<bool>,
+    header_timeout: Duration,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: Handler,
+{
+    let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+        let mut request = request.map(Body::new);
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
+        let router = router.clone();
+        async move { Ok::<_, Infallible>(router.oneshot(request).await.expect("Router is infallible")) }
+    });
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout);
+    let connection = builder
+        .serve_connection(
+            TokioIo::new(WriteDeadline::new(stream, WRITE_TIMEOUT)),
+            service,
+        )
+        .with_upgrades();
+    tokio::pin!(connection);
+    if *shutdown.borrow() {
+        return;
+    }
+    tokio::select! {
+        _=&mut connection=>{},
+        _=shutdown.changed()=>{
+            connection.as_mut().graceful_shutdown();
+            let _=tokio::time::timeout(CLOSE_TIMEOUT,&mut connection).await;
+        },
+    }
+}
+
 pub(crate) async fn serve<L, A, S>(
     listener: L,
     router: S,
@@ -179,27 +221,7 @@ where
                 let router=router.clone();
                 let peer=address(peer);
                 if peer.is_none() {configure_local(&stream);} else {configure_network(&stream);}
-                let mut shutdown=stop.clone();
-                connections.spawn(async move {
-                    let service=service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
-                        let mut request=request.map(Body::new);
-                        if let Some(peer)=peer { request.extensions_mut().insert(ConnectInfo(peer)); }
-                        let router=router.clone();
-                        async move { Ok::<_,Infallible>(router.oneshot(request).await.expect("Router is infallible")) }
-                    });
-                    let mut builder=http1::Builder::new();
-                    builder.timer(TokioTimer::new()).header_read_timeout(header_timeout);
-                    let connection=builder.serve_connection(TokioIo::new(WriteDeadline::new(stream,WRITE_TIMEOUT)),service).with_upgrades();
-                    tokio::pin!(connection);
-                    if *shutdown.borrow() { return; }
-                    tokio::select! {
-                        _=&mut connection=>{},
-                        _=shutdown.changed()=>{
-                            connection.as_mut().graceful_shutdown();
-                            let _=tokio::time::timeout(CLOSE_TIMEOUT,&mut connection).await;
-                        },
-                    }
-                });
+                connections.spawn(serve_connection(stream,router,peer,stop.clone(),header_timeout));
             }
         }
     }

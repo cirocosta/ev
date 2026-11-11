@@ -21,6 +21,9 @@ mod providers;
 mod repositories;
 mod routes;
 mod sessions;
+mod share;
+#[cfg(test)]
+mod share_tests;
 mod ssh;
 mod stores;
 mod stream;
@@ -133,6 +136,7 @@ struct Shared {
     voice: Arc<OnceLock<voice::Service>>,
     terminals: Arc<terminal::Manager>,
     shutdown: watch::Sender<bool>,
+    share: share::Share,
     owner_domain: ev_protocol::OwnerDomain,
     /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
     handlers: Arc<tokio::sync::Semaphore>,
@@ -212,6 +216,7 @@ where
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
+    share::resume(&app);
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
     let unix_stop = shutdown.subscribe();
@@ -256,6 +261,7 @@ where
     };
     shutdown.send_replace(true);
     app.notice_queue.wake();
+    app.share.finish().await;
     let terminals = app.terminals.clone();
     // kept like every step below: a failure here must not skip the rest
     // of the teardown, which closes the sessions and their journals.
@@ -472,6 +478,7 @@ fn make_app(
         listing: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
+        share: share::Share::default(),
         daemon,
         workers,
         name,

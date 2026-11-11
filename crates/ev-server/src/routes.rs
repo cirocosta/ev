@@ -210,11 +210,13 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
+    use crate::{api, mcp, notifications, peers, providers, sessions, share, ssh, stores, voice, volumes, terminal};
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
         route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Async(api::shutdown)),
+        route(M::POST, "/v1/share", LOCAL, JSON, Blocking(share::create)),
+        route(M::DELETE, "/v1/share", LOCAL, Empty, Blocking(share::stop)),
         route(M::GET, "/v1/models", CLIENT, Empty, Blocking(providers::models)),
         route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(providers::provider_metrics)),
         route(M::GET, "/v1/providers/settings", CLIENT, Empty, Blocking(providers::provider_settings)),
