@@ -210,6 +210,17 @@ ev --user Alice "review the parser with me"   # shows the session ID
 ev resume --user Bob ID                       # Bob joins from his terminal
 ```
 
+People on different networks join through a [relay](remote.md#share-your-server-with-a-link),
+with nothing to set up on the joiner's machine:
+
+```sh
+ev relay serve                                # on a machine both can reach
+ev share --relay http://relay.example:7460    # Alice: prints ev join evr1:...
+ev join evr1:... --user Bob                   # Bob: joins Alice's session
+```
+
+A link grants the whole server, so share it as you would a password.
+
 Once a second person has sent input, the name appears where the prompt
 mark stands, and on what a person settles. A person who joins later sees
 the names on the earlier messages too:

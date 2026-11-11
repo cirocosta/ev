@@ -17,9 +17,9 @@ use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_li
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
-    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "relay",
-    "remote", "restart", "resume", "serve", "sessions", "share", "stop", "version", "view", "vm",
-    "volumes",
+    "ask", "close", "compute", "decide", "dictate", "help", "join", "machines", "mcp", "pod",
+    "relay", "remote", "restart", "resume", "serve", "sessions", "share", "stop", "version",
+    "view", "vm", "volumes",
 ];
 
 /// Sends `name`, which `source` gave, as the person's name with every
@@ -123,6 +123,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
         "share" => app.share(rest),
+        "join" => app.join(rest),
         "pod" => app.pod(rest),
         "resume" => app.interactive(command, rest),
         _ => app.interactive("", input),
@@ -170,6 +171,11 @@ impl App {
                 return Err(Error::Usage("vm: requires a state directory".into()));
             }
             let client = crate::vm::client(Path::new(directory), &self.client_id)?;
+            check(&client)?;
+            return Ok(client);
+        }
+        if remote.starts_with("evr1:") {
+            let client = self.link_client(remote)?;
             check(&client)?;
             return Ok(client);
         }
@@ -408,7 +414,12 @@ impl App {
             ev_client::discover(&client)?
         } else {
             vec![ev_client::Server {
-                machine: args.get("remote").into(),
+                // a link is a secret; the table does not repeat it.
+                machine: if args.get("remote").starts_with("evr1:") {
+                    "shared".into()
+                } else {
+                    args.get("remote").into()
+                },
                 client: client.clone(),
                 local: self.local_client(&client),
                 host: None,
@@ -632,11 +643,20 @@ impl App {
     }
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
-        let mut args = if command == "resume" {
+        let args = if command == "resume" {
             Args::promptless(input, &[], &["compact"])?
         } else {
             Args::parse(input, &[], &["compact"])?
         };
+        self.run_interactive(command, args, input)
+    }
+
+    pub(crate) fn run_interactive(
+        &self,
+        command: &str,
+        mut args: Args,
+        input: &[String],
+    ) -> Result<()> {
         let (client, session, prompt) = if command == "resume" {
             if ["input", "id", "pod", "on", "image"]
                 .iter()
@@ -1355,7 +1375,7 @@ fn near_command(word: &str) -> Option<&'static str> {
     })
 }
 
-fn terminal_available() -> bool {
+pub(crate) fn terminal_available() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")

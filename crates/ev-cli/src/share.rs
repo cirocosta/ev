@@ -1,7 +1,13 @@
 //! `ev share`: lets another machine reach this server through a relay.
-use std::io::Write as _;
+use std::{io::Write as _, sync::OnceLock};
 
-use crate::{Error, Result, app::App, args::Args};
+use ev_client::Client;
+
+use crate::{
+    Error, Result,
+    app::{App, terminal_available},
+    args::Args,
+};
 
 const USAGE: &str = "share takes [--relay URL] [ID|PREFIX|last], or --stop alone";
 
@@ -46,5 +52,65 @@ impl App {
         );
         writeln!(std::io::stdout(), "ev join {link}")?;
         Ok(())
+    }
+}
+
+/// Runs the forwarders of links for the rest of the process.
+static FORWARDS: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+impl App {
+    /// A client of the server behind `text`, a link: it talks to a local
+    /// port that tunnels each connection through the link's relay.
+    pub(crate) fn link_client(&self, text: &str) -> Result<Client> {
+        let link = ev_relay::Link::parse(text)
+            .map_err(|reason| Error::Usage(format!("not a link: {reason}")))?;
+        let runtime = FORWARDS.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a runtime starts")
+        });
+        let token = link.token();
+        let relay = link.relay.clone();
+        let addr =
+            runtime
+                .block_on(ev_relay::forward(link))
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => Error::Message(
+                        "this link's server is not sharing right now (ask for a new link)".into(),
+                    ),
+                    std::io::ErrorKind::InvalidData => {
+                        Error::Message("this link does not match the server it reached".into())
+                    }
+                    _ => Error::Message(format!("cannot reach the relay at {relay}: {error}")),
+                })?;
+        Ok(Client::remote(
+            &format!("http://{addr}"),
+            &token,
+            &self.client_id,
+        )?)
+    }
+
+    /// `ev join LINK`: resumes the link's session, or starts a new one on
+    /// the sharing server.
+    pub fn join(&self, input: &[String]) -> Result<()> {
+        let mut args = Args::promptless(input, &[], &["compact"])?;
+        let [text] = args.words.as_slice() else {
+            return Err(Error::Usage(
+                "join takes one link: ev join LINK [flags]".into(),
+            ));
+        };
+        let text = text.clone();
+        let session = ev_relay::Link::parse(&text)
+            .map_err(|reason| Error::Usage(format!("not a link: {reason}")))?
+            .session;
+        if !terminal_available() {
+            return Err(Error::Message("join needs a terminal".into()));
+        }
+        args.set_remote(text);
+        let command = if session.is_some() { "resume" } else { "" };
+        args.words = session.into_iter().collect();
+        self.run_interactive(command, args, input)
     }
 }

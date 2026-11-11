@@ -468,7 +468,24 @@ It cannot read or change the content, and it never receives the secret.
 A relay on plain `http` is still safe in this respect, but anyone on the
 path sees the same metadata.
 
-`ev join` arrives in a following change; the link is all it takes.
+### Join with a link
+
+```sh
+ev join evr1:... --user Bob     # a terminal in the link's session
+ev sessions --remote evr1:...   # any command takes the link as its remote
+```
+
+The other machine needs only `ev`. `ev join` attaches to the link's
+session; a link with no session starts one where the server runs. It needs
+a terminal and takes the session flags, as `--user`. It stores nothing and
+starts no local server. A link that cannot work fails at once:
+
+| Message | Meaning |
+| --- | --- |
+| `this link's server is not sharing right now (ask for a new link)` | The server stopped sharing or is down. |
+| `cannot reach the relay at URL: REASON` | The relay is down or blocked. |
+| `this link does not match the server it reached` | The certificate is not the link's. |
+| `not a link: REASON` | The text is damaged or is not an `evr1:` link. |
 
 ## Related
 

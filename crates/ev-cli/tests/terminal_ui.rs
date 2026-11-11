@@ -157,6 +157,11 @@ fn two_terminals_in_one_session_see_who_did_what() {
 }
 
 #[test]
+fn a_person_on_another_network_joins_through_a_link() {
+    client_notice_case("people_by_link");
+}
+
+#[test]
 fn a_closed_stderr_does_not_fail_a_finished_close() {
     client_notice_case("close_stderr");
 }
@@ -247,7 +252,7 @@ def pump(timeout):
         except OSError: pass
 def text(start=0, screen=raw):
     return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(screen[start:])).decode(errors='replace')
-def client(*args, tty=slave):
+def client(*args, tty=slave, env=env):
     return subprocess.Popen([binary, *args], cwd=root, env=env, stdin=tty, stdout=tty, stderr=tty, start_new_session=True)
 def session_id(start=0):
     return re.search(r'ev session ([a-f0-9]+)', text(start)).group(1)
@@ -315,7 +320,24 @@ def interrupt():
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
-def people():
+def people_by_link():
+    people(True)
+
+def link_to(id):
+    # a relay on a free port, the session shared through it, and a joiner
+    # with a state of its own that has no way to reach alice's server.
+    probe = socket.socket()
+    probe.bind(('127.0.0.1', 0))
+    port = probe.getsockname()[1]
+    url = 'http://127.0.0.1:%d' % port
+    probe.close()
+    relays.append(subprocess.Popen([binary, 'relay', 'serve', '--listen', '127.0.0.1:%d' % port], env=env, stdout=subprocess.DEVNULL))
+    wait(lambda: socket.create_connection(('127.0.0.1', port), 1).close() or True, 'relay')
+    shared = subprocess.run([binary, 'share', '--relay', url, id], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    assert shared.returncode == 0, shared.stderr
+    return re.search(r'ev join (evr1:\S+)', shared.stdout).group(1)
+
+def people(by_link=False):
     # alice and bob are two terminals on one session; each has its own pty.
     alice = client('--user', 'Alice', '--permissions', 'ask', 'first question')
     wait(lambda: 'fixture-answer' in text(), 'alice answered')
@@ -324,7 +346,14 @@ def people():
     bob_master, bob_slave, bob_raw = terminal()
     screens[bob_master] = bob_raw
     joined = len(raw)
-    bob = client('resume', '--user', 'Bob', id, tty=bob_slave)
+    if by_link:
+        bob_root = root + '/bob'
+        for name in ('', '/home', '/codex', '/state'):
+            os.mkdir(bob_root + name, 0o700)
+        bob_env = dict(env, HOME=bob_root, EV_STATE=bob_root+'/state', EV_HOME=bob_root+'/home', CODEX_HOME=bob_root+'/codex')
+        bob = client('join', link_to(id), '--user', 'Bob', tty=bob_slave, env=bob_env)
+    else:
+        bob = client('resume', '--user', 'Bob', id, tty=bob_slave)
     wait(lambda: '> first question' in text(0, bob_raw), 'bob replayed the session')
     # alice is told bob came; nobody is told about themselves.
     wait(lambda: 'ev: Bob joined' in text(joined), 'alice told bob joined')
@@ -364,6 +393,8 @@ def people():
     left = len(raw)
     os.write(bob_master, b'\x04')
     ended(bob, 'bob detaches')
+    if by_link:
+        assert not os.path.exists(root + '/bob/state/ev.sock'), 'joining starts no local server'
     wait(lambda: 'ev: Bob left' in text(left), 'alice told bob left')
     os.write(master, b'/quit\r')
     ended(alice, 'quit')
@@ -481,13 +512,15 @@ def zero_columns():
     os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
 
+relays = []
 server = serve()
 try:
     wait(lambda: request('GET', '/v1/info') is not None, 'server')
     globals()[case]()
 finally:
-    server.kill()
-    server.wait()
+    for child in [server, *relays]:
+        child.kill()
+        child.wait()
     os.close(master)
     os.close(slave)
     provider.shutdown()

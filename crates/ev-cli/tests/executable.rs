@@ -267,6 +267,22 @@ fn missing_terminal_is_a_plain_error() {
 }
 
 #[test]
+fn join_takes_one_well_formed_link() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["join"][..], "join takes one link"),
+        (&["join", "a", "b"], "join takes one link"),
+        (&["join", "evr1:xx"], "ev: not a link: link is damaged"),
+    ] {
+        let output = run(dir.path(), args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn argument_mistakes_are_usage_errors_before_any_server() {
     let dir = tempfile::tempdir().unwrap();
     // a file where the state directory belongs keeps a regression from
@@ -1285,6 +1301,85 @@ fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
         assert!(stderr.contains("needs the Decisions role"), "{stderr}");
         checked(command(root).arg("stop").output().unwrap());
     }
+}
+
+/// An `ev relay serve` that ends with the test.
+struct RelayGuard(Child);
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_link_reaches_a_server_from_a_machine_with_nothing_set_up() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    local_home(a.path());
+    let provider = fixture_provider(a.path(), "fixture answer", 2);
+    let first = bounded({
+        let mut c = command(a.path());
+        c.args(["ask", "--provider", "fixture", "--model", "fixture-model"])
+            .arg("test prompt");
+        c
+    });
+    let _server = guard(a.path());
+    checked(first);
+    let id = {
+        let client = Client::new(Endpoint::Socket(a.path().join("state/ev.sock")), "test");
+        client.list().unwrap().remove(0).id
+    };
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let relay = format!("http://127.0.0.1:{port}");
+    let _relay = RelayGuard(
+        command(a.path())
+            .args(["relay", "serve", "--listen", &relay[7..]])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < until, "relay did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shared = checked(bounded({
+        let mut c = command(a.path());
+        c.args(["share", "--relay", &relay, &id]);
+        c
+    }));
+    let stdout = String::from_utf8_lossy(&shared.stdout);
+    let link = stdout.trim().strip_prefix("ev join ").unwrap().to_owned();
+
+    // the joiner has no state, home, or server of its own.
+    let listed = checked(run(b.path(), &["sessions", "--remote", &link]));
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains(&id), "{listed}");
+    assert!(!listed.contains(&link), "{listed}");
+    let answer = checked(run(
+        b.path(),
+        &[
+            "ask", "--remote", &link, "--id", &id, "--user", "Bob", "second",
+        ],
+    ));
+    assert!(String::from_utf8_lossy(&answer.stdout).contains("fixture answer"));
+    provider.join().unwrap();
+    let journal = fs::read_to_string(a.path().join(format!("state/sessions/{id}.jsonl"))).unwrap();
+    assert!(journal.contains(r#""name":"Bob""#), "{journal}");
+    assert!(!b.path().join("state").exists());
+
+    checked(run(a.path(), &["share", "--stop"]));
+    let gone = run(b.path(), &["sessions", "--remote", &link]);
+    assert_eq!(gone.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&gone.stderr),
+        "ev: this link's server is not sharing right now (ask for a new link)\n"
+    );
 }
 
 #[test]
