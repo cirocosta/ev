@@ -46,3 +46,30 @@ pub(crate) async fn authenticate(
     }
     Ok(Admission::OwnerDevice)
 }
+
+/// The longest name a person may go by, in bytes.
+const MAX_NAME: usize = 64;
+
+/// Who the request says it comes from: the `X-Ev-User` header, UTF-8
+/// that is percent-encoded. Nothing vouches for the name; a source that
+/// does will take its place here.
+pub(crate) fn author(headers: &HeaderMap) -> Result<Option<ev_protocol::Author>, ServerError> {
+    let Some(header) = headers.get("X-Ev-User") else {
+        return Ok(None);
+    };
+    let name = percent_encoding::percent_decode(header.as_bytes())
+        .decode_utf8()
+        .ok()
+        .map(|name| name.trim().to_owned())
+        // one line of text that reads as a name wherever it is shown,
+        // including in front of what the model reads.
+        .filter(|name| {
+            name.len() <= MAX_NAME && !name.chars().any(|c| c.is_control() || "[]".contains(c))
+        })
+        .ok_or_else(|| {
+            ServerError::invalid(
+                "X-Ev-User takes a percent-encoded name of at most 64 bytes, without brackets or control characters",
+            )
+        })?;
+    Ok((!name.is_empty()).then_some(ev_protocol::Author { name }))
+}

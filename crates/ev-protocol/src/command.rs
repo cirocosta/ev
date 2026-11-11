@@ -86,6 +86,8 @@ pub struct InputCommand {
 impl From<InputCommand> for crate::Input {
     fn from(value: InputCommand) -> Self {
         Self {
+            // the server names the author, never the command.
+            author: None,
             id: value.id,
             text: value.text,
             mode: value.mode,

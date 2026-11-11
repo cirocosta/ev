@@ -637,10 +637,26 @@ pub struct Settings {
     pub permissions: String,
 }
 
+/// Who caused a record. A name alone is one its client declared, which
+/// nothing vouches for: it tells people apart and is never a key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Author {
+    pub name: String,
+}
+
 /// Text a client submitted, with the id the client chose for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Input {
+    /// Who submitted it, which the server writes; absent when the client
+    /// named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     /// The compaction-paused turn this input resumes; refused unless that
     /// turn is still paused. Ordinary input clears a pause without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

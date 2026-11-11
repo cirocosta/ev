@@ -243,6 +243,7 @@ impl SessionView {
             voice: None,
             resume: None,
             implementation: None,
+            author: None,
         };
         self.sending.push(input.clone());
         self.submitting = Some(revision);

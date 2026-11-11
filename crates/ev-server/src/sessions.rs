@@ -108,7 +108,11 @@ pub(crate) fn command(call: &Call) -> Reply {
     let client = call.client.as_str();
     match command {
         Command::Claim(_) => session.claim(client)?,
-        Command::Input(input) => session.submit(client, input.into())?,
+        Command::Input(input) => {
+            let mut input: ev_protocol::Input = input.into();
+            input.author.clone_from(&call.author);
+            session.submit(client, input)?;
+        }
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => {
             let turn = interrupt.expect.map(|expect| expect.turn);

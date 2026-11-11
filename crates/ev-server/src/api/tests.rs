@@ -1897,6 +1897,67 @@ async fn input_refuses_malformed_attachments_without_dropping_them() {
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
 #[tokio::test]
+async fn an_input_records_who_the_request_says_sent_it() {
+    let (root, app) = fixture(true);
+    let id = "cccccccccccccccccccccccccccccccc";
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    let _ = request(app.clone(), "POST", "/v1/sessions", &body).await;
+    let submit = |input: &str, user: Option<&'static str>| {
+        let body = json!({"type":"input.submit","id":input,"mode":"queue","text":"hello"});
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/sessions/{id}/commands"))
+            .header("X-Ev-Client", "test");
+        if let Some(user) = user {
+            request = request.header("X-Ev-User", user);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        crate::router(app.clone()).oneshot(request)
+    };
+    let first = "dddddddddddddddddddddddddddddddd";
+    let second = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    // a name is percent-encoded text, shown as it decodes.
+    assert_eq!(
+        submit(first, Some("Jos%C3%A9")).await.unwrap().status(),
+        200
+    );
+    assert_eq!(submit(second, None).await.unwrap().status(), 200);
+    let authors: Vec<Value> = app
+        .sessions
+        .get(id)
+        .unwrap()
+        .events()
+        .iter()
+        .filter(|event| event["type"] == "input")
+        .map(|event| event["input"]["author"].clone())
+        .collect();
+    assert_eq!(authors, [json!({"name":"José"}), Value::Null]);
+    // the same person may send an input again; another may not send it.
+    assert_eq!(
+        submit(first, Some("Jos%C3%A9")).await.unwrap().status(),
+        200
+    );
+    assert_eq!(submit(first, Some("B")).await.unwrap().status(), 409);
+    // a name is one short line that cannot pass for a label of its own.
+    for bad in ["a%0Ab", "[A]", "%FF", &"a".repeat(65)] {
+        let bad: &'static str = Box::leak(bad.to_owned().into_boxed_str());
+        let response = submit("ffffffffffffffffffffffffffffffff", Some(bad))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // a command cannot name its own author.
+    let body = json!({"type":"input.submit","id":second,"mode":"queue","text":"hello","author":{"name":"B"}});
+    let response = request(
+        app.clone(),
+        "POST",
+        &format!("/v1/sessions/{id}/commands"),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+#[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;

@@ -85,6 +85,8 @@ pub(crate) struct Call {
     pub headers: HeaderMap,
     pub upgrade: Option<hyper::upgrade::OnUpgrade>,
     pub client: String,
+    /// Who the caller is, when it says.
+    pub author: Option<ev_protocol::Author>,
     pub body: Bytes,
     /// The unread body of a [`Limit::Stream`] route.
     pub stream: Option<Body>,

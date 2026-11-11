@@ -54,6 +54,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             })?
             .to_owned(),
     };
+    let author = crate::auth::author(&head.headers)?;
     routes::admit(&app, admission, route, &client)?;
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
         url::form_urlencoded::parse(query.as_bytes())
@@ -68,6 +69,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         upgrade: head.extensions.remove::<hyper::upgrade::OnUpgrade>(),
         headers: head.headers,
         client,
+        author,
         body,
         stream,
     };
