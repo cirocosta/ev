@@ -133,6 +133,7 @@ fn view_message(
     interrupted: bool,
 ) -> crate::Message {
     crate::Message {
+        author: None,
         delegation: String::new(),
         mail: String::new(),
         role: fields.role.as_ref().into(),
@@ -406,6 +407,7 @@ fn lines_cover_every_field(
     usage: &crate::Usage,
 ) {
     let crate::Message {
+        author: _,
         delegation: _,
         mail: _,
         role: _,

@@ -661,6 +661,23 @@ impl Author {
         }
         Ok((!name.is_empty()).then(|| Self { name: name.into() }))
     }
+
+    /// `text` as the model reads it from this author: behind their name.
+    pub fn says(&self, text: &str) -> String {
+        if text.is_empty() {
+            format!("[{}]", self.name)
+        } else {
+            format!("[{}] {text}", self.name)
+        }
+    }
+
+    /// What the author wrote, of the text [`Self::says`] made.
+    pub fn said<'a>(&self, text: &'a str) -> &'a str {
+        text.strip_prefix('[')
+            .and_then(|text| text.strip_prefix(self.name.as_str()))
+            .and_then(|text| text.strip_prefix(']'))
+            .map_or(text, |text| text.strip_prefix(' ').unwrap_or(text))
+    }
 }
 
 /// Text a client submitted, with the id the client chose for it.
@@ -811,6 +828,14 @@ pub struct TurnStart {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // independent flags mirror the wire protocol.
 pub struct Message {
+    /// Who sent the input a user message delivers; its text then opens
+    /// with their name, as the model reads it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
     /// The received peer mail this user message delivers; its text is

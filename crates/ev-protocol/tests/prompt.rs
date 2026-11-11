@@ -135,3 +135,54 @@ fn equal_prompts_share_their_instructions_and_tools_while_one_holds_them() {
     drop((first, second));
     assert!(held.upgrade().is_none());
 }
+
+#[test]
+fn a_delivered_input_names_its_author_to_the_model_and_apart_to_readers() {
+    let author: ev_protocol::Author = serde_json::from_value(json!({"name":"Alice"})).unwrap();
+    // the model reads the name in front; a reader gets the two apart.
+    for (written, read) in [
+        ("fix it", "[Alice] fix it"),
+        ("", "[Alice]"),
+        ("[Alice] x", "[Alice] [Alice] x"),
+    ] {
+        assert_eq!(author.says(written), read);
+        assert_eq!(author.said(read), written);
+    }
+    let log = vec![
+        event(1, "session", json!({"id":"s","cwd":"/tmp"})),
+        event(
+            2,
+            "input",
+            json!({"id":"i","text":"fix it","mode":"queue","author":author}),
+        ),
+        event(3, "turn.start", json!({"id":"t"})),
+        event(
+            4,
+            "message",
+            json!({"role":"user","input":"i","text":author.says("fix it"),"author":author}),
+        ),
+        event(
+            5,
+            "input",
+            json!({"id":"j","text":"and this","mode":"steer"}),
+        ),
+        event(
+            6,
+            "message",
+            json!({"role":"user","input":"j","text":"and this"}),
+        ),
+    ];
+    let replay = Transcript::from_events(&log);
+    let said: Vec<_> = replay
+        .turns()
+        .flat_map(|turn| &turn.items)
+        .filter_map(|item| match item {
+            ev_protocol::Item::User { text, author, .. } => Some((
+                text.as_str(),
+                author.as_ref().map(|author| author.name.as_str()),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [("fix it", Some("Alice")), ("and this", None)]);
+}

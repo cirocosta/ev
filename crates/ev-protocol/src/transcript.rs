@@ -200,6 +200,8 @@ pub enum Item {
         seq: u64,
         time: Time,
         text: String,
+        /// Who sent it, when they went by a name.
+        author: Option<crate::Author>,
         /// The input this message delivers, empty for one from the server.
         input: String,
         /// The images it carries.
@@ -1256,7 +1258,12 @@ impl Transcript {
             ROLE_USER => turn.items.push(Item::User {
                 seq,
                 time,
-                text: spoken(voice, &m).map_or(m.text, str::to_string),
+                text: match (spoken(voice, &m), &m.author) {
+                    (Some(spoken), _) => spoken.to_string(),
+                    (None, Some(author)) => author.said(&m.text).to_owned(),
+                    (None, None) => m.text,
+                },
+                author: m.author,
                 input: m.input,
                 attachments: m.attachments,
             }),

@@ -1102,7 +1102,15 @@ impl<'a> Ui<'a> {
                         replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10)
                     }
                 });
+                // a person's name stands where the prompt mark does, not in
+                // the text, where the model reads it.
+                let name = message.author.as_ref().map(|author| &author.name);
+                let text = match &message.author {
+                    Some(author) => author.said(&text),
+                    None => &text,
+                };
                 let text = text.trim_matches('\n');
+                let mark = name.map_or_else(|| ">".to_owned(), |name| format!("{name}>"));
                 let generated = message.memory.is_some()
                     || !message.mail.is_empty()
                     || !message.skill.is_empty()
@@ -1114,7 +1122,7 @@ impl<'a> Ui<'a> {
                         feed::Kind::Context,
                         if message.mail.is_empty() { "·" } else { "~" },
                     ),
-                    "user" if !message.input.is_empty() => (feed::Kind::Submission, ">"),
+                    "user" if !message.input.is_empty() => (feed::Kind::Submission, mark.as_str()),
                     "user" => (feed::Kind::User, ">"),
                     "assistant" => (feed::Kind::Assistant, " "),
                     _ => (feed::Kind::Detail, " "),

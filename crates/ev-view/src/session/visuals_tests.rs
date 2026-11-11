@@ -829,6 +829,7 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
         turn.items.insert(
             0,
             ev_protocol::Item::User {
+                author: None,
                 seq: 1,
                 time: chrono::DateTime::default(),
                 text: "Last question".into(),
