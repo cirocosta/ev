@@ -32,6 +32,7 @@ mod read_budget;
 mod runtime;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
+pub mod timing;
 mod unload;
 mod voice;
 mod volumes;
@@ -2424,9 +2425,26 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
+    lock_into(mutex, &timing::LOCK_WAIT)
+}
+/// Take `mutex`, recording into `waits` only the time a contended lock
+/// blocked. A free lock reads no clock.
+fn lock_into<'a, T>(mutex: &'a Mutex<T>, waits: &timing::Histogram) -> MutexGuard<'a, T> {
+    match mutex.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => lock_slow(mutex, waits),
+    }
+}
+#[cold]
+#[inline(never)]
+fn lock_slow<'a, T>(mutex: &'a Mutex<T>, waits: &timing::Histogram) -> MutexGuard<'a, T> {
+    let start = Instant::now();
+    let guard = mutex
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    waits.record(start.elapsed());
+    guard
 }
 fn clip(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit)]

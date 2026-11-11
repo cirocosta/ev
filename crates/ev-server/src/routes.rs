@@ -221,6 +221,7 @@ fn table() -> Vec<Route> {
         route(M::PUT, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(providers::set_provider_key)),
         route(M::DELETE, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(providers::log_out_provider)),
         route(M::GET, "/v1/server/machine", CLIENT, Empty, Blocking(api::machine)),
+        route(M::GET, "/v1/server/timing", CLIENT, Empty, Blocking(api::timing)),
         route(M::GET, "/v1/machines", LOCAL, Empty, Blocking(api::machines)),
         route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
         route(M::GET, "/v1/activity", CLIENT, Empty, Blocking(api::activity)),

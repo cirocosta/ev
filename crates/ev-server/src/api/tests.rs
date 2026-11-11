@@ -1985,6 +1985,32 @@ async fn record_native_provider_metrics(app: &App) -> String {
 }
 
 #[tokio::test]
+async fn timing_route_serves_consistent_histograms() {
+    let (_root, app) = fixture(true);
+    let read = |app: App| async move {
+        let response = request(app, "GET", "/v1/server/timing", "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let timing: ev_protocol::timing::Timing =
+            serde_json::from_value(value(response).await).unwrap();
+        for histogram in [&timing.journal_sync, &timing.lock_wait] {
+            assert_eq!(histogram.counts.len(), 24);
+            assert_eq!(histogram.upper_ns.len(), 23);
+            assert!(histogram.upper_ns.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(histogram.count, histogram.counts.iter().sum::<u64>());
+        }
+        timing
+    };
+    let first = read(app.clone()).await;
+    let second = read(app).await;
+    for (a, b) in [
+        (&first.journal_sync, &second.journal_sync),
+        (&first.lock_wait, &second.lock_wait),
+    ] {
+        assert!(a.counts.iter().zip(&b.counts).all(|(a, b)| a <= b));
+    }
+}
+
+#[tokio::test]
 async fn provider_metrics_route_validates_windows_and_decodes_shared_schema() {
     let (_root, app) = fixture(true);
     let provider_id = record_native_provider_metrics(&app).await;
