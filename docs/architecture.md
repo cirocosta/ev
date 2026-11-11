@@ -183,6 +183,16 @@ write followed by a sync, and only then does the caller change state or
 tell anyone. Records that one step admits together, such as the opening of
 a turn, share one write and one sync.
 
+A synced record survives a crash of ev and of the operating system. On
+Linux the sync is `File::sync_all`. On macOS it is plain `fsync` and not
+`F_FULLFSYNC`, which would cost milliseconds per record, so the drive may
+lose its last acknowledged writes when power fails. A file edit by a
+tool goes through `atomic_write` in
+[files.rs](../crates/ev-tools/src/files.rs): it writes a temporary file
+beside the target and renames it over the target. It syncs neither the
+file nor the directory, so the journal record of the edit is synced and
+the edited file may not be.
+
 A journal holds at most 64 MiB. Records that end work, such as `turn.end`
 and the results that close open tool calls, may use 1.25 MiB of headroom
 past that, so a full session can still end its turn cleanly.
@@ -214,8 +224,8 @@ sequenceDiagram
     participant P as Provider
     C->>S: command "input.submit"
     S->>J: append "input"
-    S-->>C: {"seq": N}
     S->>J: append "turn.start" and the user message
+    S-->>C: {"seq": N}
     S->>P: complete(request)
     P-->>S: text deltas, then the reply
     S->>J: append assistant and tool messages
@@ -240,13 +250,15 @@ sequenceDiagram
    mutex.
 3. **Append.** `Session::append` prepares the event against the current
    state, writes and syncs the line, applies the prepared event, and then
-   publishes it. If the fold refuses the event, nothing is written. The
-   handler answers `{"seq": N}`, the journal length after the command.
-   That answer means the input is accepted, not that the turn ran.
-4. **Turn start.** `start_turn` in
-   [runtime.rs](../crates/ev-session/src/runtime.rs) appends `turn.start`
-   and the queued input as a user `message` in one write, then starts a
-   worker thread for the turn and releases the mutex.
+   publishes it. If the fold refuses the event, nothing is written.
+4. **Turn start.** `Session::submit` then calls `start_turn` in
+   [runtime.rs](../crates/ev-session/src/runtime.rs). When no turn runs,
+   it appends `turn.start` and the queued input as a user `message` in
+   one write, then starts a worker thread for the turn and releases the
+   mutex. The handler then answers `{"seq": N}`, the session's last
+   `seq` at that moment: after the opening records for an idle session,
+   after `input` alone when a turn already runs. The answer means the
+   input is accepted, not that the turn ran.
 5. **Model loop.** `run_loop` runs on the worker, outside the mutex. Each
    round delivers steering input, builds the request from the state,
    compacts the conversation when it nears the model's context window
