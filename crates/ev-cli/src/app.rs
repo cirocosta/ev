@@ -18,7 +18,8 @@ use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_li
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
     "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "relay",
-    "remote", "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
+    "remote", "restart", "resume", "serve", "sessions", "share", "stop", "version", "view", "vm",
+    "volumes",
 ];
 
 /// Sends `name`, which `source` gave, as the person's name with every
@@ -121,6 +122,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "compute" => app.compute(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
+        "share" => app.share(rest),
         "pod" => app.pod(rest),
         "resume" => app.interactive(command, rest),
         _ => app.interactive("", input),
@@ -285,7 +287,7 @@ impl App {
             .collect()
     }
 
-    fn cwd(&self, client: &Client, args: &Args) -> Result<String> {
+    pub(crate) fn cwd(&self, client: &Client, args: &Args) -> Result<String> {
         let path = args.get("cwd");
         if self.local_client(client) {
             let (relative, named) = if path.is_empty() {

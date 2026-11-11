@@ -429,6 +429,47 @@ Limits:
 - Each key has at most 64 pending connects, and at most 256 pending and
   spliced connects together.
 
+## Share your server with a link
+
+When two machines cannot reach each other, the server and the other
+machine can both dial a [relay](#run-a-relay). The server prints a link
+that carries the relay's address and what the other machine needs to
+trust the server.
+
+```sh
+ev relay serve                  # once, on a machine both can reach
+ev share --relay http://relay.example:7460 [ID|PREFIX|last]
+                                # prints: ev join evr1:...
+ev share --stop                 # ends it
+```
+
+`ev share` starts the local server if needed, registers it with the relay,
+and prints `ev join LINK` on stdout. The server keeps sharing across
+restarts until `ev share --stop`; the relay and secret live in
+`share.json` in the state directory, mode `0600`. Run `ev share` again to
+print a link for another session: it reuses the same secret, and `--relay`
+is needed only the first time or to move to another relay. With no ID,
+the link names this directory's last session, if it has one. The session
+only says where the joiner lands.
+
+**A link grants the whole server.** It grants what the `--listen` token
+grants: sessions that run commands as your account, in any directory it can
+reach, with the limits in [What a network caller cannot
+do](#what-a-network-caller-cannot-do). Share it only with people you trust,
+and treat it as a password. `ev share --stop` closes the open tunnels and
+deletes the secret, so every link made before stops working; a new
+`ev share` makes a new secret.
+
+Inside the tunnel, the other machine speaks TLS to the server and checks
+the server's certificate against the fingerprint in the link, then
+authenticates with a token derived from the link's secret. The relay sees
+the addresses on both sides, when they connect, and how much they send.
+It cannot read or change the content, and it never receives the secret.
+A relay on plain `http` is still safe in this respect, but anyone on the
+path sees the same metadata.
+
+`ev join` arrives in a following change; the link is all it takes.
+
 ## Related
 
 - [Sessions](sessions.md): session flags, closing, and deleting.

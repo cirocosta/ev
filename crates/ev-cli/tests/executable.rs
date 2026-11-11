@@ -283,6 +283,16 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),
+        (&["share", ""], "session ID is empty"),
+        (&["share", "a", "b"], "share takes [--relay URL]"),
+        (&["share", "--stop", "last"], "or --stop alone"),
+        (
+            &["share", "--stop", "--relay", "http://r"],
+            "or --stop alone",
+        ),
+        (&["share", "--relay", ""], "--relay is empty"),
+        // a link grants this machine's server, never another one.
+        (&["share", "--remote", "r"], "unknown option --remote"),
         // a name is shown to people and to the model: one short line.
         (
             &["ask", "--user", "a[b]", "x"],
