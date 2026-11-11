@@ -106,7 +106,14 @@ fn bench_server_stream_open() {
             let timer = Timer::start();
             let subscription = session.subscribe(0).unwrap();
             let sample = timer.stop();
-            assert_eq!(subscription.replay.len(), bytes.len());
+            assert_eq!(
+                subscription
+                    .replay
+                    .iter()
+                    .map(axum::body::Bytes::len)
+                    .sum::<usize>(),
+                bytes.len()
+            );
             sample
         });
         perf::report(

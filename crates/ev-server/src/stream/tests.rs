@@ -466,3 +466,42 @@ async fn prepared_work_out_of_time_stops_before_its_error() {
     );
     assert!(seen.try_recv().is_ok());
 }
+
+#[test]
+fn replay_pieces_make_the_chunks_of_their_concatenation() {
+    let live = b"{\"type\":\"live\"}\n".to_vec();
+    for total in [0usize, 1, 65_535, 65_536, 65_537, 131_072, 131_073, 200_000] {
+        let bytes: Vec<u8> = (0..total)
+            .map(|i| u8::try_from((i * 7 + i / 256) % 251).unwrap())
+            .collect();
+        // the joined replay as one buffer: 64 KiB while more remains, then the rest and live.
+        let mut expected = Vec::new();
+        let mut rest = &bytes[..];
+        while rest.len() > 64 << 10 {
+            expected.push(rest[..64 << 10].to_vec());
+            rest = &rest[64 << 10..];
+        }
+        expected.push([rest, &live].concat());
+        let split = |sizes: &[usize]| {
+            let mut rest = Bytes::from(bytes.clone());
+            let mut pieces = Vec::new();
+            for size in sizes.iter().cycle() {
+                if rest.is_empty() {
+                    break;
+                }
+                pieces.push(rest.split_to((*size).min(rest.len())));
+            }
+            pieces
+        };
+        for pieces in [
+            vec![Bytes::from(bytes.clone())],
+            split(&[100]),
+            split(&[70000, 10, usize::MAX]),
+        ] {
+            let chunks: Vec<Vec<u8>> = ReplayChunks::new(pieces, live.clone())
+                .map(|chunk| chunk.to_vec())
+                .collect();
+            assert_eq!(chunks, expected, "total {total}");
+        }
+    }
+}
