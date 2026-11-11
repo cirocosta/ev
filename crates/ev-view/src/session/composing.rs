@@ -703,6 +703,7 @@ impl SessionView {
             provider,
             model,
             effort: differs(&self.choice.effort, &current.effort),
+            author: None,
         }
     }
 

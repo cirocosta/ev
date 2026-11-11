@@ -624,14 +624,47 @@ fn discarding_delivered_input_succeeds_without_a_record() {
     done(&session);
     let before = session.events();
     // a retry after delivery, or of a discard, changes nothing.
-    session.discard("client", &delivered.id).unwrap();
-    session.discard("client", &delivered.id).unwrap();
+    session.discard("client", &delivered.id, None).unwrap();
+    session.discard("client", &delivered.id, None).unwrap();
     assert_eq!(session.events(), before);
-    let error = session.discard("client", &new_id()).unwrap_err();
+    let error = session.discard("client", &new_id(), None).unwrap_err();
     assert_eq!(error.code, ErrorCode::Invalid);
     assert!(!error.message.contains("event"), "{}", error.message);
     assert_eq!(session.events(), before);
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_discard_records_who_made_it_and_reloads_with_it() {
+    let script = Script::new(vec![]);
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    session.submit("client", input("running")).unwrap();
+    wait(|| !lock(&script.requests).is_empty());
+    // these wait behind the running turn.
+    let (named, plain) = (input("a"), input("b"));
+    session.submit("client", named.clone()).unwrap();
+    session.submit("client", plain.clone()).unwrap();
+    let ann = ev_protocol::Author::named("Ann").unwrap().unwrap();
+    session.discard("client", &named.id, Some(ann)).unwrap();
+    session.discard("client", &plain.id, None).unwrap();
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    let authors = |session: &Session| {
+        session
+            .events()
+            .iter()
+            .filter(|e| text(e, "type") == "discard")
+            .map(|e| e["discard"].get("author").cloned())
+            .collect::<Vec<_>>()
+    };
+    let expected = [Some(json!({"name":"Ann"})), None];
+    assert_eq!(authors(&session), expected);
+    manager.shutdown().unwrap();
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    assert_eq!(authors(&restarted.get(&id).unwrap()), expected);
+    restarted.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
@@ -1818,7 +1851,7 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
             None,
         )
         .unwrap();
-    session.planning("client", true).unwrap();
+    session.planning("client", true, None).unwrap();
     session.submit("client", input("first task")).unwrap();
     wait(|| root.join("started").exists());
     session.submit("client", input("steering task")).unwrap();

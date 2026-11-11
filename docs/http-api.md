@@ -261,9 +261,15 @@ command cannot set it.
 | `decision` | `author` | Who allowed or denied the tool call. |
 | `answer` | `author` | Who answered the question. |
 | `turn.end` | `by` | Who interrupted the turn, when someone did. |
+| `discard` | `author` | Who discarded the queued input. |
+| `settings`, `meta`, `planning`, `goal` | `author` | Who changed the model, the title or description, Plan mode, or the goal. |
 
 Each is an object with a `name`, and is absent when the request named no
-one.
+one. A notification action records its author the same way, on the
+input, decision, or answer it causes. Clients name the author of a user
+message from its `input` record, and only once the session has inputs
+from several authors. Session creation, closing, archiving, and voice
+delegation record no author.
 
 Two people who settle the same approval or question do not both take
 effect. The first settlement is recorded. A second one with the same

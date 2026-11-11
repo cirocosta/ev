@@ -561,6 +561,13 @@ pub struct Parent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Change {
+    /// Who switched, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -575,6 +582,13 @@ pub struct Change {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MetaChange {
+    /// Who edited, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -810,6 +824,13 @@ pub struct Comment {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Discard {
+    /// Who discarded it, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     pub input: String,
     pub reason: String,
 }
@@ -1033,7 +1054,7 @@ pub struct ShellFacts {
 
 /// Decodes a value or nothing, so a malformed optional fact never fails
 /// its message.
-fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -2410,6 +2431,13 @@ mod tests {
 /// A client changes the session mode without starting a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Planning {
+    /// Who switched the mode, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     pub enabled: bool,
     #[serde(default)]
     pub client: String,

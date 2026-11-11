@@ -290,6 +290,7 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
             Decision {
                 approval: action.approval.clone(),
                 approved: action.effect == "approve",
+                author: call.author.clone(),
                 ..Decision::default()
             },
         )?,
@@ -301,6 +302,7 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
                     options: vec![action.option],
                     ..ev_protocol::Reply::default()
                 }],
+                author: call.author.clone(),
                 ..Answer::default()
             },
         )?,
@@ -310,11 +312,18 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
                 id: request.key.clone(),
                 text: action.text.clone(),
                 mode: "queue".into(),
+                author: call.author.clone(),
                 ..Input::default()
             },
         )?,
-        "resume_goal" => session.goal(client, json!({"action":"resume","input":request.key}))?,
-        "clear_goal" => session.goal(client, json!({"action":"clear"}))?,
+        "resume_goal" => session.goal(
+            client,
+            crate::sessions::goal_change(call, "resume", &json!({"input":request.key}))?,
+        )?,
+        "clear_goal" => session.goal(
+            client,
+            crate::sessions::goal_change(call, "clear", &json!({}))?,
+        )?,
         _ => {
             return Err(ServerError::invalid(
                 "the action has an effect this server does not run",

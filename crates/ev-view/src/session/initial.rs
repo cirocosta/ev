@@ -81,6 +81,7 @@ impl SessionView {
             provider: self.picked_provider().into(),
             model,
             effort,
+            author: None,
         }
     }
 

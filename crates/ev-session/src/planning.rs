@@ -336,7 +336,7 @@ mod tests {
                 .unwrap();
             let path = format!(".ev.local/plans/{id}.md");
             std::fs::write(root.join(&path), "# Plan\nImplement the bounded change.").unwrap();
-            session.planning("human", true).unwrap();
+            session.planning("human", true, None).unwrap();
             Self {
                 root,
                 manager,

@@ -1934,6 +1934,108 @@ async fn an_input_records_who_the_request_says_sent_it() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 #[tokio::test]
+async fn what_a_person_changes_records_who_the_request_says_they_are() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let send = |uri: String, body: Value, user: Option<&'static str>| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("X-Ev-Client", "test");
+        if let Some(user) = user {
+            request = request.header("X-Ev-User", user);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        crate::router(app.clone()).oneshot(request)
+    };
+    // each command goes once with a name and once without.
+    let (efforts, titles) = (["low", "high"], ["a", "b"]);
+    let uri = format!("/v1/sessions/{id}/commands");
+    for (round, user) in [Some("Ann"), None].into_iter().enumerate() {
+        let commands = [
+            json!({"type":"settings.change","effort":efforts[round]}),
+            json!({"type":"meta.change","title":titles[round]}),
+            json!({"type":"planning.set","enabled":round == 0}),
+        ];
+        for command in commands {
+            let response = send(uri.clone(), command.clone(), user).await.unwrap();
+            assert_eq!(response.status(), 200, "{command}");
+        }
+    }
+    // a notification's action is the person's who sends it.
+    let slot = format!("session/{id}");
+    let offer = ev_store::notify::Notification {
+        id: slot.clone(),
+        kind: "session".into(),
+        state: "failed".into(),
+        target: ev_store::notify::Target {
+            session: id.clone(),
+            ..ev_store::notify::Target::default()
+        },
+        actions: vec![ev_store::notify::Action {
+            id: "retry".into(),
+            effect: "retry".into(),
+            text: "try again".into(),
+            ..ev_store::notify::Action::default()
+        }],
+        ..ev_store::notify::Notification::default()
+    };
+    app.notifications.set(&slot, Some(offer)).unwrap();
+    let act = json!({"state":"failed","action":"retry","key":"b".repeat(32)});
+    let route = format!("/v1/notifications/session%2F{id}/act");
+    let response = send(route, act, Some("Ann")).await.unwrap();
+    assert_eq!(response.status(), 200);
+    // a command cannot name an author for any of them.
+    for command in [
+        json!({"type":"settings.change","effort":"low","author":{"name":"B"}}),
+        json!({"type":"meta.change","title":"c","author":{"name":"B"}}),
+        json!({"type":"planning.set","enabled":true,"author":{"name":"B"}}),
+        json!({"type":"input.discard","input":"x","author":{"name":"B"}}),
+        json!({"type":"goal.clear","author":{"name":"B"}}),
+    ] {
+        let response = send(uri.clone(), command.clone(), None).await.unwrap();
+        assert_eq!(response.status(), 400, "{command}");
+    }
+    let authors = |app: &App| {
+        let events = app.sessions.get(&id).unwrap().events();
+        ["settings", "meta", "planning", "input"].map(|kind| {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .map(|event| event[kind].get("author").cloned())
+                .collect::<Vec<_>>()
+        })
+    };
+    let ann = Some(json!({"name":"Ann"}));
+    let expected = [
+        vec![ann.clone(), None],
+        vec![ann.clone(), None],
+        vec![ann.clone(), None],
+        vec![ann],
+    ];
+    assert_eq!(authors(&app), expected);
+    // the journal reads back with them.
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let config = crate::Config::new(
+        root.path().join("state"),
+        root.path().join("home"),
+        root.path().into(),
+    );
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    assert_eq!(authors(&app), expected);
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;

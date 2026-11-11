@@ -112,7 +112,9 @@ pub(crate) fn command(call: &Call) -> Reply {
             input.author.clone_from(&call.author);
             session.submit(client, input)?;
         }
-        Command::Discard(discard) => session.discard(client, &discard.input)?,
+        Command::Discard(discard) => {
+            session.discard(client, &discard.input, call.author.clone())?;
+        }
         Command::Interrupt(interrupt) => {
             let turn = interrupt.expect.map(|expect| expect.turn);
             if turn.as_deref() == Some("") {
@@ -142,17 +144,20 @@ pub(crate) fn command(call: &Call) -> Reply {
             let change = MetaChange {
                 title: meta.title,
                 description: meta.description,
+                author: call.author.clone(),
                 ..MetaChange::default()
             };
             let expected = meta.expect.as_ref().map(|expect| &expect.title);
             session.set_meta_if_title(client, change, expected)?;
         }
-        Command::Planning(planning) => session.planning(client, planning.enabled)?,
-        Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
-        Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
-        Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
-        Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,
-        Command::GoalClear(_) => session.goal(client, json!({"action":"clear"}))?,
+        Command::Planning(planning) => {
+            session.planning(client, planning.enabled, call.author.clone())?;
+        }
+        Command::GoalSet(goal) => session.goal(client, goal_change(call, "set", &goal)?)?,
+        Command::GoalEdit(goal) => session.goal(client, goal_change(call, "edit", &goal)?)?,
+        Command::GoalPause(_) => session.goal(client, goal_change(call, "pause", &json!({}))?)?,
+        Command::GoalResume(_) => session.goal(client, goal_change(call, "resume", &json!({}))?)?,
+        Command::GoalClear(_) => session.goal(client, goal_change(call, "clear", &json!({}))?)?,
         Command::Project(project) => {
             // the manager decides under the lock of the session it loads,
             // which an unload in between can make another than `session`.
@@ -172,9 +177,17 @@ pub(crate) fn command(call: &Call) -> Reply {
         project: None,
     }))
 }
-fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {
+/// The goal change `fields` make as `action`, for the caller to name.
+pub(crate) fn goal_change(
+    call: &Call,
+    action: &str,
+    fields: &impl serde::Serialize,
+) -> Result<Value, ServerError> {
     let mut change = encode(fields)?;
     change["action"] = json!(action);
+    if let Some(author) = &call.author {
+        change["author"] = encode(author)?;
+    }
     Ok(change)
 }
 fn encode(fields: &impl serde::Serialize) -> Result<Value, ServerError> {
@@ -185,6 +198,7 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         provider: change.provider,
         model: change.model,
         effort: change.effort,
+        author: call.author.clone(),
     };
     if !change.provider.is_empty() {
         let mut settings = Settings::default();

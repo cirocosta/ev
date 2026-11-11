@@ -835,6 +835,7 @@ fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
         provider: args.get("provider").to_owned(),
         model: args.get("model").to_owned(),
         effort: args.get("effort").to_owned(),
+        ..Change::default()
     };
     if change == Change::default() {
         return Ok(());

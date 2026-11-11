@@ -106,6 +106,35 @@ fn a_repeated_goal_set_starts_one_goal() {
 }
 
 #[test]
+fn a_goal_change_records_who_made_it_and_reloads_with_it() {
+    let (root, manager, session) = goal_fixture();
+    let id = text(&session.info(), "id").to_owned();
+    let set =
+        json!({"action":"set","id":new_id(),"objective":"Run the check","author":{"name":"Ann"}});
+    session.goal("client", set.clone()).unwrap();
+    // a repeat by another person is the same request.
+    let mut again = set;
+    again["author"] = json!({"name":"Bo"});
+    session.goal("client", again).unwrap();
+    session.goal("client", json!({"action":"pause"})).unwrap();
+    let authors = |session: &Session| {
+        session
+            .events()
+            .iter()
+            .filter(|e| text(e, "type") == "goal")
+            .map(|e| e["goal"].get("author").cloned())
+            .collect::<Vec<_>>()
+    };
+    let expected = [Some(json!({"name":"Ann"})), None];
+    assert_eq!(authors(&session), expected);
+    manager.shutdown().unwrap();
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    assert_eq!(authors(&restarted.get(&id).unwrap()), expected);
+    restarted.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_goal_retry_compares_the_original_objective_and_budget() {
     let (root, manager, session) = goal_fixture();
     let set = json!({"action":"set","id":new_id(),"objective":"Run the check","budget":2});

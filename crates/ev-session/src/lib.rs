@@ -1735,7 +1735,12 @@ impl Session {
             AppendClass::Normal,
         )
     }
-    pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
+    pub fn discard(
+        &self,
+        client: &str,
+        input_id: &str,
+        author: Option<ev_protocol::Author>,
+    ) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         // delivered or already discarded input makes a retry succeed.
@@ -1750,7 +1755,11 @@ impl Session {
             &mut owner,
             "discard",
             "discard",
-            json!({"input":input_id,"reason":"discarded by user"}),
+            serde_json::to_value(ev_protocol::Discard {
+                input: input_id.into(),
+                reason: "discarded by user".into(),
+                author,
+            })?,
             AppendClass::Normal,
         )
     }
@@ -1945,7 +1954,12 @@ impl Session {
         self.changed.notify_all();
         Ok(())
     }
-    pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
+    pub fn planning(
+        &self,
+        client: &str,
+        enabled: bool,
+        author: Option<ev_protocol::Author>,
+    ) -> Result<()> {
         self.verify_workspace()?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -1972,7 +1986,11 @@ impl Session {
             &mut owner,
             "planning",
             "planning",
-            json!({"enabled":enabled,"client":client}),
+            serde_json::to_value(ev_protocol::Planning {
+                enabled,
+                client: client.into(),
+                author,
+            })?,
             AppendClass::Normal,
         )
     }

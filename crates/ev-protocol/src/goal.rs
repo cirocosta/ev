@@ -84,6 +84,13 @@ pub struct VerdictUsage {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GoalChange {
+    /// Who changed the goal, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::event::lenient"
+    )]
+    pub author: Option<crate::Author>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     /// `set`, `edit`, `pause`, `resume`, `clear`, or `audit`.
