@@ -604,17 +604,19 @@ fn render(
                     if !top_level_newline(statement, index, continuation, holes, budget)? {
                         return None;
                     }
-                    while out.ends_with([' ', '\t', '\r']) {
+                    if continuation && out.ends_with('\\') {
+                        // remove only the escape pair, not real argument separators.
                         out.pop();
+                        wrapped = false;
+                    } else {
+                        while out.ends_with([' ', '\t', '\r']) {
+                            out.pop();
+                        }
+                        if !out.is_empty() && !out.ends_with(' ') {
+                            out.push(' ');
+                        }
+                        wrapped = true;
                     }
-                    // a line continuation disappears with the newline it escapes.
-                    if out.ends_with('\\') {
-                        out.pop();
-                    }
-                    if !out.is_empty() && !out.ends_with(' ') {
-                        out.push(' ');
-                    }
-                    wrapped = true;
                 }
                 ' ' | '\t' if wrapped => {}
                 _ => {
@@ -629,10 +631,9 @@ fn render(
     (!text.is_empty() && !text.contains('\n')).then_some(text)
 }
 
-/// Whether a line break at `offset` may become a space. Only a heredoc's first
-/// line break, an escaped break, and a break the grammar continues after an
-/// operator (inside a list or pipeline) qualify: any other break separates
-/// operations, and joining it would fabricate one.
+/// Whether a line break at `offset` may be removed or joined. An escaped
+/// break preserves existing token boundaries; heredoc and operator breaks
+/// can become spaces. Other breaks separate operations and must not be joined.
 fn top_level_newline(
     statement: Node,
     offset: usize,
@@ -770,7 +771,25 @@ mod tests {
         // a background `&` ends its statement: the next one follows with a space.
         assert_eq!(shown("echo one & echo two"), "echo one & echo two");
         assert_eq!(shown("sleep 1 &\ncargo test"), "sleep 1 & cargo test");
-        assert_eq!(shown("cargo test \\\n  --all"), "cargo test --all");
+        assert_eq!(shown("cargo test \\\n  --all"), "cargo test   --all");
+    }
+
+    #[test]
+    fn line_continuations_preserve_argument_boundaries() {
+        for (script, expected) in [
+            ("printf '%s' foo\\\nbar", "printf '%s' foobar"),
+            ("printf '%s' foo\\\n bar", "printf '%s' foo bar"),
+            ("printf '%s' foo\\\n\\ bar", "printf '%s' foo\\ bar"),
+            ("printf '%s' foo\\ \\\n bar", "printf '%s' foo\\  bar"),
+            ("printf '%s' foo \\\nbar", "printf '%s' foo bar"),
+            ("printf '%s' foo \\\n  bar", "printf '%s' foo   bar"),
+        ] {
+            assert_eq!(
+                preview(script).map(String::from),
+                Some(expected.to_string()),
+                "{script:?}"
+            );
+        }
     }
 
     #[test]
@@ -922,7 +941,7 @@ mod tests {
         assert_eq!(shown("GOOS=linux cargo test"), "GOOS=linux cargo test");
         assert_eq!(
             shown("LONG_ENVIRONMENT=literal cargo \\\n  test --all"),
-            "env(1) · cargo test --all"
+            "env(1) · cargo   test --all"
         );
         let text = shown(&format!(
             "LONG_ENVIRONMENT=literal cargo test {}",
