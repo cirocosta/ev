@@ -1024,6 +1024,40 @@ async fn create_and_replay_preserve_cursor_contract() {
     assert!(frames[1].get("seq").is_none());
 }
 #[tokio::test]
+async fn a_stream_names_who_follows_by_the_request() {
+    let (root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    let _ = request(app.clone(), "POST", "/v1/sessions", &body).await;
+    let follow = |user: Option<&'static str>| {
+        let mut request = Request::builder()
+            .uri(format!("/v1/sessions/{id}/events"))
+            .header("X-Ev-Client", "test");
+        if let Some(user) = user {
+            request = request.header("X-Ev-User", user);
+        }
+        crate::router(app.clone()).oneshot(request.body(Body::empty()).unwrap())
+    };
+    // the streams stay open until the server shuts down.
+    let named = follow(Some("Jos%C3%A9")).await.unwrap();
+    let unnamed = follow(None).await.unwrap();
+    app.shutdown.send_replace(true);
+    let live = |response: Response| async move {
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let frames: Vec<Value> = bytes
+            .split(|b| *b == b'\n')
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::from_slice(s).unwrap())
+            .collect();
+        frames
+            .into_iter()
+            .find(|frame| frame["type"] == "live")
+            .unwrap()
+    };
+    assert_eq!(live(named).await["live"]["people"], json!(["José"]));
+    assert_eq!(live(unnamed).await["live"]["people"], json!(["José"]));
+}
+#[tokio::test]
 async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
     let (root, app) = fixture(true);

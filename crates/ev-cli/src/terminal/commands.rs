@@ -7,7 +7,7 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /who, /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
 /// warns: the catalog lists what ev knows, not all a provider takes, such as
@@ -169,7 +169,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
+            ["/model" | "/provider" | "/effort" | "/help" | "/who" | "/quit" | "/exit"]
         );
         // what only reads waits for an approval, which takes every line but
         // /fork. at a question, a leading space says the line is its reply.
@@ -424,10 +424,18 @@ impl Ui<'_> {
         Ok(())
     }
 
+    /// Who follows the session now, and who has written in it.
+    pub(super) fn who(&self) -> String {
+        let here = self.here.as_deref().unwrap_or_default().join(", ");
+        let wrote = self.state.authors().join(", ");
+        format!("ev: here: {here}\nev: wrote: {wrote}")
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] => self.print(HELP)?,
+            ["/who"] => self.print(&self.who())?,
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();

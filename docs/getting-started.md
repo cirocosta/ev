@@ -184,6 +184,7 @@ model. Start the line with a space to send it as text instead.
 | Command | Effect |
 | --- | --- |
 | `/help` | Lists keys and commands. |
+| `/who` | Shows who follows the session now, and who has written in it; see [Work in a session with other people](#work-in-a-session-with-other-people). |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
@@ -231,6 +232,15 @@ To set the name once, export `EV_USER`, or add `"user": "Alice"` to
 `settings.json` in the ev home directory (`~/.ev`). `--user` overrides
 `EV_USER`, which overrides the setting. A blank `EV_USER` or setting means
 the default. A name is at most 64 bytes on one line, without brackets.
+The terminal says when another person attaches or detaches, as
+`ev: Bob joined` and `ev: Bob left`, and `/who` shows who is here and who
+wrote:
+
+```text
+ev: here: Alice, Bob
+ev: wrote: Alice, Bob, Carol
+```
+
 The terminal does not echo what you settle yourself. If someone settles
 an approval or a question first, your answer is dropped, and the line
 `ev: approved by Alice` tells you who did.

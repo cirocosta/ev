@@ -209,6 +209,7 @@ instead of following the event stream.
 | `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
 | `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
 | `watchers`, `shells` | The number of open event streams and of running shells. |
+| `people` | The names of the people who wrote in the session, in the order they first did. Present only once there are several. |
 
 Other fields appear when they apply, such as `goal`, `plan`, `parent`,
 `fork`, `archive`, and `repo`. Ignore fields that you do not know. The
@@ -276,6 +277,15 @@ effect. The first settlement is recorded. A second one with the same
 content succeeds; one with other content answers `409` with code
 `conflict`.
 
+A stream says who follows it by the same `X-Ev-User` header. When the set
+of names changes, because a named person's first stream opens or their last
+one closes, every follower gets a `presence` frame,
+`{"type":"presence","presence":{"people":["Alice","Bob"]}}`, with the whole
+set. It has no `seq` and is never stored. A stream without a name is not
+listed. Only a session that is loaded tells who follows it: the `live`
+frame of an unloaded session has no `people`, and no `presence` frame
+arrives until the session loads and the stream attaches again.
+
 ## Accepted is not completed
 
 A command returns as soon as the server records it. The work that it
@@ -330,13 +340,15 @@ Each line has a `type` and a `time`. Two kinds of line arrive:
 | Kind | Has `seq` | Types | Use |
 | --- | --- | --- | --- |
 | Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
-| Frame | No | `live`, `text`, `status`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
+| Frame | No | `live`, `text`, `status`, `child.activity`, `presence`, `ping` | Transient state. Never stored, never replayed. |
 
 After the replay, the server sends one `live` frame with the current
 `status.activity` and `text` (the model output streamed so
 far in the running turn). `text` frames then carry `turn`, `offset`, and
 `delta` as the model writes; the finished text arrives as a `message`
-record. The server sends a `ping` frame every 15 seconds; the official client treats
+record. When people follow the session, the `live` frame also has `people`:
+the sorted names of those whose streams are open, yours included; it is
+absent when no open stream names a person. The server sends a `ping` frame every 15 seconds; the official client treats
 45 seconds of silence as a lost connection.
 
 To resume, keep the highest `seq` you have processed and reconnect with

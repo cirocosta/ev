@@ -120,7 +120,9 @@ fn bench_server_stream_open() {
         let samples = perf::repeat(2, 5, budget, || {
             let timer = Timer::start();
             let received = rt.block_on(async {
-                let response = super::events(app.clone(), id.clone(), 0).await.unwrap();
+                let response = super::events(app.clone(), id.clone(), 0, None)
+                    .await
+                    .unwrap();
                 replayed(response.into_body(), bytes.len()).await
             });
             let sample = timer.stop();
@@ -186,7 +188,9 @@ fn unloaded(
         }
         let timer = Timer::start();
         let received = rt.block_on(async {
-            let response = super::events(app.clone(), id.to_owned(), 0).await.unwrap();
+            let response = super::events(app.clone(), id.to_owned(), 0, None)
+                .await
+                .unwrap();
             replayed(response.into_body(), journal).await
         });
         let sample = timer.stop();

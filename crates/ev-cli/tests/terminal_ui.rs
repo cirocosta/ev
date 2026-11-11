@@ -323,8 +323,13 @@ def people():
     wait(lambda: session(id)['status'] == 'idle', 'idle')
     bob_master, bob_slave, bob_raw = terminal()
     screens[bob_master] = bob_raw
+    joined = len(raw)
     bob = client('resume', '--user', 'Bob', id, tty=bob_slave)
     wait(lambda: '> first question' in text(0, bob_raw), 'bob replayed the session')
+    # alice is told bob came; nobody is told about themselves.
+    wait(lambda: 'ev: Bob joined' in text(joined), 'alice told bob joined')
+    assert 'joined' not in text(0, bob_raw), text(0, bob_raw)
+    assert 'Alice joined' not in text(joined), text(joined)
     # bob's first input: alice sees his name and the notice, the model his name in brackets.
     mark, bob_mark = len(raw), len(bob_raw)
     enter(b'bob says hello', 'fixture-answer', bob_master, bob_raw)
@@ -353,9 +358,15 @@ def people():
     wait(lambda: session(id)['status'] == 'idle', 'idle after interrupt')
     ends = [e['turn_end'] for e in journal(id) if e['type'] == 'turn.end']
     assert ends[-1]['by']['name'] == 'Bob' and all('by' not in e for e in ends[:-1]), ends
-    for who, tty in ((alice, master), (bob, bob_master)):
-        os.write(tty, b'/quit\r')
-        ended(who, 'quit')
+    enter(b'/who', 'ev: wrote: Alice, Bob')
+    assert 'ev: here: Alice, Bob' in text(joined), text(joined)
+    # bob detaches with ctrl-d; alice is told.
+    left = len(raw)
+    os.write(bob_master, b'\x04')
+    ended(bob, 'bob detaches')
+    wait(lambda: 'ev: Bob left' in text(left), 'alice told bob left')
+    os.write(master, b'/quit\r')
+    ended(alice, 'quit')
     os.close(bob_master)
     os.close(bob_slave)
 

@@ -252,7 +252,7 @@ Subscribers follow with `GET /v1/sessions/{id}/events?after=N`, handled in
 [stream.rs](../crates/ev-server/src/stream.rs). The response is
 newline-delimited JSON: first the journal lines after cursor `N`, byte for
 byte as stored, then one `live` frame with the activity and partial text, then each new record as it is published. Live frames
-(`status`, `text`, `live`, `ping`, `child.activity`) have no
+(`status`, `text`, `live`, `ping`, `child.activity`, `presence`) have no
 `seq`, are never stored, and may be missed. A quiet stream carries a
 `ping` every 15 seconds. Each subscriber has a queue of 1024 frames. The
 session drops a subscriber whose queue cannot take a journal record, and

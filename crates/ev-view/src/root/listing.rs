@@ -309,6 +309,7 @@ mod tests {
             question: None,
             jev: None,
             goal: None,
+            people: Vec::new(),
         }
     }
 

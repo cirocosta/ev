@@ -88,7 +88,7 @@ pub(crate) fn events(call: Call) -> Pending {
     Box::pin(async move {
         let after = call.after()?;
         let id = call.params.into_iter().next().unwrap_or_default();
-        crate::stream::events(call.app, id, after).await
+        crate::stream::events(call.app, id, after, call.author).await
     })
 }
 

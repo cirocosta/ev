@@ -1265,6 +1265,8 @@ struct Inner {
     journal: Journal,
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
+    /// The people the last presence frame or live frame named.
+    people: Vec<String>,
     cancel: Option<Arc<AtomicBool>>,
     /// Who interrupted the running turn, for its end to name.
     interrupter: Option<ev_protocol::Author>,
@@ -1356,6 +1358,8 @@ impl std::ops::Deref for Published {
 struct Subscriber {
     sender: SyncSender<Published>,
     passive: bool,
+    /// Who follows through it, when it says.
+    person: Option<String>,
 }
 #[cfg(test)]
 impl Subscriber {
@@ -1364,6 +1368,7 @@ impl Subscriber {
         Self {
             sender: flume::bounded(1).0,
             passive: false,
+            person: None,
         }
     }
 }
@@ -1395,9 +1400,15 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
             let mut owner = lock(&session.inner);
-            owner.subscribers.remove(&self.id);
+            let named = owner
+                .subscribers
+                .remove(&self.id)
+                .is_some_and(|subscriber| subscriber.person.is_some());
             if !self.passive {
                 owner.active = std::time::Instant::now();
+            }
+            if named {
+                session.announce_people(&mut owner);
             }
             session.summary_changed();
         }
@@ -1423,6 +1434,7 @@ impl Session {
                 state: AuthoritativeState::default(),
                 journal,
                 subscribers: HashMap::new(),
+                people: Vec::new(),
                 next_subscriber: 0,
                 cancel: None,
                 interrupter: None,
@@ -1571,14 +1583,25 @@ impl Session {
         self.generation.fetch_add(1, Ordering::Release);
     }
     pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
-        self.subscribe_as(after, false)
+        self.subscribe_as(after, false, None)
     }
     /// Subscribe without keeping the session loaded or counting as
     /// activity: an unload ends the subscription, after its queued frames.
-    pub fn subscribe_passive(self: &Arc<Self>, after: u64) -> Result<Subscription> {
-        self.subscribe_as(after, true)
+    /// `person` is who follows, when known: followers are told who is
+    /// here.
+    pub fn subscribe_passive(
+        self: &Arc<Self>,
+        after: u64,
+        person: Option<&ev_protocol::Author>,
+    ) -> Result<Subscription> {
+        self.subscribe_as(after, true, person.map(|author| author.name.clone()))
     }
-    fn subscribe_as(self: &Arc<Self>, after: u64, passive: bool) -> Result<Subscription> {
+    fn subscribe_as(
+        self: &Arc<Self>,
+        after: u64,
+        passive: bool,
+        person: Option<String>,
+    ) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
         // a passive subscriber of a stopping session attaches again once
         // it unloads; a closed session still replays.
@@ -1602,13 +1625,25 @@ impl Session {
         let (sender, receiver) = flume::bounded(1024);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
-        owner.subscribers.insert(id, Subscriber { sender, passive });
-        self.summary_changed();
-        let live = frame(
-            "live",
-            "live",
-            json!({"status":{"activity":owner.activity},"text":owner.partial}),
+        let named = person.is_some();
+        owner.subscribers.insert(
+            id,
+            Subscriber {
+                sender,
+                passive,
+                person,
+            },
         );
+        self.summary_changed();
+        let mut live = json!({"status":{"activity":owner.activity},"text":owner.partial});
+        // computed when a named stream opens or closes, never per frame.
+        if named {
+            self.announce_people(&mut owner);
+        }
+        if !owner.people.is_empty() {
+            live["people"] = json!(owner.people);
+        }
+        let live = frame("live", "live", live);
         let next = owner.journal.len() as u64;
         drop(owner);
         Ok(Subscription {
@@ -2203,6 +2238,23 @@ impl Session {
             }));
         }
     }
+    /// Tell the followers who is here when the people with a named stream
+    /// open differ from the last time.
+    fn announce_people(&self, owner: &mut Inner) {
+        let mut people: Vec<String> = owner
+            .subscribers
+            .values()
+            .filter_map(|subscriber| subscriber.person.clone())
+            .collect();
+        people.sort();
+        people.dedup();
+        if people == owner.people {
+            return;
+        }
+        owner.people = people;
+        let presence = frame("presence", "presence", json!({"people":owner.people}));
+        self.broadcast(owner, presence);
+    }
     /// Publish a transient frame, encoded once for every subscriber.
     fn broadcast(&self, owner: &mut Inner, frame: Value) {
         if owner.subscribers.is_empty() {
@@ -2235,6 +2287,8 @@ impl Session {
         });
         if owner.subscribers.len() != subscribers {
             self.summary_changed();
+            // a follower that fell behind may have been the last of a person.
+            self.announce_people(owner);
         }
     }
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
@@ -2921,6 +2975,10 @@ fn summarize(state: &AuthoritativeState, watchers: usize, activity: &str, auditi
     object.insert("updated".into(), json!(state.updated));
     object.insert("created".into(), json!(state.created));
     object.insert("watchers".into(), json!(watchers));
+    // a session of one summarizes as it always did.
+    if state.view.authors().len() > 1 {
+        object.insert("people".into(), json!(state.view.authors()));
+    }
     // only a loaded session runs shells; `info` counts its own.
     object.insert("shells".into(), json!(0));
     object.insert("source_seq".into(), json!(state.view.source_seq()));

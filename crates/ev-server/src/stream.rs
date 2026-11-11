@@ -30,12 +30,19 @@ impl Source {
         }
     }
 }
-pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response, ServerError> {
+pub(crate) async fn events(
+    app: App,
+    id: String,
+    after: u64,
+    person: Option<ev_protocol::Author>,
+) -> Result<Response, ServerError> {
     let sessions = app.sessions.clone();
     let attach_id = id.clone();
+    let attaching = person.clone();
     let attached =
-        tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after)).await??;
-    Ok(follow(app, id, attached))
+        tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after, attaching.as_ref()))
+            .await??;
+    Ok(follow(app, id, attached, person))
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
@@ -98,7 +105,12 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Respon
 /// a loaded session's frames until an unload ends its subscription, read
 /// an unloaded one's records from its journal and wait for it to load,
 /// and attach again from the cursor after the records sent each time.
-fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
+fn follow(
+    app: App,
+    id: String,
+    attached: ev_session::Attached,
+    person: Option<ev_protocol::Author>,
+) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
@@ -177,8 +189,11 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             }
             let sessions = app.sessions.clone();
             let attach_id = id.clone();
-            attached = match tokio::task::spawn_blocking(move || sessions.attach(&attach_id, next))
-                .await
+            let attaching = person.clone();
+            attached = match tokio::task::spawn_blocking(move || {
+                sessions.attach(&attach_id, next, attaching.as_ref())
+            })
+            .await
             {
                 Ok(Ok(attached)) => attached,
                 // the client attaches again and learns why.

@@ -71,7 +71,7 @@ fn follow(
     };
     loop {
         let stopping = stop.load(Ordering::Acquire);
-        let attached = match manager.attach(id, followed.next) {
+        let attached = match manager.attach(id, followed.next, None) {
             Ok(attached) => attached,
             Err(error) if error.code == ErrorCode::Unavailable => continue,
             Err(error) => panic!("attach: {error}"),
@@ -119,18 +119,18 @@ fn follow(
 fn a_viewer_reads_a_settled_session_without_loading_it() {
     let (root, manager, id) = unloaded();
     let journal = fs::read(manager.path(&id)).unwrap();
-    let Attached::Dormant(dormant) = manager.attach(&id, 0).unwrap() else {
+    let Attached::Dormant(dormant) = manager.attach(&id, 0, None).unwrap() else {
         panic!("a settled session loaded");
     };
     assert_eq!(dormant.replay, journal);
     assert_eq!(dormant.next, lines(&journal).len() as u64);
     assert!(!lock(&manager.sessions).contains_key(&id));
     // from a cursor, and past the end.
-    let Attached::Dormant(tail) = manager.attach(&id, 2).unwrap() else {
+    let Attached::Dormant(tail) = manager.attach(&id, 2, None).unwrap() else {
         panic!("a settled session loaded");
     };
     assert_eq!(tail.replay, lines(&journal)[2..].concat());
-    let error = manager.attach(&id, dormant.next + 1).err().unwrap();
+    let error = manager.attach(&id, dormant.next + 1, None).err().unwrap();
     assert_eq!(error.code, ErrorCode::Cursor);
     // a load signals the viewer, which then subscribes from its cursor.
     let session = manager.get(&id).unwrap();
@@ -139,7 +139,7 @@ fn a_viewer_reads_a_settled_session_without_loading_it() {
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
     session.set_meta("client", title(1)).unwrap();
-    let Attached::Live(live) = manager.attach(&id, dormant.next).unwrap() else {
+    let Attached::Live(live) = manager.attach(&id, dormant.next, None).unwrap() else {
         panic!("a loaded session attached dormant");
     };
     assert_eq!(lines(&live.replay).len(), 1);
@@ -174,7 +174,7 @@ fn an_unsettled_session_loads_and_recovers_on_attach() {
     fs::create_dir(&crashed).unwrap();
     fs::copy(manager.path(&id), crashed.join(format!("{id}.jsonl"))).unwrap();
     let restarted = Manager::open(private_config(crashed.clone())).unwrap();
-    let Attached::Live(live) = restarted.attach(&id, 0).unwrap() else {
+    let Attached::Live(live) = restarted.attach(&id, 0, None).unwrap() else {
         panic!("an unsettled session attached dormant");
     };
     let replayed: Vec<Value> = lines(&live.replay)
@@ -344,7 +344,7 @@ fn deleting_a_session_wakes_its_waiting_viewers() {
     manager.shutdown().unwrap();
     // after a restart the closed session is not loaded.
     let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
-    let Attached::Dormant(dormant) = manager.attach(&id, 0).unwrap() else {
+    let Attached::Dormant(dormant) = manager.attach(&id, 0, None).unwrap() else {
         panic!("a settled session loaded");
     };
     manager.delete(&id).unwrap();
@@ -352,14 +352,14 @@ fn deleting_a_session_wakes_its_waiting_viewers() {
         .changed
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
-    let error = manager.attach(&id, dormant.next).err().unwrap();
+    let error = manager.attach(&id, dormant.next, None).err().unwrap();
     assert_eq!(error.code, ErrorCode::NotFound);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
 fn dormant(manager: &Manager, id: &str, after: u64) -> Dormant {
-    match manager.attach(id, after).unwrap() {
+    match manager.attach(id, after, None).unwrap() {
         Attached::Dormant(dormant) => dormant,
         Attached::Live(_) => panic!("a settled unloaded session attached live"),
     }
@@ -457,7 +457,7 @@ fn a_load_in_either_attach_window_reaches_the_viewer_once() {
         first.changed.recv_timeout(Duration::from_secs(5)).unwrap();
         lock(&writer).take().unwrap().join().unwrap();
         *lock(&manager.dormancy.hook) = None;
-        let Attached::Live(live) = manager.attach(&id, first.next).unwrap() else {
+        let Attached::Live(live) = manager.attach(&id, first.next, None).unwrap() else {
             panic!("the loaded session attached dormant");
         };
         let mut followed = Followed::default();
@@ -608,7 +608,7 @@ fn a_passive_subscriber_coming_and_going_is_not_activity() {
     let (root, manager, id) = unloaded();
     let session = manager.get(&id).unwrap();
     let before = lock(&session.inner).active;
-    let passive = session.subscribe_passive(0).unwrap();
+    let passive = session.subscribe_passive(0, None).unwrap();
     drop(passive);
     assert_eq!(lock(&session.inner).active, before);
     drop(session);
@@ -660,6 +660,76 @@ fn viewers_far_behind_read_from_a_sparse_mark_what_a_full_read_returns() {
         }
     }
     restarted.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn followers_are_told_who_is_here() {
+    let (root, manager, id) = unloaded();
+    let session = manager.get(&id).unwrap();
+    let person = |name: &str| ev_protocol::Author::named(name).unwrap();
+    let (ann, bo) = (person("Ann"), person("Bo"));
+    let people = |subscription: &Subscription| {
+        std::iter::from_fn(|| subscription.receiver.try_recv().ok())
+            .filter(|frame| frame["type"] == "presence")
+            .map(|frame| frame["presence"]["people"].clone())
+            .collect::<Vec<_>>()
+    };
+    let first = session.subscribe_passive(0, ann.as_ref()).unwrap();
+    assert_eq!(first.live["live"]["people"], json!(["Ann"]));
+    let second = session.subscribe_passive(0, bo.as_ref()).unwrap();
+    assert_eq!(second.live["live"]["people"], json!(["Ann", "Bo"]));
+    // a stream with no name, and a second one of Ann's, change nothing.
+    let unnamed = session.subscribe_passive(0, None).unwrap();
+    let again = session.subscribe_passive(0, ann.as_ref()).unwrap();
+    assert_eq!(unnamed.live["live"]["people"], json!(["Ann", "Bo"]));
+    drop((unnamed, again));
+    assert_eq!(
+        people(&first),
+        [json!(["Ann"]), json!(["Ann", "Bo"])],
+        "the frame of Ann's own stream, then Bo's arrival"
+    );
+    drop(second);
+    assert_eq!(people(&first), [json!(["Ann"])]);
+    // a stream with no name hears who is here, and who left.
+    let unnamed = session.subscribe_passive(0, None).unwrap();
+    assert_eq!(unnamed.live["live"]["people"], json!(["Ann"]));
+    drop(first);
+    assert_eq!(people(&unnamed), [json!([])]);
+    drop(unnamed);
+    let alone = session.subscribe_passive(0, None).unwrap();
+    assert!(alone.live["live"].get("people").is_none());
+    drop((alone, session));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_listing_names_people_only_among_several_and_keeps_them_unloaded() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let say = |name: &str| {
+        let mut input = input("hello");
+        input.author = ev_protocol::Author::named(name).unwrap();
+        session.submit("client", input).unwrap();
+        done(&session);
+    };
+    say("Ann");
+    say("Ann");
+    assert!(manager.describe(&id).unwrap().get("people").is_none());
+    say("Bo");
+    assert_eq!(
+        manager.describe(&id).unwrap()["people"],
+        json!(["Ann", "Bo"])
+    );
+    drop(session);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    assert_eq!(
+        manager.describe(&id).unwrap()["people"],
+        json!(["Ann", "Bo"])
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

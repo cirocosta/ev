@@ -163,6 +163,8 @@ struct Ui<'a> {
     settings: ev_protocol::Settings,
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
+    /// Who follows the session, as the last live or presence frame said.
+    here: Option<Vec<String>>,
     streamed: ev_protocol::Streamed,
     last_message: u64,
     fork_attempt: Option<ForkAttempt>,
@@ -338,6 +340,7 @@ impl<'a> Ui<'a> {
             planning: false,
             settings: ev_protocol::Settings::default(),
             sent_provider: None,
+            here: None,
             streamed: ev_protocol::Streamed::default(),
             last_message: 0,
             fork_attempt: None,
@@ -748,6 +751,7 @@ impl<'a> Ui<'a> {
         self.session = session;
         self.settings = ev_protocol::Settings::default();
         self.sent_provider = None;
+        self.here = None;
         self.streamed = ev_protocol::Streamed::default();
         self.print(&format!(
             "ev session {} | {}",
@@ -826,6 +830,9 @@ impl<'a> Ui<'a> {
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
         if let Some(live) = live {
             self.activity.clone_from(&live.status.activity);
+            // a stream that attaches again, as after the session unloaded,
+            // learns who is here anew: no one came or went by that alone.
+            self.here = Some(live.people.clone());
         }
         // a stream sends a live frame after each replay; the first one
         // shows what waits for an answer, and later events show the rest.
@@ -841,6 +848,33 @@ impl<'a> Ui<'a> {
         }
         if let Some(prompt) = self.initial.take() {
             self.submit(&prompt, "queue")?;
+        }
+        Ok(())
+    }
+
+    /// Say who else joined or left since the last frame; the first one
+    /// only sets who is here.
+    fn presence(&mut self, here: &[String]) -> Result<()> {
+        let before = self.here.replace(here.to_vec());
+        for line in replay::arrivals(before.as_deref().unwrap_or(here), here) {
+            self.print(&line)?;
+        }
+        Ok(())
+    }
+
+    /// Show what a child's tool did: a failure as a line, else as activity.
+    fn child_activity(&mut self, activity: Option<Box<ev_protocol::ChildActivity>>) -> Result<()> {
+        if self.live
+            && let Some(activity) = activity
+        {
+            if activity.failed {
+                self.print_block(&feed::Block::new(
+                    feed::Kind::Detail,
+                    feed::block("!", &replay::child_activity(&activity)),
+                ))?;
+            } else {
+                self.activity = replay::child_activity(&activity);
+            }
         }
         Ok(())
     }
@@ -876,6 +910,9 @@ impl<'a> Ui<'a> {
                 }
             }
             TYPE_LIVE => self.go_live(event.live.as_deref())?,
+            ev_protocol::TYPE_PRESENCE => {
+                self.presence(&event.presence.unwrap_or_default().people)?;
+            }
             TYPE_TURN_START => {
                 if !self.live {
                     self.replay.turn();
@@ -911,20 +948,7 @@ impl<'a> Ui<'a> {
                 let author = event.answer.as_deref().and_then(|a| a.author.as_ref());
                 self.settled(Some("answered"), author)?;
             }
-            ev_protocol::TYPE_CHILD_ACTIVITY => {
-                if self.live
-                    && let Some(activity) = event.child_activity
-                {
-                    if activity.failed {
-                        self.print_block(&feed::Block::new(
-                            feed::Kind::Detail,
-                            feed::block("!", &replay::child_activity(&activity)),
-                        ))?;
-                    } else {
-                        self.activity = replay::child_activity(&activity);
-                    }
-                }
-            }
+            ev_protocol::TYPE_CHILD_ACTIVITY => self.child_activity(event.child_activity)?,
             "status" => {
                 if let Some(status) = event.status {
                     self.activity = status.activity;

@@ -244,6 +244,9 @@ pub struct SessionInfo {
     /// The session's goal, `auditing` while Jev judges its last turn.
     #[serde(default)]
     pub goal: Option<ev_protocol::Goal>,
+    /// The people who wrote in the session, when there are several.
+    #[serde(default)]
+    pub people: Vec<String>,
 }
 
 impl SessionInfo {

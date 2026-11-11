@@ -45,6 +45,7 @@ impl Head {
                     | "partial"
                     | "state"
                     | "child.activity"
+                    | "presence"
             ),
             close: kind == TYPE_CLOSE,
         }
@@ -592,6 +593,11 @@ mod frame_tests {
         let (signal, head) = signal_frame(br#"{"type":"ping"}"#).unwrap();
         assert_eq!(signal, Signal::KeepAlive);
         assert!(head.live && head.seq == 0);
+        let (_, head) = signal_frame(
+            br#"{"type":"presence","presence":{"people":["Ann"]},"time":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(head.live);
         let (signal, _) = signal_frame(br#"{"seq":4,"type":"message","time":1}"#).unwrap();
         assert!(matches!(signal, Signal::Unreadable(4, _)));
         for frame in [

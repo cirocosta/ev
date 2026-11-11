@@ -217,7 +217,7 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
     drop(subscription);
     drop(session);
     wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
-    let Attached::Dormant(dormant) = manager.attach(&id, 0).unwrap() else {
+    let Attached::Dormant(dormant) = manager.attach(&id, 0, None).unwrap() else {
         panic!("the unloaded session attached live");
     };
     assert_eq!(dormant.replay, fs::read(&path).unwrap());
@@ -771,7 +771,7 @@ fn a_group_torn_by_a_crash_keeps_its_whole_records_for_viewers_and_loads() {
         .write_all(format!("{whole}{torn}").as_bytes())
         .unwrap();
     // a viewer reads the whole records, synced first, and stops at the tear.
-    let Attached::Dormant(dormant) = manager.attach(&id, last).unwrap() else {
+    let Attached::Dormant(dormant) = manager.attach(&id, last, None).unwrap() else {
         panic!("the unloaded session attached live");
     };
     assert_eq!(dormant.replay, whole.as_bytes());

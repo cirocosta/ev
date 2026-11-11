@@ -126,7 +126,9 @@ that started this one as a subagent, or `-`; see
 [Subagents](subagents.md). `UPDATED` is in your local time zone,
 as month-day and hour:minute. Within a machine, the most recently updated
 session comes first. `TITLE` is the session's title, or else the first
-line of its first input.
+line of its first input. Once several people have written in a session,
+their names follow the title in one more column, such as `Alice, Bob`; a
+long list shows the first three and `+N`.
 
 | Flag | Effect |
 | --- | --- |

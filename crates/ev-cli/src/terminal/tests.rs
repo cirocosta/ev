@@ -797,6 +797,43 @@ fn losing_a_race_to_settle_leaves_no_retry_and_says_nothing() {
 }
 
 #[test]
+fn others_joining_and_leaving_are_told_and_who_is_here_is_kept() {
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    ev_client::set_user("Ann");
+    assert_eq!(
+        replay::arrivals(&names(&["Ann"]), &names(&["Ann", "Bob"])),
+        ["ev: Bob joined"]
+    );
+    assert_eq!(
+        replay::arrivals(&names(&["Ann", "Bob"]), &names(&["Bob"])),
+        Vec::<String>::new(),
+        "never for yourself"
+    );
+    assert_eq!(
+        replay::arrivals(&names(&["Ann", "Bob"]), &names(&["Ann", "Cy"])),
+        ["ev: Cy joined", "ev: Bob left"]
+    );
+    ev_client::set_user("");
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let frame = |kind: &str, body: serde_json::Value| -> Event {
+        serde_json::from_value(serde_json::json!({
+            "time": "2026-10-23T00:00:00Z", "type": kind, kind: body,
+        }))
+        .unwrap()
+    };
+    ui.event(frame("live", serde_json::json!({"people":["Ann"]})))
+        .unwrap();
+    ui.event(frame(
+        "presence",
+        serde_json::json!({"people":["Ann","Bob"]}),
+    ))
+    .unwrap();
+    assert_eq!(ui.here.as_deref(), Some(&names(&["Ann", "Bob"])[..]));
+    assert_eq!(ui.who(), "ev: here: Ann, Bob\nev: wrote: ");
+}
+
+#[test]
 fn a_session_names_its_people_only_among_several() {
     let app = test_app();
     let mut ui = test_ui(&app);

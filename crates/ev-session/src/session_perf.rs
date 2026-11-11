@@ -754,7 +754,7 @@ fn bench_server_dormant_attach() {
     while manager.unload_idle(Duration::ZERO).is_empty() {}
     let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
         let timer = Timer::start();
-        let attached = manager.attach(&id, count).unwrap();
+        let attached = manager.attach(&id, count, None).unwrap();
         let sample = timer.stop();
         assert!(matches!(attached, Attached::Dormant(_)));
         sample
@@ -771,7 +771,7 @@ fn bench_server_dormant_attach() {
         let after = count * percent / 100;
         let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
             let timer = Timer::start();
-            let attached = manager.attach(&id, after).unwrap();
+            let attached = manager.attach(&id, after, None).unwrap();
             let sample = timer.stop();
             let Attached::Dormant(dormant) = attached else {
                 panic!("a settled unloaded session attached live");

@@ -198,7 +198,12 @@ impl Manager {
     /// Follow session `id` after cursor `after` without loading it when it
     /// is settled; an unsettled session loads, so recovery and resumed
     /// work record what they must, as before.
-    pub fn attach(&self, id: &str, after: u64) -> Result<Attached> {
+    pub fn attach(
+        &self,
+        id: &str,
+        after: u64,
+        person: Option<&ev_protocol::Author>,
+    ) -> Result<Attached> {
         validate_id(id)?;
         for _ in 0..ATTEMPTS {
             if self.stopped.load(Ordering::Acquire) {
@@ -213,7 +218,7 @@ impl Manager {
                     Err(Reload::Load) => self.get(id)?,
                 },
             };
-            match session.subscribe_passive(after) {
+            match session.subscribe_passive(after, person) {
                 Ok(subscription) => return Ok(Attached::Live(subscription)),
                 // unloading or stopping since the lookup.
                 Err(error) if error.code == ErrorCode::Closed => {}

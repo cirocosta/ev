@@ -1,9 +1,9 @@
 use ev_protocol::{Query, Reply};
 
 #[rustfmt::skip]
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 14] = [
     "/new", "/resume", "/close", "/provider", "/model", "/effort", "/fork",
-    "/plan", "/goal", "/voice", "/quit", "/exit", "/help",
+    "/plan", "/goal", "/voice", "/who", "/quit", "/exit", "/help",
 ];
 
 pub(super) fn approval(text: &str) -> Option<bool> {

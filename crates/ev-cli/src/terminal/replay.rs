@@ -200,6 +200,19 @@ pub(crate) fn is_me(name: &str) -> bool {
     ev_client::user().as_deref() == Some(name)
 }
 
+/// The lines that say who of `here` joined and who of `before` left,
+/// leaving out the person at this terminal.
+pub(crate) fn arrivals(before: &[String], here: &[String]) -> Vec<String> {
+    let others = |name: &&String| !is_me(name);
+    let joined = here.iter().filter(|name| !before.contains(name));
+    let left = before.iter().filter(|name| !here.contains(name));
+    joined
+        .filter(others)
+        .map(|name| format!("ev: {name} joined"))
+        .chain(left.filter(others).map(|name| format!("ev: {name} left")))
+        .collect()
+}
+
 /// How a turn that did not finish ended; an interrupt has no error to name.
 /// It names who interrupted only among `several` people.
 pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd, several: bool) -> String {

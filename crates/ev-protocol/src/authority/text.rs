@@ -148,6 +148,7 @@ fn decodes_alike(e: &Event) -> bool {
         text,
         live,
         child_activity,
+        presence,
     } = e;
     session.is_none()
         && project_association.is_none()
@@ -172,6 +173,7 @@ fn decodes_alike(e: &Event) -> bool {
         && text.is_none()
         && live.is_none()
         && child_activity.is_none()
+        && presence.is_none()
         && prompt
             .as_ref()
             .is_none_or(|p| p.tools.iter().all(|tool| canonical(tool.get())))

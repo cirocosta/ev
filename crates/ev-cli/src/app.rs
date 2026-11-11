@@ -440,7 +440,7 @@ impl App {
                 );
                 writeln!(
                     out,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
                     session.id,
                     single_line(&machine),
                     session
@@ -450,7 +450,13 @@ impl App {
                     single_line(&session.status),
                     crate::time::session(&session.updated),
                     single_line(&session.cwd),
-                    single_line(session.display_title())
+                    single_line(session.display_title()),
+                    // after the title, so a session of one keeps its columns.
+                    if session.people.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\t{}", people(&session.people))
+                    }
                 )?;
             }
         }
@@ -1350,6 +1356,31 @@ fn terminal_available() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+}
+
+/// The names that took part in a session, a few of them when many.
+fn people(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names
+        .iter()
+        .take(SHOWN)
+        .map(|name| single_line(name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().checked_sub(SHOWN) {
+        Some(more) if more > 0 => format!("{shown} +{more}"),
+        _ => shown,
+    }
+}
+
+#[cfg(test)]
+mod people_tests {
+    #[test]
+    fn a_long_list_of_people_is_cut() {
+        let names = |n: usize| (0..n).map(|i| format!("P{i}")).collect::<Vec<_>>();
+        assert_eq!(super::people(&names(2)), "P0, P1");
+        assert_eq!(super::people(&names(5)), "P0, P1, P2 +2");
+    }
 }
 
 #[cfg(test)]

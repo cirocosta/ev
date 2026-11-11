@@ -163,6 +163,7 @@ pub const TYPE_STATUS: &str = "status";
 pub const TYPE_TEXT: &str = "text";
 pub const TYPE_LIVE: &str = "live";
 pub const TYPE_PING: &str = "ping";
+pub const TYPE_PRESENCE: &str = "presence";
 
 // turn end statuses.
 pub const TURN_DONE: &str = "done";
@@ -281,6 +282,17 @@ pub struct Event {
     pub live: Option<Box<Live>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_activity: Option<Box<ChildActivity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Box<Presence>>,
+}
+
+/// Who follows a session right now. This frame carries no durable
+/// sequence; the live frame that ends a replay holds the same names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Presence {
+    /// The distinct names of the people with a stream open, sorted.
+    pub people: Vec<String>,
 }
 
 /// A child tool's bounded completion summary. This frame carries no durable
@@ -1604,6 +1616,9 @@ pub struct Live {
     pub status: Status,
     #[serde(default)]
     pub text: String,
+    /// The people with a stream open on the session, sorted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
 }
 
 /// The text a client has of the model call that streams: the live frame
