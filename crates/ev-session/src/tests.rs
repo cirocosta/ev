@@ -1394,13 +1394,15 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
         )
         .unwrap();
         done(&session);
-        let requests = lock(&script.requests);
-        let advertised = &requests[0]
+        // the log is let go before the shutdown: the turn of the input
+        // that waits may be about to write its request there.
+        let advertised = lock(&script.requests)[0]
             .tools
             .iter()
             .find(|t| t.name == "ask")
             .unwrap()
-            .parameters;
+            .parameters
+            .clone();
         assert_eq!(
             advertised["properties"]["questions"]["items"]["required"][0],
             "question"
