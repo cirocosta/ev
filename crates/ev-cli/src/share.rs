@@ -1,5 +1,10 @@
 //! `ev share`: lets another machine reach this server through a relay.
-use std::{io::Write as _, sync::OnceLock};
+use std::{
+    io::Write as _,
+    net::SocketAddr,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use ev_client::Client;
 
@@ -10,6 +15,7 @@ use crate::{
 };
 
 const USAGE: &str = "share takes [--relay URL] [ID|PREFIX|last], or --stop alone";
+const RELAY_FORM: &str = "--relay is https://HOST:PORT#PIN, as ev relay serve prints it";
 
 impl App {
     pub fn share(&self, input: &[String]) -> Result<()> {
@@ -27,6 +33,10 @@ impl App {
             return Err(Error::Usage(
                 "session ID is empty; give an ID, a unique prefix, or last".into(),
             ));
+        }
+        if args.has("relay") {
+            ev_relay::parse_relay(args.get("relay"))
+                .map_err(|reason| Error::Usage(format!("{RELAY_FORM}: {reason}")))?;
         }
         let client = self.paths.local(&self.client_id, true)?;
         if stop {
@@ -57,6 +67,21 @@ impl App {
 
 /// Runs the forwarders of links for the rest of the process.
 static FORWARDS: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+/// The links this process reached, each with its local address and peer.
+static LINKS: Mutex<Vec<(String, SocketAddr, Arc<ev_relay::Peer>)>> = Mutex::new(Vec::new());
+
+/// Tells the servers behind the links that this process leaves. Without
+/// it they would learn so by silence, and the other people seconds late.
+pub(crate) fn close_links() {
+    let peers = std::mem::take(&mut *LINKS.lock().unwrap());
+    if let Some(runtime) = FORWARDS.get() {
+        runtime.block_on(async {
+            for (_, _, peer) in &peers {
+                let _ = tokio::time::timeout(Duration::from_millis(500), peer.close()).await;
+            }
+        });
+    }
+}
 
 impl App {
     /// A client of the server behind `text`, a link: it talks to a local
@@ -73,18 +98,32 @@ impl App {
         });
         let token = link.token();
         let relay = link.relay.clone();
-        let addr =
-            runtime
-                .block_on(ev_relay::forward(link))
-                .map_err(|error| match error.kind() {
-                    std::io::ErrorKind::NotFound => Error::Message(
-                        "this link's server is not sharing right now (ask for a new link)".into(),
-                    ),
-                    std::io::ErrorKind::InvalidData => {
-                        Error::Message("this link does not match the server it reached".into())
-                    }
-                    _ => Error::Message(format!("cannot reach the relay at {relay}: {error}")),
-                })?;
+        // a command connects more than once; each time is the same peer.
+        let reached = LINKS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(known, ..)| known == text)
+            .map(|(_, addr, _)| *addr);
+        let addr = if let Some(addr) = reached {
+            addr
+        } else {
+            let (addr, peer) =
+                runtime
+                    .block_on(ev_relay::forward(link))
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::NotFound => Error::Message(
+                            "this link's server is not sharing right now (ask for a new link)"
+                                .into(),
+                        ),
+                        std::io::ErrorKind::InvalidData => {
+                            Error::Message("this link does not match the relay it names".into())
+                        }
+                        _ => Error::Message(format!("cannot reach the relay at {relay}: {error}")),
+                    })?;
+            LINKS.lock().unwrap().push((text.to_owned(), addr, peer));
+            addr
+        };
         Ok(Client::remote(
             &format!("http://{addr}"),
             &token,

@@ -1,36 +1,43 @@
-//! Sharing the server through a relay: it registers under a name only the
-//! link's holders know, and each tunnel that arrives runs TLS, then the
-//! network API, where the link's token admits the caller.
+//! Sharing the server through a relay: it binds a peer endpoint under a key
+//! of its own, and each stream that arrives runs the network API, where the
+//! link's token admits the caller.
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use ev_relay::{Identity, Link, dial::Registration};
+use ev_relay::{Link, Peer, key_id, new_key};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::{sync::watch, task::JoinHandle, task::JoinSet, time::timeout};
+use tokio::{
+    sync::oneshot,
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
 
 use crate::routes::{Call, Reply, done, json_response};
 use crate::{App, error::ServerError, network_router, transport, wait_shutdown};
 
-const MAX_TUNNELS: usize = 256;
-const HANDSHAKE: Duration = Duration::from_secs(10);
+const MAX_STREAMS: usize = 1024;
 const FILE: &str = "share.json";
 
 /// What `share.json` holds, which exists iff the server is sharing.
 #[derive(Serialize, Deserialize)]
 struct Saved {
+    /// `https://HOST:PORT#PIN`.
     relay: String,
     secret: String,
-    identity: String,
+    /// The endpoint's secret key: it keeps the id, and so every link.
+    key: String,
 }
 
 struct Running {
     relay: String,
     secret: [u8; 16],
-    identity: Arc<Identity>,
+    key: [u8; 32],
+    /// Dropping it stops the task, which closes every connection.
+    _stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
 
@@ -48,7 +55,7 @@ impl Share {
         }
     }
 
-    /// Waits for the relay task to close its tunnels, after shutdown.
+    /// Waits for the share task to close its connections, after shutdown.
     pub(crate) async fn finish(&self) {
         let task = self.running.lock().unwrap().take().map(|r| r.task);
         if let Some(task) = task {
@@ -57,23 +64,33 @@ impl Share {
     }
 }
 
-fn link(relay: &str, secret: [u8; 16], identity: &Identity, session: Option<String>) -> Link {
-    Link {
-        peer: None,
-        relay: relay.to_owned(),
-        secret,
-        fingerprint: identity.fingerprint().to_owned(),
-        session,
+fn start(app: &App, link: &Link, key: [u8; 32]) -> Running {
+    let mut served = app.clone();
+    served.trusted = false;
+    served.admission = None;
+    served.bearer = format!("Bearer {}", link.token()).into();
+    let (stop, stopped) = oneshot::channel();
+    Running {
+        relay: link.relay_url(),
+        secret: link.secret,
+        key,
+        _stop: stop,
+        task: tokio::spawn(run(served, link.clone(), key, stopped)),
     }
 }
 
-fn start(app: &App, link: &Link, identity: Arc<Identity>) -> JoinHandle<()> {
-    eprintln!("ev: sharing through {}", link.relay);
-    let mut app = app.clone();
-    app.trusted = false;
-    app.admission = None;
-    app.bearer = format!("Bearer {}", link.token()).into();
-    tokio::spawn(relay_loop(app, link.relay.clone(), link.key(), identity))
+/// A link to the server under `key`, with `secret` when the share has one.
+fn make_link(
+    relay: &str,
+    key: &[u8; 32],
+    secret: Option<[u8; 16]>,
+    session: Option<&str>,
+) -> Result<Link, ServerError> {
+    let mut link = Link::new(relay, key_id(key), session).map_err(ServerError::invalid)?;
+    if let Some(secret) = secret {
+        link.secret = secret;
+    }
+    Ok(link)
 }
 
 /// Shares again when the previous run was sharing.
@@ -89,29 +106,25 @@ pub(crate) fn resume(app: &App) {
             .ok()
             .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
             .ok_or("bad secret")?;
-        let identity = Identity::from_pem(&saved.identity).map_err(|e| e.to_string())?;
-        Ok((saved.relay, secret, Arc::new(identity)))
+        let key = HEXLOWER
+            .decode(saved.key.as_bytes())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .ok_or("bad key")?;
+        let link = make_link(&saved.relay, &key, Some(secret), None).map_err(|e| e.to_string())?;
+        Ok((link, key))
     };
     match loaded() {
-        Ok((relay, secret, identity)) => {
-            let link = link(&relay, secret, &identity, None);
-            let task = start(app, &link, identity.clone());
-            *app.share.running.lock().unwrap() = Some(Running {
-                relay,
-                secret,
-                identity,
-                task,
-            });
-        }
+        Ok((link, key)) => *app.share.running.lock().unwrap() = Some(start(app, &link, key)),
         Err(error) => eprintln!("ev: not sharing: {FILE}: {error}"),
     }
 }
 
-fn save(app: &App, relay: &str, secret: [u8; 16], identity: &Identity) -> Result<(), ServerError> {
+fn save(app: &App, relay: &str, secret: [u8; 16], key: [u8; 32]) -> Result<(), ServerError> {
     let saved = Saved {
         relay: relay.to_owned(),
         secret: HEXLOWER.encode(&secret),
-        identity: identity.to_pem().to_owned(),
+        key: HEXLOWER.encode(&key),
     };
     let directory = &app.config.state_dir;
     let temporary = directory.join(format!("{FILE}.tmp"));
@@ -150,38 +163,25 @@ pub(crate) fn create(call: &Call) -> Reply {
             ));
         }
     };
-    let (secret, identity) = if let Some(running) = &*slot {
-        (running.secret, running.identity.clone())
-    } else {
-        let identity = Arc::new(Identity::generate()?);
-        let fresh =
-            Link::new(&relay, identity.fingerprint(), None).map_err(ServerError::invalid)?;
-        (fresh.secret, identity)
-    };
-    let link = link(&relay, secret, &identity, request.session);
-    link.check().map_err(ServerError::invalid)?;
-    if slot.as_ref().is_none_or(|running| running.relay != relay) {
-        save(app, &relay, secret, &identity)?;
-        if let Some(old) = slot.take() {
-            old.task.abort();
-        }
-        let task = start(app, &link, identity.clone());
-        *slot = Some(Running {
-            relay,
-            secret,
-            identity,
-            task,
-        });
+    let (secret, key) = slot
+        .as_ref()
+        .map_or((None, new_key()), |r| (Some(r.secret), r.key));
+    let link = make_link(&relay, &key, secret, request.session.as_deref())?;
+    if slot
+        .as_ref()
+        .is_none_or(|running| running.relay != link.relay_url())
+    {
+        save(app, &link.relay_url(), link.secret, key)?;
+        // the old share's task ends as it drops.
+        *slot = Some(start(app, &link, key));
     }
     Ok(json_response(json!({"link": link.to_string()})))
 }
 
-/// Stops sharing and closes the tunnels; every link made so far stops working.
+/// Stops sharing and closes the connections; every link made so far stops
+/// working.
 pub(crate) fn stop(call: &Call) -> Reply {
-    let mut slot = call.app.share.running.lock().unwrap();
-    if let Some(running) = slot.take() {
-        running.task.abort();
-    }
+    call.app.share.running.lock().unwrap().take();
     match std::fs::remove_file(call.app.config.state_dir.join(FILE)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -189,39 +189,23 @@ pub(crate) fn stop(call: &Call) -> Reply {
     Ok(done())
 }
 
-/// Keeps a registration open for as long as the server shares, whatever the
-/// relay does, and serves each tunnel that arrives.
-async fn relay_loop(app: App, relay: String, key: String, identity: Arc<Identity>) {
-    let stop = app.shutdown.subscribe();
-    let mut tunnels = JoinSet::new();
+/// Binds the peer, retrying while the relay is unreachable, then serves each
+/// stream that arrives until the share stops.
+async fn run(app: App, link: Link, key: [u8; 32], mut stopped: oneshot::Receiver<()>) {
+    let shutdown = app.shutdown.subscribe();
     let mut delay = Duration::from_secs(1);
-    let mut up = true;
-    'shared: loop {
-        let opened = tokio::select! {
-            () = wait_shutdown(stop.clone()) => break,
-            opened = Registration::open(&relay, &key) => opened,
+    let mut peer = loop {
+        let bound = tokio::select! {
+            _ = &mut stopped => return,
+            () = wait_shutdown(shutdown.clone()) => return,
+            bound = Peer::bind(&link.relay, link.pin, Some(key)) => bound,
         };
-        if let Ok(mut registration) = opened {
-            if !up {
-                eprintln!("ev: relay connection is back");
-                up = true;
-            }
-            delay = Duration::from_secs(1);
-            loop {
-                let next = tokio::select! {
-                    () = wait_shutdown(stop.clone()) => break 'shared,
-                    next = registration.next() => next,
-                };
-                let Ok(stream) = next else { break };
-                while tunnels.try_join_next().is_some() {}
-                if tunnels.len() < MAX_TUNNELS {
-                    tunnels.spawn(tunnel(stream, identity.clone(), app.clone(), stop.clone()));
-                }
-            }
-        }
-        if up {
-            eprintln!("ev: relay connection lost; retrying");
-            up = false;
+        match bound {
+            Ok(peer) => break peer,
+            Err(error) => eprintln!(
+                "ev: cannot reach the relay at {}: {error}; retrying",
+                link.relay
+            ),
         }
         // jitter keeps many servers from returning to a relay together.
         let jitter = std::time::UNIX_EPOCH
@@ -229,45 +213,50 @@ async fn relay_loop(app: App, relay: String, key: String, identity: Arc<Identity
             .map_or(0, |t| t.subsec_nanos() % 1000);
         let wait = delay + delay * jitter / 4000;
         tokio::select! {
-            () = wait_shutdown(stop.clone()) => break,
+            _ = &mut stopped => return,
+            () = wait_shutdown(shutdown.clone()) => return,
             () = tokio::time::sleep(wait) => {}
         }
         delay = (delay * 2).min(Duration::from_secs(30));
+    };
+    eprintln!("ev: sharing through {}", link.relay);
+    // iroh reconnects to the relay by itself; this only reports it.
+    let mut up = true;
+    let mut relay_change = Box::pin(peer.relay_is(false));
+    let mut streams = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = &mut stopped => break,
+            () = wait_shutdown(shutdown.clone()) => break,
+            () = &mut relay_change => {
+                up = !up;
+                eprintln!("{}", if up { "ev: relay connection is back" } else { "ev: relay connection lost; retrying" });
+                relay_change = Box::pin(peer.relay_is(up));
+            }
+            stream = peer.accept() => {
+                let Ok(stream) = stream else { break };
+                while streams.try_join_next().is_some() {}
+                if streams.len() < MAX_STREAMS {
+                    streams.spawn(transport::serve_connection(
+                        stream,
+                        network_router(app.clone()),
+                        None,
+                        shutdown.clone(),
+                        transport::HEADER_TIMEOUT,
+                    ));
+                }
+            }
+        }
     }
-    // each connection has its time to finish; one that upgraded would hold
-    // its tunnel for as long as its client liked.
-    let _ = timeout(Duration::from_secs(5), async {
-        while tunnels.join_next().await.is_some() {}
-    })
-    .await;
-    tunnels.shutdown().await;
-}
-
-async fn tunnel(
-    stream: ev_relay::Stream,
-    identity: Arc<Identity>,
-    app: App,
-    shutdown: watch::Receiver<bool>,
-) {
-    // a failed handshake is a stranger or a wrong pin: nothing to log.
-    let Ok(Ok(mut tls)) = timeout(HANDSHAKE, identity.accept(stream)).await else {
-        return;
-    };
-    // the tunnel stays with this task, which a stop aborts. a connection
-    // that upgrades, as a terminal's does, leaves the task that serves it;
-    // holding only one end of a pipe, it ends when this task does.
-    let (near, mut far) = tokio::io::duplex(64 << 10);
-    let served = transport::serve_connection(
-        near,
-        network_router(app),
-        None,
-        shutdown,
-        transport::HEADER_TIMEOUT,
-    );
-    // the tunnel and the far end go as soon as either side ends, so that
-    // the connection sees a caller that left as one.
-    let copied = async move {
-        let _ = tokio::io::copy_bidirectional(&mut tls, &mut far).await;
-    };
-    tokio::join!(served, copied);
+    // a server that shuts down lets each request finish; a stopped share
+    // cuts everything at once.
+    if *shutdown.borrow() {
+        let _ = timeout(Duration::from_secs(5), async {
+            while streams.join_next().await.is_some() {}
+        })
+        .await;
+    }
+    // closing the connections ends the streams, upgraded ones included.
+    let _ = timeout(Duration::from_secs(2), peer.close()).await;
+    streams.shutdown().await;
 }

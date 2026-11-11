@@ -272,13 +272,35 @@ fn join_takes_one_well_formed_link() {
     for (args, expected) in [
         (&["join"][..], "join takes one link"),
         (&["join", "a", "b"], "join takes one link"),
-        (&["join", "evr1:xx"], "ev: not a link: link is damaged"),
+        (&["join", "ev1:xx"], "ev: not a link: link is damaged"),
+        (&["join", "evr1:xx"], "ev: not a link: not an ev link"),
     ] {
         let output = run(dir.path(), args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
     }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
+fn share_takes_the_relay_as_the_relay_prints_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for (relay, expected) in [
+        (
+            "http://r:1#0123456789abcdef",
+            "--relay is https://HOST:PORT#PIN",
+        ),
+        ("https://r:1", "relay needs its pin"),
+        ("https://r:1#abc", "relay pin is not 16"),
+        ("https://r:1/x#0123456789abcdef", "no path or query"),
+    ] {
+        let output = run(dir.path(), &["share", "--relay", relay]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{relay}: {stderr}");
+        assert!(stderr.contains(expected), "{relay}: {stderr}");
+    }
+    // a usage error starts no server.
     assert!(!dir.path().join("state").exists());
 }
 
@@ -1305,6 +1327,33 @@ fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
 
 /// An `ev relay serve` that ends with the test.
 struct RelayGuard(Child);
+
+/// Starts a relay on a free loopback port and returns the URL it prints.
+fn start_relay(root: &Path) -> (RelayGuard, String) {
+    let mut child = command(root)
+        .args(["relay", "serve", "--listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let guard = RelayGuard(child);
+    // a reader thread, so a relay that never prints fails the test, not hangs it.
+    let (line, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut text);
+        let _ = line.send(text);
+    });
+    let text = lines
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the relay prints its line");
+    let url = text
+        .trim()
+        .strip_prefix("ev share --relay ")
+        .expect("the relay's line")
+        .to_owned();
+    (guard, url)
+}
 impl Drop for RelayGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -1330,24 +1379,7 @@ fn a_link_reaches_a_server_from_a_machine_with_nothing_set_up() {
         let client = Client::new(Endpoint::Socket(a.path().join("state/ev.sock")), "test");
         client.list().unwrap().remove(0).id
     };
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let relay = format!("http://127.0.0.1:{port}");
-    let _relay = RelayGuard(
-        command(a.path())
-            .args(["relay", "serve", "--listen", &relay[7..]])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let until = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < until, "relay did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let (_relay, relay) = start_relay(a.path());
     let shared = checked(bounded({
         let mut c = command(a.path());
         c.args(["share", "--relay", &relay, &id]);

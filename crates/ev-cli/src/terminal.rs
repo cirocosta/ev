@@ -696,7 +696,7 @@ impl<'a> Ui<'a> {
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     // through a link the server is someone else's, and may
                     // have stopped sharing: no restart of ours brings it back.
-                    self.print(&if self.args.get("remote").starts_with("evr1:") {
+                    self.print(&if self.args.get("remote").starts_with("ev1:") {
                         "ev: disconnected: the server behind this link stopped sharing or cannot be reached; this reconnects if it shares again under the same link".to_owned()
                     } else {
                         format!(

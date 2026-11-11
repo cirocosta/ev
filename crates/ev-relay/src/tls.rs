@@ -1,8 +1,7 @@
-//! End-to-end TLS through the relay: the server presents a self-signed
-//! certificate and the client accepts exactly the one it was told of.
+//! The relay's identity: a self-signed certificate that clients pin by hash,
+//! so the relay needs no domain name and no certificate authority.
 use std::{io, sync::Arc};
 
-use data_encoding::HEXLOWER;
 use rustls::{
     DigitallySignedStruct, Error, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -10,28 +9,27 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
 };
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio::sync::Notify;
 
-pub use tokio_rustls::TlsStream;
-
-/// Bytes of the certificate's SHA-256 a link pins.
-const FINGERPRINT: usize = 16;
-
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(default_provider())
-}
+/// Bytes of the certificate's SHA-256 that a pin holds. The pin only guards
+/// the relay hop's metadata: peers authenticate each other by key.
+pub const PIN: usize = 8;
 
 fn fail(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::other(e)
 }
 
+fn digest(cert: &CertificateDer<'_>) -> [u8; PIN] {
+    Sha256::digest(cert)[..PIN]
+        .try_into()
+        .expect("a hash is longer")
+}
+
 /// A self-signed certificate and its private key.
 pub struct Identity {
     pem: String,
-    fingerprint: String,
-    config: Arc<rustls::ServerConfig>,
-    acceptor: TlsAcceptor,
+    pin: [u8; PIN],
+    config: rustls::ServerConfig,
 }
 
 impl Identity {
@@ -45,17 +43,15 @@ impl Identity {
     pub fn from_pem(pem: &str) -> io::Result<Self> {
         let cert = CertificateDer::from_pem_slice(pem.as_bytes()).map_err(fail)?;
         let key = PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(fail)?;
-        let config = rustls::ServerConfig::builder_with_provider(provider())
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(fail)?
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key)
             .map_err(fail)?;
-        let config = Arc::new(config);
         Ok(Self {
             pem: pem.to_owned(),
-            fingerprint: HEXLOWER.encode(&Sha256::digest(&cert)[..FINGERPRINT]),
-            acceptor: TlsAcceptor::from(config.clone()),
+            pin: digest(&cert),
             config,
         })
     }
@@ -66,30 +62,23 @@ impl Identity {
         &self.pem
     }
 
-    /// Lowercase hex of the first 16 bytes of the SHA-256 of the certificate's
-    /// DER: enough that no one can forge a match, short enough to paste.
+    /// The first bytes of the SHA-256 of the certificate's DER.
     #[must_use]
-    pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
+    pub fn pin(&self) -> [u8; PIN] {
+        self.pin
     }
 
-    /// The same certificate for a server that takes a `rustls` config.
     pub(crate) fn server_config(&self) -> rustls::ServerConfig {
-        (*self.config).clone()
-    }
-
-    pub async fn accept<S>(&self, stream: S) -> io::Result<TlsStream<S>>
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
-        Ok(self.acceptor.accept(stream).await?.into())
+        self.config.clone()
     }
 }
 
-/// Accepts the server iff its certificate hashes to `fingerprint`.
+/// Accepts the server iff its certificate hashes to `pin`, and says so when
+/// it does not.
 #[derive(Debug)]
 struct Pinned {
-    fingerprint: Vec<u8>,
+    pin: [u8; PIN],
+    mismatch: Arc<Notify>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -102,15 +91,14 @@ impl ServerCertVerifier for Pinned {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let seen = &Sha256::digest(end_entity)[..FINGERPRINT];
         // no early exit, so the comparison time does not tell how much matched.
-        let diff = seen
+        let diff = digest(end_entity)
             .iter()
-            .zip(&self.fingerprint)
+            .zip(&self.pin)
             .fold(0, |d, (a, b)| d | (a ^ b));
-        let differ = seen.len() != self.fingerprint.len() || diff != 0;
-        if differ {
-            return Err(Error::General("certificate does not match the link".into()));
+        if diff != 0 {
+            self.mismatch.notify_one();
+            return Err(Error::General("certificate does not match the pin".into()));
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -150,35 +138,15 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-/// A verifier that accepts exactly the certificate `fingerprint` names.
+/// A verifier that accepts exactly the certificate `pin` names.
 pub(crate) fn pinned(
-    fingerprint: &str,
+    pin: [u8; PIN],
+    mismatch: Arc<Notify>,
     provider: Arc<CryptoProvider>,
-) -> io::Result<Arc<dyn ServerCertVerifier>> {
-    let fingerprint = HEXLOWER
-        .decode(fingerprint.as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    Ok(Arc::new(Pinned {
-        fingerprint,
+) -> Arc<dyn ServerCertVerifier> {
+    Arc::new(Pinned {
+        pin,
+        mismatch,
         provider,
-    }))
-}
-
-pub async fn tls_connect<S>(stream: S, fingerprint: &str) -> io::Result<TlsStream<S>>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let provider = provider();
-    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(fail)?
-        .dangerous()
-        .with_custom_certificate_verifier(pinned(fingerprint, provider)?)
-        .with_no_client_auth();
-    // the name is not checked; the handshake needs one.
-    let name = ServerName::try_from("ev").map_err(fail)?;
-    Ok(TlsConnector::from(Arc::new(config))
-        .connect(name, stream)
-        .await?
-        .into())
+    })
 }

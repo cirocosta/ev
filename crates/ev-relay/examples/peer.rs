@@ -1,13 +1,13 @@
-//! Experiments with `Peer`: `peer relay --listen ADDR [--cert-dir DIR | --plain]`,
-//! `peer serve --relay URL [--pin PIN]`, and
-//! `peer connect --relay URL [--pin PIN] --id HEX [--seconds N]`.
+//! Experiments with `Peer`: `peer relay --listen ADDR [--cert-dir DIR]`,
+//! `peer serve --relay URL`, and `peer connect --relay URL --id HEX [--seconds N]`,
+//! where URL is the `https://HOST:PORT#PIN` that `peer relay` prints.
 use std::{
     env, fs,
     time::{Duration, Instant},
 };
 
 use data_encoding::HEXLOWER;
-use ev_relay::{Identity, Peer, serve_relay};
+use ev_relay::{Identity, Peer, parse_relay, relay_url, serve_relay};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::{sleep, timeout},
@@ -46,27 +46,20 @@ async fn main() -> Result {
                 "{}/relay.pem",
                 flag(&args, "--cert-dir").unwrap_or(".".into())
             );
-            let identity = match fs::read_to_string(&path).map(|p| Identity::from_pem(&p)) {
-                _ if args.contains(&"--plain".into()) => None,
-                Ok(identity) => Some(identity?),
-                Err(_) => {
-                    let identity = Identity::generate()?;
-                    fs::write(&path, identity.to_pem())?;
-                    Some(identity)
-                }
+            let identity = if let Ok(pem) = fs::read_to_string(&path) {
+                Identity::from_pem(&pem)?
+            } else {
+                let identity = Identity::generate()?;
+                fs::write(&path, identity.to_pem())?;
+                identity
             };
-            let relay = serve_relay(listen, identity.as_ref()).await?;
-            let scheme = if identity.is_some() { "https" } else { "http" };
-            println!("relay {scheme}://{}", relay.addr());
-            println!(
-                "pin {}",
-                identity.as_ref().map_or("none", |i| i.fingerprint())
-            );
+            let relay = serve_relay(listen, &identity).await?;
+            println!("{}", relay_url(&relay.addr().to_string(), &identity.pin()));
             sleep(Duration::MAX).await;
         }
         Some("serve") => {
-            let pin = flag(&args, "--pin");
-            let mut peer = Peer::bind(&need("--relay")?, pin.as_deref(), None).await?;
+            let (relay, pin) = parse_relay(&need("--relay")?)?;
+            let mut peer = Peer::bind(&relay, pin, None).await?;
             println!("id {}", HEXLOWER.encode(&peer.id()));
             report(&peer).await;
             while let Ok(stream) = peer.accept().await {
@@ -78,13 +71,13 @@ async fn main() -> Result {
             }
         }
         Some("connect") => {
-            let pin = flag(&args, "--pin");
             let id: [u8; 32] = HEXLOWER
                 .decode(need("--id")?.as_bytes())?
                 .try_into()
                 .map_err(|_| "bad id")?;
             let seconds: u64 = flag(&args, "--seconds").map_or(Ok(30), |s| s.parse())?;
-            let peer = Peer::bind(&need("--relay")?, pin.as_deref(), None).await?;
+            let (relay, pin) = parse_relay(&need("--relay")?)?;
+            let peer = Peer::bind(&relay, pin, None).await?;
             report(&peer).await;
             let started = Instant::now();
             let conn = peer.connect(id).await?;

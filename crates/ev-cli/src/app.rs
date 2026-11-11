@@ -174,7 +174,7 @@ impl App {
             check(&client)?;
             return Ok(client);
         }
-        if remote.starts_with("evr1:") {
+        if remote.starts_with("ev1:") {
             let client = self.link_client(remote)?;
             check(&client)?;
             return Ok(client);
@@ -415,7 +415,7 @@ impl App {
         } else {
             vec![ev_client::Server {
                 // a link is a secret; the table does not repeat it.
-                machine: if args.get("remote").starts_with("evr1:") {
+                machine: if args.get("remote").starts_with("ev1:") {
                     "shared".into()
                 } else {
                     args.get("remote").into()
@@ -958,7 +958,7 @@ fn session_command(verb: &str, args: &Args, session: &str) -> String {
     match args.get("remote") {
         "" => format!("ev {verb} {session}"),
         // a link is a secret, which a hint on the screen does not repeat.
-        remote if remote.starts_with("evr1:") => format!("ev {verb} --remote LINK {session}"),
+        remote if remote.starts_with("ev1:") => format!("ev {verb} --remote LINK {session}"),
         remote => format!("ev {verb} --remote {remote} {session}"),
     }
 }

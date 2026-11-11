@@ -1,26 +1,20 @@
 [package]
 name = "ev-relay"
 version = "0.1.0"
-description = "Rendezvous relay that pairs two outbound connections and forwards their bytes"
+description = "Peer-to-peer transport for sharing an ev server, with a self-hosted relay"
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 data-encoding = "2"
-futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.3"
 # the net report shows whether address discovery ran.
 iroh = { version = "1", features = ["unstable-net-report"] }
 iroh-relay = { version = "=1.4.1", features = ["server"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
-serde_json.workspace = true
 sha2.workspace = true
 tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros", "io-util"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
-# the version axum's ws feature already uses, so the relay and its clients share one.
-tokio-tungstenite = "0.29"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }

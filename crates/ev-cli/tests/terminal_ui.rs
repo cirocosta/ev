@@ -326,16 +326,14 @@ def people_by_link():
 def link_to(id):
     # a relay on a free port, the session shared through it, and a joiner
     # with a state of its own that has no way to reach alice's server.
-    probe = socket.socket()
-    probe.bind(('127.0.0.1', 0))
-    port = probe.getsockname()[1]
-    url = 'http://127.0.0.1:%d' % port
-    probe.close()
-    relays.append(subprocess.Popen([binary, 'relay', 'serve', '--listen', '127.0.0.1:%d' % port], env=env, stdout=subprocess.DEVNULL))
-    wait(lambda: socket.create_connection(('127.0.0.1', port), 1).close() or True, 'relay')
+    relay = subprocess.Popen([binary, 'relay', 'serve', '--listen', '127.0.0.1:0'], env=env, stdout=subprocess.PIPE, text=True)
+    relays.append(relay)
+    ready, _, _ = select.select([relay.stdout], [], [], 10)
+    assert ready, 'the relay printed nothing'
+    url = re.search(r'--relay (\S+)', relay.stdout.readline()).group(1)
     shared = subprocess.run([binary, 'share', '--relay', url, id], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert shared.returncode == 0, shared.stderr
-    return re.search(r'ev join (evr1:\S+)', shared.stdout).group(1)
+    return re.search(r'ev join (ev1:\S+)', shared.stdout).group(1)
 
 def people(by_link=False):
     # alice and bob are two terminals on one session; each has its own pty.
