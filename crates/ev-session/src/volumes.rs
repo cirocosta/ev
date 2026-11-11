@@ -358,8 +358,16 @@ impl Manager {
             if !valid_id(id) {
                 continue;
             }
-            let state = self.readable_state(id)?;
-            if !state.closed && Path::new(text(&state.session, "cwd")).starts_with(path) {
+            let within = |closed: bool, links: &Value| {
+                !closed && Path::new(text(links, "cwd")).starts_with(path)
+            };
+            let working = if let Some(working) = self.with_links(id, within) {
+                working
+            } else {
+                let state = self.readable_state(id)?;
+                within(state.closed, &state.session)
+            };
+            if working {
                 return Ok(Some(id.to_owned()));
             }
         }
