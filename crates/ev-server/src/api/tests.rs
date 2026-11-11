@@ -1987,6 +1987,15 @@ async fn record_native_provider_metrics(app: &App) -> String {
 #[tokio::test]
 async fn timing_route_serves_consistent_histograms() {
     let (_root, app) = fixture(true);
+    // creating a session syncs its journal in this process
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":"c".repeat(32),"general":true}).to_string(),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
     let read = |app: App| async move {
         let response = request(app, "GET", "/v1/server/timing", "").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -2010,6 +2019,7 @@ async fn timing_route_serves_consistent_histograms() {
     ] {
         assert!(a.counts.iter().zip(&b.counts).all(|(a, b)| a <= b));
     }
+    assert!(second.journal_sync.count > 0);
 }
 
 #[tokio::test]

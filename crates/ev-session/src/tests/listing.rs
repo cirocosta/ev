@@ -580,15 +580,19 @@ fn a_damaged_journal_still_holds_the_workspace_it_works_in() {
 /// the second state needs the saved file removed.
 fn in_each_state(root: &Path, manager: &Manager, other: &str, check: impl Fn(&Manager)) {
     let directory = root.join("sessions");
+    // which path answers for `other`: memory, the journal, or a summary
+    assert!(manager.with_links(other, |_, _| ()).is_some());
     check(manager);
     manager.shutdown().unwrap();
     fs::remove_file(directory.join(".summaries.json")).unwrap();
     let reopened = Manager::open(private_config(directory)).unwrap();
     assert!(reopened.summaries().map.is_empty());
+    assert!(reopened.with_links(other, |_, _| ()).is_none());
     check(&reopened);
     reopened.list().unwrap();
     assert!(reopened.loaded(other).is_none());
     assert!(reopened.summaries().map.contains_key(other));
+    assert!(reopened.with_links(other, |_, _| ()).is_some());
     check(&reopened);
     reopened.shutdown().unwrap();
 }
@@ -619,6 +623,10 @@ fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
         let inside = workspace.join("inside");
         fs::create_dir_all(&inside).unwrap();
         let other = made(&manager, json!({"cwd":inside}), closed);
+        // an open session elsewhere never holds the removal
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        made(&manager, json!({"cwd":elsewhere}), false);
         let description = json!({"workspace":{"path":workspace}});
 
         in_each_state(&root, &manager, &other, |manager| {
