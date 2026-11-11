@@ -60,6 +60,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+thread_local! {
+    static ACTING: std::cell::RefCell<Option<ev_protocol::Author>> = const { std::cell::RefCell::new(None) };
+}
+/// Names the person a request acts for until the guard drops. The records
+/// that create, fork, close and archive a session take it from here: it
+/// spares those paths a parameter that only the server has to give.
+pub fn acting_as(author: Option<ev_protocol::Author>) -> impl Drop {
+    struct Acting;
+    impl Drop for Acting {
+        fn drop(&mut self) {
+            ACTING.with(std::cell::RefCell::take);
+        }
+    }
+    ACTING.with(|acting| acting.replace(author));
+    Acting
+}
+fn acting() -> Option<ev_protocol::Author> {
+    ACTING.with(|acting| acting.borrow().clone())
+}
+
 /// Tests and embedded hosts can supply a provider without process-global state.
 pub trait RuntimeFactory: Send + Sync {
     fn provider(
@@ -482,9 +502,12 @@ impl Manager {
     fn write_new(
         &self,
         id: &str,
-        description: Value,
+        mut description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        if let Some(by) = acting() {
+            description["author"] = json!(by);
+        }
         let journal = Journal::create(&self.path(id))?;
         self.journal_changed(id, true);
         let session = Session::new(self, journal, environment);
@@ -1283,8 +1306,9 @@ struct Inner {
     compaction_failed: bool,
     activity: String,
     decision: Option<bool>,
-    /// Who made `decision`, for a decline to name.
-    decider: Option<ev_protocol::Author>,
+    /// Who made `decision`, with the id of the call it settled: a decline
+    /// names them, and only that call's result can claim the approval.
+    decider: Option<(String, ev_protocol::Author)>,
     answer: Option<Value>,
     environment: Arc<Environment>,
     requests: context::TurnRequests,
@@ -1930,7 +1954,14 @@ impl Session {
             }
         }
         let approved = decision.approved;
-        let decider = decision.author.clone();
+        let decider = decision.author.clone().map(|by| {
+            let call = owner
+                .state
+                .approval
+                .as_ref()
+                .map_or("", |a| text(a, "call_id"));
+            (call.to_owned(), by)
+        });
         self.append(
             &mut owner,
             "decision",

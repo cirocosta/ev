@@ -91,14 +91,19 @@ impl Session {
     ) -> Result<()> {
         let start = chrono::Utc::now();
         let clock = Instant::now();
+        let (result, approvers) = self.program(tools, outer, offered, settings, cancel)?;
         let ToolResult {
             text,
             failed,
             facts,
             attachments,
             data: _,
-        } = self.program(tools, outer, offered, settings, cancel)?;
-        self.record(json!({"role":"tool","tool_call_id":outer.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}))
+        } = result;
+        let mut message = json!({"role":"tool","tool_call_id":outer.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}});
+        if !approvers.is_empty() {
+            super::approved(&mut message, &approvers);
+        }
+        self.record(message)
     }
 
     fn program(
@@ -108,7 +113,7 @@ impl Session {
         offered: &[ToolSpec],
         settings: &Settings,
         cancel: &AtomicBool,
-    ) -> Result<ToolResult> {
+    ) -> Result<(ToolResult, Vec<ev_protocol::Author>)> {
         let mut host = Host::new(self, tools, &outer.id, offered, settings, cancel);
         let outcome = codemode::arguments(&outer.arguments)
             .map_err(codemode::Error::from)
@@ -135,7 +140,7 @@ impl Session {
             result.text.insert_str(0, crate::pods::RESTARTED);
         }
         result.attachments = host.attachments.items;
-        Ok(result)
+        Ok((result, host.approvers))
     }
 }
 
@@ -218,6 +223,8 @@ struct Host<'a> {
     effects: bool,
     /// Whether a call was refused at approval, which stops the program.
     declined: bool,
+    /// Who approved a nested call, for the outer result to say.
+    approvers: Vec<ev_protocol::Author>,
     /// Whether a call's result said the session's pod started again.
     restarted: bool,
     /// One line per recorded nested result, in completion order.
@@ -368,6 +375,7 @@ impl<'a> Host<'a> {
             completed: 0,
             effects: false,
             declined: false,
+            approvers: Vec::new(),
             restarted: false,
             ledger: Vec::new(),
             fatal: None,
@@ -423,6 +431,10 @@ impl<'a> Host<'a> {
                         }
                     };
                 if allowed {
+                    let by = self.session.approver(&call.id);
+                    if let Some(by) = by.filter(|by| !self.approvers.contains(by)) {
+                        self.approvers.push(by);
+                    }
                     // set before execution: a failed or cancelled call may still have acted.
                     self.effects |= !ev_protocol::READ_ONLY_TOOLS.contains(&name);
                     if self.tools.local_file_mutation(&call) {

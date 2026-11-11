@@ -37,6 +37,7 @@ pub(crate) fn list(call: &Call) -> Reply {
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
     let request: Create = call.json()?;
+    let _by = ev_session::acting_as(call.author.clone());
     let mut settings = app.providers.defaults()?;
     let catalog = app.providers.catalog()?;
     select_model(&mut settings, &catalog, &request.provider, &request.model)?;
@@ -216,6 +217,7 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
     session(call)?;
+    let _by = ev_session::acting_as(call.author.clone());
     let request: Archive = if call.body.is_empty() {
         Archive::default()
     } else {
@@ -273,6 +275,7 @@ pub(crate) fn delete(call: &Call) -> Reply {
 }
 pub(crate) fn fork(call: &Call) -> Reply {
     session(call)?;
+    let _by = ev_session::acting_as(call.author.clone());
     let request: Fork = call.json()?;
     Ok(json_response(
         call.app

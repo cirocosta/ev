@@ -497,6 +497,14 @@ pub struct Session {
     /// The pod that runs this session's tools, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod: Option<SessionPod>,
+    /// Who created it, or forked it, which the server writes; absent when
+    /// they named no one or an agent created it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the

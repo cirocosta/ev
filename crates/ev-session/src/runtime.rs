@@ -32,7 +32,7 @@ impl Session {
         }
         let owner = lock(&self.inner);
         match &owner.decider {
-            Some(by) if owner.state.view.authors().len() > 1 => {
+            Some((_, by)) if owner.state.view.authors().len() > 1 => {
                 DECLINED.replacen("the user", &by.name, 1)
             }
             _ => DECLINED.into(),
@@ -1043,6 +1043,7 @@ impl Session {
             return self.present_plan(call, cancel);
         }
         let mut publication = None;
+        let mut approver = None;
         let result = if call.name == "ask" {
             self.ask(call, cancel)?
         } else if call.name == "report_bug" {
@@ -1053,6 +1054,7 @@ impl Session {
                         || settings.permissions == "full-access"
                         || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
                     if allowed {
+                        approver = self.approver(&call.id);
                         self.bug_tool(call, cancel)
                     } else {
                         ev_tools::ToolResult::failure(self.refusal(cancel))
@@ -1073,6 +1075,7 @@ impl Session {
                         || settings.permissions == "full-access"
                         || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
                     if allowed {
+                        approver = self.approver(&call.id);
                         if tools.local_file_mutation(call) {
                             publication = Some(ev_tools::files::coordination::publication());
                         }
@@ -1083,7 +1086,11 @@ impl Session {
                 }
             }
         };
-        let recorded = self.record_tool(call, result);
+        let mut message = tool_message(call, result);
+        if let Some(by) = approver {
+            approved(&mut message, std::slice::from_ref(&by));
+        }
+        let recorded = self.record(message);
         drop(publication);
         recorded
     }
@@ -1156,6 +1163,13 @@ impl Session {
                 .0;
         }
         Ok(owner.decision.take().unwrap_or(false))
+    }
+    /// Who approved call `id`, when the model should read it: among
+    /// several people. An approval is claimed once, by its own call.
+    pub(crate) fn approver(&self, id: &str) -> Option<ev_protocol::Author> {
+        let mut owner = lock(&self.inner);
+        let (_, by) = owner.decider.take_if(|(call, _)| call == id)?;
+        (owner.state.view.authors().len() > 1).then_some(by)
     }
     fn ask(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ev_tools::ToolResult> {
         let typed: Vec<ev_protocol::Query> =
@@ -1517,6 +1531,18 @@ pub(crate) fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Val
         data: _,
     } = result;
     json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments})
+}
+
+/// Opens a tool message with who approved its call, as the model reads
+/// it; `author` marks the line, which clients drop.
+pub(crate) fn approved(message: &mut Value, by: &[ev_protocol::Author]) {
+    let names: Vec<_> = by.iter().map(|a| a.name.as_str()).collect();
+    message["text"] = json!(format!(
+        "approved by {}\n{}",
+        names.join(", "),
+        text(message, "text")
+    ));
+    message["author"] = json!(by[0]);
 }
 
 fn question_spec() -> ToolSpec {

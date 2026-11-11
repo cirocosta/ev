@@ -1,5 +1,6 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::ErrorCode;
+use crate::acting;
 use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::{
@@ -640,7 +641,7 @@ impl Manager {
                     &mut owner,
                     "archive",
                     "archive",
-                    json!({"keep_workspace":false,"complete":false}),
+                    archive_record(false, false),
                     AppendClass::Finalization,
                 )?;
             }
@@ -656,7 +657,7 @@ impl Manager {
             &mut owner,
             "archive",
             "archive",
-            json!({"keep_workspace":false,"complete":true}),
+            archive_record(false, true),
             AppendClass::Finalization,
         )
     }
@@ -1075,7 +1076,7 @@ impl Session {
                 &mut owner,
                 "archive",
                 "archive",
-                json!({"keep_workspace":keep,"complete":true}),
+                archive_record(keep, true),
                 AppendClass::Finalization,
             )?;
         }
@@ -1122,11 +1123,12 @@ impl Session {
         }
         self.discard_pending(&mut owner, "the session closed")?;
         if !owner.state.closed {
+            let by = acting().map(|by| json!({"author":by}));
             self.append(
                 &mut owner,
                 "close",
-                "",
-                Value::Null,
+                if by.is_some() { "close" } else { "" },
+                by.unwrap_or(Value::Null),
                 AppendClass::Finalization,
             )?;
         }
@@ -1190,6 +1192,9 @@ impl Session {
                 }
             } else {
                 review["client"] = json!(client);
+                if let Some(by) = acting() {
+                    review["author"] = json!(by);
+                }
                 review["time"] = json!(now());
                 self.append(
                     &mut owner,
@@ -1392,6 +1397,15 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     Ok(())
 }
 
+/// An archive record, with who asked for the archive when the request says.
+fn archive_record(keep_workspace: bool, complete: bool) -> Value {
+    let mut record = json!({"keep_workspace":keep_workspace,"complete":complete});
+    if let Some(by) = acting() {
+        record["author"] = json!(by);
+    }
+    record
+}
+
 fn rewrite_fork_header(
     event: &mut Value,
     original: &AuthoritativeState,
@@ -1413,6 +1427,11 @@ fn rewrite_fork_header(
         }),
     );
     object.insert("fork".into(), json!({"session":source_id,"seq":seq}));
+    // the fork is the forker's, not the source's creator's.
+    match acting() {
+        Some(by) => object.insert("author".into(), json!(by)),
+        None => object.remove("author"),
+    };
     for field in ["instructions", "instruction_sources", "skills"] {
         if let Some(value) = original.session.get(field) {
             object.insert(field.into(), value.clone());

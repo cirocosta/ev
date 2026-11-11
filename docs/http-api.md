@@ -260,6 +260,9 @@ command cannot set it.
 | `input` | `author` | Who submitted the input. |
 | `message` with `input` | `author` | Who wrote the input that the message delivers. Both appear only once the session has inputs from more than one author; its `text` then starts with `[NAME] `, which is how the model reads who wrote it. |
 | `decision` | `author` | Who allowed or denied the tool call. |
+| `message` of a tool result | `author` | Who allowed the call, once the session has inputs from more than one author; the `text` then starts with a line `approved by NAME`, which is how the model reads it. Clients show the result without that line. |
+| `session` | `author` | Who created the session, or forked it. A session that an agent creates has none. |
+| `close`, `archive`, `archive.review` | `author` | Who archived the session. `close` carries it in a `close` object. |
 | `answer` | `author` | Who answered the question. |
 | `turn.end` | `by` | Who interrupted the turn, when someone did. |
 | `discard` | `author` | Who discarded the queued input. |
@@ -269,8 +272,7 @@ Each is an object with a `name`, and is absent when the request named no
 one. A notification action records its author the same way, on the
 input, decision, or answer it causes. Clients name the author of a user
 message from its `input` record, and only once the session has inputs
-from several authors. Session creation, closing, archiving, and voice
-delegation record no author.
+from several authors. Voice delegation records no author.
 
 Two people who settle the same approval or question do not both take
 effect. The first settlement is recorded. A second one with the same

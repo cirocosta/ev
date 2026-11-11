@@ -1564,11 +1564,22 @@ fn has_own_prompt(turn: &Turn, prompts: &[(u64, Time, std::sync::Arc<crate::Prom
         .is_some_and(|(_, _, prompt)| prompt.turn == turn.id)
 }
 
+/// Opens the text of a tool result that a named person's approval let run.
+const APPROVED: &str = "approved by ";
+
 fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<usize> {
+    // the server opens the text with who approved the call, for the
+    // model, and marks it with `author`; the result is what follows.
+    let mut text = m.text;
+    if m.author.is_some()
+        && let Some(end) = text.strip_prefix(APPROVED).and_then(|t| t.find('\n'))
+    {
+        text.drain(..=APPROVED.len() + end);
+    }
     let result = ToolResult {
         seq,
         time,
-        text: m.text,
+        text,
         failed: m.failed,
         interrupted: m.interrupted,
         skipped: m.skipped,
@@ -1742,6 +1753,29 @@ mod tests {
         assert_eq!(turn.calls[1].item, Some(1));
         assert_eq!(t.source(3), Some((0, 0)));
         assert_eq!(t.source(4), Some((0, 0)));
+    }
+
+    #[test]
+    fn a_result_shows_without_the_line_that_names_who_approved() {
+        let events = [
+            event(1, "session", json!({"id":"s"})),
+            event(2, "turn.start", json!({"id":"t"})),
+            event(
+                3,
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"c","name":"shell","arguments":{}}]}),
+            ),
+            event(
+                4,
+                "message",
+                json!({"role":"tool","tool_call_id":"c","author":{"name":"Bob"},"text":"approved by Bob\n{\"exit_code\":0}"}),
+            ),
+        ];
+        let t = Transcript::from_events(&events);
+        let turn = t.turns().next().unwrap();
+        assert!(
+            matches!(&turn.items[0], Item::Tool(tool) if tool.result.as_ref().unwrap().text == "{\"exit_code\":0}")
+        );
     }
 
     #[test]

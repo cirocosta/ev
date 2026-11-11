@@ -2070,6 +2070,67 @@ async fn what_a_person_changes_records_who_the_request_says_they_are() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn creating_and_archiving_record_who_the_request_says_they_are() {
+    let (root, app) = fixture(true);
+    let send = |method: &str, uri: String, body: Value, user: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-Ev-Client", "test");
+        if let Some(user) = user {
+            request = request.header("X-Ev-User", user);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        crate::router(app.clone()).oneshot(request)
+    };
+    // the name comes from the header, never from a body.
+    let (named, plain) = ("a".repeat(32), "b".repeat(32));
+    let body = json!({"id":named,"general":true,"author":{"name":"B"}});
+    let response = send("POST", "/v1/sessions".into(), body, None)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    for (id, user) in [(&named, Some("Ann")), (&plain, None)] {
+        let body = json!({"id":id,"general":true});
+        send("POST", "/v1/sessions".into(), body, user)
+            .await
+            .unwrap();
+        let uri = format!("/v1/sessions/{id}/archive");
+        let response = send("PUT", uri, json!({}), user).await.unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let made = |app: &App| {
+        [&named, &plain].map(|id| {
+            let events = app.sessions.get(id).unwrap().events();
+            ["session", "close", "archive"].map(|kind| {
+                let event = events.iter().rev().find(|e| e["type"] == kind).unwrap();
+                event[kind].get("author").cloned()
+            })
+        })
+    };
+    let ann = Some(json!({"name":"Ann"}));
+    let expected = [[ann.clone(), ann.clone(), ann], [None, None, None]];
+    assert_eq!(made(&app), expected);
+    // the journal reads back with them.
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let config = crate::Config::new(
+        root.path().join("state"),
+        root.path().join("home"),
+        root.path().into(),
+    );
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    assert_eq!(made(&app), expected);
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;

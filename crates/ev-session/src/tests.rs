@@ -373,7 +373,7 @@ fn queued_by(name: &str) -> Input {
 }
 #[test]
 fn a_decline_names_who_declined_only_among_several_people() {
-    for several in [false, true] {
+    for (several, approved) in [(false, false), (true, false), (false, true), (true, true)] {
         let script = Script::new(vec![
             Message {
                 role: "assistant".into(),
@@ -412,7 +412,7 @@ fn a_decline_names_who_declined_only_among_several_people() {
         let decision = Decision {
             author: ev_protocol::Author::named("Bob").unwrap(),
             approval,
-            approved: false,
+            approved,
             reason: String::new(),
         };
         session.decide("client", decision).unwrap();
@@ -428,6 +428,14 @@ fn a_decline_names_who_declined_only_among_several_people() {
             .find(|e| text(&e["message"], "tool_call_id") == "write-one")
             .map(|e| text(&e["message"], "text").to_owned())
             .unwrap();
+        if approved {
+            // the model reads who approved among several people, and
+            // clients see the result without that line.
+            assert_eq!(result.starts_with("approved by Bob\n"), several, "{result}");
+            manager.shutdown().unwrap();
+            fs::remove_dir_all(root).unwrap();
+            continue;
+        }
         let who = if several { "Bob" } else { "the user" };
         assert!(
             result.starts_with(&format!("error: {who} declined this action")),
