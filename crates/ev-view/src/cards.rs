@@ -127,28 +127,32 @@ pub fn resize_edge<T: Render + Clone>(
         )
 }
 
-/// `what`, with who did it when they went by a name.
-pub fn by(what: String, author: Option<&ev_protocol::Author>) -> String {
-    match author {
+/// `what`, with who did it when they went by a name and the session has
+/// several people: in a session of one it reads as it always did.
+pub fn by(what: String, author: Option<&ev_protocol::Author>, several: bool) -> String {
+    match author.filter(|_| several) {
         Some(author) => format!("{what} by {}", author.name),
         None => what,
     }
 }
 
 /// How a turn that is not simply done reads in its header.
-fn turn_state(turn: &Turn) -> Option<(String, ev_gui::Rgba)> {
+fn turn_state(turn: &Turn, several: bool) -> Option<(String, ev_gui::Rgba)> {
     match &turn.end {
         None => Some(("running".into(), theme::accent())),
         Some((_, end)) if end.status == TURN_DONE || end.status.is_empty() => None,
         Some((_, end)) if ev_protocol::turn_failed(&end.status) => {
             Some(("failed".into(), theme::danger()))
         }
-        Some((_, end)) => Some((by("interrupted".into(), end.by.as_ref()), theme::muted())),
+        Some((_, end)) => Some((
+            by("interrupted".into(), end.by.as_ref(), several),
+            theme::muted(),
+        )),
     }
 }
 
 /// How an approval reads: what was decided, and by whom.
-fn approval_state(decision: Option<&Decision>) -> (String, ev_gui::Rgba) {
+fn approval_state(decision: Option<&Decision>, several: bool) -> (String, ev_gui::Rgba) {
     let Some(d) = decision else {
         return ("Requested approval".to_string(), theme::accent());
     };
@@ -159,7 +163,7 @@ fn approval_state(decision: Option<&Decision>) -> (String, ev_gui::Rgba) {
     } else {
         (capitalize(&d.reason), theme::faint())
     };
-    (by(state, d.author.as_ref()), color)
+    (by(state, d.author.as_ref(), several), color)
 }
 
 /// A person's message under the name they went by.
@@ -184,11 +188,12 @@ pub fn turn_header(
     number: usize,
     entry: usize,
     collapsed: Option<&str>,
+    several: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let prompt_view = view.clone();
     let view = view.clone();
-    let state = turn_state(turn);
+    let state = turn_state(turn, several);
     let mut row = clickable(ElementId::NamedInteger("turn".into(), entry as u64))
         .flex()
         .items_center()
@@ -2025,9 +2030,10 @@ pub fn approval(
     display_label: Option<&str>,
     decision: Option<&Decision>,
     answer: Answer,
+    several: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let (state, color) = approval_state(decision);
+    let (state, color) = approval_state(decision, several);
     let waiting = decision.is_none() && answer.open;
     let label = display_label.unwrap_or(&approval.tool);
     let summary = if waiting {

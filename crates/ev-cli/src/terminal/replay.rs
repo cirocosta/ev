@@ -201,8 +201,9 @@ pub(crate) fn is_me(name: &str) -> bool {
 }
 
 /// How a turn that did not finish ended; an interrupt has no error to name.
-pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
-    if let Some(by) = end.by.as_ref().filter(|by| !is_me(&by.name)) {
+/// It names who interrupted only among `several` people.
+pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd, several: bool) -> String {
+    if let Some(by) = end.by.as_ref().filter(|by| several && !is_me(&by.name)) {
         format!("turn {} by {}", end.status, by.name)
     } else if end.error.is_empty() {
         format!("turn {}", end.status)

@@ -1216,7 +1216,7 @@ fn follow_turn(
             }
             TYPE_TURN_END if owned => {
                 if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
-                    let mut outcome = terminal::turn_outcome(end);
+                    let mut outcome = terminal::turn_outcome(end, state.authors().len() > 1);
                     // the person cannot tell what became of the session otherwise.
                     if outage {
                         outcome = format!("{outcome}; {resume} continues the session");

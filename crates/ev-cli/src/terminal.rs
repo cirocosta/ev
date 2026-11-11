@@ -458,6 +458,8 @@ impl<'a> Ui<'a> {
     }
 
     fn print_block(&self, block: &feed::Block) -> Result<()> {
+        let named = block.named().filter(|_| self.several());
+        let block = named.as_ref().unwrap_or(block);
         let text = self.grouping.borrow_mut().append(block, self.color);
         let mut out = self.output.lock();
         if self.tty {
@@ -468,6 +470,12 @@ impl<'a> Ui<'a> {
         }
         out.flush()?;
         Ok(())
+    }
+
+    /// Whether the session's inputs come from several people, who are
+    /// then named.
+    fn several(&self) -> bool {
+        self.state.authors().len() > 1
     }
 
     fn follow(&mut self) {
@@ -502,6 +510,13 @@ impl<'a> Ui<'a> {
         }
     }
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
+        // someone settled it first: their record says who and stops the
+        // prompt, so there is nothing to retry or to report.
+        if matches!(failure, Failure::Decision(_) | Failure::Reply(_))
+            && matches!(error, Error::Client(error) if error.code() == Some("conflict"))
+        {
+            return Ok(());
+        }
         self.print(&format!("ev: {error}"))?;
         match failure {
             Failure::Implementation => {
@@ -831,6 +846,14 @@ impl<'a> Ui<'a> {
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
+        // applying the message takes its input off the queue.
+        let author = event
+            .message
+            .as_ref()
+            .filter(|message| !message.input.is_empty())
+            .and_then(|message| self.state.queue().iter().find(|i| i.id == message.input))
+            .and_then(|input| input.author.as_ref())
+            .map(|author| author.name.clone());
         self.apply_history(&event)?;
         match event.kind.as_str() {
             TYPE_SESSION => {
@@ -862,7 +885,7 @@ impl<'a> Ui<'a> {
                 }
             }
             TYPE_TURN_END => self.turn_ended(event.turn_end.map(|end| *end))?,
-            TYPE_MESSAGE => self.message(event.seq, event.message)?,
+            TYPE_MESSAGE => self.message(event.seq, event.message, author)?,
             ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT => {
                 self.nested(event)?;
             }
@@ -970,7 +993,7 @@ impl<'a> Ui<'a> {
     fn settled(&self, verb: Option<&str>, author: Option<&ev_protocol::Author>) -> Result<()> {
         match (
             verb,
-            author.filter(|a| self.live && !replay::is_me(&a.name)),
+            author.filter(|a| self.live && self.several() && !replay::is_me(&a.name)),
         ) {
             (Some(verb), Some(author)) => self.print(&format!("ev: {verb} by {}", author.name)),
             _ => Ok(()),
@@ -984,7 +1007,7 @@ impl<'a> Ui<'a> {
         if let Some(end) = ended.filter(|end| end.status != "done") {
             self.emit(feed::block(
                 " ",
-                &format!("ev: {}", replay::turn_outcome(&end)),
+                &format!("ev: {}", replay::turn_outcome(&end, self.several())),
             ))?;
             if self.live && end.status == "interrupted" {
                 self.report_shells();
@@ -1054,7 +1077,12 @@ impl<'a> Ui<'a> {
         self.emit(feed::nested(&text))
     }
 
-    fn message(&mut self, seq: u64, message: Option<ev_protocol::Message>) -> Result<()> {
+    fn message(
+        &mut self,
+        seq: u64,
+        message: Option<ev_protocol::Message>,
+        author: Option<String>,
+    ) -> Result<()> {
         self.last_message = seq;
         if let Some(message) = message {
             let width = usize::from(self.columns());
@@ -1086,15 +1114,12 @@ impl<'a> Ui<'a> {
                         replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10)
                     }
                 });
-                // a person's name stands where the prompt mark does, not in
-                // the text, where the model reads it.
-                let name = message.author.as_ref().map(|author| &author.name);
+                // the name the model reads in front is not shown in the text.
                 let text = match &message.author {
                     Some(author) => author.said(&text),
                     None => &text,
                 };
                 let text = text.trim_matches('\n');
-                let mark = name.map_or_else(|| ">".to_owned(), |name| format!("{name}>"));
                 let generated = message.memory.is_some()
                     || !message.mail.is_empty()
                     || !message.skill.is_empty()
@@ -1106,7 +1131,7 @@ impl<'a> Ui<'a> {
                         feed::Kind::Context,
                         if message.mail.is_empty() { "·" } else { "~" },
                     ),
-                    "user" if !message.input.is_empty() => (feed::Kind::Submission, mark.as_str()),
+                    "user" if !message.input.is_empty() => (feed::Kind::Submission, ">"),
                     "user" => (feed::Kind::User, ">"),
                     "assistant" => (feed::Kind::Assistant, " "),
                     _ => (feed::Kind::Detail, " "),
@@ -1132,7 +1157,9 @@ impl<'a> Ui<'a> {
                     message.attachments.len()
                 );
             }
-            self.emit_block(feed::Block::new(kind, rendered))?;
+            let mut block = feed::Block::new(kind, rendered);
+            block.author = author;
+            self.emit_block(block)?;
             for call in message.tool_calls {
                 let rendered = self.tools.start("", &call, width);
                 self.emit(rendered)?;

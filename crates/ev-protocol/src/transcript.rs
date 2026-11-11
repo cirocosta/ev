@@ -27,6 +27,10 @@ pub struct Transcript {
     pub memory: Vec<MemoryUse>,
     /// The voice delegations that inputs carried out, by input id.
     pub voice: HashMap<String, VoiceInput>,
+    /// The author of each input that no message delivers or discard
+    /// dropped yet, by input id: a user message shows the name of the
+    /// input behind it, which is not on the message itself.
+    input_authors: HashMap<String, crate::Author>,
     /// Immutable plan evidence for the active goal, derived from its input event.
     accepted_plan: Option<(String, u64, crate::PlanImplementation)>,
     /// How many spoken lines wait for the log to record them.
@@ -200,7 +204,8 @@ pub enum Item {
         seq: u64,
         time: Time,
         text: String,
-        /// Who sent it, when they went by a name.
+        /// Who sent the input it delivers, when they went by a name.
+        /// Show it only once the session has several authors.
         author: Option<crate::Author>,
         /// The input this message delivers, empty for one from the server.
         input: String,
@@ -537,6 +542,9 @@ impl Transcript {
         if let Some(voice) = &input.voice {
             self.voice.insert(input.id.clone(), voice.clone());
         }
+        if let Some(author) = &input.author {
+            self.input_authors.insert(input.id.clone(), author.clone());
+        }
     }
 
     /// Adds all of the event but the payload [`Rest`] names, which the
@@ -630,6 +638,7 @@ impl Transcript {
             TYPE_DISCARD => {
                 // the fold refuses a discard without its payload.
                 if let Some(d) = &e.discard {
+                    self.input_authors.remove(&d.input);
                     self.note(Note::Discard {
                         time: e.time,
                         text: discarded.unwrap_or_default(),
@@ -1223,6 +1232,7 @@ impl Transcript {
 
     fn add_message(&mut self, seq: u64, time: Time, m: Message) {
         self.mail_delivery(time, &m);
+        let author = self.input_authors.remove(&m.input);
         // generated context and peer mail are not messages from the person.
         if m.planning
             || !m.skill.is_empty()
@@ -1263,7 +1273,7 @@ impl Transcript {
                     (None, Some(author)) => author.said(&m.text).to_owned(),
                     (None, None) => m.text,
                 },
-                author: m.author,
+                author,
                 input: m.input,
                 attachments: m.attachments,
             }),

@@ -210,7 +210,8 @@ ev resume --user Bob ID                       # Bob joins from his terminal
 ```
 
 Once a second person has sent input, the name appears where the prompt
-mark stands, and on what a person settles:
+mark stands, and on what a person settles. A person who joins later sees
+the names on the earlier messages too:
 
 ```text
 Alice> review the parser with me
@@ -230,7 +231,9 @@ To set the name once, export `EV_USER`, or add `"user": "Alice"` to
 `settings.json` in the ev home directory (`~/.ev`). `--user` overrides
 `EV_USER`, which overrides the setting. A blank `EV_USER` or setting means
 the default. A name is at most 64 bytes on one line, without brackets.
-The terminal does not echo what you settle yourself.
+The terminal does not echo what you settle yourself. If someone settles
+an approval or a question first, your answer is dropped, and the line
+`ev: approved by Alice` tells you who did.
 
 The name tells people apart; it is not a login. Anyone who can reach the
 server can use any name and do anything in any session.

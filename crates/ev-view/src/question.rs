@@ -485,9 +485,9 @@ fn asked(n: usize) -> String {
 
 /// What became of a question: nothing to say of a plain answer, else
 /// why it has none, and who settled it when they went by a name.
-fn answered_state(answer: &Answer) -> String {
+fn answered_state(answer: &Answer, several: bool) -> String {
     let state = if !answer.answers.is_empty() {
-        match &answer.author {
+        match answer.author.as_ref().filter(|_| several) {
             Some(_) => "Answered".to_string(),
             None => return String::new(),
         }
@@ -496,7 +496,7 @@ fn answered_state(answer: &Answer) -> String {
     } else {
         cards::capitalize(&answer.reason)
     };
-    cards::by(state, answer.author.as_ref())
+    cards::by(state, answer.author.as_ref(), several)
 }
 
 /// An answered or withdrawn question as one line; opened, the answers
@@ -506,11 +506,11 @@ pub fn answered(
     key: Key,
     question: &Question,
     answer: &Answer,
-    open: bool,
+    (open, several): (bool, bool),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let toggle = view.clone();
-    let state = answered_state(answer);
+    let state = answered_state(answer, several);
     let line = clickable(ElementId::NamedInteger("asked".into(), row as u64))
         .flex()
         .items_center()
@@ -601,17 +601,18 @@ mod tests {
             answers: vec![reply],
             ..Answer::default()
         };
-        assert_eq!(answered_state(&answer), "");
+        assert_eq!(answered_state(&answer, true), "");
         answer.author = Some(ev_protocol::Author {
             name: "Alice".into(),
         });
-        assert_eq!(answered_state(&answer), "Answered by Alice");
+        assert_eq!(answered_state(&answer, true), "Answered by Alice");
+        assert_eq!(answered_state(&answer, false), "");
         answer.answers.clear();
-        assert_eq!(answered_state(&answer), "Not answered by Alice");
+        assert_eq!(answered_state(&answer, true), "Not answered by Alice");
         answer.author = None;
-        assert_eq!(answered_state(&answer), "Not answered");
+        assert_eq!(answered_state(&answer, true), "Not answered");
         answer.reason = "withdrawn".into();
-        assert_eq!(answered_state(&answer), "Withdrawn");
+        assert_eq!(answered_state(&answer, true), "Withdrawn");
     }
 
     #[test]

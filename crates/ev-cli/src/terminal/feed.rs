@@ -16,10 +16,24 @@ pub(super) enum Kind {
 pub(super) struct Block {
     pub kind: Kind,
     pub text: String,
+    /// Who sent the input a submission shows, for a session of several
+    /// people: that is known only once the replay has ended.
+    pub author: Option<String>,
 }
 impl Block {
     pub fn new(kind: Kind, text: String) -> Self {
-        Self { kind, text }
+        Self {
+            kind,
+            text,
+            author: None,
+        }
+    }
+
+    /// The submission with its author's name where the prompt mark stands.
+    pub fn named(&self) -> Option<Self> {
+        let name = self.author.as_ref()?;
+        let text = self.text.strip_prefix('>')?;
+        Some(Self::new(self.kind, format!("{name}>{text}")))
     }
 }
 

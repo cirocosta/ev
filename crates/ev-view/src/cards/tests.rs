@@ -201,15 +201,20 @@ fn outcomes_name_who_settled_them_only_when_they_went_by_a_name() {
         (false, "cancelled", "Cancelled", "Cancelled by Alice"),
     ] {
         assert_eq!(
-            approval_state(Some(&decision(approved, reason, None))).0,
+            approval_state(Some(&decision(approved, reason, None)), true).0,
             plain
         );
         assert_eq!(
-            approval_state(Some(&decision(approved, reason, Some(&alice)))).0,
+            approval_state(Some(&decision(approved, reason, Some(&alice))), true).0,
             named
         );
+        // a session of one reads as it always did.
+        assert_eq!(
+            approval_state(Some(&decision(approved, reason, Some(&alice))), false).0,
+            plain
+        );
     }
-    assert_eq!(approval_state(None).0, "Requested approval");
+    assert_eq!(approval_state(None, true).0, "Requested approval");
     let mut turn = Turn {
         id: "turn".into(),
         start: chrono::Utc::now().fixed_offset(),
@@ -218,16 +223,17 @@ fn outcomes_name_who_settled_them_only_when_they_went_by_a_name() {
         calls: vec![],
         prompts: 0..0,
     };
-    assert_eq!(turn_state(&turn).unwrap().0, "running");
+    assert_eq!(turn_state(&turn, true).unwrap().0, "running");
     let mut end = ev_protocol::TurnEnd {
         status: "interrupted".into(),
         ..Default::default()
     };
     turn.end = Some((turn.start, end.clone()));
-    assert_eq!(turn_state(&turn).unwrap().0, "interrupted");
+    assert_eq!(turn_state(&turn, true).unwrap().0, "interrupted");
     end.by = Some(alice);
     turn.end = Some((turn.start, end));
-    assert_eq!(turn_state(&turn).unwrap().0, "interrupted by Alice");
+    assert_eq!(turn_state(&turn, true).unwrap().0, "interrupted by Alice");
+    assert_eq!(turn_state(&turn, false).unwrap().0, "interrupted");
 }
 
 #[test]

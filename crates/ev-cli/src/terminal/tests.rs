@@ -167,8 +167,11 @@ fn what_you_did_yourself_is_not_echoed_back() {
         ..Default::default()
     };
     ev_client::set_user("Ann");
-    assert_eq!(replay::turn_outcome(&end("Bob")), "turn interrupted by Bob");
-    assert_eq!(replay::turn_outcome(&end("Ann")), "turn interrupted");
+    assert_eq!(
+        replay::turn_outcome(&end("Bob"), true),
+        "turn interrupted by Bob"
+    );
+    assert_eq!(replay::turn_outcome(&end("Ann"), true), "turn interrupted");
     assert!(replay::is_me("Ann") && !replay::is_me("Bob"));
     ev_client::set_user("");
 }
@@ -761,6 +764,117 @@ fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
     assert!(ui.retry_decision.is_none());
 }
 #[test]
+fn losing_a_race_to_settle_leaves_no_retry_and_says_nothing() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.approval = Some(Approval {
+        id: "approval".into(),
+        ..Approval::default()
+    });
+    ui.question = Some(Question {
+        id: "question".into(),
+        ..Question::default()
+    });
+    let lost = Error::Client(ev_client::Error::Refused {
+        status: 409,
+        code: "conflict".into(),
+        text: "decision for an approval that does not wait".into(),
+    });
+    for failure in [
+        Failure::Decision(RetryDraft {
+            target: "approval".into(),
+            draft: "y".into(),
+        }),
+        Failure::Reply(RetryDraft {
+            target: "question".into(),
+            draft: "1".into(),
+        }),
+    ] {
+        ui.failed(&lost, failure).unwrap();
+    }
+    assert_eq!(&*ui.draft, "");
+    assert!(ui.retry_decision.is_none() && ui.retry_reply.is_none());
+}
+
+#[test]
+fn a_session_names_its_people_only_among_several() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+        serde_json::from_value(serde_json::json!({
+            "seq": seq, "time": "2026-10-23T00:00:00Z", "type": kind, kind.replace('.', "_"): body,
+        }))
+        .unwrap()
+    };
+    let alice = serde_json::json!({"name":"Alice"});
+    let bob = serde_json::json!({"name":"Bob"});
+    for e in [
+        event(
+            1,
+            "session",
+            serde_json::json!({"id":"abc","cwd":"/tmp","settings":{}}),
+        ),
+        event(
+            2,
+            "input",
+            serde_json::json!({"id":"a","text":"fix it","mode":"queue","author":alice}),
+        ),
+        event(3, "turn.start", serde_json::json!({"id":"t"})),
+        event(
+            4,
+            "message",
+            serde_json::json!({"role":"user","input":"a","text":"fix it"}),
+        ),
+    ] {
+        ui.event(e).unwrap();
+    }
+    // one author, though the input names them.
+    assert!(!ui.several());
+    let solo = ui.replay.take("abc");
+    assert_eq!(solo[0].text, "> fix it");
+    assert!(
+        solo[0]
+            .named()
+            .is_some_and(|block| block.text == "Alice> fix it")
+    );
+    for e in [
+        event(
+            5,
+            "input",
+            serde_json::json!({"id":"b","text":"and this","mode":"steer","author":bob}),
+        ),
+        event(
+            6,
+            "message",
+            serde_json::json!({"role":"user","input":"b","text":"[Bob] and this","author":bob}),
+        ),
+    ] {
+        ui.event(e).unwrap();
+    }
+    assert!(ui.several());
+    let rows: Vec<_> = ui
+        .replay
+        .take("abc")
+        .iter()
+        .map(|block| {
+            block
+                .named()
+                .unwrap_or_else(|| feed::Block::new(block.kind, block.text.clone()))
+                .text
+        })
+        .collect();
+    assert_eq!(rows, ["Bob> and this"]);
+    // an interrupt is credited only among several.
+    let end = ev_protocol::TurnEnd {
+        status: "interrupted".into(),
+        by: Some(ev_protocol::Author { name: "Bob".into() }),
+        ..Default::default()
+    };
+    assert_eq!(replay::turn_outcome(&end, true), "turn interrupted by Bob");
+    assert_eq!(replay::turn_outcome(&end, false), "turn interrupted");
+}
+
+#[test]
 fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -947,6 +1061,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
                 }],
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
         let blocks = ui.replay.take("s");
@@ -974,6 +1089,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
                 }),
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
         assert_eq!(ui.replay.take("s")[0].text, expected);
@@ -988,6 +1104,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
             text: "full memory inspection".into(),
             ..Default::default()
         }),
+        None,
     )
     .unwrap();
     assert_eq!(ui.replay.take("s")[0].text, "· full memory inspection");
@@ -1024,7 +1141,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
         for compact in [true, false] {
             let mut ui = test_ui(&app);
             ui.compact = compact;
-            ui.message(1, Some(message.clone())).unwrap();
+            ui.message(1, Some(message.clone()), None).unwrap();
             let blocks = ui.replay.take("s");
             assert_eq!(blocks[0].kind, kind, "{field}");
             match field {
@@ -1060,6 +1177,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
                 text: text.into(),
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
     }
@@ -1071,6 +1189,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
                 text: " \n\t".repeat(16 << 10),
                 ..Default::default()
             }),
+            None,
         )
         .unwrap();
     }
@@ -1096,6 +1215,7 @@ fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping()
             }],
             ..Default::default()
         }),
+        None,
     )
     .unwrap();
     let blocks = ui.replay.take("s");
@@ -1151,6 +1271,7 @@ fn peer_mail_is_not_shown_as_the_persons_input() {
             text: "[ev peer message m from session s on this machine]\nupdate".into(),
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     let replay = ui.replay.take_text("s");
@@ -1175,6 +1296,7 @@ fn expanded_replay_preserves_tool_payloads() {
             }],
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     ui.message(
@@ -1184,6 +1306,7 @@ fn expanded_replay_preserves_tool_payloads() {
             text: "test passed".into(),
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1212,6 +1335,7 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
             }],
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     ui.message(
@@ -1223,6 +1347,7 @@ fn compact_replay_keeps_nested_results_attachments_and_attention() {
             attachments: vec![ev_protocol::Attachment::default()],
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     for value in [
@@ -1259,8 +1384,7 @@ fn compact_program_rows_read_parent_first_in_replay() {
                 arguments: serde_json::json!({"source":"(call \"read_file\" {\"path\":\"private\"})"}),
             }],
             ..ev_protocol::Message::default()
-        }),
-    )
+        }), None)
     .unwrap();
     for mut value in [
         serde_json::json!({"type":"codemode.call","codemode_call":{"parent":"program","call":{"id":"nested","name":"read_file","arguments":{"path":"nested.txt"}}}}),
@@ -1277,6 +1401,7 @@ fn compact_program_rows_read_parent_first_in_replay() {
             text: "value".into(),
             ..ev_protocol::Message::default()
         }),
+        None,
     )
     .unwrap();
     let replay = ui.replay.take_text("s");

@@ -148,7 +148,8 @@ fn a_delivered_input_names_its_author_to_the_model_and_apart_to_readers() {
         assert_eq!(author.says(written), read);
         assert_eq!(author.said(read), written);
     }
-    let log = vec![
+    let bob = json!({"name":"Bob"});
+    let mut log = vec![
         event(1, "session", json!({"id":"s","cwd":"/tmp"})),
         event(
             2,
@@ -156,33 +157,65 @@ fn a_delivered_input_names_its_author_to_the_model_and_apart_to_readers() {
             json!({"id":"i","text":"fix it","mode":"queue","author":author}),
         ),
         event(3, "turn.start", json!({"id":"t"})),
+        // delivered while the session had one author: no name in the text.
         event(
             4,
             "message",
-            json!({"role":"user","input":"i","text":author.says("fix it"),"author":author}),
+            json!({"role":"user","input":"i","text":"fix it"}),
         ),
+    ];
+    let said = |log: &[Event]| {
+        let replay = Transcript::from_events(log);
+        let said: Vec<_> = replay
+            .turns()
+            .flat_map(|turn| &turn.items)
+            .filter_map(|item| match item {
+                ev_protocol::Item::User { text, author, .. } => Some((
+                    text.clone(),
+                    author.as_ref().map(|author| author.name.clone()),
+                )),
+                _ => None,
+            })
+            .collect();
+        (replay.state.authors().len(), said)
+    };
+    // the name is the input's, though the session has one author for now.
+    assert_eq!(
+        said(&log),
+        (1, vec![("fix it".into(), Some("Alice".into()))])
+    );
+    log.extend([
         event(
             5,
             "input",
-            json!({"id":"j","text":"and this","mode":"steer"}),
+            json!({"id":"j","text":"and this","mode":"steer","author":bob}),
         ),
         event(
             6,
             "message",
-            json!({"role":"user","input":"j","text":"and this"}),
+            json!({"role":"user","input":"j","text":"[Bob] and this","author":bob}),
         ),
-    ];
-    let replay = Transcript::from_events(&log);
-    let said: Vec<_> = replay
-        .turns()
-        .flat_map(|turn| &turn.items)
-        .filter_map(|item| match item {
-            ev_protocol::Item::User { text, author, .. } => Some((
-                text.as_str(),
-                author.as_ref().map(|author| author.name.as_str()),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(said, [("fix it", Some("Alice")), ("and this", None)]);
+        event(
+            7,
+            "input",
+            json!({"id":"k","text":"and no name","mode":"steer"}),
+        ),
+        event(
+            8,
+            "message",
+            json!({"role":"user","input":"k","text":"and no name"}),
+        ),
+    ]);
+    // a replay names the earlier, unprefixed message too.
+    assert_eq!(
+        said(&log),
+        (
+            2,
+            vec![
+                ("fix it".into(), Some("Alice".into())),
+                ("and this".into(), Some("Bob".into())),
+                ("and no name".into(), None),
+            ]
+        )
+    );
 }

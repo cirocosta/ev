@@ -34,9 +34,13 @@ fn render_mode(t: &Transcript, full: bool) -> String {
         match entry {
             Entry::Turn(turn) => {
                 number += 1;
-                render_turn(&mut out, number, turn, full, |item| {
-                    t.parent(index, item).is_some()
-                });
+                render_turn(
+                    &mut out,
+                    number,
+                    turn,
+                    (full, s.authors().len() > 1),
+                    |item| t.parent(index, item).is_some(),
+                );
             }
             Entry::Setup(setup) => render_setup(&mut out, setup),
             Entry::Note(note) => {
@@ -68,12 +72,13 @@ fn render_setup(out: &mut String, setup: &ev_protocol::Setup) {
     }
 }
 
-/// `nested` says whether a tool item ran inside a code-mode program.
+/// `nested` says whether a tool item ran inside a code-mode program, and
+/// `several` whether the session names its people.
 fn render_turn(
     out: &mut String,
     number: usize,
     turn: &Turn,
-    full: bool,
+    (full, several): (bool, bool),
     nested: impl Fn(usize) -> bool,
 ) {
     let status = turn
@@ -95,7 +100,10 @@ fn render_turn(
                 attachments,
                 ..
             } => {
-                let who = author.as_ref().map_or("you", |a| a.name.as_str());
+                let who = author
+                    .as_ref()
+                    .filter(|_| several)
+                    .map_or("you", |a| a.name.as_str());
                 let _ = writeln!(out, "{who}: {}", visible_text(text, full));
                 render_attachments(out, attachments.len(), full);
             }

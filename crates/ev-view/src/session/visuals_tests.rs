@@ -1824,9 +1824,13 @@ fn whitespace_live_keeps_previous_answer_latest(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn a_user_message_shows_its_author_only_when_it_has_one(cx: &mut TestAppContext) {
+fn a_user_message_shows_its_author_only_among_several(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "answer");
-    let ask = |cx: &mut VisualTestContext, turn: &str, message: serde_json::Value| {
+    let ask = |cx: &mut VisualTestContext,
+               turn: &str,
+               input: serde_json::Value,
+               message: serde_json::Value| {
+        feed_event(&view, cx, json!({"type":"input","input":input}));
         feed_event(
             &view,
             cx,
@@ -1840,13 +1844,21 @@ fn a_user_message_shows_its_author_only_when_it_has_one(cx: &mut TestAppContext)
         );
         draw_laid_out(cx);
     };
-    ask(cx, "plain", json!({"role":"user","text":"no name"}));
+    // one author, though the input names them: no name shows.
+    ask(
+        cx,
+        "plain",
+        json!({"id":"a","text":"no name","mode":"queue","author":{"name":"Ada"}}),
+        json!({"role":"user","input":"a","text":"no name"}),
+    );
     assert!(cx.debug_bounds("user-author").is_none());
     ask(
         cx,
         "named",
-        json!({"role":"user","text":"[Ada] with a name","author":{"name":"Ada"}}),
+        json!({"id":"b","text":"with a name","mode":"queue","author":{"name":"Bo"}}),
+        json!({"role":"user","input":"b","text":"[Bo] with a name","author":{"name":"Bo"}}),
     );
+    // the second author brings names to the earlier message too.
     let author = cx.debug_bounds("user-author").expect("the name shows");
     assert!(author.size.height > px(0.));
     view.read_with(cx, |view, _| {
@@ -1865,6 +1877,9 @@ fn a_user_message_shows_its_author_only_when_it_has_one(cx: &mut TestAppContext)
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, [("no name", None), ("with a name", Some("Ada"))]);
+        assert_eq!(
+            texts,
+            [("no name", Some("Ada")), ("with a name", Some("Bo"))]
+        );
     });
 }

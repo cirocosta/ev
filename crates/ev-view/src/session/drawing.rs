@@ -131,6 +131,7 @@ impl SessionView {
                     self.turn_number(entry),
                     entry,
                     collapsed.as_deref(),
+                    self.transcript.state.authors().len() > 1,
                     view,
                 );
                 let top = match previous {
@@ -357,6 +358,7 @@ impl SessionView {
                     label.as_deref(),
                     decision.as_ref(),
                     answer,
+                    self.several(key),
                     view,
                 )
             }
@@ -369,7 +371,7 @@ impl SessionView {
                         key,
                         question,
                         answer,
-                        self.folds.calls.contains(&key),
+                        (self.folds.calls.contains(&key), self.several(key)),
                         view,
                     ),
                     None => question::waiting(
@@ -495,6 +497,11 @@ impl SessionView {
             .map_or(&self.machine, |child| &child.machine)
     }
 
+    /// Whether the session shows names: it has inputs from several people.
+    fn several(&self, key: Key) -> bool {
+        self.shown_transcript(key).state.authors().len() > 1
+    }
+
     fn cwd_for(&self, key: Key) -> &str {
         self.shown_transcript(key).state.session.cwd.as_str()
     }
@@ -525,7 +532,7 @@ impl SessionView {
         } else {
             self.user_card(ix, key, text, attachments, view)
         };
-        if let Some(author) = author {
+        if let Some(author) = author.filter(|_| self.several(key)) {
             card = cards::authored(author, card);
         }
         if key.call.is_some() {
