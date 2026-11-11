@@ -12,6 +12,9 @@ use crate::{MAX_MESSAGE, Stream};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// How long the relay has to answer a dial.
+const DIAL: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn dial(relay: &str, path: &str) -> io::Result<Ws> {
     let host = relay.strip_prefix("http://").ok_or_else(|| {
         io::Error::new(
@@ -25,7 +28,12 @@ async fn dial(relay: &str, path: &str) -> io::Result<Ws> {
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE))
         .write_buffer_size(0);
-    match connect_async_with_config(url, Some(config), true).await {
+    // a relay that takes the connection and says nothing must not hold
+    // a server's registration, or a client, for good.
+    let dialed = tokio::time::timeout(DIAL, connect_async_with_config(url, Some(config), true))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the relay did not answer"))?;
+    match dialed {
         Ok((ws, _)) => Ok(ws),
         Err(Error::Http(r)) if r.status() == 404 => Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -70,9 +78,13 @@ impl Registration {
                 Some(Ok(_)) | None => return Err(io::ErrorKind::ConnectionAborted.into()),
                 Some(Err(e)) => return Err(io::Error::other(e)),
             };
-            return Ok(Stream::new(
-                dial(&self.relay, &format!("/v1/accept/{id}")).await?,
-            ));
+            match dial(&self.relay, &format!("/v1/accept/{id}")).await {
+                Ok(ws) => return Ok(Stream::new(ws)),
+                // a client that left before the accept is no reason to
+                // give up the registration the others come through.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
     }
 }

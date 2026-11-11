@@ -205,6 +205,26 @@ async fn a_registration_yields_clients_in_turn_and_ends_with_the_relay() {
         assert_eq!(stream.read_u8().await.unwrap(), n);
         client.await.unwrap();
     }
+    // a client that left before its accept costs the registration
+    // nothing: the next one still comes through it.
+    drop(dial::connect(&url, &key).await.unwrap());
+    let client = tokio::spawn({
+        let (url, key) = (url.clone(), key.clone());
+        async move {
+            let mut s = dial::connect(&url, &key).await.unwrap();
+            s.write_all(&[9]).await.unwrap();
+            s.flush().await.unwrap();
+        }
+    });
+    let seen = loop {
+        let mut stream = timeout(WAIT, registration.next()).await.unwrap().unwrap();
+        // the one that left may still be accepted, and then reads as ended.
+        if let Ok(byte) = stream.read_u8().await {
+            break byte;
+        }
+    };
+    assert_eq!(seen, 9);
+    client.await.unwrap();
     rt.shutdown_background();
     assert!(timeout(WAIT, registration.next()).await.unwrap().is_err());
 }

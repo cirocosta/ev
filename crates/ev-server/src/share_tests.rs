@@ -142,9 +142,26 @@ async fn a_link_reaches_the_server_and_stopping_ends_it() {
         (first.secret, &first.fingerprint)
     );
 
+    // a connection left open is cut when sharing stops, not left to its
+    // client: it holds a tunnel that the stop takes away.
+    let stream = dial::connect(&first.relay, &first.key()).await.unwrap();
+    let mut open = tls_connect(stream, &first.fingerprint).await.unwrap();
+    let request = format!(
+        "GET /v1/info HTTP/1.1\r\nHost: ev\r\nX-Ev-Client: test\r\nAuthorization: Bearer {token}\r\n\r\n"
+    );
+    open.write_all(request.as_bytes()).await.unwrap();
+    let mut head = [0; 12];
+    open.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
     let (status, _) = call(&app, "DELETE", Value::Null).await;
     assert_eq!(status, 200);
     assert!(!file.exists());
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut rest = Vec::new();
+        let _ = open.read_to_end(&mut rest).await;
+    })
+    .await;
+    assert!(ended.is_ok(), "the open connection outlived the stop");
     until("the relay forgets the server", 2, || async {
         dial::connect(&first.relay, &first.key())
             .await

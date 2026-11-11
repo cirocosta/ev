@@ -233,7 +233,13 @@ async fn relay_loop(app: App, relay: String, key: String, identity: Arc<Identity
         }
         delay = (delay * 2).min(Duration::from_secs(30));
     }
-    while tunnels.join_next().await.is_some() {}
+    // each connection has its time to finish; one that upgraded would hold
+    // its tunnel for as long as its client liked.
+    let _ = timeout(Duration::from_secs(5), async {
+        while tunnels.join_next().await.is_some() {}
+    })
+    .await;
+    tunnels.shutdown().await;
 }
 
 async fn tunnel(
@@ -243,15 +249,20 @@ async fn tunnel(
     shutdown: watch::Receiver<bool>,
 ) {
     // a failed handshake is a stranger or a wrong pin: nothing to log.
-    let Ok(Ok(tls)) = timeout(HANDSHAKE, identity.accept(stream)).await else {
+    let Ok(Ok(mut tls)) = timeout(HANDSHAKE, identity.accept(stream)).await else {
         return;
     };
-    transport::serve_connection(
-        tls,
+    // the tunnel stays with this task, which a stop aborts. a connection
+    // that upgrades, as a terminal's does, leaves the task that serves it;
+    // holding only one end of a pipe, it ends when this task does.
+    let (near, mut far) = tokio::io::duplex(64 << 10);
+    let served = transport::serve_connection(
+        near,
         network_router(app),
         None,
         shutdown,
         transport::HEADER_TIMEOUT,
-    )
-    .await;
+    );
+    let copied = tokio::io::copy_bidirectional(&mut tls, &mut far);
+    let _ = tokio::join!(served, copied);
 }
