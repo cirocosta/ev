@@ -153,7 +153,6 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
     ask(&session);
-    session.claim("client").unwrap();
     session.submit("client", input("write")).unwrap();
     wait(|| text(&session.info(), "status") == "approval");
     let order = kinds(&session);
@@ -197,7 +196,6 @@ fn an_interrupt_at_an_approval_stops_the_program_without_a_decline() {
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
     ask(&session);
-    session.claim("client").unwrap();
     session.submit("client", input("write")).unwrap();
     wait(|| text(&session.info(), "status") == "approval");
     session.interrupt("client", "").unwrap();

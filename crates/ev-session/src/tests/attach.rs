@@ -604,21 +604,9 @@ fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
 }
 
 #[test]
-fn the_controller_survives_an_unload_with_a_viewer_attached() {
+fn a_passive_subscriber_coming_and_going_is_not_activity() {
     let (root, manager, id) = unloaded();
     let session = manager.get(&id).unwrap();
-    session.claim("controller").unwrap();
-    let Attached::Live(live) = manager.attach(&id, 0).unwrap() else {
-        panic!("a loaded session attached dormant");
-    };
-    drop(session);
-    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
-    assert!(live.receiver.recv().is_err());
-    let viewer = dormant(&manager, &id, live.next);
-    assert_eq!(viewer.live["live"]["controller"], "controller");
-    let session = manager.get(&id).unwrap();
-    assert_eq!(session.info()["controller"], "controller");
-    // a passive subscriber's coming and going is not activity.
     let before = lock(&session.inner).active;
     let passive = session.subscribe_passive(0).unwrap();
     drop(passive);

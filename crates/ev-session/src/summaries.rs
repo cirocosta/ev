@@ -32,7 +32,7 @@ pub(crate) struct KeptSummaries {
 /// `summarize` or the authoritative fold changes what a journal
 /// summarizes to: a saved summary of another format is folded again.
 /// `fixtures_summarize_as_this_version_recorded` fails until it is.
-pub(crate) const VERSION: u64 = 5;
+pub(crate) const VERSION: u64 = 6;
 
 /// The summaries `directory` keeps for this format; none when it keeps
 /// none, they are unreadable, or another format wrote them.
@@ -242,8 +242,8 @@ mod tests {
             })
             .unwrap();
             let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            let summary = crate::summarize(&state, "", 0, "", false);
-            assert_eq!(summary, crate::summarize(&lined, "", 0, "", false));
+            let summary = crate::summarize(&state, 0, "", false);
+            assert_eq!(summary, crate::summarize(&lined, 0, "", false));
             summaries.insert(name, summary);
         }
         let current = json!({"version": VERSION, "summaries": summaries});

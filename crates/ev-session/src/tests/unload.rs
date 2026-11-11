@@ -416,7 +416,6 @@ fn an_unloaded_session_object_writes_nothing() {
     }
     let closed = |result: Result<()>| assert_eq!(result.unwrap_err().code, ErrorCode::Closed);
     closed(session.set_meta("client", title(0)));
-    closed(session.claim("client"));
     {
         let mut owner = lock(&session.inner);
         closed(session.append(&mut owner, "meta", "meta", json!({}), AppendClass::Normal));

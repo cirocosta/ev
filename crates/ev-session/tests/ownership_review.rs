@@ -72,7 +72,7 @@ fn config(root: &std::path::Path, script: Script) -> Config {
     config
 }
 fn create(manager: &Manager, root: &std::path::Path) -> Arc<Session> {
-    let session = manager
+    manager
         .create(
             &"a".repeat(32),
             root.to_str().unwrap(),
@@ -85,9 +85,7 @@ fn create(manager: &Manager, root: &std::path::Path) -> Arc<Session> {
             },
             None,
         )
-        .unwrap();
-    session.claim("review").unwrap();
-    session
+        .unwrap()
 }
 fn wait(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);

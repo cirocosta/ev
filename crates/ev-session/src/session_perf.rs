@@ -166,7 +166,7 @@ fn bench_server_session_load() {
                 state.apply_text(text, &line).map_err(SessionError::from)
             })
             .unwrap();
-            black_box(summarize(&state, "", 0, "", false));
+            black_box(summarize(&state, 0, "", false));
             timer.stop()
         });
         perf::report(

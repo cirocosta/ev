@@ -282,9 +282,6 @@ pub(crate) fn act(call: &Call) -> Reply {
 /// journal records, inputs and resume prompts by the key as their id.
 fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
     let session = call.app.sessions.get(&acted.session)?;
-    if request.claim {
-        session.claim(&call.client)?;
-    }
     let client = &call.client;
     let action = &acted.action;
     match action.effect.as_str() {
@@ -343,8 +340,6 @@ struct Act {
     state: String,
     action: String,
     key: String,
-    #[serde(default)]
-    claim: bool,
 }
 
 #[derive(Default)]

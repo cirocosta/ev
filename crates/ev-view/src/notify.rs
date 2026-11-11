@@ -465,7 +465,6 @@ impl Inbox {
             state,
             action: action.to_owned(),
             key: ev_client::new_input_id(),
-            claim: self.armed.as_ref().is_some_and(|(n, _)| *n == name),
         };
         self.armed = None;
         self.notice = None;

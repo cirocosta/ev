@@ -1,7 +1,6 @@
 //! A blocking client of an ev server: the local socket, or a tailnet
-//! machine over TCP. It reads sessions, and, only when asked, takes
-//! control of one to send input, interrupt a turn, decide an approval, or
-//! answer a question.
+//! machine over TCP. It reads sessions, and, only when asked, sends one
+//! input, interrupts a turn, decides an approval, or answers a question.
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
@@ -207,17 +206,10 @@ impl Client {
         &self.endpoint
     }
 
-    /// The id this client sends as `X-Ev-Client`, which `control` frames
-    /// name when it controls a session.
+    /// The id this client sends as `X-Ev-Client`, which `meta` records
+    /// name for the changes it makes.
     pub fn id(&self) -> &str {
         &self.id
-    }
-
-    /// Takes control of a session from whoever has it. Claiming again is
-    /// harmless, so a cut request is sent again.
-    pub fn claim(&self, session: &str) -> Result<(), Error> {
-        let claim = Command::Claim(command::Empty {});
-        self.post_again(&commands(session), &encode(&claim)?)
     }
 
     /// Sends input. The server accepts an input id once, so a request
@@ -277,7 +269,7 @@ impl Client {
         self.accepted(session, &Command::Configure(configure))
     }
 
-    /// Changes organizational grouping with session-controller admission.
+    /// Changes organizational grouping.
     /// Retain this exact request on an uncertain response; do not generate another id.
     pub fn associate_project(
         &self,
@@ -349,7 +341,7 @@ impl Client {
         Ok(info)
     }
 
-    /// Copies history through an exact persisted message without claiming control.
+    /// Copies history through an exact persisted message.
     pub fn fork(&self, source: &str, id: &str, seq: u64) -> Result<SessionInfo, Error> {
         #[derive(Serialize)]
         struct Body<'a> {

@@ -1439,7 +1439,7 @@ mod tests {
     #[ev_gui::test]
     fn volume_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
         // defaults resolve once; both provisioning attempts use the frozen request.
-        let info = r#"{"api":9,"machine":"host","defaults":{"model":"first"}}"#;
+        let info = r#"{"api":10,"machine":"host","defaults":{"model":"first"}}"#;
         let (client, task) = server(3, 200, info);
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {

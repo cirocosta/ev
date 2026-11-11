@@ -326,9 +326,8 @@ impl App {
             (client, session)
         };
         if args.continues() {
-            // queued behind a turn, this input would take the control that
-            // turn's own approval needs, and both would wait for good. the
-            // claim refuses a closed session, which no resume brings back.
+            // queued behind a turn, this input's answer would be that of
+            // other work; a closed session is refused when it is sent.
             if !matches!(session.status.as_str(), "idle" | "closed") {
                 return Err(Error::Message(format!(
                     "the session's status is {}; ev ask --id needs it idle; {} shows it",
@@ -568,7 +567,6 @@ impl App {
             ));
         }
         let (client, session, machine) = self.locate(&args, &args.words[0])?;
-        client.claim(&session.id)?;
         client.close(
             &session.id,
             &ev_client::Close {
@@ -836,16 +834,7 @@ fn configure(client: &Client, session: &str, args: &Args) -> Result<()> {
     if change == Change::default() {
         return Ok(());
     }
-    // a claim cannot be undone, and the server refuses a bad provider before
-    // it asks who controls the session; so claim only when that is the refusal.
-    match client.configure(session, &change) {
-        Err(error) if error.code() == Some("not_controller") => {
-            client.claim(session)?;
-            client.configure(session, &change)?;
-        }
-        result => result?,
-    }
-    Ok(())
+    Ok(client.configure(session, &change)?)
 }
 
 /// A session's permissions are fixed when it starts; asking an existing
@@ -1140,7 +1129,6 @@ fn follow_turn(
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
-    client.claim(session)?;
     let mut submitted = false;
     let mut delivered = false;
     let mut lost = None;
@@ -1191,8 +1179,8 @@ fn follow_turn(
         match event.kind.as_str() {
             TYPE_LIVE if !submitted => {
                 submitted = true;
-                // the claim keeps other clients out, so work that got in
-                // before it shows here: fail closed, as ask's check would.
+                // work that got in since ask's check shows here: fail
+                // closed, as that check would.
                 if occupied(&state) {
                     return Err(Error::Message(format!(
                         "other work reached the session first; ev ask --id needs it idle; {resume} shows it"

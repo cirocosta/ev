@@ -434,7 +434,7 @@ mod tests {
             assert_eq!(lock(&f.session.inner).state.last_seq, before);
             f.append("input", "input", json!(input));
             std::fs::remove_file(f.root.join(&f.path)).unwrap();
-            f.session.submit("other-controller", input).unwrap();
+            f.session.submit("other", input).unwrap();
             assert!(lock(&f.session.inner).state.view.goal.is_none());
         }
     }
@@ -526,7 +526,7 @@ mod tests {
         );
         drop(owner);
         std::fs::remove_file(f.root.join(&f.path)).unwrap();
-        f.session.submit("other-controller", input.clone()).unwrap();
+        f.session.submit("other", input.clone()).unwrap();
         input.implementation.as_mut().unwrap().goal = false;
         assert_eq!(
             f.session.submit("human", input).unwrap_err().code,
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(text(&owner.state.session["settings"], "permissions"), "ask");
         drop(owner);
         std::fs::remove_file(f.root.join(&f.path)).unwrap();
-        f.session.submit("other-controller", input.clone()).unwrap();
+        f.session.submit("other", input.clone()).unwrap();
         let mut changed = input.clone();
         changed
             .implementation
@@ -628,15 +628,12 @@ mod tests {
             f.session.submit("human", bad).unwrap_err().code,
             crate::ErrorCode::Conflict
         );
-        for gate in [
-            "save", "control", "goal", "child", "turn", "closed", "queue",
-        ] {
+        for gate in ["save", "goal", "child", "turn", "closed", "queue"] {
             let saved = {
                 let mut owner = lock(&f.session.inner);
                 let saved = owner.state.clone();
                 match gate {
                     "save" => owner.saving = true,
-                    "control" => owner.controller = "other".into(),
                     "goal" => {
                         owner.state.view.goal = Some(ev_protocol::Goal {
                             status: "auditing".into(),
@@ -672,7 +669,6 @@ mod tests {
             let mut owner = lock(&f.session.inner);
             owner.state = saved;
             owner.saving = false;
-            owner.controller.clear();
         }
         assert_eq!(lock(&f.session.inner).state.last_seq, before);
         std::fs::write(f.root.join(&f.path), "changed externally").unwrap();
@@ -983,7 +979,6 @@ mod tests {
                         )
                         .is_err()
                 );
-                owner.controller = "other-controller".into();
             }));
         });
         assert_eq!(
@@ -1035,9 +1030,8 @@ mod tests {
                 f.session.submit("human", input.clone()).unwrap_err().code,
                 crate::ErrorCode::Unavailable
             );
-            // neither a temporarily blocked repair nor lost control resolves the append.
-            lock(&f.session.inner).controller = "human".into();
-            for client in ["human", "other-controller"] {
+            // a temporarily blocked repair does not resolve the append, for anyone.
+            for client in ["human", "other"] {
                 assert_eq!(
                     f.session.submit(client, input.clone()).unwrap_err().code,
                     crate::ErrorCode::Unavailable,

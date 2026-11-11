@@ -115,12 +115,8 @@ impl Manager {
             }
             if let Some(metadata) = &metadata {
                 use std::os::unix::fs::MetadataExt as _;
-                self.dormancy.park(
-                    id,
-                    &owner.controller,
-                    &owner.journal,
-                    (metadata.dev(), metadata.ino()),
-                );
+                self.dormancy
+                    .park(id, &owner.journal, (metadata.dev(), metadata.ino()));
             }
             self.mark(id);
             // once the listing can describe the session unloaded. moved

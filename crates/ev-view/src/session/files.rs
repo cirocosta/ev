@@ -89,7 +89,6 @@ enum Operation {
     Idle,
     Load,
     Save,
-    Claim,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -124,7 +123,6 @@ enum Recovery {
     #[default]
     Unavailable,
     Available,
-    Control,
 }
 
 #[derive(Default)]
@@ -220,7 +218,6 @@ impl SessionView {
         self.files.notice = match self.files.operation {
             Operation::Save => "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.".into(),
             Operation::Load => "Connection changed while loading. Kept the draft; reload to retry.".into(),
-            Operation::Claim => "Connection changed while claiming control; check control before saving.".into(),
             Operation::Idle => String::new(),
         };
         self.files.operation = Operation::Idle;
@@ -785,40 +782,6 @@ impl SessionView {
         self.files.target.is_some() || self.files.pending.is_some()
     }
 
-    fn claim_file_control(&mut self, cx: &mut Context<Self>) {
-        if self.files.operation != Operation::Idle {
-            return;
-        }
-        let Some(target) = self.files.target.clone() else {
-            return;
-        };
-        self.files.operation = Operation::Claim;
-        let generation = self.files.generation;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { target.client.claim(&target.session) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.files.generation != generation {
-                    return;
-                }
-                view.files.operation = Operation::Idle;
-                view.files.recovery = if result.is_err() {
-                    Recovery::Control
-                } else {
-                    Recovery::Unavailable
-                };
-                view.files.notice = match result {
-                    Ok(()) => "Control claimed. Your draft is kept; save when ready.".into(),
-                    Err(error) => error.to_string(),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn save_file(&mut self, cx: &mut Context<Self>) {
         self.write_file(false, cx);
     }
@@ -889,13 +852,8 @@ impl SessionView {
     }
 
     fn file_save_failed(&mut self, code: Option<&str>, error: &str) {
-        self.files.recovery = if code == Some("not_controller") {
-            Recovery::Control
-        } else {
-            Recovery::Available
-        };
+        self.files.recovery = Recovery::Available;
         let advice = match code {
-            Some("not_controller") => "Your draft is kept. Take control before saving again.",
             Some("conflict" | "file_conflict") => {
                 "The save conflicted with another change or operation. Your draft is kept. Check the disk version; copy the draft before reloading and reconciling."
             }
@@ -1018,13 +976,7 @@ impl SessionView {
                                 }
                             },
                         )),
-                    )
-                    .when(self.files.recovery == Recovery::Control, |row| {
-                        row.child(
-                            file_button("file-claim", "Take control to save", false)
-                                .on_click(cx.listener(|v, _, _, cx| v.claim_file_control(cx))),
-                        )
-                    }),
+                    ),
             );
         }
         if let Some(action) = self.files.discard {
@@ -2464,7 +2416,7 @@ mod tests {
             assert!(v.files.pending.is_none());
             assert_eq!(v.files.target.as_ref().unwrap().path, "a.rs");
             assert_ne!(v.files.notice, "");
-            for operation in [Operation::Load, Operation::Save, Operation::Claim] {
+            for operation in [Operation::Load, Operation::Save] {
                 v.files.operation = operation;
                 v.open_card_file(Key::top(0, 0), "a.rs", 3, cx);
                 assert_eq!(v.files.target.as_ref().unwrap().line, 1);

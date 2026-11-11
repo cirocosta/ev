@@ -171,26 +171,13 @@ impl Ui<'_> {
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
         );
-        let observing = self.controller != self.client.id();
-        // an observer answers no prompt. what only reads waits for an approval,
-        // which takes every line but /fork. at a question, a leading space says
-        // the line is its reply.
-        let replying = !observing && self.question.is_some() && !text.starts_with('/');
-        let held = replying || !observing && self.approval.is_some();
+        // what only reads waits for an approval, which takes every line but
+        // /fork. at a question, a leading space says the line is its reply.
+        let replying = self.question.is_some() && !text.starts_with('/');
+        let held = replying || self.approval.is_some();
         let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
-        // these claim only where they go, which leaves the driver in control here.
-        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
-        if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
+        if words.first() == Some(&"/fork") && !replying || reads && !held {
             return self.command(&text);
-        }
-        if observing {
-            if text.trim().is_empty() {
-                return self.print(super::OBSERVING);
-            }
-            self.action(Lane::Urgent, move |client, id| {
-                no_session(client.claim(&id))
-            });
-            return self.print("ev: taking control; press Enter again to send the draft");
         }
         if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
             return self.decide_line(approval, text);
@@ -425,7 +412,6 @@ impl Ui<'_> {
                         }
                     })?;
                 if !attempt.input.text.is_empty() {
-                    client.claim(&fork.id)?;
                     client.submit(&fork.id, &attempt.input)?;
                 }
                 Ok(Some(fork))
@@ -471,7 +457,6 @@ impl Ui<'_> {
                 let report = self.reporter();
                 self.navigate(move |_, _| {
                     let (client, session, machine) = app.locate(&args, &prefix)?;
-                    client.claim(&session.id)?;
                     report(Update::Located(Box::new((client, session, machine))));
                     Ok(None)
                 })?;

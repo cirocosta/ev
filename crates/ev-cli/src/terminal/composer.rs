@@ -102,12 +102,8 @@ impl Ui<'_> {
         {
             preview = stream_preview(&self.voice.partial);
         }
-        let observing = self.controller != self.client.id();
         if preview.is_empty() {
             let mut parts = Vec::new();
-            if observing {
-                parts.push("observing".to_owned());
-            }
             if !self.state.queue().is_empty() {
                 parts.push(format!("{} queued", self.state.queue().len()));
             }
@@ -153,9 +149,6 @@ impl Ui<'_> {
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             }
-        } else if observing {
-            // inside the bracket, ahead of what the width may clip.
-            preview.insert_str(1, "observing; ");
         }
         preview
     }
@@ -258,10 +251,6 @@ impl Ui<'_> {
     }
 
     fn interrupt(&self) {
-        if self.controller != self.client.id() {
-            let _ = self.print(super::OBSERVING);
-            return;
-        }
         if let Some(approval) = &self.approval {
             let decision = Decision {
                 approval: approval.id.clone(),

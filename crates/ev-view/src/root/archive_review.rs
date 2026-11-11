@@ -9,7 +9,6 @@ use ev_gui::{AppContext as _, Context, Entity, Focusable as _};
 pub(super) struct Target {
     key: Key,
     client: Client,
-    claim: bool,
     cleanup_only: bool,
 }
 
@@ -73,9 +72,6 @@ impl Target {
     ) -> Result<(), ev_client::Error> {
         if self.cleanup_only {
             return self.client.confirm_archive_cleanup(&self.key.1);
-        }
-        if self.claim {
-            self.client.claim(&self.key.1)?;
         }
         let review = (Some(&self.key) == owner).then(|| review.clone());
         self.client.close(
@@ -195,12 +191,10 @@ impl Root {
                 );
                 return;
             };
-            let claim = !session.controller.is_empty() && session.controller != client.id();
             let cleanup_only = session.archive.as_ref().is_some_and(|a| a.complete);
             targets.push(Target {
                 key,
                 client,
-                claim,
                 cleanup_only,
             });
         }
@@ -440,15 +434,11 @@ impl Root {
 
     fn send_archive_review(
         view: Entity<Review>,
-        mut targets: Vec<Target>,
+        targets: Vec<Target>,
         review: ArchiveReview,
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        let takeover_keys = view.update(cx, |v, _| std::mem::take(&mut v.takeover_keys));
-        for target in &mut targets {
-            target.claim |= takeover_keys.contains(&target.key);
-        }
         let owner = targets.last().map(|target| target.key.clone());
         let completed = view.read(cx).completed.clone();
         let discard_key = force
@@ -567,129 +557,6 @@ pub(super) mod tests {
             bodies
         });
         (client, task, received)
-    }
-
-    #[ev_gui::test]
-    fn archive_control_conflict_arms_takeover_retry(cx: &mut ev_gui::TestAppContext) {
-        let session = super::super::fixture::session(5);
-        let key = (String::from("mac"), session.id.clone());
-        let (client, task) = stub(vec![
-            (
-                409,
-                serde_json::json!({"code":"not_controller", "error":"another client controls this session"}),
-            ),
-            (200, serde_json::json!([])),
-            (200, serde_json::json!({})),
-            (200, serde_json::json!({})),
-        ]);
-        let root = cx.new(|cx| {
-            crate::root::fixture::root(
-                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
-                cx,
-            )
-        });
-        let view = cx.new(|cx| Review::new("Session", "Keep this summary", None, 1, cx));
-        let targets = vec![Target {
-            key: key.clone(),
-            client,
-            claim: false,
-            cleanup_only: false,
-        }];
-        root.update(cx, |root, cx| {
-            root.archive_review = Some(view.clone());
-            root.archive_review_key = Some(key.clone());
-            cx.subscribe(&view, move |root, view, event, cx| {
-                root.archive_review_event(&view, &key, &targets, event, cx);
-            })
-            .detach();
-            view.update(cx, Review::submit);
-        });
-        cx.run_until_parked();
-        view.update(cx, |v, cx| {
-            assert!(!v.working());
-            assert!(
-                v.error
-                    .as_deref()
-                    .unwrap()
-                    .contains("again to take control and archive")
-            );
-            assert_eq!(v.summary.read(cx).text(), "Keep this summary");
-        });
-        view.update(cx, Review::submit);
-        cx.run_until_parked();
-        let bodies = task.join().unwrap();
-        assert_eq!(bodies.len(), 4);
-        assert_eq!(bodies[0]["review"]["summary"], "Keep this summary");
-        assert_eq!(bodies[3], bodies[0]);
-        root.update(cx, |root, _| assert!(root.archive_review.is_none()));
-    }
-
-    #[ev_gui::test]
-    fn archive_takeover_retry_skips_completed_descendants(cx: &mut ev_gui::TestAppContext) {
-        let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
-        let (leaf, child, owner) = (key(8), key(7), key(5));
-        let (client, task, requests) = stub_with_requests(vec![
-            (200, serde_json::json!({})),
-            (
-                409,
-                serde_json::json!({"code":"not_controller", "error":"another client controls this session"}),
-            ),
-            (200, serde_json::json!([])),
-            (200, serde_json::json!({})),
-            (200, serde_json::json!({})),
-            (200, serde_json::json!({})),
-        ]);
-        let targets = [leaf.clone(), child.clone(), owner.clone()]
-            .into_iter()
-            .map(|key| Target {
-                key,
-                client: client.clone(),
-                claim: false,
-                cleanup_only: false,
-            })
-            .collect::<Vec<_>>();
-        let root = cx.new(|cx| {
-            crate::root::fixture::root(
-                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
-                cx,
-            )
-        });
-        let view = cx.new(|cx| Review::new("Owner", "Keep this tree", None, 3, cx));
-        root.update(cx, |root, cx| {
-            root.archive_review = Some(view.clone());
-            root.archive_review_key = Some(owner.clone());
-            cx.subscribe(&view, move |root, view, event, cx| {
-                root.archive_review_event(&view, &owner, &targets, event, cx);
-            })
-            .detach();
-            view.update(cx, Review::submit);
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            requests.try_iter().collect::<Vec<_>>(),
-            vec![
-                format!("PUT /v1/sessions/{}/archive HTTP/1.1", leaf.1),
-                format!("PUT /v1/sessions/{}/archive HTTP/1.1", child.1),
-                format!("GET /v1/sessions/{} HTTP/1.1", child.1),
-            ]
-        );
-        view.update(cx, |v, _| {
-            assert_eq!(v.completed, vec![leaf.clone()]);
-            assert!(!v.working());
-        });
-        view.update(cx, Review::submit);
-        cx.run_until_parked();
-        let bodies = task.join().unwrap();
-        assert_eq!(
-            requests.try_iter().collect::<Vec<_>>(),
-            vec![
-                format!("POST /v1/sessions/{}/commands HTTP/1.1", child.1),
-                format!("PUT /v1/sessions/{}/archive HTTP/1.1", child.1),
-                format!("PUT /v1/sessions/{}/archive HTTP/1.1", key(5).1),
-            ]
-        );
-        assert_eq!(bodies[5]["review"]["summary"], "Keep this tree");
-        root.update(cx, |root, _| assert!(root.archive_review.is_none()));
     }
 
     #[ev_gui::test]
@@ -850,7 +717,6 @@ pub(super) mod tests {
         root.update(cx, |root, cx| {
             let owner = super::super::fixture::session(5);
             let mut child = super::super::fixture::session(7);
-            child.controller.clear();
             child.parent = Some(ev_protocol::Parent {
                 session: owner.id.clone(),
                 machine: "mac".into(),
@@ -949,7 +815,6 @@ pub(super) mod tests {
             let owner = super::super::fixture::session(5);
             let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
             let mut dirty = super::super::fixture::session(7);
-            dirty.controller.clear();
             let mut clean = super::super::fixture::session(8);
             for child in [&mut dirty, &mut clean] {
                 child.parent = Some(ev_protocol::Parent {
@@ -1027,7 +892,6 @@ pub(super) mod tests {
         let target = Target {
             key: ("mac".into(), "a".repeat(32)),
             client,
-            claim: false,
             cleanup_only: false,
         };
         let outcome = target.archive(
@@ -1041,13 +905,12 @@ pub(super) mod tests {
     }
 
     #[ev_gui::test]
-    fn cleanup_confirmation_does_not_claim_or_rewrite_archive(cx: &mut ev_gui::TestAppContext) {
+    fn cleanup_confirmation_does_not_rewrite_archive(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
         let key = ("mac".into(), "a".repeat(32));
         let outcome = Target {
             key: key.clone(),
             client,
-            claim: true,
             cleanup_only: true,
         }
         .archive(Some(&key), &ArchiveReview::default(), true);
@@ -1064,7 +927,6 @@ pub(super) mod tests {
             let mut stored = super::super::fixture::session(5);
             stored.id.clone_from(&key.1);
             stored.status = "closed".into();
-            stored.controller = "original-controller".into();
             stored.archive = Some(ev_client::Archive {
                 keep_workspace: true,
                 complete: true,
@@ -1084,7 +946,6 @@ pub(super) mod tests {
             let current = root.listed(&key).unwrap();
             assert_eq!(current.archive, stored.archive);
             assert_eq!(current.review, stored.review);
-            assert_eq!(current.controller, stored.controller);
         });
     }
 
@@ -1105,7 +966,6 @@ pub(super) mod tests {
             Target {
                 key: leaf.clone(),
                 client,
-                claim: false,
                 cleanup_only: false,
             },
             Target {
@@ -1114,7 +974,6 @@ pub(super) mod tests {
                     ev_client::Endpoint::Socket("/nonexistent/owner-must-not-close.sock".into()),
                     "test",
                 ),
-                claim: false,
                 cleanup_only: false,
             },
         ];
@@ -1161,7 +1020,6 @@ pub(super) mod tests {
             .map(|key| Target {
                 key: key.clone(),
                 client: client.clone(),
-                claim: false,
                 cleanup_only: false,
             })
             .collect();

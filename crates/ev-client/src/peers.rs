@@ -1,5 +1,5 @@
 //! Passive session projections and peer mail on another server. These calls
-//! never load, claim, or wake the target session.
+//! never load or wake the target session.
 use crate::{Client, Error};
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage, valid_session};
 use serde::de::DeserializeOwned;

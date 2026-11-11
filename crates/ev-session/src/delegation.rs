@@ -579,7 +579,12 @@ impl Session {
         }
         self.reconcile_approval_locked(&mut owner, id, approval);
     }
-    fn reconcile_approval_locked(&self, owner: &mut Inner, id: &str, approval: Option<Value>) {
+    pub(super) fn reconcile_approval_locked(
+        &self,
+        owner: &mut Inner,
+        id: &str,
+        approval: Option<Value>,
+    ) {
         let current = owner
             .state
             .approval

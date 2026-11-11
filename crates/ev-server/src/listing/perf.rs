@@ -224,10 +224,9 @@ fn conditional(
     );
     // one session changes between polls, as one active session does.
     let mut tag = poll(rt, app, "\"none\"").1;
-    let mut client = 0;
+    let mut viewer = None;
     let samples = perf::repeat(2, 10, budget, || {
-        client += 1;
-        loaded[0].claim(&format!("perf-{}", client % 2)).unwrap();
+        toggle(&loaded[0], &mut viewer);
         let timer = Timer::start();
         let (status, next) = poll(rt, app, &tag);
         let sample = timer.stop();
@@ -668,6 +667,17 @@ fn client_decode(sessions: u64, body: &[u8], budget: Duration) {
     );
 }
 
+/// Changes one session's row without a journal write: a viewer comes or
+/// goes.
+fn toggle(
+    session: &std::sync::Arc<ev_session::Session>,
+    viewer: &mut Option<ev_session::Subscription>,
+) {
+    if viewer.take().is_none() {
+        *viewer = Some(session.subscribe(0).unwrap());
+    }
+}
+
 /// Polls with the last tag while one session changes between them, as
 /// while one session runs.
 fn one_changed(
@@ -679,11 +689,10 @@ fn one_changed(
 ) {
     let one = app.sessions.get(&perf::id(1)).unwrap();
     let mut tag = poll(rt, app, "\"none\"").1;
-    let mut client = 0;
+    let mut viewer = None;
     let rounds = std::env::var("EV_LISTING_CHANGES").map_or(3, |n| n.parse().unwrap());
     let samples = perf::repeat(1, rounds, budget, || {
-        client += 1;
-        one.claim(&format!("perf-{}", client % 2)).unwrap();
+        toggle(&one, &mut viewer);
         let timer = Timer::start();
         let (status, next) = poll(rt, app, &tag);
         let sample = timer.stop();
@@ -700,8 +709,7 @@ fn one_changed(
     );
     // the same poll from a remote viewer: the rebuilt body, compressed.
     let samples = perf::repeat(1, rounds, budget, || {
-        client += 1;
-        one.claim(&format!("perf-{}", client % 2)).unwrap();
+        toggle(&one, &mut viewer);
         let timer = Timer::start();
         rt.block_on(async {
             let response = crate::network_router(app.clone())
@@ -723,8 +731,7 @@ fn one_changed(
     // one session read while it changes, as a client waiting on it does.
     let path = format!("/v1/sessions/{}", perf::id(1));
     let samples = perf::repeat(1, rounds, budget, || {
-        client += 1;
-        one.claim(&format!("perf-{}", client % 2)).unwrap();
+        toggle(&one, &mut viewer);
         let timer = Timer::start();
         rt.block_on(async {
             let response = crate::router(app.clone())

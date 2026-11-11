@@ -38,12 +38,6 @@ impl Steering {
         }
     }
 
-    /// Notes a frame that names the controller.
-    pub(super) fn set_controller(&mut self, controller: String) {
-        self.controller = controller;
-        self.frames += 1;
-    }
-
     /// Forgets the stop once its turn ended, and the decision once its
     /// approval no longer waits.
     pub(super) fn settle(&mut self, state: &ev_protocol::State) {
@@ -123,12 +117,7 @@ impl SessionView {
                 let Job { claim, call, done } = job;
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
-                        if claim {
-                            client.claim(&session)?;
-                        }
-                        call(&client, &session)
-                    })
+                    .spawn(async move { call(&client, &session) })
                     .await;
                 let applied = this.update(cx, |view, cx| {
                     // a control frame names the controller; without one

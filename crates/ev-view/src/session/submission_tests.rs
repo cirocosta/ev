@@ -406,10 +406,10 @@ fn goal_discovery_refreshes_existing_suggestions_and_fails_closed() {
     for (status, body, expected) in [
         (
             200,
-            r#"{"api":9,"capabilities":["goals"]}"#,
+            r#"{"api":10,"capabilities":["goals"]}"#,
             GoalSupport::Available,
         ),
-        (200, r#"{"api":9}"#, GoalSupport::Unavailable),
+        (200, r#"{"api":10}"#, GoalSupport::Unavailable),
         (400, r#"{"error":"offline"}"#, GoalSupport::Failed),
     ] {
         let mut cx = TestAppContext::single();
@@ -532,9 +532,9 @@ fn refreshed_services_replace_choices_without_consuming_draft() {
                 let request = read_request(&mut stream);
                 let body = if request.line.starts_with("GET /v1/info ") {
                     if enabled {
-                        r#"{"api":9,"capabilities":["goals"]}"#
+                        r#"{"api":10,"capabilities":["goals"]}"#
                     } else {
-                        r#"{"api":9}"#
+                        r#"{"api":10}"#
                     }
                 } else {
                     assert!(request.line.starts_with("GET /v1/models "));

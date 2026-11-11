@@ -578,8 +578,6 @@ impl Manager {
         {
             let mut owner = lock(&session.inner);
             owner.state = state;
-            // a session unloaded while idle keeps its controller.
-            owner.controller = self.dormancy.controller(id);
             if text(&owner.state.session, "id") != id {
                 return Err(SessionError::invalid(
                     "journal session id does not match its filename",
@@ -1265,7 +1263,6 @@ struct OpenThinking {
 struct Inner {
     state: AuthoritativeState,
     journal: Journal,
-    controller: String,
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
@@ -1285,8 +1282,8 @@ struct Inner {
     answer: Option<Value>,
     environment: Arc<Environment>,
     requests: context::TurnRequests,
-    /// When a record was last appended or a client last claimed,
-    /// subscribed, or left: an idle session unloads after a while.
+    /// When a record was last appended or a client last subscribed or
+    /// left: an idle session unloads after a while.
     active: std::time::Instant,
     /// The manager dropped this session, so a load may own its journal
     /// again; it appends, publishes, and subscribes nothing.
@@ -1421,7 +1418,6 @@ impl Session {
             inner: Mutex::new(Inner {
                 state: AuthoritativeState::default(),
                 journal,
-                controller: String::new(),
                 subscribers: HashMap::new(),
                 next_subscriber: 0,
                 cancel: None,
@@ -1524,7 +1520,6 @@ impl Session {
         let version = self.summary_version.load(Ordering::Acquire);
         let summary = summarize(
             &owner.state,
-            &owner.controller,
             owner.subscribers.len(),
             &owner.activity,
             owner.auditing,
@@ -1557,7 +1552,6 @@ impl Session {
         }
         let summary = summarize(
             &owner.state,
-            &owner.controller,
             owner.subscribers.len(),
             &owner.activity,
             owner.auditing,
@@ -1569,23 +1563,6 @@ impl Session {
     fn summary_changed(&self) {
         self.summary_version.fetch_add(1, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
-    }
-    pub fn claim(&self, client: &str) -> Result<()> {
-        if client.is_empty() {
-            return Err(SessionError::invalid("a client identity is required"));
-        }
-        let mut owner = lock(&self.inner);
-        if !claimable(&owner) {
-            return Err(SessionError::closed());
-        }
-        client.clone_into(&mut owner.controller);
-        owner.active = std::time::Instant::now();
-        self.summary_changed();
-        self.broadcast(
-            &mut owner,
-            frame("control", "control", json!({"client":client})),
-        );
-        Ok(())
     }
     pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
         self.subscribe_as(after, false)
@@ -1624,7 +1601,7 @@ impl Session {
         let live = frame(
             "live",
             "live",
-            json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
+            json!({"status":{"activity":owner.activity},"text":owner.partial}),
         );
         let next = owner.journal.len() as u64;
         drop(owner);
@@ -1871,7 +1848,15 @@ impl Session {
             owner = lock(&self.inner);
             owner.forwarding = false;
             self.changed.notify_all();
-            result?;
+            match result {
+                // anyone may settle the child's approval directly: one it
+                // no longer waits for is settled, so this copy retires.
+                Err(error) if error.code == ErrorCode::Conflict => {
+                    self.reconcile_approval_locked(&mut owner, &delegated, None);
+                    return Ok(());
+                }
+                result => result?,
+            }
             if owner
                 .state
                 .approval
@@ -1992,7 +1977,6 @@ impl Session {
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
-        check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -2482,17 +2466,6 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     Ok(())
 }
 
-/// Refuse a client other than the one controlling the session, if one does.
-fn check_controller(owner: &Inner, client: &str) -> Result<()> {
-    if !owner.controller.is_empty() && owner.controller != client {
-        return Err(SessionError::new(
-            ErrorCode::NotController,
-            "another client controls this session",
-        ));
-    }
-    Ok(())
-}
-
 /// Refuse a session whose journal failed or that has unloaded.
 fn check_loaded(owner: &Inner) -> Result<()> {
     if let Some(error) = &owner.broken {
@@ -2502,17 +2475,6 @@ fn check_loaded(owner: &Inner) -> Result<()> {
         return Err(SessionError::closed());
     }
     Ok(())
-}
-/// Whether a client may claim the session.
-fn claimable(owner: &Inner) -> bool {
-    // a closed pod session whose workspace has not come back is claimed
-    // to close it again; nothing else runs in it. closing left it
-    // stopping, so that alone does not refuse.
-    let unfinished = owner.state.closed
-        && owner.state.delete.is_none()
-        && owner.state.has_pod()
-        && !owner.state.archive_complete();
-    !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
 }
 
 /// Open the journal at `path` and fold its records into a new authority,
@@ -2875,16 +2837,10 @@ mod session_perf;
 
 /// The summary from durable state alone, without a live owner's fields.
 fn summarize_durable(state: &AuthoritativeState) -> Value {
-    summarize(state, "", 0, "", false)
+    summarize(state, 0, "", false)
 }
 
-fn summarize(
-    state: &AuthoritativeState,
-    controller: &str,
-    watchers: usize,
-    activity: &str,
-    auditing: bool,
-) -> Value {
+fn summarize(state: &AuthoritativeState, watchers: usize, activity: &str, auditing: bool) -> Value {
     let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
         "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
     let object = result.as_object_mut().expect("session description");
@@ -2925,7 +2881,6 @@ fn summarize(
     object.insert("meta".into(), state.meta());
     object.insert("updated".into(), json!(state.updated));
     object.insert("created".into(), json!(state.created));
-    object.insert("controller".into(), json!(controller));
     object.insert("watchers".into(), json!(watchers));
     // only a loaded session runs shells; `info` counts its own.
     object.insert("shells".into(), json!(0));

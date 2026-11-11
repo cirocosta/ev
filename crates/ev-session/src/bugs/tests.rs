@@ -114,7 +114,6 @@ impl Fixture {
                 None,
             )
             .unwrap();
-        session.claim("user").unwrap();
         Self {
             root,
             manager,
@@ -585,7 +584,6 @@ fn restart_loads_only_sessions_with_pending_reports() {
         .manager
         .create(&pending, &cwd, vec![], settings, None)
         .unwrap();
-    fixture.session.claim("user").unwrap();
     // the hourly budget is spent, so this report stays queued.
     fixture.queue();
     assert!(fixture.service.wait_idle(Duration::from_secs(1)));

@@ -8,7 +8,6 @@ fn fresh(session: &Session) -> Value {
     let owner = lock(&session.inner);
     let mut info = summarize(
         &owner.state,
-        &owner.controller,
         owner.subscribers.len(),
         &owner.activity,
         owner.auditing,
@@ -93,7 +92,6 @@ fn kept_summaries_follow_every_change_a_listing_shows() {
     drop(owner);
     assert_eq!(manager.listing_generation(), before);
 
-    moves(&manager, &session, || session.claim("viewer").unwrap());
     let mut subscription = None;
     moves(&manager, &session, || {
         subscription = Some(session.subscribe(0).unwrap());
@@ -134,10 +132,8 @@ fn loading_and_unloading_move_the_generation() {
     // listing an unloaded session leaves the generation alone.
     manager.list().unwrap();
     assert_eq!(manager.listing_generation(), unloaded);
-    let session = manager.get(&id).unwrap();
+    let _session = manager.get(&id).unwrap();
     assert_ne!(manager.listing_generation(), unloaded);
-    shares_what_it_would_build(&manager);
-    session.claim("viewer").unwrap();
     shares_what_it_would_build(&manager);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -194,7 +190,6 @@ fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
     // once one was read, a write leaves the one a reader would build, so
     // a listing does not wait for the session's next write to sync.
     session.info();
-    session.claim("client").unwrap();
     session.set_meta("client", title("read")).unwrap();
     let (version, mut summary) = kept(&session);
     assert_eq!(version, session.summary_version.load(Ordering::Acquire));

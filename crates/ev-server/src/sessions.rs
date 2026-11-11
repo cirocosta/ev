@@ -107,7 +107,6 @@ pub(crate) fn command(call: &Call) -> Reply {
         .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
     let client = call.client.as_str();
     match command {
-        Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => {
             let mut input: ev_protocol::Input = input.into();
             input.author.clone_from(&call.author);

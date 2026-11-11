@@ -585,7 +585,6 @@ impl Session {
                         | ErrorCode::Closed
                         | ErrorCode::Conflict
                         | ErrorCode::Forbidden
-                        | ErrorCode::NotController
                 ) {
                     "rejected"
                 } else {

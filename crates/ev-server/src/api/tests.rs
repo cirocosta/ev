@@ -49,8 +49,6 @@ async fn journal_editor_save_preserves_later_durable_events() {
         .await;
         assert_eq!(created.status(), StatusCode::OK);
     }
-    let claimed = claim(&app, &id).await;
-    assert_eq!(claimed.status(), StatusCode::OK);
     let journals = app.config.state_dir.join("sessions");
     let path = journals.join(format!("{id}.jsonl"));
     let alias = root.path().join("journal-alias");
@@ -118,7 +116,6 @@ async fn session_errors_preserve_http_status_and_wire_body() {
         (ErrorCode::Cursor, "cursor", 409),
         (ErrorCode::Forbidden, "forbidden", 403),
         (ErrorCode::Invalid, "invalid", 400),
-        (ErrorCode::NotController, "not_controller", 409),
         (ErrorCode::NotFound, "not_found", 404),
         (ErrorCode::SavedUncertain, "saved_uncertain", 500),
         (ErrorCode::Unavailable, "unavailable", 503),
@@ -198,17 +195,13 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
         StatusCode::CONFLICT
     );
     let session = app.sessions.get(&id).unwrap();
-    session.claim("original-controller").unwrap();
-    app.sessions
-        .archive(&id, "original-controller", true, false)
-        .unwrap();
+    app.sessions.archive(&id, "owner", true, false).unwrap();
     let original = session.events();
     assert_eq!(
         request(app.clone(), "DELETE", &path, "").await.status(),
         StatusCode::OK
     );
     assert_eq!(session.events(), original);
-    assert_eq!(session.info()["controller"], "original-controller");
     assert_eq!(session.info()["archive"]["keep_workspace"], true);
     assert!(std::path::Path::new(&session.cwd()).is_dir());
     drop(session);
@@ -238,7 +231,7 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
 }
 
 #[tokio::test]
-async fn project_association_http_cas_and_controller_admission() {
+async fn project_association_http_cas() {
     let (_root, app) = fixture(true);
     let project = ev_protocol::WorkProject {
         archived: false,
@@ -283,13 +276,6 @@ async fn project_association_http_cas_and_controller_admission() {
             .await
             .status(),
         StatusCode::BAD_REQUEST
-    );
-    app.sessions.get(&id).unwrap().claim("other").unwrap();
-    assert_eq!(
-        request(app.clone(), "POST", &path, &change.to_string())
-            .await
-            .status(),
-        StatusCode::CONFLICT
     );
     app.sessions.shutdown().unwrap();
 }
@@ -490,7 +476,6 @@ async fn volume_outputs_stream_out_and_back_in() {
     assert_eq!(open.status(), StatusCode::CONFLICT);
     let response = request(app.clone(), "DELETE", &format!("/v1/volumes/{handle}"), "").await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    claim(&app, id).await;
     let closed = request(
         app.clone(),
         "PUT",
@@ -714,11 +699,6 @@ async fn identity_owner_device_uses_the_same_domain() {
     );
     server.join().unwrap();
     app.sessions.shutdown().unwrap();
-}
-
-async fn claim(app: &App, id: &str) -> Response {
-    let path = format!("/v1/sessions/{id}/commands");
-    request(app.clone(), "POST", &path, r#"{"type":"control.claim"}"#).await
 }
 
 #[tokio::test]
@@ -997,7 +977,7 @@ async fn remote_auth_refuses_browser_and_wrong_token() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 #[tokio::test]
-async fn create_claim_and_replay_preserve_cursor_contract() {
+async fn create_and_replay_preserve_cursor_contract() {
     let (root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
     let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
@@ -1008,7 +988,6 @@ async fn create_claim_and_replay_preserve_cursor_contract() {
         "{}",
         value(response).await
     );
-    assert_eq!(claim(&app, id).await.status(), StatusCode::OK);
     let response = request(
         app.clone(),
         "GET",
@@ -1042,7 +1021,6 @@ async fn create_claim_and_replay_preserve_cursor_contract() {
     assert_eq!(frames[0]["seq"], 1);
     assert_eq!(frames[0]["type"], "session");
     assert_eq!(frames[1]["type"], "live");
-    assert_eq!(frames[1]["live"]["controller"], "test");
     assert!(frames[1].get("seq").is_none());
 }
 #[tokio::test]
@@ -1305,7 +1283,7 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
         }
     };
     let (_, mut tag, _) = poll("\"none\"").await;
-    let changes: [&dyn Fn(); 3] = [
+    let changes: [&dyn Fn(); 2] = [
         &|| {
             let cwd = root.path().to_str().unwrap();
             app.sessions
@@ -1321,18 +1299,13 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
                 )
                 .unwrap();
         },
-        &|| app.sessions.get(ID).unwrap().claim("viewer").unwrap(),
-        // an unloaded session lists the summary it left.
         &|| {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while app
-                .sessions
-                .unload_idle(std::time::Duration::ZERO)
-                .is_empty()
-            {
-                assert!(std::time::Instant::now() < until);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            let change = ev_session::MetaChange {
+                title: Some("renamed".into()),
+                ..ev_session::MetaChange::default()
+            };
+            let session = app.sessions.get(ID).unwrap();
+            session.set_meta("viewer", change).unwrap();
         },
     ];
     for change in changes {
@@ -1348,6 +1321,17 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
         assert_eq!(body, expected);
         tag = next;
     }
+    // an unloaded session lists the summary it left, so nothing changed.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app
+        .sessions
+        .unload_idle(std::time::Duration::ZERO)
+        .is_empty()
+    {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(poll(&tag).await.0, StatusCode::NOT_MODIFIED);
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
@@ -1359,7 +1343,7 @@ async fn matches_recorded_session_http_contract() {
         std::collections::BTreeMap::new(),
     ));
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../tests/fixtures/http-v9.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/http-v10.json")).unwrap();
     for case in cases {
         let body = if case["body"].is_null() {
             String::new()
@@ -1459,7 +1443,6 @@ async fn native_editor_accessible_paths_round_trip() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    claim(&app, id).await;
     let mut paths = vec![
         outside.path().join("note").to_string_lossy().into_owned(),
         "../parent".into(),
@@ -1549,7 +1532,6 @@ async fn native_editor_search_only_directories_allow_file_access() {
         .status(),
         StatusCode::OK
     );
-    claim(&app, id).await;
     std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o111)).unwrap();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
     let read = request(
@@ -1596,7 +1578,6 @@ async fn pod_file_http_reads_only_confined_snapshots() {
     assert_eq!(result["type"], "result", "{result}");
     let cwd = std::path::PathBuf::from(result["result"]["cwd"].as_str().unwrap());
     std::fs::write(cwd.join("note"), "snapshot").unwrap();
-    claim(&app, id).await;
     assert_eq!(
         request(
             app.clone(),
@@ -1683,7 +1664,6 @@ async fn native_editor_round_trip_rejects_stale_save() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    claim(&app, id).await;
     let response = request(
         app.clone(),
         "GET",
@@ -2119,7 +2099,6 @@ async fn a_retried_delete_still_succeeds() {
         StatusCode::OK
     );
     let path = format!("/v1/sessions/{id}");
-    claim(&app, &id).await;
     // an unarchived session is in the wrong state, as for archive cleanup.
     let response = request(app.clone(), "DELETE", &path, "").await;
     assert_eq!(response.status(), StatusCode::CONFLICT);

@@ -757,8 +757,7 @@ mod tests {
             assert!(
                 requests
                     .iter()
-                    .all(|(path, body)| !path.contains("/source/commands")
-                        && body["type"] != "control.claim")
+                    .all(|(path, _)| !path.contains("/source/commands"))
             );
         }
     }
@@ -1138,14 +1137,13 @@ mod tests {
 
     #[ev_gui::test]
     fn stop_in_footer_is_independent_of_fork_submit_and_preserves_draft(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200]);
+        let (client, worker) = server(vec![200]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
         cx.simulate_resize(ev_gui::size(px(700.), px(650.)));
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
             view.transcript.state.turn = Some("live-turn".into());
-            view.steering.controller = "another-client".into();
             view.open_fork_composer("Keep this fork draft".into(), cx);
         });
         cx.run_until_parked();
@@ -1176,14 +1174,8 @@ mod tests {
                 .0
                 .starts_with("POST /v1/sessions/source/commands ")
         );
-        assert_eq!(requests[0].1, json!({"type":"control.claim"}));
-        assert!(
-            requests[1]
-                .0
-                .starts_with("POST /v1/sessions/source/commands ")
-        );
         assert_eq!(
-            requests[1].1,
+            requests[0].1,
             json!({"type":"turn.interrupt","expect":{"turn":"live-turn"}})
         );
         view.read_with(cx, |view, cx| {

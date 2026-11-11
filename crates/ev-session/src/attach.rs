@@ -67,8 +67,6 @@ pub(crate) struct Dormancy {
 struct Parked {
     /// Viewers waiting for a change, by watch.
     watches: HashMap<u64, flume::Sender<()>>,
-    /// The controller when the session unloaded; a load restores it.
-    controller: String,
     synced: Option<Synced>,
 }
 /// Where the last records of a journal end, for viewers near its end.
@@ -172,19 +170,11 @@ impl Dormancy {
                 .count()
         })
     }
-    /// The controller session `id` had when it unloaded.
-    pub(crate) fn controller(&self, id: &str) -> String {
-        lock(&self.parked)
-            .get(id)
-            .map(|parked| parked.controller.clone())
-            .unwrap_or_default()
-    }
     /// Keep what an unloaded session's viewers and next load need: call
     /// it under the session's lock, with its journal fully synced.
-    pub(crate) fn park(&self, id: &str, controller: &str, journal: &Journal, file: (u64, u64)) {
+    pub(crate) fn park(&self, id: &str, journal: &Journal, file: (u64, u64)) {
         let mut parked = lock(&self.parked);
         let parked = parked.entry(id.to_owned()).or_default();
-        controller.clone_into(&mut parked.controller);
         let ends = journal.ends();
         let first = ends.len().saturating_sub(MARKS);
         parked.synced = Some(Synced {
@@ -275,11 +265,7 @@ impl Manager {
         Ok(Ok(Dormant {
             replay,
             next,
-            live: frame(
-                "live",
-                "live",
-                json!({"controller":self.dormancy.controller(id),"status":{"activity":""},"text":""}),
-            ),
+            live: frame("live", "live", json!({"status":{"activity":""},"text":""})),
             changed,
             _watch: watch,
         }))

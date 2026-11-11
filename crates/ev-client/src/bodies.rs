@@ -196,8 +196,6 @@ pub struct SessionInfo {
     pub created: Option<Time>,
     pub updated: Time,
     #[serde(default)]
-    pub controller: String,
-    #[serde(default)]
     pub shells: u32,
     #[serde(default)]
     pub parent: Option<Parent>,

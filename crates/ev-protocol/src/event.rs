@@ -162,7 +162,6 @@ pub const TYPE_MAIL_SENT: &str = "mail.sent";
 pub const TYPE_STATUS: &str = "status";
 pub const TYPE_TEXT: &str = "text";
 pub const TYPE_LIVE: &str = "live";
-pub const TYPE_CONTROL: &str = "control";
 pub const TYPE_PING: &str = "ping";
 
 // turn end statuses.
@@ -280,8 +279,6 @@ pub struct Event {
     pub text: Option<Text>,
     #[serde(default)]
     pub live: Option<Box<Live>>,
-    #[serde(default)]
-    pub control: Option<Control>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_activity: Option<Box<ChildActivity>>,
 }
@@ -1560,8 +1557,6 @@ pub struct Live {
     #[serde(default)]
     pub status: Status,
     #[serde(default)]
-    pub controller: String,
-    #[serde(default)]
     pub text: String,
 }
 
@@ -1627,13 +1622,6 @@ impl Streamed {
         }
         !self.gap
     }
-}
-
-/// Names the client that controls the session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Control {
-    pub client: String,
 }
 
 // memory levels.
@@ -2398,7 +2386,7 @@ mod tests {
     }
 }
 
-/// A controller changes the session mode without starting a turn.
+/// A client changes the session mode without starting a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Planning {
     pub enabled: bool,

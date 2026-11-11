@@ -39,7 +39,6 @@ impl Head {
                 kind,
                 "live"
                     | "ping"
-                    | "control"
                     | "status"
                     | "activity"
                     | "text"

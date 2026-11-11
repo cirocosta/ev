@@ -61,7 +61,7 @@ class UnixHTTP(http.client.HTTPConnection):
 def request(method, path, payload=None):
     connection = UnixHTTP('localhost')
     try:
-        connection.request(method, path, b'' if payload is None else json.dumps(payload).encode(), {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
+        connection.request(method, path, b'' if payload is None else json.dumps(payload).encode(), {'X-Ev-Client':'pty-test', 'Content-Type':'application/json'})
         response = connection.getresponse()
         body = response.read()
         assert response.status == 200, (response.status, body)
@@ -86,14 +86,14 @@ fn expanded_terminal_retains_tool_payloads() {
 }
 
 #[test]
-fn observing_quit_restores_terminal_without_taking_control() {
+fn quit_restores_terminal_and_leaves_the_session_as_it_was() {
     for (no_color, compact) in [(true, true), (false, true), (true, false)] {
         terminal_case(no_color, compact, "/quit");
     }
 }
 
 #[test]
-fn observing_exit_alias_restores_terminal_without_taking_control() {
+fn exit_alias_restores_terminal_and_leaves_the_session_as_it_was() {
     terminal_case(true, true, "/exit");
 }
 
@@ -137,11 +137,6 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
-fn only_enter_on_a_draft_takes_control() {
-    client_notice_case("control");
-}
-
-#[test]
 fn a_lost_server_is_one_line_per_outage_and_is_left_for_others_to_restart() {
     client_notice_case("outage");
 }
@@ -154,11 +149,6 @@ fn resume_applies_the_model_and_effort_it_is_given() {
 #[test]
 fn model_and_effort_changes_are_acknowledged_and_checked_against_the_catalog() {
     client_notice_case("settings");
-}
-
-#[test]
-fn streamed_text_does_not_hide_that_this_client_observes() {
-    client_notice_case("streaming");
 }
 
 #[test]
@@ -311,26 +301,6 @@ def interrupt():
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
-def control():
-    # a stray Enter must leave a running turn with the client driving it.
-    start = len(raw)
-    process = client('HANG')
-    wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
-    id = session_id(start)
-    request('POST', '/v1/sessions/'+id+'/commands', {'type':'control.claim'})
-    wait(lambda: 'takes control' in text(start), 'hint to take control')
-    mark = len(raw)
-    os.write(master, b'\r/help\r')
-    wait(lambda: 'Commands:' in text(mark), 'help after a bare Enter')
-    assert session(id)['controller'] == 'observer-qa', 'a bare Enter took control'
-    assert 'taking control' not in text(mark), text(mark)
-    mark = len(raw)
-    os.write(master, b'mine\r')
-    wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
-    wait(lambda: 'send the draft' in text(mark), 'taking control said')
-    os.write(master, b'\x03/quit\r')
-    ended(process, 'quit')
-
 def outage():
     start = len(raw)
     process = client()
@@ -356,10 +326,8 @@ def outage():
     wait(lambda: 'reconnected' in text(start), 'reconnected after a crash')
     assert session(id)['status'] == 'idle'
     assert text(start).count('ev: disconnected') == 1, text(start)
-    # the restarted server has no controller, so the next prompt goes straight out.
-    mark = len(raw)
+    # the next prompt goes straight to the restarted server.
     enter(b'after the crash', 'fixture-answer')
-    assert 'taking control' not in text(mark), text(mark)
     wait(lambda: session(id)['status'] == 'idle', 'idle after the crash')
     # a server told to stop stays stopped, however long the client retries.
     start = len(raw)
@@ -418,15 +386,6 @@ def resume():
     process = client('resume', '--model', 'other-model', '--effort', 'high', id)
     enter(b'/model', 'ev: model: other-model')
     enter(b'/effort', 'ev: effort: high')
-    os.write(master, b'/quit\r')
-    ended(process, 'quit')
-
-def streaming():
-    start = len(raw)
-    process = client('PARTIAL')
-    wait(lambda: '[partial-text]' in text(start), 'streamed text')
-    request('POST', '/v1/sessions/'+session_id(start)+'/commands', {'type':'control.claim'})
-    wait(lambda: '[observing; partial-text]' in text(start), 'observing over streamed text', 5)
     os.write(master, b'/quit\r')
     ended(process, 'quit')
 
@@ -623,8 +582,6 @@ try:
     session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
     def session_info():
         return request('GET', '/v1/sessions/'+session_id)
-    def controller():
-        return session_info()['controller']
     # Deliver real typed memory on the next turn; never simulate it with a prefix.
     request('POST', '/v1/memory/facts', {'level':'machine', 'text':'MEMORY-PTY-HIDDEN use private fixtures', 'pinned':True})
     committed = [''.join(row) for row in rows[:max(0, y-1)]]
@@ -645,28 +602,13 @@ try:
             assert raw.count(style + b'> ' + prompt + b'\x1b[0m\r\n') == 1, 'submission not styled exactly once'
         else:
             assert style not in raw
-    request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
-    wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
-    assert controller() == 'observer-qa'
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
                             ('effort', b'ev: effort: provider default'), ('help', b'Commands:')]:
         start = len(raw)
         os.write(master, ('/' + command + '\r').encode())
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
-        assert b'usage:' not in raw[start:] and b'taking control' not in raw[start:], bytes(raw[start:])
-        assert controller() == 'observer-qa', 'local query took control: /' + command
-        assert y >= 2 and 'observing' in ''.join(rows[y-2]), 'local query left observing mode'
-    start = len(raw)
-    os.write(master, b'ordinary observer prompt\r')
-    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '> ordinary observer prompt', 'ordinary prompt claims and keeps draft')
-    wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
-    os.write(master, b'\x03')
-    wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
-    if detach != 'ctrl-d':
-        request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
-        wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe before '+detach)
-        before_exit = session_info()
-        assert before_exit['controller'] == 'observer-qa'
+        assert b'usage:' not in raw[start:], bytes(raw[start:])
+    before_exit = session_info()
     start = len(raw)
     os.write(master, b'\x04' if detach == 'ctrl-d' else (detach+'\r').encode())
     wait_for(lambda: b'\x1b[?2004l' in raw[start:], detach+' restores terminal')
@@ -679,12 +621,10 @@ try:
         restored[3] &= ~termios.PENDIN
         expected[3] &= ~termios.PENDIN
     assert restored == expected, ('raw terminal mode was not restored', mode, presentation, detach, before, restored)
-    if detach != 'ctrl-d':
-        after_exit = session_info()
-        assert after_exit['controller'] == 'observer-qa', detach+' took control'
-        for field in ('status', 'turn', 'archive'):
-            assert after_exit.get(field) == before_exit.get(field), (detach, field, before_exit.get(field), after_exit.get(field))
-        assert b'taking control' not in raw[start:], bytes(raw[start:])
+    # leaving changes nothing of the session.
+    after_exit = session_info()
+    for field in ('status', 'turn', 'archive'):
+        assert after_exit.get(field) == before_exit.get(field), (detach, field, before_exit.get(field), after_exit.get(field))
     assert b'\x1b[?2004l' in raw, 'bracketed paste not disabled'
     assert not re.search(rb'\x1b\[\?(?:1049|1047|47)[hl]', raw), 'alternate screen used'
     assert b'\x1b]0;PTY-INJECTED' not in raw, 'provider OSC escaped sanitization'

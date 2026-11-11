@@ -69,19 +69,6 @@
     }
   },
   {
-    "name": "claim",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/commands",
-    "body": {
-      "type": "control.claim"
-    },
-    "client": "owner",
-    "status": 200,
-    "response": {
-      "seq": 1
-    }
-  },
-  {
     "name": "show",
     "method": "GET",
     "path": "/v1/sessions/22222222222222222222222222222222",
@@ -91,8 +78,7 @@
     "response": {
       "id": "22222222222222222222222222222222",
       "cwd": "/tmp",
-      "status": "idle",
-      "controller": "owner"
+      "status": "idle"
     }
   },
   {
@@ -107,21 +93,6 @@
     "response": {
       "error": "invalid command: unknown variant `bogus`",
       "code": "invalid"
-    }
-  },
-  {
-    "name": "foreign_settings",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/commands",
-    "body": {
-      "type": "settings.change",
-      "model": "fixture"
-    },
-    "client": "foreign",
-    "status": 409,
-    "response": {
-      "error": "another client controls this session",
-      "code": "not_controller"
     }
   },
   {

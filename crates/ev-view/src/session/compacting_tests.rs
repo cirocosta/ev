@@ -424,10 +424,10 @@ fn resume_respects_connection_and_new_human_input() {
     with_session(|view, cx| {
         pause(view, cx);
         // another client's control is taken by the click, as Stop does.
-        view.steering.set_controller("other-client".into());
+        view.steering.controller = "other-client".into();
         assert!(view.takes().is_some());
         assert!(view.can_resume_compaction("t"));
-        view.steering.set_controller(String::new());
+        view.steering.controller = String::new();
         view.apply(vec![Followed::Signal(Signal::Lost("offline".into()))], cx);
         view.resume_compaction(cx);
         assert_eq!(view.sending, [] as [Input; 0]);

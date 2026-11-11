@@ -209,24 +209,15 @@ fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut ev_gui::Test
 fn file_failures_keep_drafts_and_offer_operation_specific_recovery(
     cx: &mut ev_gui::TestAppContext,
 ) {
-    for failure in ["load", "save", "claim"] {
+    for failure in ["load", "save"] {
         let view = view(cx);
         view.update(cx, |v, cx| v.surface_mode(true, true, cx));
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
         cx.run_until_parked();
         let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
-        let claim_error = view.read_with(cx, |v, _| {
-            let target = v.files.target.as_ref().unwrap();
-            target
-                .client
-                .claim(&target.session)
-                .unwrap_err()
-                .to_string()
-        });
         view.update(cx, |v, cx| match failure {
             "load" => v.load_file(cx),
-            "save" => v.save_file(cx),
-            _ => v.claim_file_control(cx),
+            _ => v.save_file(cx),
         });
         cx.run_until_parked();
         view.read_with(cx, |v, cx| {
@@ -234,29 +225,21 @@ fn file_failures_keep_drafts_and_offer_operation_specific_recovery(
             assert_eq!(v.files.editor.as_ref(), Some(&editor));
             assert_eq!(editor.read(cx).text(), "draft");
             assert_eq!(v.files.version, "v1");
-            match failure {
-                "load" => assert!(v.files.notice.starts_with("Could not open a.rs:")),
-                "save" => {
-                    assert!(v.files.notice.contains("save outcome is unknown"));
-                    assert!(v.files.notice.contains("Your draft is kept"));
-                }
-                _ => assert_eq!(v.files.notice, claim_error),
+            if failure == "load" {
+                assert!(v.files.notice.starts_with("Could not open a.rs:"));
+            } else {
+                assert!(v.files.notice.contains("save outcome is unknown"));
+                assert!(v.files.notice.contains("Your draft is kept"));
             }
         });
         assert!(cx.debug_bounds("file-reload").is_some(), "{failure}");
         assert!(cx.debug_bounds("file-copy-draft").is_some(), "{failure}");
-        assert_eq!(
-            cx.debug_bounds("file-claim").is_some(),
-            failure == "claim",
-            "{failure}"
-        );
         view.update(cx, |v, cx| {
             v.files.operation = Operation::Save;
             cx.notify();
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("file-reload").is_none());
-        assert!(cx.debug_bounds("file-claim").is_none());
         view.update(cx, |v, cx| {
             v.files.operation = Operation::Idle;
             v.files.discard = Some(Discard::Reload);
@@ -264,7 +247,6 @@ fn file_failures_keep_drafts_and_offer_operation_specific_recovery(
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("file-reload").is_none());
-        assert!(cx.debug_bounds("file-claim").is_none());
         click(cx, "file-keep");
         view.read_with(cx, |v, cx| {
             assert_eq!(v.files.notice, "");
@@ -273,7 +255,6 @@ fn file_failures_keep_drafts_and_offer_operation_specific_recovery(
             assert_eq!(v.files.version, "v1");
         });
         assert!(cx.debug_bounds("file-reload").is_none());
-        assert!(cx.debug_bounds("file-claim").is_none());
     }
 }
 
@@ -288,10 +269,6 @@ fn connection_recovery_depends_on_pending_operation(cx: &mut ev_gui::TestAppCont
         (
             Operation::Save,
             "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.",
-        ),
-        (
-            Operation::Claim,
-            "Connection changed while claiming control; check control before saving.",
         ),
     ] {
         let pending = operation != Operation::Idle;
@@ -318,7 +295,6 @@ fn connection_recovery_depends_on_pending_operation(cx: &mut ev_gui::TestAppCont
         });
         assert_eq!(cx.debug_bounds("file-reload").is_some(), pending);
         assert_eq!(cx.debug_bounds("file-copy-draft").is_some(), pending);
-        assert!(cx.debug_bounds("file-claim").is_none());
         view.update(cx, |v, cx| {
             v.loaded_file(
                 FileContent {
@@ -335,7 +311,6 @@ fn connection_recovery_depends_on_pending_operation(cx: &mut ev_gui::TestAppCont
         cx.run_until_parked();
         assert!(view.read_with(cx, |v, _| v.files.notice.is_empty()));
         assert!(cx.debug_bounds("file-reload").is_none());
-        assert!(cx.debug_bounds("file-claim").is_none());
     }
 }
 
@@ -351,7 +326,6 @@ fn recovery_actions_replace_the_removed_overflow(cx: &mut ev_gui::TestAppContext
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
     cx.run_until_parked();
     assert!(cx.debug_bounds("file-more").is_none());
-    assert!(cx.debug_bounds("file-claim").is_none());
     click(cx, "file-copy-draft");
     assert_eq!(
         cx.read_from_clipboard()

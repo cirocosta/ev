@@ -139,7 +139,6 @@ fn denial_stops_a_try_call_program_and_keeps_earlier_edits() {
         fs::write(root.join(file), "old").unwrap();
     }
     ask(&session);
-    session.claim("client").unwrap();
     session.submit("client", input("edit")).unwrap();
     let first = answer(&session, "", true);
     answer(&session, &first, false);

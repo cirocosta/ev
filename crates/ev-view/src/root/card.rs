@@ -14,7 +14,6 @@ use super::listing::{archived, is_child};
 use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
-use crate::composer::who;
 use crate::icons::{self, Icon};
 use crate::session::{Field, Surface};
 use crate::theme;
@@ -64,15 +63,6 @@ impl Act {
             Act::Unread => "unread".into(),
         }
     }
-
-    /// Whether the server refuses the action from a client without
-    /// control.
-    fn needs_control(&self) -> bool {
-        !matches!(
-            self,
-            Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread
-        )
-    }
 }
 
 /// The hover card that shows, and what lasts only as long as it does.
@@ -93,11 +83,6 @@ impl Card {
             context_changed: None,
         }
     }
-}
-
-/// Who has control of `s`, when acting takes it from another client.
-fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
-    (!s.controller.is_empty() && s.controller != client.id()).then(|| who(&s.controller))
 }
 
 pub(super) enum MenuMode {
@@ -215,12 +200,6 @@ impl Root {
         let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {
             return;
         };
-        let claim = act.needs_control() && takes(&s, &client).is_some();
-        if claim && !self.is_armed(&key, &act) {
-            self.armed = Some((key, act));
-            cx.notify();
-            return;
-        }
         self.armed = None;
         match act {
             Act::Open => {
@@ -251,7 +230,7 @@ impl Root {
                 self.save_seen(cx);
                 cx.notify();
             }
-            act => self.send(key, act, claim, client, cx),
+            act => self.send(key, act, client, cx),
         }
     }
 
@@ -279,9 +258,9 @@ impl Root {
             .collect()
     }
 
-    /// Sends an action to the session's server, taking control first when
-    /// `claim`, and shows its effect before the next listing does.
-    fn send(&mut self, key: Key, act: Act, claim: bool, client: Client, cx: &mut Context<Self>) {
+    /// Sends an action to the session's server, and shows its effect
+    /// before the next listing does.
+    fn send(&mut self, key: Key, act: Act, client: Client, cx: &mut Context<Self>) {
         let pending = (key.clone(), act.clone());
         if !self.sending.insert(pending.clone()) {
             return;
@@ -293,12 +272,7 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    if claim {
-                        client.claim(&session)?;
-                    }
-                    request_to(&client, &session, &request)
-                })
+                .spawn(async move { request_to(&client, &session, &request) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.sending.remove(&pending);
@@ -357,10 +331,10 @@ impl Root {
     /// The card of the session `key` names, beside its row.
     pub(super) fn card(&self, key: &Key, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.listed(key)?;
-        let client = self.client(&key.0)?;
+        self.client(&key.0)?;
         let now = chrono::Utc::now().fixed_offset();
         let mut status = card_status(s, now);
-        let decision = self.decision(key, s, &client, cx);
+        let decision = self.decision(key, s, cx);
         let notification = self.notification(key, s, cx);
         // the decision or notification already shows the exact request or error.
         if s.approval.is_some() || notification.is_some() {
@@ -412,13 +386,7 @@ impl Root {
     }
 
     /// What waits for the reader, with the buttons that answer it.
-    fn decision(
-        &self,
-        key: &Key,
-        s: &SessionInfo,
-        client: &Client,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn decision(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Option<Div> {
         let mut body = div().flex().flex_col().gap_2();
         if let Some(a) = &s.approval {
             let what = if a.hint.is_empty() {
@@ -451,25 +419,7 @@ impl Root {
         } else {
             return None;
         }
-        let armed = self.armed.as_ref().is_some_and(|(k, _)| k == key);
-        let note = match takes(s, client) {
-            Some(who) if armed => Some(format!(
-                "{} has control; click again to take it",
-                crate::cards::capitalize(who)
-            )),
-            Some(who) => Some(format!("Answering takes control from {who}")),
-            None => None,
-        };
-        Some(body.children(note.map(|note| {
-            div()
-                .text_size(px(META))
-                .text_color(if armed {
-                    theme::attention()
-                } else {
-                    theme::faint()
-                })
-                .child(note)
-        })))
+        Some(body)
     }
 
     /// A compact question; supporting copy has its own anchored view.
@@ -1389,7 +1339,6 @@ mod tests {
                 .find(|(_, _, label, _)| label == "Copy Session ID")
                 .expect("session menu offers a local copy action")
                 .0;
-            assert!(!action.needs_control());
             root.sending.insert((key.clone(), Act::Archive));
             root.act(key.clone(), action, cx);
             assert_eq!(
@@ -1440,7 +1389,6 @@ mod tests {
                 owner.status = status.into();
                 let mut child = session(3);
                 child.status = SESSION_RUNNING.into();
-                child.controller = "another-controller".into();
                 child.parent = Some(ev_protocol::Parent {
                     session: owner.id.clone(),
                     machine: "mac".into(),

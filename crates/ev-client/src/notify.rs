@@ -87,8 +87,6 @@ pub struct Act {
     pub state: String,
     pub action: String,
     pub key: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub claim: bool,
 }
 
 /// What following a server's notifications reports.
@@ -162,9 +160,9 @@ impl Client {
         self.post("/v1/notifications/read", &Body { ids, all })
     }
 
-    /// Runs one action of a notification on its session, taking control
-    /// first when `claim`. Sending the same `act` again, as after a lost
-    /// answer, succeeds without running it twice.
+    /// Runs one action of a notification on its session. Sending the same
+    /// `act` again, as after a lost answer, succeeds without running it
+    /// twice.
     pub fn act(&self, act: &Act) -> Result<(), Error> {
         self.post(
             &format!("/v1/notifications/{}/act", crate::escape(&act.id)),

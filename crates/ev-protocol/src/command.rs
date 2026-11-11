@@ -8,7 +8,7 @@
 //! The commands share three rules. One that creates something carries the
 //! `id` the client chose for it, which makes a repeat safe. One that must
 //! not overwrite a newer change carries `expect`, what the client last saw.
-//! All but `control.claim` and `voice.record` check session control.
+//! Any admitted client may send any of them at any time.
 use serde::{Deserialize, Serialize};
 
 use crate::event::is_zero;
@@ -20,9 +20,6 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Command {
-    /// Takes control of the session from whoever holds it.
-    #[serde(rename = "control.claim")]
-    Claim(Empty),
     #[serde(rename = "input.submit")]
     Input(InputCommand),
     /// Withdraws a queued input.
@@ -280,8 +277,8 @@ pub struct Accepted {
     /// The session log's length when the command was accepted. Every
     /// record the command appended is at or before it, so a follower whose
     /// cursor reaches it has seen them. Commands that append nothing, such
-    /// as `control.claim` and `turn.interrupt`, prove nothing more by it: an
-    /// interrupted turn's end is recorded later.
+    /// as `turn.interrupt`, prove nothing more by it: an interrupted
+    /// turn's end is recorded later.
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.
@@ -300,10 +297,9 @@ mod tests {
     #[test]
     fn variants_refuse_unknown_fields_but_not_their_tag() {
         assert!(matches!(
-            decode(r#"{"type":"control.claim"}"#).unwrap(),
-            Command::Claim(_)
+            decode(r#"{"type":"goal.pause"}"#).unwrap(),
+            Command::GoalPause(_)
         ));
-        assert!(decode(r#"{"type":"control.claim","x":1}"#).is_err());
         assert!(decode(r#"{"type":"settings.change","permissions":"ask"}"#).is_err());
         assert!(decode(r#"{"type":"goal.pause","objective":"o"}"#).is_err());
         assert!(decode(r#"{"type":"nothing"}"#).is_err());

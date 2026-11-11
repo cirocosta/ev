@@ -410,7 +410,6 @@ fn the_first_program_after_a_restart_reads_its_data_and_tells_the_model() {
         fixture.pods.delete(&pod).unwrap();
         session.toolset().close();
 
-        session.claim("client").unwrap();
         session.submit("client", crate::tests::input("go")).unwrap();
         crate::tests::done(&session);
         let events = session.events();
@@ -509,11 +508,11 @@ fn a_failed_pack_changes_nothing_and_closing_again_retries() {
     assert!(!cwd(&session).join("result.txt").exists());
     assert!(fixture.pods.uid(&Fixture::pod(&session)).unwrap().is_some());
     // each ev close is a new client; the retry must not need the first.
-    session.claim("retry").unwrap();
     fixture.manager.archive(&id, "retry", false, false).unwrap();
     assert!(cwd(&session).join("result.txt").is_file());
     // once the workspace came back, the session is closed for good.
-    assert!(session.claim("later").is_err());
+    let later = session.submit("later", crate::tests::input("more"));
+    assert_eq!(later.unwrap_err().code, ErrorCode::Closed);
 }
 
 #[test]
@@ -1238,7 +1237,6 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
     );
 
     // the model sees and approves the instance's paths.
-    session.claim("client").unwrap();
     session
         .submit("client", crate::tests::input("write notes"))
         .unwrap();

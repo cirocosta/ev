@@ -68,7 +68,6 @@ fn memchr(bytes: &[u8]) -> usize {
 }
 
 fn title(session: &ev_session::Session, client: &str) {
-    session.claim(client).unwrap();
     let change = MetaChange {
         title: Some(format!("title from {client} with \"quotes\" and caf\u{e9}")),
         ..MetaChange::default()
@@ -86,11 +85,10 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     let mut body = response.into_body();
     // a second subscriber sees the same frames as the stream's.
     let witness = session.subscribe(2).unwrap();
-    // durable records and live control frames, interleaved.
     title(&session, "second");
     title(&session, "third");
     let published: Vec<_> = witness.receiver.try_iter().collect();
-    assert_eq!(published.len(), 4);
+    assert_eq!(published.len(), 2);
     assert_eq!(
         published
             .iter()

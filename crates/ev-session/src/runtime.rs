@@ -1197,7 +1197,7 @@ impl Session {
                 let live = frame(
                     "live",
                     "live",
-                    json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
+                    json!({"status":{"activity":owner.activity},"text":""}),
                 );
                 self.broadcast(&mut owner, live);
                 self.summary_changed();

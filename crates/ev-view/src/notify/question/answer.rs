@@ -134,7 +134,6 @@ impl Inbox {
             reason: String::new(),
         };
         let generation = response.generation.clone();
-        let claim = response.confirm;
         response.confirm = false;
         response.notice = None;
         response.draft.sending = true;
@@ -142,12 +141,7 @@ impl Inbox {
         cx.notify();
         crate::feed::off_main(
             cx,
-            move || {
-                if claim {
-                    client.claim(&session)?;
-                }
-                client.answer(&session, &answer)
-            },
+            move || client.answer(&session, &answer),
             move |inbox, sent, cx| {
                 let Some(response) = inbox
                     .answers

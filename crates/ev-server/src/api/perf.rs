@@ -30,7 +30,7 @@ fn bench_server_requests() {
     let commands = format!("{session}/commands");
     let listed = rt.block_on(send(&local, "GET", "/v1/sessions", "", &[]));
     let tag = listed.1;
-    let claim = r#"{"type":"control.claim"}"#;
+    let interrupt = r#"{"type":"turn.interrupt"}"#;
     let bearer = [("Authorization", "Bearer secret")];
     let unchanged = [("If-None-Match", tag.as_str())];
     #[rustfmt::skip]
@@ -39,7 +39,7 @@ fn bench_server_requests() {
         Case { name: "listing, unchanged", app: &local, method: "GET", path: "/v1/sessions", body: "", headers: &unchanged, status: StatusCode::NOT_MODIFIED },
         Case { name: "one session", app: &local, method: "GET", path: &session, body: "", headers: &[], status: StatusCode::OK },
         Case { name: "one session, network", app: &network, method: "GET", path: &session, body: "", headers: &bearer, status: StatusCode::OK },
-        Case { name: "command, claim", app: &local, method: "POST", path: &commands, body: claim, headers: &[], status: StatusCode::OK },
+        Case { name: "command, interrupt", app: &local, method: "POST", path: &commands, body: interrupt, headers: &[], status: StatusCode::OK },
         Case { name: "command, unknown type", app: &local, method: "POST", path: &commands, body: r#"{"type":"x"}"#, headers: &[], status: StatusCode::BAD_REQUEST },
         Case { name: "info", app: &local, method: "GET", path: "/v1/info", body: "", headers: &[], status: StatusCode::OK },
     ];

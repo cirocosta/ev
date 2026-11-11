@@ -33,7 +33,7 @@ impl<'a> From<&'a FileContent> for SaveFile<'a> {
 }
 
 impl Client {
-    /// Bounded encoded raster bytes from the session's workspace, without control.
+    /// Bounded encoded raster bytes from the session's workspace.
     pub fn image(&self, session: &str, path: &str) -> Result<Vec<u8>, Error> {
         self.image_bytes(&format!(
             "/v1/sessions/{}/image?path={}",
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn file_refusals_keep_recovery_codes() {
-        for code in ["busy", "conflict", "not_controller"] {
+        for code in ["busy", "conflict"] {
             let error = crate::refusal(
                 409,
                 format!(r#"{{"error":"retry deliberately","code":"{code}"}}"#).as_bytes(),

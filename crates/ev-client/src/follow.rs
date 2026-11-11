@@ -41,7 +41,7 @@ impl Client {
     /// Delivers the events of a session after `after`, reconnecting with
     /// the last delivered sequence when the connection drops, until the
     /// handler breaks, the session closes, or the server refuses the
-    /// stream. It never claims control.
+    /// stream.
     pub fn follow(
         &self,
         session: &str,

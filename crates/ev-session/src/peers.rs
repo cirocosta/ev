@@ -1,8 +1,8 @@
 //! Passive peer projections and non-waking mail receipt and delivery.
 //!
-//! Reads fold committed records without loading, recovering, or claiming a
-//! session. Receipt appends one `mail` event and never schedules a turn; an
-//! already running turn delivers mail at its next steering boundary.
+//! Reads fold committed records without loading or recovering a session.
+//! Receipt appends one `mail` event and never schedules a turn; an already
+//! running turn delivers mail at its next steering boundary.
 use crate::journal::{AppendClass, Journal, decode};
 use crate::{
     ErrorCode, Inner, Manager, Result, Session, SessionError, Value, json, lock, now,
@@ -276,7 +276,7 @@ impl Manager {
     }
 
     /// Durably accepts one recipient's mail without loading, recovering,
-    /// claiming, or waking it. A retry of the same envelope is a duplicate.
+    /// or waking it. A retry of the same envelope is a duplicate.
     pub fn receive_mail(&self, mail: &Mail) -> Result<MailReceipt> {
         mail.check().map_err(SessionError::invalid)?;
         let id = mail.to.session.as_str();

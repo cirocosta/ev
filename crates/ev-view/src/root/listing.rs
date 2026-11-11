@@ -288,7 +288,6 @@ mod tests {
             status: "idle".into(),
             created: None,
             updated: chrono::Utc::now().fixed_offset(),
-            controller: String::new(),
             shells: 0,
             parent: parent.map(|(machine, session)| ev_protocol::Parent {
                 session: session.into(),

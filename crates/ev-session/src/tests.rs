@@ -178,7 +178,6 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     let script = Script::new(vec![]);
     script.release.store(false, Ordering::Release);
     let (root, manager, session) = fixture(&script);
-    session.claim("client").unwrap();
     let input = input("hello");
     session.submit("client", input.clone()).unwrap();
     wait(|| !lock(&script.requests).is_empty());
@@ -188,7 +187,6 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
         session.events().len()
     );
     drop(subscription);
-    session.claim("other").unwrap();
     session.submit("client", input.clone()).unwrap();
     assert_eq!(
         session
@@ -197,13 +195,6 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
             .filter(|e| text(e, "type") == "input")
             .count(),
         1
-    );
-    assert_eq!(
-        session
-            .submit("client", self::input("new"))
-            .unwrap_err()
-            .code,
-        ErrorCode::NotController
     );
     script.release.store(true, Ordering::Release);
     done(&session);
@@ -214,7 +205,6 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
 #[test]
 fn an_empty_voice_delegation_is_rejected_not_acknowledged() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    session.claim("client").unwrap();
     let error = session
         .voice_request("client", json!({"id":"r1","text":" \n"}))
         .unwrap_err();
@@ -233,13 +223,11 @@ fn reconnect_live_frame_restores_typed_activity_and_partial_text() {
         owner.activity = "waiting for fixture".into();
         owner.partial = "partial answer".into();
     }
-    session.claim("client").unwrap();
     let subscription = session.subscribe(0).unwrap();
     let live: ev_protocol::Live =
         serde_json::from_value(subscription.live["live"].clone()).unwrap();
     assert_eq!(live.status.activity, "waiting for fixture");
     assert_eq!(live.text, "partial answer");
-    assert_eq!(live.controller, "client");
     drop(subscription);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -335,7 +323,6 @@ fn tool_effect_requires_durable_approval_before_execution() {
         owner.state.session["settings"]["permissions"] = json!("ask");
         owner.state.view.session.settings.permissions = "ask".into();
     }
-    session.claim("client").unwrap();
     session.submit("client", input("write")).unwrap();
     wait(|| text(&session.info(), "status") == "approval");
     assert!(!root.join("created").exists());
@@ -391,7 +378,6 @@ fn an_approval_ended_without_a_decision_does_not_read_as_a_decline() {
             owner.state.session["settings"]["permissions"] = json!("ask");
             owner.state.view.session.settings.permissions = "ask".into();
         }
-        session.claim("client").unwrap();
         session.submit("client", input("write")).unwrap();
         wait(|| text(&session.info(), "status") == "approval");
         if !server_stops {
@@ -557,18 +543,13 @@ fn discarding_delivered_input_succeeds_without_a_record() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
-fn subscribing_to_a_closed_session_does_not_claim_it() {
+fn a_closed_session_still_replays_to_a_subscriber() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
-    session.claim("owner").unwrap();
     manager.archive(&id, "owner", true, false).unwrap();
     let session = manager.get(&id).unwrap();
-    assert_eq!(session.claim("other").unwrap_err().code, ErrorCode::Closed);
     let subscription = session.subscribe(0).unwrap();
-    // it still replays, and the controller stays as it was.
     assert_eq!(subscription.replay, fs::read(manager.path(&id)).unwrap());
-    assert_eq!(subscription.live["live"]["controller"], "owner");
-    assert_eq!(session.info()["controller"], "owner");
     drop(subscription);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -607,13 +588,17 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
     assert!(journal.ends_with(&a.line));
     // a transient frame is encoded once at publication, for both.
-    session.claim("observer").unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        let status = frame("status", "status", json!({"activity":"thinking"}));
+        session.broadcast(&mut owner, status);
+    }
     let a = first.receiver.recv_timeout(Duration::from_secs(1)).unwrap();
     let b = second
         .receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
-    assert_eq!(a["type"], "control");
+    assert_eq!(a["type"], "status");
     assert_eq!(a.line.as_ptr(), b.line.as_ptr());
     let mut encoded = serde_json::to_vec(&*a.event).unwrap();
     encoded.push(b'\n');

@@ -214,7 +214,6 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         status: None,
         text: None,
         live: None,
-        control: None,
         child_activity: None,
     }
 }

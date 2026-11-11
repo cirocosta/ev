@@ -4,8 +4,8 @@ use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Journal, Manager, MutexGuard, Ordering,
-    Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value,
-    check_controller, fs, json, lock, new_id, now, text, valid_id, validate_id,
+    Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs, json, lock,
+    new_id, now, text, valid_id, validate_id,
 };
 use ev_store::project::{Provisioner, RemovalPolicy, WorkspaceIntent};
 use serde::Serialize;
@@ -487,7 +487,7 @@ impl Manager {
     }
 
     /// Confirm resource teardown for an existing archive, without changing its
-    /// durable review, retention choice, or controller. Ordinary load recovery applies.
+    /// durable review or retention choice. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
         let session = self.get(id)?;
         let _lifecycle = lock(&session.lifecycle);
@@ -1100,7 +1100,6 @@ impl Session {
             if client.is_empty() {
                 return Err(SessionError::invalid("a client identity is required"));
             }
-            check_controller(&owner, client)?;
         } else {
             self.action(&owner, client)?;
         }
@@ -1170,7 +1169,6 @@ impl Session {
         keep: bool,
     ) -> Result<()> {
         let mut owner = lock(&self.inner);
-        check_controller(&owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -2306,21 +2304,6 @@ mod tests {
                 .unwrap()["project_revision"],
             2
         );
-        session.claim("another").unwrap();
-        assert!(
-            fixture
-                .manager
-                .associate_project(
-                    &id,
-                    "c",
-                    ev_protocol::ProjectAssociation {
-                        request_id: new_id(),
-                        expected_revision: 2,
-                        project_id: b.id
-                    }
-                )
-                .is_err()
-        );
         let mut config = (*fixture.manager.config).clone();
         config.bugs = None;
         fixture.manager.shutdown().unwrap();
@@ -2434,7 +2417,6 @@ mod tests {
                 .any(|event| event["message"]["text"] == "answer")
         );
         let before_archive = source.events();
-        fork.claim("owner").unwrap();
         fixture
             .manager
             .archive(&target, "owner", true, false)
@@ -2579,7 +2561,6 @@ mod tests {
         for summary in ["", " \n\t"] {
             let session = fixture.session();
             let id = text(&session.info(), "id").to_owned();
-            session.claim("owner").unwrap();
             fixture
                 .manager
                 .archive_reviewed(&id, "owner", json!({"summary": summary}), false)
@@ -2600,7 +2581,6 @@ mod tests {
         let fixture = Fixture::new();
         let session = fixture.session();
         let id = text(&session.info(), "id").to_owned();
-        session.claim("owner").unwrap();
         let review = json!({"summary":"finished","labels":[" Rust ","rust","Journal"]});
         fixture
             .manager

@@ -422,12 +422,11 @@ fn save_failure_recovery_keeps_draft_and_only_offers_control_when_needed(
         });
     });
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
-    for (code, advice, control) in [
-        (Some("conflict"), "conflicted", false),
-        (Some("not_controller"), "Take control", true),
-        (Some("saved_uncertain"), "do not blindly save again", false),
-        (None, "outcome is unknown", false),
-        (Some("invalid"), "Resolve the error", false),
+    for (code, advice) in [
+        (Some("conflict"), "conflicted"),
+        (Some("saved_uncertain"), "do not blindly save again"),
+        (None, "outcome is unknown"),
+        (Some("invalid"), "Resolve the error"),
     ] {
         view.update(cx, |v, cx| {
             v.file_save_failed(code, "fixture error");
@@ -440,7 +439,6 @@ fn save_failure_recovery_keeps_draft_and_only_offers_control_when_needed(
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("file-copy-draft").is_some());
-        assert_eq!(cx.debug_bounds("file-claim").is_some(), control);
         // recovery reload still asks before destroying the dirty draft.
         view.update(cx, |v, cx| {
             v.finish_file(Discard::Reload, false, cx);

@@ -176,41 +176,6 @@ fn live_turn_endings_do_not_enter_replay() {
 }
 
 #[test]
-fn an_observer_reads_locally_whatever_is_pending() {
-    let app = test_app();
-    for text in [
-        "/model",
-        "/provider",
-        "/effort",
-        "/help",
-        "/resume",
-        "/voice status",
-        "/quit",
-        "/exit",
-        " /model \t",
-    ] {
-        for pending in ["nothing", "approval", "question"] {
-            let mut ui = test_ui(&app);
-            ui.live = true;
-            ui.controller = "other".into();
-            // answers from what it follows, without reaching for a server.
-            ui.voice_following = true;
-            if pending == "approval" {
-                ui.approval = Some(Approval::default());
-            }
-            if pending == "question" {
-                ui.question = Some(Question::default());
-            }
-            ui.draft.set(text);
-            ui.send_line(text.into(), "queue").unwrap();
-            assert_eq!(&*ui.draft, "", "{text} at {pending}");
-            assert_eq!(ui.history, vec![text], "{text} at {pending}");
-            assert_eq!(ui.controller, "other");
-        }
-    }
-}
-
-#[test]
 fn detaching_names_lines_the_server_has_not_confirmed() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -441,48 +406,22 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
 }
 
 #[test]
-fn observer_exit_commands_detach_locally() {
-    let app = test_app();
-    for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.controller = "other".into();
-        ui.draft.set(text);
-        ui.send_line(text.into(), "queue").unwrap();
-        assert!(ui.done, "{text} must detach locally");
-        assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, vec![text]);
-        assert_eq!(ui.controller, "other");
-        assert!(!ui.transition);
-    }
-}
-
-#[test]
 fn local_commands_preserve_replay_transition_and_attention_precedence() {
     let app = test_app();
     for text in ["/model", "/provider", "/effort", "/help", "/quit", "/exit"] {
-        for observing in [false, true] {
-            for guard in ["replay", "transition", "approval"] {
-                // only the controller answers a prompt.
-                if observing && guard == "approval" {
-                    continue;
-                }
-                let mut ui = test_ui(&app);
-                ui.live = guard != "replay";
-                ui.transition = guard == "transition";
-                if observing {
-                    ui.controller = "other".into();
-                }
-                if guard == "approval" {
-                    ui.approval = Some(Approval::default());
-                }
-                ui.draft.set(text);
-                ui.send_line(text.into(), "queue").unwrap();
-                assert_eq!(&*ui.draft, text, "{guard}, observing={observing}");
-                assert!(ui.history.is_empty(), "{guard}, observing={observing}");
-                assert_eq!(ui.replies, Vec::<Reply>::new());
-                assert!(!ui.done, "{text}: {guard}, observing={observing}");
+        for guard in ["replay", "transition", "approval"] {
+            let mut ui = test_ui(&app);
+            ui.live = guard != "replay";
+            ui.transition = guard == "transition";
+            if guard == "approval" {
+                ui.approval = Some(Approval::default());
             }
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert_eq!(&*ui.draft, text, "{guard}");
+            assert!(ui.history.is_empty(), "{guard}");
+            assert_eq!(ui.replies, Vec::<Reply>::new());
+            assert!(!ui.done, "{text}: {guard}");
         }
     }
 }
@@ -526,69 +465,7 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
 }
 
 #[test]
-fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
-    let app = test_app();
-    for text in [
-        "ordinary prompt",
-        "/model new-model",
-        "/provider fixture",
-        "/effort high",
-        "/help extra",
-        "/close",
-        "/quit extra",
-        "/exit extra",
-        "/voice mute",
-    ] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.controller = "other".into();
-        ui.draft.set(text);
-        ui.send_line(text.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, text);
-        assert_eq!(ui.history, Vec::<String>::new());
-        assert_eq!(ui.controller, "other");
-        assert!(!ui.done);
-    }
-}
-
-#[test]
-fn an_observer_leaves_for_another_session_without_seizing_this_one() {
-    let app = test_app();
-    for text in ["/new", "/resume abc"] {
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.controller = "other".into();
-        // fails at once: a local resume would start a server.
-        ui.args.set_remote("vm:".into());
-        ui.draft.set(text);
-        ui.send_line(text.into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, "", "{text}");
-        assert!(ui.transition, "{text}");
-        assert_eq!(ui.controller, "other", "{text}");
-    }
-}
-
-#[test]
-fn a_restarted_server_with_no_controller_takes_the_first_prompt() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    let live = |controller: &str| ev_protocol::Live {
-        controller: controller.into(),
-        ..ev_protocol::Live::default()
-    };
-    ui.go_live(Some(&live(""))).unwrap();
-    ui.draft.set("first");
-    ui.send_line("first".into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, "", "sent, not held for a claim");
-    ui.go_live(Some(&live("other"))).unwrap();
-    assert_eq!(ui.controller, "other");
-    // the restart lost who held control, which does not hand it to an observer.
-    ui.go_live(Some(&live(""))).unwrap();
-    assert_eq!(ui.controller, "other");
-}
-
-#[test]
-fn exit_commands_with_extra_arguments_keep_controller_validation() {
+fn exit_commands_with_extra_arguments_are_sent_to_be_refused() {
     let app = test_app();
     for text in ["/quit extra", "/exit extra"] {
         let mut ui = test_ui(&app);
@@ -686,28 +563,24 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
 #[test]
 fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     let app = test_app();
-    // live, sent here, controlling, what the draft held, what it holds after.
-    for (live, sent, controlling, held, expected) in [
-        (true, true, true, "", "words"),
-        (true, true, true, "newer", "newer"),
+    // live, sent here, what the draft held, what it holds after.
+    for (live, sent, held, expected) in [
+        (true, true, "", "words"),
+        (true, true, "newer", "newer"),
         // replay finds discards from long ago.
-        (false, true, true, "", ""),
-        (true, false, true, "", ""),
-        // a controller elsewhere withdrew it on purpose.
-        (true, true, false, "", ""),
+        (false, true, "", ""),
+        // another client's line is not this one's to send again.
+        (true, false, "", ""),
     ] {
         let mut ui = test_ui(&app);
         ui.live = live;
         if sent {
             ui.remember("words");
         }
-        if !controlling {
-            ui.controller = "other".into();
-        }
         accepted_input(&mut ui, "words");
         ui.draft.set(held);
         ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
-        assert_eq!(&*ui.draft, expected, "{live} {sent} {controlling} {held}");
+        assert_eq!(&*ui.draft, expected, "{live} {sent} {held}");
         if !live {
             assert_eq!(
                 ui.replay.take_text("abc"),
@@ -1036,15 +909,6 @@ fn unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it() {
     });
     ui.draft.set("unrelated notes");
     ui.send_line("unrelated notes".into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, "unrelated notes");
-    ui.event(
-        serde_json::from_value(
-            serde_json::json!({"type":"control","time":"2026-10-23T00:00:00Z","control":{"client":"other"}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ui.controller, "other");
     assert_eq!(&*ui.draft, "unrelated notes");
 }
 #[test]
@@ -1619,7 +1483,6 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             }),
         });
         ui.live = true;
-        ui.controller = "test-client".into();
         if legacy {
             ui.retry_input = Some(Input {
                 id: ev_client::new_input_id(),

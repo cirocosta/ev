@@ -1322,7 +1322,6 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
     assert_eq!(receipt["fork_created"]["seq"], boundary);
     assert_eq!(fork.cwd, source.cwd);
     assert_eq!(fork.status, "idle");
-    client.claim(&target).unwrap();
     let input = ev_protocol::Input {
         id: ev_client::new_input_id(),
         text: "continue only in the fork".into(),
@@ -1411,7 +1410,6 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
             ..Create::default()
         })
         .unwrap();
-    client.claim(&session.id).unwrap();
     client
         .set_meta(
             &session.id,
@@ -1524,7 +1522,6 @@ fn desktop_work_projects(client: &Client) {
         ..original.clone()
     };
     client.put_work_project(&destination, None).unwrap();
-    client.claim(&session.id).unwrap();
     client
         .associate_project(
             &session.id,
@@ -1543,7 +1540,6 @@ fn desktop_work_projects(client: &Client) {
     client.remove_work_project(&edited).unwrap();
     assert_eq!(client.work_projects().unwrap(), []);
     assert_eq!(client.create(&create).unwrap().id, session.id);
-    client.claim(&session.id).unwrap();
     client.close(&session.id, &Close::default()).unwrap();
 }
 
@@ -1631,7 +1627,6 @@ fn human_session(root: &Path) -> String {
             ..ev_client::Create::default()
         })
         .unwrap();
-    client.claim(&session.id).unwrap();
     session.id
 }
 
@@ -1722,8 +1717,7 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
         listed(&client, &id).status == "approval"
     });
 
-    // a request that waits on a person is not this client's to answer, and
-    // the person keeps the control they need to answer it.
+    // a request that waits on a person is not this client's to answer.
     let refused = run(root, &["ask", "--id", &id, "second"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
@@ -1731,7 +1725,6 @@ fn ask_with_an_id_answers_only_the_requests_of_its_own_input() {
     assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
     let session = listed(&client, &id);
     assert_eq!(session.status, "approval");
-    assert_eq!(session.controller, "human");
 
     client
         .decide(
@@ -1788,10 +1781,9 @@ fn ask_says_what_it_refused_with_no_one_attending() {
     assert!(!stderr.contains("model-"), "{stderr}");
 }
 
-/// Queued behind a turn, it would take the control that turn's own approval
-/// needs, and both would wait for good.
+/// Queued behind a turn, its answer would be that of other work.
 #[test]
-fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
+fn ask_with_an_id_refuses_a_running_session() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let requests = silent_provider(root);
@@ -1809,7 +1801,6 @@ fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("status is running"), "{stderr}");
     assert!(stderr.contains(&format!("ev resume {id}")), "{stderr}");
-    assert_eq!(listed(&client, &id).controller, "human");
     assert!(!journal(root, &id).contains("refused-prompt"));
     assert!(!journal(root, &id).contains(r#""effort":"high""#));
 }
@@ -1954,7 +1945,6 @@ fn another_clients_input_ends_the_ask_it_interrupts() {
     let root = dir.path();
     let mut ask = ask_waiting_on_a_subagent(root);
     let client = human(root);
-    client.claim(&ask.session).unwrap();
     submit(&client, &ask.session, "from a person");
     let (status, said) = ask.finish();
     assert_eq!(status.code(), Some(1));
@@ -1974,7 +1964,7 @@ fn another_clients_input_ends_the_ask_it_interrupts() {
 }
 
 #[test]
-fn a_refused_provider_leaves_control_where_it_was() {
+fn a_refused_provider_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
@@ -1982,6 +1972,7 @@ fn a_refused_provider_leaves_control_where_it_was() {
     let id = human_session(root);
     let client = human(root);
     let _guard = ServerGuard(client.clone());
+    let before = journal(root, &id);
 
     let refused = command(root)
         .args(["ask", "--id", &id, "--provider", "nope", "hi"])
@@ -1991,9 +1982,9 @@ fn a_refused_provider_leaves_control_where_it_was() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("unknown provider \"nope\""), "{stderr}");
-    assert_eq!(listed(&client, &id).controller, "human");
+    assert_eq!(journal(root, &id), before);
 
-    // an accepted change still takes control from the person.
+    // an accepted change is recorded.
     checked(run(
         root,
         &["ask", "--id", &id, "--effort", "high", "test prompt"],

@@ -134,7 +134,6 @@ fn session_facts_are_never_silently_rewritten_and_rejected_promotions_stay_rejec
             None,
         )
         .unwrap();
-    session.claim("human").unwrap();
     let fact: Fact = serde_json::from_value(
         session
             .memory_add(

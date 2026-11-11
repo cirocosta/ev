@@ -147,7 +147,6 @@ fn decodes_alike(e: &Event) -> bool {
         status,
         text,
         live,
-        control,
         child_activity,
     } = e;
     session.is_none()
@@ -172,7 +171,6 @@ fn decodes_alike(e: &Event) -> bool {
         && status.is_none()
         && text.is_none()
         && live.is_none()
-        && control.is_none()
         && child_activity.is_none()
         && prompt
             .as_ref()

@@ -1025,7 +1025,10 @@ impl crate::RemoteChildren for Machines {
         })
     }
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
-        Err(SessionError::unavailable("unused"))
+        // as a child answers once someone else settled its approval.
+        Err(SessionError::conflict(
+            "decision for an approval that does not wait",
+        ))
     }
     fn stop(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
@@ -1209,6 +1212,59 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
     lock(&machines.0).clear();
     far.shutdown().unwrap();
     near.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_child_approval_settled_elsewhere_retires_the_parents_copy() {
+    let root = std::env::temp_dir().join(format!("ev-peers-settled-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let machines = Arc::new(Machines::default());
+    let mut config = config(&root, Arc::new(Router::default()));
+    config.remote_children = Some(machines.clone());
+    let manager = Manager::open(config).unwrap();
+    let settings = Settings {
+        provider: "test".into(),
+        model: "p".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let parent = manager
+        .create(&new_id(), root.to_str().unwrap(), vec![], settings, None)
+        .unwrap();
+    let child = ev_protocol::child_id(&id_of(&parent), "remote");
+    {
+        let mut owner = lock(&parent.inner);
+        for (kind, key, value) in [
+            (
+                "delegation",
+                "delegation",
+                json!({"action":"start","child":child,"call":"remote","machine":"far","task":"t","permissions":"full-access","status":"starting"}),
+            ),
+            (
+                "approval",
+                "approval",
+                json!({"id":"relayed","delegation":child,"tool":"shell","arguments":{"command":"true"}}),
+            ),
+        ] {
+            parent
+                .append(&mut owner, kind, key, value, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    assert_eq!(text(&parent.info(), "status"), "approval");
+    // another client answered on the child itself, so it refuses this one.
+    let decision = Decision {
+        approval: "relayed".into(),
+        approved: true,
+        reason: String::new(),
+    };
+    parent.decide("client", decision).unwrap();
+    assert_ne!(text(&parent.info(), "status"), "approval");
+    let decisions = kinds(&parent, "decision");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["decision"]["approved"], false);
+    manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 

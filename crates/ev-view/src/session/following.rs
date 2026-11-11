@@ -5,10 +5,9 @@
 use ev_client::Signal;
 use ev_gui::{AppContext as _, Context, Task};
 use ev_protocol::{
-    ACTIVITY_COMPACTING, Item, SUBAGENT_TOOL, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION,
-    TYPE_DELEGATION, TYPE_INPUT, TYPE_LIVE, TYPE_META, TYPE_PLANNING, TYPE_STATUS, TYPE_TEXT,
-    TYPE_TURN_END, TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR,
-    TYPE_WORKSPACE_READY, Transcript,
+    ACTIVITY_COMPACTING, Item, SUBAGENT_TOOL, TYPE_APPROVAL, TYPE_DECISION, TYPE_DELEGATION,
+    TYPE_INPUT, TYPE_LIVE, TYPE_META, TYPE_PLANNING, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_END,
+    TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
 };
 
 use super::rows::{Folds, Row, wanted_children};
@@ -597,18 +596,12 @@ impl SessionView {
                     .then_some(live.status.compaction)
                     .flatten();
                 self.activity = live.status.activity;
-                self.steering.set_controller(live.controller);
                 if !self.replayed {
                     self.replayed = true;
                     // open history once; later frames respect the reader's folds.
                     self.folds.open.extend(self.turn_entries());
                     self.auto_expand_latest_answer();
                 }
-                (None, None)
-            }
-            TYPE_CONTROL => {
-                self.steering
-                    .set_controller(e.control.map(|c| c.client).unwrap_or_default());
                 (None, None)
             }
             _ => {
@@ -1671,10 +1664,7 @@ impl Prefolder {
             }
             return message;
         };
-        if matches!(
-            e.kind.as_str(),
-            TYPE_TEXT | TYPE_STATUS | TYPE_LIVE | TYPE_CONTROL
-        ) {
+        if matches!(e.kind.as_str(), TYPE_TEXT | TYPE_STATUS | TYPE_LIVE) {
             return Followed::Signal(Signal::Event(e));
         }
         let revision = self.transcript.shells.revision();

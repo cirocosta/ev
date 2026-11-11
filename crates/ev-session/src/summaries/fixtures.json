@@ -2,7 +2,6 @@
   "summaries": {
     "approval": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T17:54:42.832414+02:00",
       "cwd": "/private/tmp/ev-live",
       "effort": "low",
@@ -38,7 +37,6 @@
     },
     "child": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T18:09:01+02:00",
       "cwd": "/home/user/dev",
       "effort": "low",
@@ -78,7 +76,6 @@
     },
     "continuous-shell": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-20T12:00:00Z",
       "cwd": "/synthetic/terminal-study",
       "effort": null,
@@ -110,7 +107,6 @@
     },
     "edge": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T10:00:00+02:00",
       "cwd": "/tmp/edge",
       "effort": "low",
@@ -152,7 +148,6 @@
     },
     "facts": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T21:41:58.729952+02:00",
       "cwd": "/tmp/ev-tf-work",
       "effort": "low",
@@ -188,7 +183,6 @@
     },
     "idle": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T10:00:00Z",
       "cwd": "/w",
       "effort": null,
@@ -224,7 +218,6 @@
     },
     "interrupted": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T17:54:23.355682+02:00",
       "cwd": "/private/tmp/ev-live",
       "effort": "low",
@@ -260,7 +253,6 @@
     },
     "multiturn": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T22:21:56.587848+02:00",
       "cwd": "/tmp/ev-df-work",
       "effort": "medium",
@@ -296,7 +288,6 @@
     },
     "plan": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T22:00:00+02:00",
       "cwd": "/tmp/w",
       "effort": null,
@@ -350,7 +341,6 @@
     },
     "question": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T18:00:00+02:00",
       "cwd": "/w",
       "effort": null,
@@ -386,7 +376,6 @@
     },
     "recall": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-19T05:09:48.028813+02:00",
       "cwd": "/tmp/ev-me-proj",
       "effort": "low",
@@ -423,7 +412,6 @@
     },
     "remember": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-19T05:09:26.258758+02:00",
       "cwd": "/tmp/ev-me-proj",
       "effort": "low",
@@ -478,7 +466,6 @@
     },
     "shell": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T16:45:13.080163+02:00",
       "cwd": "/Users/user/workspace/user/gx",
       "effort": "low",
@@ -514,7 +501,6 @@
     },
     "subagent": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T18:08:57.042453+02:00",
       "cwd": "/tmp/ev-live",
       "effort": "low",
@@ -550,7 +536,6 @@
     },
     "tests": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T22:58:35.669825+02:00",
       "cwd": "/tmp/ev-ts-work",
       "effort": "low",
@@ -587,7 +572,6 @@
     },
     "timed": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T22:02:47.087989+02:00",
       "cwd": "/tmp/ev-tl/work",
       "effort": "low",
@@ -624,7 +608,6 @@
     },
     "timed-child": {
       "activity": "",
-      "controller": "",
       "created": "2026-10-18T22:02:58.192725+02:00",
       "cwd": "/tmp/ev-tl/work",
       "effort": "low",
@@ -664,7 +647,6 @@
     },
     "timeline-study": {
       "activity": "",
-      "controller": "",
       "created": "2026-11-02T10:00:00Z",
       "cwd": "/synthetic/flame-study",
       "effort": null,
@@ -700,5 +682,5 @@
       "watchers": 0
     }
   },
-  "version": 5
+  "version": 6
 }

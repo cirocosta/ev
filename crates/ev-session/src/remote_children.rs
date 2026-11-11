@@ -74,7 +74,7 @@ pub trait RemoteChildren: Send + Sync {
     ) -> Result<PeerPage> {
         Err(peers_unavailable())
     }
-    /// Delivers one recipient's mail without waking or claiming it.
+    /// Delivers one recipient's mail without waking it.
     fn send_mail(&self, _machine: &str, _mail: &Mail, _cancel: &AtomicBool) -> Result<MailReceipt> {
         Err(peers_unavailable())
     }
@@ -93,7 +93,6 @@ struct Observation {
     task: String,
     expected_text: Option<String>,
     task_turn: Option<String>,
-    controller: String,
     parent: Value,
     activities: Vec<Value>,
     tools: HashMap<String, Value>,
@@ -182,12 +181,6 @@ impl RemotePool {
                 "remote session identity belongs to another parent or tool call",
             ));
         }
-        if let Some(controller) = info["controller"].as_str() {
-            lock(&self.observations)
-                .entry((handle.machine.clone(), handle.session.clone()))
-                .or_default()
-                .controller = controller.into();
-        }
         Ok(())
     }
     fn ensure_submitted(
@@ -240,10 +233,9 @@ impl RemotePool {
         let task_running = state.ended.is_null()
             && state.task_turn.is_some()
             && state.task_turn == state.state.turn;
-        let controls = state.controller.is_empty() || state.controller == handle.client;
         let activities = std::mem::take(&mut state.activities);
         Ok(
-            json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"approval":if task_running && controls{state.state.approval.clone()}else{None},"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities}),
+            json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"approval":if task_running{state.state.approval.clone()}else{None},"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"activities":activities}),
         )
     }
     fn apply(&self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
@@ -257,13 +249,6 @@ impl RemotePool {
             candidate.task = task_id(&handle.session);
         }
         for raw in events {
-            if raw["type"] == "live" {
-                candidate.controller = raw["live"]["controller"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into();
-                continue;
-            }
             let seq = raw["seq"].as_u64().unwrap_or_default();
             if seq == 0 || seq <= candidate.state.last_seq {
                 continue;
@@ -328,9 +313,6 @@ impl RemotePool {
             if event.kind == "close" && candidate.ended.is_null() {
                 candidate.ended =
                     json!({"status":"interrupted","error":"child closed before task completion"});
-            }
-            if event.kind == "control" {
-                candidate.controller = raw["control"]["client"].as_str().unwrap_or_default().into();
             }
             candidate.updated = raw["time"].clone();
         }
@@ -511,14 +493,6 @@ impl RemoteChildren for RemotePool {
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
         let snapshot = self.observe(handle, cancel)?;
-        if snapshot["controller"]
-            .as_str()
-            .is_some_and(|owner| !owner.is_empty() && owner != handle.client)
-        {
-            return Err(SessionError::conflict(
-                "remote child is controlled by another client",
-            ));
-        }
         let turn = snapshot["current_turn"].as_str().unwrap_or_default();
         if snapshot["status"] == "closed" || turn.is_empty() {
             return Ok(());
@@ -547,7 +521,7 @@ fn peer_error(error: &ev_client::Error) -> SessionError {
     let code = match error.code() {
         Some("invalid") => ErrorCode::Invalid,
         Some("not_found") => ErrorCode::NotFound,
-        Some("conflict" | "not_controller") => ErrorCode::Conflict,
+        Some("conflict") => ErrorCode::Conflict,
         Some("unauthorized" | "forbidden") => ErrorCode::Forbidden,
         Some("closed") => ErrorCode::Closed,
         _ => ErrorCode::Unavailable,
@@ -557,7 +531,7 @@ fn peer_error(error: &ev_client::Error) -> SessionError {
 fn remote_error(error: &ev_client::Error) -> SessionError {
     let code = match error.code() {
         Some("not_found") => ErrorCode::NotFound,
-        Some("conflict" | "not_controller" | "cursor") => ErrorCode::Conflict,
+        Some("conflict" | "cursor") => ErrorCode::Conflict,
         Some("unauthorized" | "forbidden") => ErrorCode::Forbidden,
         Some("closed") => ErrorCode::Closed,
         _ => ErrorCode::Unavailable,
@@ -577,7 +551,6 @@ mod tests {
         for (wire, expected) in [
             ("not_found", ErrorCode::NotFound),
             ("conflict", ErrorCode::Conflict),
-            ("not_controller", ErrorCode::Conflict),
             ("cursor", ErrorCode::Conflict),
             ("unauthorized", ErrorCode::Forbidden),
             ("forbidden", ErrorCode::Forbidden),
@@ -917,11 +890,6 @@ mod tests {
         assert!(
             requests
                 .iter()
-                .all(|(_, body)| body["type"] != "control.claim")
-        );
-        assert!(
-            requests
-                .iter()
                 .all(|(head, _)| head.contains(&handle.client))
         );
         assert_eq!(requests[0].1["parent"]["call"], "delegate-call");
@@ -1085,18 +1053,6 @@ mod tests {
         let info = pool.snapshot(&handle).unwrap();
         assert_eq!(info["ended"]["status"], "failed");
         assert_eq!(info["ended"]["error"], "server restarted");
-    }
-    #[test]
-    fn human_control_withdraws_remote_task_approval_without_claiming_it() {
-        let pool = offline_pool();
-        let handle = fixture_handle();
-        let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
-        events.push(json!({"type":"live","live":{"controller":"human"}}));
-        pool.apply(&handle, events).unwrap();
-        let info = pool.snapshot(&handle).unwrap();
-        assert!(info["approval"].is_null());
-        assert_eq!(info["controller"], "human");
-        assert_eq!(info["turn"], "turn");
     }
     #[test]
     fn large_replay_advances_cursor_without_exposing_partial_approvals() {

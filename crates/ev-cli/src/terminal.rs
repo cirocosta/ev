@@ -33,8 +33,8 @@ use crossterm::{
 };
 use ev_client::{Client, SessionInfo, Signal};
 use ev_protocol::{
-    Approval, Event, Input, Question, Reply, TYPE_APPROVAL, TYPE_CONTROL, TYPE_LIVE, TYPE_MESSAGE,
-    TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
+    Approval, Event, Input, Question, Reply, TYPE_APPROVAL, TYPE_LIVE, TYPE_MESSAGE, TYPE_QUESTION,
+    TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
 use crate::app::{App, Located};
@@ -42,7 +42,7 @@ use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
 fn definitive_refusal(error: &Error) -> bool {
-    matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+    matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid")))
 }
 
 struct Raw;
@@ -144,11 +144,6 @@ impl Drop for Reader {
     }
 }
 
-/// Taking control needs a draft: a stray Enter would strand the client
-/// driving the turn, as a script that could no longer stop it.
-const OBSERVING: &str =
-    "ev: another client controls this session; Enter on a draft takes control and keeps the draft";
-
 #[allow(clippy::struct_excessive_bools)] // independent display, lifecycle, and watcher state.
 struct Ui<'a> {
     app: &'a App,
@@ -182,7 +177,6 @@ struct Ui<'a> {
     sender: mpsc::SyncSender<Envelope>,
     requests: Requests,
     current_generation: Arc<AtomicU64>,
-    controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
     /// Lines sent this run, by input id, until the session records them;
@@ -263,7 +257,6 @@ pub fn run(
     args: Args,
     prompt: String,
 ) -> Result<()> {
-    client.claim(&session.id)?;
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let reader = Reader::start(sender.clone());
@@ -327,7 +320,6 @@ impl<'a> Ui<'a> {
         let current_generation = Arc::new(AtomicU64::new(0));
         let requests = Requests::new(sender.clone(), current_generation.clone());
         let stream = stream::Stream::new(sender.clone());
-        let controller = client.id().to_owned();
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
         Self {
@@ -360,7 +352,6 @@ impl<'a> Ui<'a> {
             sender,
             requests,
             current_generation,
-            controller,
             state: ev_protocol::State::default(),
             retry_input: None,
             unconfirmed: Vec::new(),
@@ -496,13 +487,7 @@ impl<'a> Ui<'a> {
         let client = self.client.clone();
         let id = self.session.id.clone();
         self.requests
-            .enqueue(self.generation, lane, failure, move || {
-                let session = action(client.clone(), id)?;
-                if let Some(session) = &session {
-                    client.claim(&session.id)?;
-                }
-                Ok(session)
-            })
+            .enqueue(self.generation, lane, failure, move || action(client, id))
     }
     fn action(
         &self,
@@ -518,9 +503,6 @@ impl<'a> Ui<'a> {
     }
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
         self.print(&format!("ev: {error}"))?;
-        if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
-            self.controller.clear();
-        }
         match failure {
             Failure::Implementation => {
                 if !std::mem::replace(&mut self.implementation_pending, false)
@@ -747,7 +729,6 @@ impl<'a> Ui<'a> {
         self.forget_history();
         self.retry_input = None;
         self.implementation_pending = false;
-        self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
         self.session = session;
         self.settings = ev_protocol::Settings::default();
@@ -829,11 +810,6 @@ impl<'a> Ui<'a> {
 
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
         if let Some(live) = live {
-            // a restarted server names no controller and takes anyone's action,
-            // so an observer stays one, and does not act for whoever held control.
-            if !live.controller.is_empty() {
-                self.controller.clone_from(&live.controller);
-            }
             self.activity.clone_from(&live.status.activity);
         }
         // a stream sends a live frame after each replay; the first one
@@ -904,14 +880,6 @@ impl<'a> Ui<'a> {
                 self.question = None;
                 self.replies.clear();
             }
-            TYPE_CONTROL => {
-                if let Some(control) = event.control {
-                    self.controller = control.client;
-                }
-                if self.live && self.controller != self.client.id() {
-                    self.print(OBSERVING)?;
-                }
-            }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if self.live
                     && let Some(activity) = event.child_activity
@@ -950,13 +918,9 @@ impl<'a> Ui<'a> {
     }
 
     /// Says what will not run. Replay finds discards from long ago, and only
-    /// the controller's own line is its to send again.
+    /// a line this client sent is its to send again.
     fn input_discarded(&mut self, text: &str, reason: &str) -> Result<()> {
-        if self.live
-            && self.draft.is_empty()
-            && self.controller == self.client.id()
-            && self.history.iter().any(|sent| sent == text)
-        {
+        if self.live && self.draft.is_empty() && self.history.iter().any(|sent| sent == text) {
             self.draft.set(text);
         }
         let text = replay::clip(text, 16 << 10);

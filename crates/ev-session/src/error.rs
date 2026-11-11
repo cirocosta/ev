@@ -10,7 +10,6 @@ pub enum ErrorCode {
     Cursor,
     Forbidden,
     Invalid,
-    NotController,
     NotFound,
     /// A file was replaced, but confirmation failed. Reload before retrying.
     SavedUncertain,
@@ -27,7 +26,6 @@ impl ErrorCode {
             Self::Cursor => "cursor",
             Self::Forbidden => "forbidden",
             Self::Invalid => "invalid",
-            Self::NotController => "not_controller",
             Self::NotFound => "not_found",
             Self::SavedUncertain => "saved_uncertain",
             Self::Unavailable => "unavailable",

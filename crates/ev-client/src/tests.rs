@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 #[test]
 fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
-    for body in [r#"{"api":9}"#, r#"{"api":9,"host":{}}"#] {
+    for body in [r#"{"api":10}"#, r#"{"api":10,"host":{}}"#] {
         let info: Info = serde_json::from_str(body).unwrap();
         assert!(info.host.and_then(|host| host.disk).is_none());
     }
     let info: Info = serde_json::from_str(
-        r#"{"api":9,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
+        r#"{"api":10,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -89,13 +89,13 @@ fn refresh_machines_requests_fresh_discovery() {
 #[test]
 fn discover_fresh_reports_failure_and_allows_retry() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             503,
             r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             200,
@@ -118,13 +118,13 @@ fn discover_fresh_reports_failure_and_allows_retry() {
 #[test]
 fn discovery_preserves_local_without_a_tailnet() {
     let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines",
             503,
             r#"{"error":"unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":9,"name":"fixture"}"#),
+        ("/v1/info", 200, r#"{"api":10,"name":"fixture"}"#),
         (
             "/v1/machines?refresh=true",
             404,
@@ -145,7 +145,7 @@ fn ssh_discovery_is_remote_despite_unix_transport() {
         )
     };
     let (endpoint, server) = serve(vec![
-        answer(r#"{"api":9,"name":"local"}"#),
+        answer(r#"{"api":10,"name":"local"}"#),
         answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
     ]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
@@ -180,7 +180,7 @@ fn discover_accepts_the_compaction_attempt_api() {
             body.len()
         )
     };
-    let (endpoint, server) = serve(vec![answer(r#"{"api":9,"name":"fixture"}"#), answer("[]")]);
+    let (endpoint, server) = serve(vec![answer(r#"{"api":10,"name":"fixture"}"#), answer("[]")]);
     let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
     assert_eq!(servers.len(), 1);
     assert!(servers[0].local);
@@ -641,7 +641,7 @@ mod identity_tests {
         use super::Info;
         use serde_json::json;
         assert!(
-            serde_json::from_value::<Info>(json!({"api":9}))
+            serde_json::from_value::<Info>(json!({"api":10}))
                 .unwrap()
                 .owner_domain
                 .is_none()
@@ -653,17 +653,17 @@ mod identity_tests {
             json!({"server_id":"A".repeat(32),"account_id":"b".repeat(32)}),
         ] {
             assert!(
-                serde_json::from_value::<Info>(json!({"api":9,"owner_domain":domain})).is_err()
+                serde_json::from_value::<Info>(json!({"api":10,"owner_domain":domain})).is_err()
             );
         }
-        let info = json!({"api":9,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
+        let info = json!({"api":10,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
         assert!(
             serde_json::from_value::<Info>(info.clone())
                 .unwrap()
                 .owner_domain
                 .is_some()
         );
-        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 9);
+        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 10);
     }
 }
 
@@ -779,14 +779,13 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
 }
 
 #[test]
-fn fork_posts_exact_boundary_without_claiming_control() {
+fn fork_posts_exact_boundary_in_one_request() {
     let reply = r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
     let (client, task) = server(vec![reply.into()]);
     let info = client
         .fork("source/1", "target", 9_007_199_254_740_993)
         .unwrap();
     assert_eq!(info.id, "target");
-    // one request: nothing claimed control first.
     let requests = task.join().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(
@@ -801,7 +800,7 @@ fn fork_posts_exact_boundary_without_claiming_control() {
 }
 
 #[test]
-fn delete_session_sends_a_bare_delete_without_claiming_control() {
+fn delete_session_sends_a_bare_delete() {
     let (client, task) = server(vec![String::new()]);
     client.delete_session("session-1").unwrap();
     let requests = task.join().unwrap();
@@ -810,11 +809,11 @@ fn delete_session_sends_a_bare_delete_without_claiming_control() {
     assert_eq!(requests[0].1, serde_json::Value::Null);
 }
 
-/// A close sends exactly what was chosen, in one request that claims no
-/// control: a plain one keeps and forces nothing, a reviewed one neither,
-/// and a discard only with its explicit force.
+/// A close sends exactly what was chosen, in one request: a plain one
+/// keeps and forces nothing, a reviewed one neither, and a discard only
+/// with its explicit force.
 #[test]
-fn archive_puts_the_chosen_disposition_without_claiming_control() {
+fn archive_puts_the_chosen_disposition_in_one_request() {
     let review = ArchiveReview {
         summary: "Retained context".into(),
         ..Default::default()
@@ -930,7 +929,6 @@ fn session_changes_are_commands() {
             state: "failed".into(),
             action: "retry".into(),
             key: "k".into(),
-            claim: false,
         })
         .unwrap();
     client.voice_action(&crate::VoiceAction::Mute).unwrap();
@@ -1087,33 +1085,23 @@ fn answer_in_turn(
 }
 
 #[test]
-fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
+fn submit_retries_a_proxy_status_with_the_same_input() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
         "cli",
     );
-    let server = answer_in_turn(
-        listener,
-        vec![
-            "502 Bad Gateway",
-            "200 OK",
-            "503 Service Unavailable",
-            "200 OK",
-        ],
-    );
+    let server = answer_in_turn(listener, vec!["502 Bad Gateway", "200 OK"]);
     let input = Input {
         id: "stable".into(),
         text: "hi".into(),
         ..Default::default()
     };
     client.submit("s", &input).unwrap();
-    client.claim("s").unwrap();
     let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 4);
+    assert_eq!(seen.len(), 2);
     assert!(seen[0].0.starts_with("POST /v1/sessions/s/commands "));
     assert_eq!(seen[0].1, seen[1].1, "a retry sends the same input id");
-    assert!(seen[2].0.starts_with("POST /v1/sessions/s/commands "));
 }
 
 #[test]

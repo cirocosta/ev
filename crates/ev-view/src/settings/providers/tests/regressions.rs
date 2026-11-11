@@ -42,7 +42,7 @@ impl Fixture {
                 let first = request.lines().next().unwrap().to_string();
                 log.lock().unwrap().push(request);
                 let body = if first.contains("/v1/info ") {
-                    r#"{"api":9,"name":"fixture"}"#.to_string()
+                    r#"{"api":10,"name":"fixture"}"#.to_string()
                 } else if first.contains("/v1/machines ") {
                     "[]".to_string()
                 } else {
