@@ -44,7 +44,7 @@ requests wait.
 | `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
-| `GET /v1/server/timing` | client | Duration histograms of journal syncs and of contended lock waits in the session code, since the server started. |
+| `GET /v1/server/timing` | client | Duration histograms of journal syncs and of contended lock waits in the session code, and how each turn thread's time splits into model, tools, a person, journal, lock waits and the rest, per loaded session and in total, since the server started. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |

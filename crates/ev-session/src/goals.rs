@@ -233,12 +233,14 @@ impl Session {
             .iter()
             .map(|line| crate::journal::decode(line))
             .collect();
+        let model = crate::timing::enter(crate::timing::Regime::Model);
         let result = if let Some(auditor) = &self.config.auditor {
             auditor.audit(&events, &goal, cancel)
         } else {
             ev_provider::audit::audit(&self.config.provider, &events, &goal, cancel)
                 .map_err(|e| SessionError::unavailable(e.to_string()))
         };
+        drop(model);
         let mut owner = lock(&self.inner);
         owner.auditing = false;
         self.summary_changed();

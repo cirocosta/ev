@@ -1186,6 +1186,25 @@ impl Manager {
         }
         counts
     }
+    /// The timing histograms, process totals and each loaded session's
+    /// turn-thread time by regime. No session's own lock is taken.
+    pub fn timing(&self) -> ev_protocol::timing::Timing {
+        let loaded: Vec<_> = lock(&self.sessions)
+            .iter()
+            .map(|(id, session)| (id.clone(), session.timing.clone()))
+            .collect();
+        let mut timing = timing::snapshot();
+        timing.sessions = loaded
+            .into_iter()
+            .map(|(id, slots)| ev_protocol::timing::SessionTiming {
+                id,
+                turn: slots.read(),
+            })
+            .filter(|row| row.turn != ev_protocol::timing::Regimes::default())
+            .collect();
+        timing.sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        timing
+    }
     pub fn loaded_infos(&self) -> Vec<Value> {
         let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
         loaded.into_iter().map(|session| session.info()).collect()
@@ -1302,6 +1321,8 @@ impl Inner {
 pub struct Session {
     inner: Mutex<Inner>,
     changed: Condvar,
+    /// The turn thread's time by regime, readable without `inner`.
+    timing: Arc<timing::Slots>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1446,6 +1467,7 @@ impl Session {
                 unloaded: false,
             }),
             changed: Condvar::new(),
+            timing: Arc::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -2439,6 +2461,7 @@ fn lock_into<'a, T>(mutex: &'a Mutex<T>, waits: &timing::Histogram) -> MutexGuar
 #[cold]
 #[inline(never)]
 fn lock_slow<'a, T>(mutex: &'a Mutex<T>, waits: &timing::Histogram) -> MutexGuard<'a, T> {
+    let _regime = timing::enter(timing::Regime::Lock);
     let start = Instant::now();
     let guard = mutex
         .lock()

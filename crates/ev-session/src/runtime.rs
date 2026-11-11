@@ -1,4 +1,5 @@
 use crate::journal::AppendClass;
+use crate::timing::{self, Regime};
 mod codemode;
 mod hosted;
 
@@ -107,6 +108,7 @@ impl Session {
         thread::Builder::new()
             .name("ev-turn".into())
             .spawn(move || {
+                let clock = timing::install(session.timing.clone());
                 let _completion = WorkerCompletion {
                     session: session.clone(),
                     cancel: cancel.clone(),
@@ -134,6 +136,9 @@ impl Session {
                 owner.cancel = None;
                 session.changed.notify_all();
                 drop(owner);
+                // start_turn can spawn the next turn thread: end this
+                // clock first so two threads never charge one session.
+                drop(clock);
                 session.start_turn();
             })
             .expect("failed to spawn thread");
@@ -594,6 +599,7 @@ impl Session {
             let start = Instant::now();
             // a retry's status lasts until the attempt after it answers.
             let mut retrying = false;
+            let model = timing::enter(Regime::Model);
             let response = provider.complete(&request, cancel, &mut |progress| {
                 let retry = matches!(progress, Progress::Retry { .. });
                 if std::mem::replace(&mut retrying, retry) && !retry {
@@ -601,6 +607,7 @@ impl Session {
                 }
                 self.progress(progress);
             });
+            drop(model);
             if let Err(error) =
                 self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
             {
@@ -667,13 +674,16 @@ impl Session {
             };
             if !message.tool_calls.is_empty() {
                 commentary = 0;
-                if let Err(error) = self.calls(
+                let tools_regime = timing::enter(Regime::Tools);
+                let called = self.calls(
                     &tools,
                     &message.tool_calls,
                     &request.tools,
                     settings,
                     cancel,
-                ) {
+                );
+                drop(tools_regime);
+                if let Err(error) = called {
                     return (usage, Some(error.to_string()));
                 }
                 continue;
@@ -750,6 +760,7 @@ impl Session {
         usage: &mut Usage,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        let _regime = timing::enter(Regime::Model);
         self.compact_with_deadline(
             provider,
             request,
@@ -1127,6 +1138,7 @@ impl Session {
             approval,
             AppendClass::Normal,
         )?;
+        let human = timing::enter(Regime::Human);
         while owner.decision.is_none()
             && !cancels.iter().any(|cancel| cancel.load(Ordering::Acquire))
             && owner.broken.is_none()
@@ -1137,6 +1149,7 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        drop(human);
         Ok(owner.decision.take().unwrap_or(false))
     }
     fn ask(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ev_tools::ToolResult> {
@@ -1162,6 +1175,7 @@ impl Session {
             json!({"id":new_id(),"call_id":call.id,"questions":typed}),
             AppendClass::Normal,
         )?;
+        let human = timing::enter(Regime::Human);
         while owner.answer.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none() {
             owner = self
                 .changed
@@ -1169,6 +1183,7 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        drop(human);
         match owner.answer.take() {
             Some(answer) => {
                 let answer: ev_protocol::Answer = serde_json::from_value(answer)?;

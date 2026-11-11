@@ -197,6 +197,13 @@ starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
 inside a timed wait, or syncs made outside the journal, such as blobs
 and stores.
 
+The same route splits each turn thread's time into model, tools, a person,
+journal, lock waits and the rest, per loaded session and in total since
+the server started. The split cannot see work a turn hands to other
+threads, such as parallel reads, code-mode readers, the shell waiter and
+request handlers: that time goes to the regime the turn thread is in
+while it waits. A subagent wait inside a tool call counts as tools.
+
 ## The life of a turn
 
 ```mermaid

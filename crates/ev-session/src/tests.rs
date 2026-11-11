@@ -312,6 +312,43 @@ fn a_retry_shows_until_the_next_attempt_answers() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn a_turn_charges_its_regimes() {
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "write-one".into(),
+                name: "write_file".into(),
+                arguments: json!({"path":"created","content":"x"}),
+            }],
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "written".into(),
+            ..Default::default()
+        },
+    ]);
+    let (root, manager, session) = fixture(&script);
+    session.claim("client").unwrap();
+    let start = Instant::now();
+    session.submit("client", input("write")).unwrap();
+    done(&session);
+    let wall = start.elapsed();
+    let id = text(&session.info(), "id").to_owned();
+    let timing = manager.timing();
+    let row = timing.sessions.iter().find(|row| row.id == id).unwrap();
+    // the scripted provider and tool take no set time, so only their
+    // presence and the bound by wall time can be asserted.
+    let turn = &row.turn;
+    assert!(turn.model_ns > 0 && turn.tools_ns > 0 && turn.journal_ns > 0);
+    assert_eq!(turn.human_ns, 0);
+    let sum = turn.other_ns + turn.model_ns + turn.tools_ns + turn.journal_ns + turn.lock_ns;
+    assert!(u128::from(sum) <= wall.as_nanos(), "{sum} ns > {wall:?}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn tool_effect_requires_durable_approval_before_execution() {
     let script = Script::new(vec![
         Message {
