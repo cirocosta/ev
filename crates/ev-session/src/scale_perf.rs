@@ -204,14 +204,15 @@ fn bench_server_scale_loaded_sessions() {
     }
 }
 
-/// The check that archiving or removing a workspace makes of every other
-/// journal in the directory: with nothing kept it reads each one, and
-/// with their summaries kept it reads their metadata alone.
+/// The archive form (`active_only`) of the check that removing a workspace
+/// makes of every other journal in the directory: with nothing kept it
+/// reads each one, and with their summaries kept it reads their metadata
+/// alone.
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_scale_dependents() {
     const JOURNALS: u64 = 1000;
-    const EVENTS: usize = 300;
+    const EVENTS: usize = 100;
     let root = perf::scratch("scale-dependents");
     let directory = root.join("sessions");
     fs::create_dir_all(&directory).unwrap();
@@ -236,7 +237,7 @@ fn bench_server_scale_dependents() {
     let description = json!({"workspace": {"path": root.join("owned-workspace")}});
     let manager = Manager::open(config(&root)).unwrap();
     let budget = Duration::from_secs(2);
-    let measure = |case: &str, fast: bool| {
+    let measure = |case: &str, fast: bool, read: u64| {
         let probe = perf::id(1);
         assert_eq!(manager.with_links(&probe, |_, _| ()).is_some(), fast);
         let samples = perf::repeat(1, 5, budget, || {
@@ -250,14 +251,17 @@ fn bench_server_scale_dependents() {
             "scale.dependents",
             &format!("{case}, {JOURNALS} journals"),
             JOURNALS,
-            total,
+            read,
             &samples,
         );
     };
     perf::header("check_dependents: one archive's check of every other journal");
-    measure("cold", false);
+    measure("cold", false, total);
     manager.list().unwrap();
-    measure("kept", true);
+    // every journal answers from its summary, so the row mixes no paths
+    assert!((1..=JOURNALS).all(|n| manager.summaries().map.contains_key(&perf::id(n))));
+    // no journal bytes are read, so there is no rate to print
+    measure("kept", true, 0);
     manager.shutdown().unwrap();
     drop(manager);
     fs::remove_dir_all(root).unwrap();
