@@ -1,6 +1,15 @@
 //! A rendezvous relay: a server and a client that cannot reach each other
 //! both dial out, and the relay forwards binary WebSocket messages between
 //! them. It holds no ev state; what it forwards is opaque.
+pub mod dial;
+mod link;
+mod stream;
+mod tls;
+
+pub use link::Link;
+pub use stream::Stream;
+pub use tls::{Identity, TlsStream, tls_connect};
+
 use std::{
     collections::HashMap,
     future::Future,
@@ -301,5 +310,7 @@ async fn pump(
     }
 }
 
+#[cfg(test)]
+mod e2e;
 #[cfg(test)]
 mod tests;

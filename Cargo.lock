@@ -1882,11 +1882,16 @@ name = "ev-relay"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "data-encoding",
  "futures-util",
  "getrandom 0.3.4",
+ "rcgen 0.14.10",
+ "rustls",
  "serde_json",
+ "sha2",
  "tokio",
- "tokio-tungstenite 0.28.0",
+ "tokio-rustls",
+ "tokio-tungstenite 0.29.0",
 ]
 
 [[package]]
