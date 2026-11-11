@@ -844,7 +844,8 @@ impl Manager {
         if let Some(session) = self.loaded(other) {
             let owner = lock(&session.inner);
             // a broken session reports its error from the capture.
-            if owner.broken.is_some() {
+            // a poisoned lock can hold a half-applied change.
+            if owner.broken.is_some() || session.inner.is_poisoned() {
                 return None;
             }
             return Some(read(owner.state.closed, &owner.state.session));

@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct Timing {
     /// Time spent in each journal sync.
     pub journal_sync: Histogram,
-    /// Time threads blocked on a contended lock in the session code, most
-    /// often a session's own.
+    /// Time threads blocked on a contended lock taken through the session
+    /// crate's `lock` helper, including each session's own lock.
     pub lock_wait: Histogram,
     /// Turn-thread time by regime since the server started, all sessions.
     pub turn: Regimes,
@@ -28,7 +28,8 @@ pub struct SessionTiming {
 pub struct Regimes {
     /// Everything outside the other regimes.
     pub other_ns: u64,
-    /// Provider calls: model turns, compaction, diagram repair, goal audit.
+    /// Provider calls (model turns, compaction, diagram repair, goal
+    /// audit) and the hosted Claude Code runtime's run.
     pub model_ns: u64,
     /// Tool calls, including a subagent wait inside one.
     pub tools_ns: u64,

@@ -135,10 +135,12 @@ impl Session {
                 let mut owner = lock(&session.inner);
                 owner.cancel = None;
                 session.changed.notify_all();
-                drop(owner);
-                // start_turn can spawn the next turn thread: end this
-                // clock first so two threads never charge one session.
+                // start_turn returns early only while cancel is set, so
+                // another thread can spawn the next turn thread once the
+                // lock is free. Drop the clock before that, still under
+                // the lock, so two threads never charge one session.
                 drop(clock);
+                drop(owner);
                 session.start_turn();
             })
             .expect("failed to spawn thread");
