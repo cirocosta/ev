@@ -781,41 +781,43 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let folded = self
-                .capture_lifecycle(other)
-                .and_then(|events| validate_history(&events));
-            let state = match folded {
-                Ok(state) => state,
-                // a damaged session cannot be deleted, so it holds a removal
-                // only if that may destroy its work: deleting a volume, or
-                // archiving a workspace. Other deletes leave the directory.
-                Err(error) if error.code == ErrorCode::Invalid => {
-                    let removes =
-                        !path.is_empty() && (active_only || description["volume"].is_object());
-                    let holds = removes
-                        && self.readable_state(other).map_or(true, |state| {
-                            !(active_only && state.closed)
-                                && Path::new(text(&state.session, "cwd")).starts_with(path)
-                        });
-                    if holds {
-                        return Err(SessionError::invalid(format!(
-                            "session {other} may work in {path}, but its journal is damaged; repair or move {}: {error}",
-                            self.path(other).display()
-                        )));
-                    }
-                    eprintln!("ev: session {other} not checked as a dependent: {error}");
-                    continue;
-                }
-                Err(error) => return Err(error),
+            let dependent_in = |closed: bool, links: &Value| {
+                !(active_only && closed)
+                    && (text(&links["parent"], "session") == id
+                        || text(&links["discovery"], "owner") == id
+                        || (!path.is_empty() && Path::new(text(links, "cwd")).starts_with(path)))
             };
-            if active_only && state.closed {
-                continue;
-            }
-            let links = &state.session;
-            let cwd = Path::new(text(links, "cwd"));
-            let dependent = text(&links["parent"], "session") == id
-                || text(&links["discovery"], "owner") == id
-                || (!path.is_empty() && cwd.starts_with(path));
+            let dependent = if let Some(dependent) = self.with_links(other, dependent_in) {
+                dependent
+            } else {
+                let folded = self
+                    .capture_lifecycle(other)
+                    .and_then(|events| validate_history(&events));
+                match folded {
+                    Ok(state) => dependent_in(state.closed, &state.session),
+                    // a damaged session cannot be deleted, so it holds a removal
+                    // only if that may destroy its work: deleting a volume, or
+                    // archiving a workspace. Other deletes leave the directory.
+                    Err(error) if error.code == ErrorCode::Invalid => {
+                        let removes =
+                            !path.is_empty() && (active_only || description["volume"].is_object());
+                        let holds = removes
+                            && self.readable_state(other).map_or(true, |state| {
+                                !(active_only && state.closed)
+                                    && Path::new(text(&state.session, "cwd")).starts_with(path)
+                            });
+                        if holds {
+                            return Err(SessionError::invalid(format!(
+                                "session {other} may work in {path}, but its journal is damaged; repair or move {}: {error}",
+                                self.path(other).display()
+                            )));
+                        }
+                        eprintln!("ev: session {other} not checked as a dependent: {error}");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
             if dependent {
                 return Err(SessionError::invalid(if active_only {
                     format!(
@@ -829,6 +831,37 @@ impl Manager {
             }
         }
         Ok(())
+    }
+
+    /// Run `read` on whether session `other` is closed and on the value that
+    /// carries its `cwd`, `parent` and `discovery`, when both are known without
+    /// reading its journal. `None` leaves the caller to read the journal.
+    pub(crate) fn with_links<R>(
+        &self,
+        other: &str,
+        read: impl FnOnce(bool, &Value) -> R,
+    ) -> Option<R> {
+        if let Some(session) = self.loaded(other) {
+            let owner = lock(&session.inner);
+            // a broken session reports its error from the capture.
+            if owner.broken.is_some() {
+                return None;
+            }
+            return Some(read(owner.state.closed, &owner.state.session));
+        }
+        // the file a reader would open, so its stamp is the one it would read.
+        let file = Journal::open_reader(&self.path(other)).ok()?;
+        let stamp = crate::stamp(&file.metadata().ok()?);
+        let summary = {
+            let summaries = self.summaries();
+            let (kept, summary) = summaries.map.get(other)?;
+            (*kept == stamp).then(|| summary.clone())?
+        };
+        // a damaged journal's row is a placeholder, not its links.
+        if summary.get("damaged").is_some() || text(&summary, "id") != other {
+            return None;
+        }
+        Some(read(text(&summary, "status") == "closed", &summary))
     }
 
     /// The state of session `id`, or of its records before any damage: the

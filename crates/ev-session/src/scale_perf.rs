@@ -204,6 +204,65 @@ fn bench_server_scale_loaded_sessions() {
     }
 }
 
+/// The check that archiving or removing a workspace makes of every other
+/// journal in the directory: with nothing kept it reads each one, and
+/// with their summaries kept it reads their metadata alone.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_scale_dependents() {
+    const JOURNALS: u64 = 1000;
+    const EVENTS: usize = 300;
+    let root = perf::scratch("scale-dependents");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let mut records = perf::journal(&perf::id(0), root.to_str().unwrap(), EVENTS, Mix::Real);
+    let tail = perf::encode(&records[1..]);
+    let mut total = 0;
+    for n in 1..=JOURNALS {
+        let id = perf::id(n);
+        records[0]["session"]["id"] = json!(id);
+        let mut bytes = perf::encode(&records[..1]);
+        bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
+        total += bytes.len() as u64;
+        perf::write(&directory, &id, &bytes);
+    }
+    drop(records);
+    println!(
+        "-- {JOURNALS} journals of Real {EVENTS} records, {} in all",
+        perf::size(total)
+    );
+    // none works in the workspace being removed.
+    let owner = perf::id(0);
+    let description = json!({"workspace": {"path": root.join("owned-workspace")}});
+    let manager = Manager::open(config(&root)).unwrap();
+    let budget = Duration::from_secs(2);
+    let measure = |case: &str, fast: bool| {
+        let probe = perf::id(1);
+        assert_eq!(manager.with_links(&probe, |_, _| ()).is_some(), fast);
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = perf::Timer::start();
+            manager
+                .check_dependents(&owner, &description, true)
+                .unwrap();
+            timer.stop()
+        });
+        perf::report(
+            "scale.dependents",
+            &format!("{case}, {JOURNALS} journals"),
+            JOURNALS,
+            total,
+            &samples,
+        );
+    };
+    perf::header("check_dependents: one archive's check of every other journal");
+    measure("cold", false);
+    manager.list().unwrap();
+    measure("kept", true);
+    manager.shutdown().unwrap();
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// What one create spends under the operation lock, step by step and
 /// uncontended: instruction and skill discovery, `git config` and its
 /// cached answer, and the directory and record syncs.
