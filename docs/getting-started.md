@@ -194,18 +194,40 @@ model. Start the line with a space to send it as text instead.
 | `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
 
-### When another client controls the session
+### Work in a session with other people
 
-One client at a time controls a session; the others observe. The
-terminal client takes control when it attaches. If another client takes
-control afterwards, yours prints:
+Several people can attach to one session. Each can send input, answer an
+approval or a question, and press Esc to interrupt. Everyone sees what
+the others do as it happens.
 
-```text
-ev: another client controls this session; Enter on a draft takes control and keeps the draft
+Say who you are with `--user`, so that the others and the model can tell
+you apart:
+
+```sh
+ev --user Alice "review the parser with me"   # shows the session ID
+ev resume --user Bob ID                       # Bob joins from his terminal
 ```
 
-Press Enter with text in the draft to take control back, then Enter again
-to send it.
+The name appears where the prompt mark stands, and on what a person
+settles:
+
+```text
+Alice> review the parser with me
+Bob> start with the tokenizer
+  ev: approved by Alice
+  ev: turn interrupted by Bob
+```
+
+The model reads each message with its author's name in front, as
+`[Bob] start with the tokenizer`, so you can ask it who said what.
+
+To set the name once, export `EV_USER`, or add `"user": "Alice"` to
+`settings.json` in the ev home directory (`~/.ev`). `--user` overrides
+`EV_USER`, which overrides the setting. A name is at most 64 bytes on one
+line, without brackets. Without a name, your messages carry none.
+
+The name tells people apart; it is not a login. Anyone who can reach the
+server can use any name and do anything in any session.
 
 ### Tool output
 

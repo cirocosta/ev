@@ -95,14 +95,15 @@ characters. Without it the server answers `400` with
 `missing client header`.
 
 The name is not a credential. It tells clients apart: sessions record it
-on what the client does, and session control (below) is held by a client
-name. Use a name that is unique per process. The official clients use
+on some of what the client does. Use a name that is unique per process.
+To say which person a request comes from, see
+[Several people in one session](#several-people-in-one-session). The official clients use
 `<program>-<pid in hex>-<time in hex>`.
 
 ## API version
 
 `GET /v1/info` returns `api`, the version number that the server speaks.
-This build speaks version 9. The number is defined once, in
+This build speaks version 10. The number is defined once, in
 [lib.rs](../crates/ev-protocol/src/lib.rs), and the `ev` CLI refuses a
 server whose number differs. Check it before you depend on the
 shapes described here. The response is one JSON object:
@@ -161,7 +162,7 @@ carries `next_after`: pass it as the next `after`.
 Every error has the same body, and the HTTP status carries the class:
 
 ```json
-{"error": "another client controls this session", "code": "not_controller"}
+{"error": "the session is closed", "code": "closed"}
 ```
 
 `error` is text for a person. `code` is stable; branch on it.
@@ -175,7 +176,6 @@ Every error has the same body, and the HTTP status carries the class:
 | 405 | `invalid` | The route exists but not for this method. The `Allow` header lists the methods. |
 | 408 | `invalid` | The request body timed out. |
 | 409 | `conflict` | The request lost a race or contradicts recorded state, such as an id reused with other content. |
-| 409 | `not_controller` | Another client controls the session. |
 | 409 | `cursor` | An event stream cursor is past the end of the log. |
 | 410 | `closed` | The session is closed. |
 | 413 | `invalid` | The body exceeds the route's limit. |
@@ -200,7 +200,6 @@ instead of following the event stream.
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
 | `title`, `meta` | The shown title, and the title and description that a person set. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
-| `controller` | The client name that holds control; empty when none does. |
 | `last_seq` | The `seq` of the last record in the log. |
 | `turn` | The id of the running turn; empty when none runs. |
 | `queued` | The number of inputs that wait in the queue. |
@@ -216,7 +215,7 @@ Other fields appear when they apply, such as `goal`, `plan`, `parent`,
 permission mode is not part of the entry.
 
 Example: the fields that the server's contract fixture
-([http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json)) checks
+([http-v10.json](../crates/ev-server/tests/fixtures/http-v10.json)) checks
 in the response to `POST /v1/sessions` with the body
 `{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`. The real
 response carries the other fields too.
@@ -239,14 +238,37 @@ lowercase hexadecimal characters, with
 compares status and `code` only, so take error text from the code, not
 from the fixture.
 
-## Session control
+## Several people in one session
 
-A session accepts commands from one client at a time, its controller. A
-session with no controller accepts commands from any client. The
-`control.claim` command makes the caller the controller and takes control
-from whoever held it. After that, commands from another `X-Ev-Client` get
-`409` with code `not_controller`. Reading a session, including its event
-stream, needs no control.
+A session accepts commands from any client at any time, so several people
+can work in one session: each can send input, answer an approval or a
+question, and interrupt the turn. Every client that follows the event
+stream sees what the others do.
+
+A request says who it comes from in the `X-Ev-User` header: a name of at
+most 64 bytes, percent-encoded UTF-8, without brackets or control
+characters. A name that breaks these rules answers `400`. The header is
+optional, and nothing vouches for the name: it tells people apart and
+grants nothing.
+
+The server writes the name on the records that the request causes. A
+command cannot set it.
+
+| Record | Field | Meaning |
+| --- | --- | --- |
+| `input` | `author` | Who submitted the input. |
+| `message` with `input` | `author` | Who wrote the input that the message delivers. Its `text` then starts with `[NAME] `, which is how the model reads who wrote it. |
+| `decision` | `author` | Who allowed or denied the tool call. |
+| `answer` | `author` | Who answered the question. |
+| `turn.end` | `by` | Who interrupted the turn, when someone did. |
+
+Each is an object with a `name`, and is absent when the request named no
+one.
+
+Two people who settle the same approval or question do not both take
+effect. The first settlement is recorded. A second one with the same
+content succeeds; one with other content answers `409` with code
+`conflict`.
 
 ## Accepted is not completed
 
@@ -269,8 +291,8 @@ record that the command itself appended has a `seq` of at most `N`, so a
 follower whose cursor has reached `N` has seen them. It says nothing
 about the turn. To learn that a turn finished, follow the event stream
 until the `turn.end` record and read its `status`: `done`, `interrupted`,
-or `error`. Commands that append nothing, such as `control.claim` and
-`turn.interrupt`, return the current length; an interrupted turn records
+or `error`. Commands that append nothing, such as `turn.interrupt`, return the
+current length; an interrupted turn records
 its `turn.end` later.
 
 Two other shapes report slow work:
@@ -302,14 +324,13 @@ Each line has a `type` and a `time`. Two kinds of line arrive:
 | Kind | Has `seq` | Types | Use |
 | --- | --- | --- | --- |
 | Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
-| Frame | No | `live`, `text`, `status`, `control`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
+| Frame | No | `live`, `text`, `status`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
 
 After the replay, the server sends one `live` frame with the current
-`controller`, `status.activity`, and `text` (the model output streamed so
+`status.activity` and `text` (the model output streamed so
 far in the running turn). `text` frames then carry `turn`, `offset`, and
 `delta` as the model writes; the finished text arrives as a `message`
-record. A `control` frame names the new controller in `client`. The
-server sends a `ping` frame every 15 seconds; the official client treats
+record. The server sends a `ping` frame every 15 seconds; the official client treats
 45 seconds of silence as a lost connection.
 
 To resume, keep the highest `seq` you have processed and reconnect with
@@ -371,19 +392,18 @@ changes, with a `ping` every 15 seconds:
 
 ## A complete exchange
 
-This creates a session, takes control, sends a prompt, and follows it.
+This creates a session, sends a prompt as Alice, and follows it.
 The session runs in the `ask` permission mode, so it will stop at an
 `approval` record before it runs a command.
 
 ```sh
 sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-call() { curl -s --unix-socket "$sock" -H 'X-Ev-Client: my-script' "$@"; }
+call() { curl -s --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
+  -H 'X-Ev-User: Alice' "$@"; }
 id="$(openssl rand -hex 16)"
 
 call -d "{\"id\":\"$id\",\"cwd\":\"$PWD\",\"permissions\":\"ask\"}" \
   http://localhost/v1/sessions
-call -d '{"type":"control.claim"}' \
-  "http://localhost/v1/sessions/$id/commands"
 call -d "{\"type\":\"input.submit\",\"id\":\"$(openssl rand -hex 16)\",
   \"mode\":\"queue\",\"text\":\"explain this repository\"}" \
   "http://localhost/v1/sessions/$id/commands"

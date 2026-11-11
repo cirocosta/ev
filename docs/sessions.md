@@ -28,6 +28,7 @@ prints the answer, and exits. Both take the session flags:
 | `--provider NAME` | The provider connection to use; see [Providers](providers.md). | The server's default |
 | `--model ID` | The model. With `--provider` alone, ev takes that provider's first listed model. | The server's default |
 | `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
+| `--user NAME` | The name that other people in the session, and the model, see you by. See [Work in a session with other people](getting-started.md#work-in-a-session-with-other-people). | `EV_USER`, then `user` in `settings.json`, then none |
 | `--permissions MODE` | `full-access` or `ask`. Fixed for the life of the session. | `full-access` |
 | `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
 | `--id ID` | A session to retry (with `--input`, `--pod`, or `--on`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
@@ -165,8 +166,8 @@ stateDiagram-v2
 
 ## Resume a session
 
-`ev resume [flags] [ID|last]` opens a session in the terminal client and
-takes control of it. It needs a terminal. The client replays the
+`ev resume [flags] [ID|last]` opens a session in the terminal client. It
+needs a terminal. The client replays the
 session's history, shows an approval or a question that is still pending,
 and then follows live events.
 
@@ -194,8 +195,8 @@ interrupt it.
 
 `ev ask --id ID|PREFIX|last PROMPT` sends one more prompt to an existing
 session instead of creating a new one, and prints the answer as `ev ask`
-does. It takes control of the session, so a terminal client that was
-attached becomes an observer.
+does. A terminal client attached to the session shows the prompt and the
+answer as they arrive.
 
 ```sh
 ev ask "summarize the open TODOs in src/" 2> session.log

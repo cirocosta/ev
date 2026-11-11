@@ -11,11 +11,11 @@ In this example, `id` holds the id of an existing session:
 ```sh
 sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 curl --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
-  -d '{"type":"control.claim"}' \
+  -d '{"type":"turn.interrupt"}' \
   "http://localhost/v1/sessions/$id/commands"
 ```
 
-Example response, from the server's recorded contract test:
+Example response, for a session that holds one record:
 
 ```json
 {"seq": 1}
@@ -32,17 +32,16 @@ with `no such session` before the body is decoded. It then decodes the
 body strictly: an unknown `type` or an unknown field answers `400` with
 `invalid command: ...`.
 
-All commands except `control.claim` and `voice.record` then run these
-checks, in order:
+All commands except `voice.record` then run these checks, in order:
 
 | Check | Failure |
 | --- | --- |
 | The session is open and not stopping | `410` `closed`: `the session is closed` |
-| No other client controls the session | `409` `not_controller`: `another client controls this session` |
 | A session with a server-managed workspace has finished preparing it | `503` `unavailable`: `the managed workspace is not ready` |
 
-A session without a controller accepts commands from any client. The
-client is the `X-Ev-Client` header of the request.
+A session accepts commands from any client at any time. The server
+records who sent a command from the `X-Ev-User` header of the request;
+see [Several people in one session](http-api.md#several-people-in-one-session).
 
 Three design rules make commands safe to send again after a lost
 response:
@@ -62,7 +61,6 @@ The request body may be at most 2 MiB.
 
 | `type` | Effect | Safe to repeat |
 | --- | --- | --- |
-| `control.claim` | Take control of the session | Yes |
 | `input.submit` | Send a message to the model | Yes, with the same `id` and content |
 | `input.discard` | Withdraw a queued input | Yes |
 | `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
@@ -77,17 +75,6 @@ The request body may be at most 2 MiB.
 | `project.move` | Move the session to another work project | Yes, with the same `request_id` and content |
 | `voice.record` | Record a voice conversation event | No; each call appends a record |
 
-## Control
-
-### `control.claim`
-
-No fields. Makes the calling client the controller, replacing any other.
-Every follower of the event stream receives a `control` frame that names
-the new controller.
-
-It does not check control, by design. It answers `410` for a closed
-session, with one exception: a closed pod session whose workspace has not
-been copied back can be claimed so that a client can close it again.
 
 ## Input and turns
 
@@ -300,9 +287,7 @@ answer `200` and append nothing.
 | `text` | For `utterance` | The spoken line, at most 4096 bytes. |
 
 Appends a `voice` record that notes what a voice conversation did. It
-does not check control, so a voice client can record without taking the
-session from its controller. It still answers `410` for a closed
-session.
+answers `410` for a closed session.
 
 ## Source
 

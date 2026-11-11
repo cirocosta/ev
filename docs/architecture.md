@@ -251,9 +251,8 @@ sequenceDiagram
 Subscribers follow with `GET /v1/sessions/{id}/events?after=N`, handled in
 [stream.rs](../crates/ev-server/src/stream.rs). The response is
 newline-delimited JSON: first the journal lines after cursor `N`, byte for
-byte as stored, then one `live` frame with the controller, activity, and
-partial text, then each new record as it is published. Live frames
-(`status`, `text`, `live`, `control`, `ping`, `child.activity`) have no
+byte as stored, then one `live` frame with the activity and partial text, then each new record as it is published. Live frames
+(`status`, `text`, `live`, `ping`, `child.activity`) have no
 `seq`, are never stored, and may be missed. A quiet stream carries a
 `ping` every 15 seconds. Each subscriber has a queue of 1024 frames. The
 session drops a subscriber whose queue cannot take a journal record, and
@@ -376,8 +375,8 @@ the code they test, for example the compaction providers at the end of
 Server tests call the router in process. `fixture` in
 [tests.rs](../crates/ev-server/src/api/tests.rs) builds an `App` over a
 temporary state directory, and
-[http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json) records
-requests and the responses they must produce for API version 9
+[http-v10.json](../crates/ev-server/tests/fixtures/http-v10.json) records
+requests and the responses they must produce for API version 10
 (`ev_protocol::API`). Journal tests inject write and sync failures
 through `FaultFile` in [journal.rs](../crates/ev-session/src/journal.rs).
 Fold tests are under [tests/](../crates/ev-protocol/tests) in
