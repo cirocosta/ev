@@ -573,3 +573,118 @@ fn a_damaged_journal_still_holds_the_workspace_it_works_in() {
     reopened.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Runs `check` with session `other` loaded, then unloaded with no
+/// summary kept for any session, then unloaded with the summary a
+/// listing kept for it. A shutdown keeps summaries for the next start, so
+/// the second state needs the saved file removed.
+fn in_each_state(root: &Path, manager: &Manager, other: &str, check: impl Fn(&Manager)) {
+    let directory = root.join("sessions");
+    check(manager);
+    manager.shutdown().unwrap();
+    fs::remove_file(directory.join(".summaries.json")).unwrap();
+    let reopened = Manager::open(private_config(directory)).unwrap();
+    assert!(reopened.summaries().map.is_empty());
+    check(&reopened);
+    reopened.list().unwrap();
+    assert!(reopened.loaded(other).is_none());
+    assert!(reopened.summaries().map.contains_key(other));
+    check(&reopened);
+    reopened.shutdown().unwrap();
+}
+
+/// A session created from `description`, left open or archived (closed).
+fn made(manager: &Manager, mut description: Value, closed: bool) -> String {
+    let id = new_id();
+    description["id"] = json!(id);
+    description["settings"] = json!(settings_for_test());
+    manager.create_raw(description, vec![]).unwrap();
+    if closed {
+        manager.archive(&id, "client", false, false).unwrap();
+    }
+    id
+}
+
+fn refusal(error: &SessionError, message: &str) {
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(error.message, message);
+}
+
+#[test]
+fn a_workspace_removal_is_held_by_sessions_in_it_in_every_state() {
+    for closed in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        let owner = text(&session.info(), "id").to_owned();
+        let workspace = root.join("workspace");
+        let inside = workspace.join("inside");
+        fs::create_dir_all(&inside).unwrap();
+        let other = made(&manager, json!({"cwd":inside}), closed);
+        let description = json!({"workspace":{"path":workspace}});
+
+        in_each_state(&root, &manager, &other, |manager| {
+            // an archive skips a closed session; a delete never does.
+            let archive = manager.check_dependents(&owner, &description, true);
+            if closed {
+                archive.unwrap();
+            } else {
+                let message = format!(
+                    "archive active dependent session {other} before removing its workspace"
+                );
+                refusal(&archive.unwrap_err(), &message);
+            }
+            let delete = manager.check_dependents(&owner, &description, false);
+            let message = format!(
+                "delete dependent session {other} before deleting its parent or workspace owner"
+            );
+            refusal(&delete.unwrap_err(), &message);
+        });
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn deleting_a_parent_is_held_by_its_children_in_every_state() {
+    for closed in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        let owner = text(&session.info(), "id").to_owned();
+        // a remote parent keeps the child from loading the owner.
+        let parent = json!({"session":owner,"machine":"mac","call":"c"});
+        let child = made(&manager, json!({"cwd":root,"parent":parent}), closed);
+        manager.archive(&owner, "client", false, false).unwrap();
+
+        in_each_state(&root, &manager, &child, |manager| {
+            let message = format!(
+                "delete dependent session {child} before deleting its parent or workspace owner"
+            );
+            refusal(&manager.delete(&owner).unwrap_err(), &message);
+            assert!(manager.path(&owner).exists());
+        });
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn a_journal_that_cannot_be_opened_is_not_skipped_as_a_dependent() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let owner = text(&session.info(), "id").to_owned();
+    // the journal opens without following links: a dangling one reads as a
+    // missing session, one to a real journal as an I/O failure. Neither is
+    // skipped.
+    let journal = root.join("sessions").join(format!("{owner}.jsonl"));
+    for (target, code) in [
+        (root.join("nowhere"), ErrorCode::NotFound),
+        (journal, ErrorCode::Unavailable),
+    ] {
+        let link = root.join("sessions").join(format!("{}.jsonl", new_id()));
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        for archive in [true, false] {
+            let error = manager
+                .check_dependents(&owner, &json!({}), archive)
+                .unwrap_err();
+            assert_eq!(error.code, code, "{error:?}");
+        }
+        fs::remove_file(link).unwrap();
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
