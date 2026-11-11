@@ -326,34 +326,133 @@ pub mod process {
     }
 }
 
-/// One timed operation and what it allocated.
+pub mod sys {
+    //! Load-independent counts of what one operation asks of the system.
+    //! They are process wide: other threads of the test process add to
+    //! them, so run the perf tests on one test thread.
+    #![allow(unsafe_code)]
+    use std::sync::OnceLock;
+
+    /// Counts since process start; `since` gives the change.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Counts {
+        /// Journal syncs: record syncs plus open and directory syncs.
+        pub syncs: u64,
+        /// Read and write system calls (Linux only; 0 elsewhere).
+        pub reads: u64,
+        pub writes: u64,
+        /// Voluntary context switches: times a thread blocked.
+        pub switches: u64,
+    }
+
+    /// Reads `/proc/self/io` at offset 0 into a stack buffer, so a
+    /// snapshot does not allocate. The file opens once per process.
+    #[cfg(target_os = "linux")]
+    fn io() -> (u64, u64) {
+        use std::os::unix::fs::FileExt;
+        static FILE: OnceLock<Option<std::fs::File>> = OnceLock::new();
+        let Some(file) = FILE.get_or_init(|| std::fs::File::open("/proc/self/io").ok()) else {
+            return (0, 0);
+        };
+        let mut buffer = [0u8; 512];
+        let Ok(len) = file.read_at(&mut buffer, 0) else {
+            return (0, 0);
+        };
+        let text = std::str::from_utf8(&buffer[..len]).unwrap_or_default();
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        (field("syscr:"), field("syscw:"))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn io() -> (u64, u64) {
+        (0, 0)
+    }
+
+    fn switches() -> u64 {
+        // SAFETY: rusage is plain integers; all zeros is valid.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: getrusage writes one rusage.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } != 0 {
+            return 0;
+        }
+        u64::try_from(usage.ru_nvcsw).unwrap_or(0)
+    }
+
+    pub fn snapshot() -> Counts {
+        let syncs = super::counters::counts();
+        let (reads, writes) = io();
+        Counts {
+            syncs: syncs.record_syncs + syncs.other_syncs,
+            reads,
+            writes,
+            switches: switches(),
+        }
+    }
+
+    /// Reads one snapshot makes, which the next snapshot counts. Measured
+    /// once, as the `syscr` change between two back-to-back snapshots,
+    /// so it stays right if the read path changes.
+    fn snapshot_reads() -> u64 {
+        static READS: OnceLock<u64> = OnceLock::new();
+        *READS.get_or_init(|| {
+            let first = snapshot();
+            snapshot().reads.saturating_sub(first.reads)
+        })
+    }
+
+    /// The counts after `before`, without the snapshot's own read.
+    pub fn since(before: Counts) -> Counts {
+        let now = snapshot();
+        Counts {
+            syncs: now.syncs - before.syncs,
+            reads: (now.reads - before.reads).saturating_sub(snapshot_reads()),
+            writes: now.writes - before.writes,
+            switches: now.switches - before.switches,
+        }
+    }
+}
+
+/// One timed operation, what it allocated, and what it asked of the system.
 #[derive(Debug, Clone, Copy)]
 pub struct Sample {
     pub elapsed: Duration,
     pub alloc: alloc::Count,
+    pub sys: sys::Counts,
 }
 
 pub struct Timer {
     start: Instant,
     count: alloc::Count,
+    sys: sys::Counts,
 }
 impl Timer {
     pub fn start() -> Self {
+        // the system snapshot reads a file, so it stays outside the
+        // allocation count and the clock.
+        let sys = sys::snapshot();
         let count = alloc::counted();
         Self {
             start: Instant::now(),
             count,
+            sys,
         }
     }
     pub fn stop(self) -> Sample {
         let elapsed = self.start.elapsed();
         let now = alloc::counted();
+        let sys = sys::since(self.sys);
         Sample {
             elapsed,
             alloc: alloc::Count {
                 allocs: now.allocs - self.count.allocs,
                 bytes: now.bytes - self.count.bytes,
             },
+            sys,
         }
     }
 }
@@ -382,7 +481,7 @@ pub fn header(title: &str) {
     println!("\n== {title}");
     scratch_note();
     println!(
-        "{:<34} {:<26} {:>5} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8} {:>9}",
+        "{:<34} {:<26} {:>5} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8} {:>9} {:>8} {:>7} {:>7} {:>7}",
         "workload",
         "case",
         "n",
@@ -394,7 +493,11 @@ pub fn header(title: &str) {
         "per-event",
         "MB/s",
         "allocs/ev",
-        "allocB/ev"
+        "allocB/ev",
+        "syncs/ev",
+        "rd/ev",
+        "wr/ev",
+        "csw/ev"
     );
 }
 
@@ -417,8 +520,13 @@ pub fn report(workload: &str, case: &str, events: u64, bytes: u64, samples: &[Sa
     let rate = bytes as f64 / mean.max(1e-12) / 1e6;
     let allocs = samples.iter().map(|s| s.alloc.allocs).sum::<u64>() as f64 / n / events as f64;
     let alloc_bytes = samples.iter().map(|s| s.alloc.bytes).sum::<u64>() as f64 / n / events as f64;
+    let per = |count: fn(&Sample) -> u64| {
+        samples.iter().map(count).sum::<u64>() as f64 / n / events as f64
+    };
+    let (syncs, reads) = (per(|s| s.sys.syncs), per(|s| s.sys.reads));
+    let (writes, switches) = (per(|s| s.sys.writes), per(|s| s.sys.switches));
     println!(
-        "{workload:<34} {case:<26} {:>5} {events:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {rate:>9.1} {allocs:>8.1} {alloc_bytes:>9.0}",
+        "{workload:<34} {case:<26} {:>5} {events:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {rate:>9.1} {allocs:>8.1} {alloc_bytes:>9.0} {syncs:>8.1} {reads:>7.1} {writes:>7.1} {switches:>7.1}",
         samples.len(),
         size(bytes),
         duration(min.as_secs_f64()),
@@ -431,7 +539,9 @@ pub fn report(workload: &str, case: &str, events: u64, bytes: u64, samples: &[Sa
         json!({"workload": workload, "case": case, "samples": samples.len(), "events": events,
             "bytes": bytes, "ns_min": min.as_nanos(), "ns_median": median.as_nanos(),
             "ns_p90": p90.as_nanos(), "ns_per_event": per_event * 1e9, "mb_per_s": rate,
-            "allocs_per_event": allocs, "alloc_bytes_per_event": alloc_bytes})
+            "allocs_per_event": allocs, "alloc_bytes_per_event": alloc_bytes,
+            "syncs_per_event": syncs, "read_calls_per_event": reads,
+            "write_calls_per_event": writes, "switches_per_event": switches})
     );
 }
 
