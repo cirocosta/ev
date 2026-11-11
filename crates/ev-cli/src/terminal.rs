@@ -874,11 +874,29 @@ impl<'a> Ui<'a> {
                     self.approval = Some(*approval);
                 }
             }
-            "decision" => self.approval = None,
+            "decision" => {
+                self.approval = None;
+                // with several people here, say who settled what all saw.
+                if let Some(decision) = event.decision.as_deref()
+                    && let Some(author) = decision.author.as_ref().filter(|_| self.live)
+                {
+                    let verb = if decision.approved {
+                        "approved"
+                    } else {
+                        "denied"
+                    };
+                    self.print(&format!("ev: {verb} by {}", author.name))?;
+                }
+            }
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
                 self.question = None;
                 self.replies.clear();
+                if let Some(answer) = event.answer.as_deref()
+                    && let Some(author) = answer.author.as_ref().filter(|_| self.live)
+                {
+                    self.print(&format!("ev: answered by {}", author.name))?;
+                }
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if self.live

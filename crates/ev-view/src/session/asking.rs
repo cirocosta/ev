@@ -226,6 +226,7 @@ impl SessionView {
         };
         draft.sending = true;
         let answer = ev_protocol::Answer {
+            author: None,
             question: draft.id.clone(),
             answers: draft.replies(),
             reason: String::new(),

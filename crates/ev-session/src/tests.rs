@@ -336,6 +336,7 @@ fn tool_effect_requires_durable_approval_before_execution() {
         .decide(
             "client",
             Decision {
+                author: ev_protocol::Author::named("Bob").unwrap(),
                 approval,
                 approved: true,
                 reason: String::new(),
@@ -357,6 +358,8 @@ fn tool_effect_requires_durable_approval_before_execution() {
         .position(|e| text(&e["message"], "tool_call_id") == "write-one")
         .unwrap();
     assert!(decision < result);
+    // the record says who decided.
+    assert_eq!(events[decision]["decision"]["author"]["name"], "Bob");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -381,11 +384,26 @@ fn an_approval_ended_without_a_decision_does_not_read_as_a_decline() {
         session.submit("client", input("write")).unwrap();
         wait(|| text(&session.info(), "status") == "approval");
         if !server_stops {
-            session.interrupt("client", "").unwrap();
+            let alice = ev_protocol::Author::named("Alice").unwrap();
+            session.interrupt_by("client", "", alice).unwrap();
+            // the first to interrupt is the one the turn's end names.
+            session.interrupt_by("client", "", None).unwrap();
             done(&session);
         }
         manager.shutdown().unwrap();
         let events = session.events();
+        let by = events
+            .iter()
+            .find(|e| text(e, "type") == "turn.end")
+            .map(|e| e["turn_end"]["by"]["name"].clone());
+        assert_eq!(
+            by,
+            Some(if server_stops {
+                Value::Null
+            } else {
+                json!("Alice")
+            })
+        );
         let result = events
             .iter()
             .find(|e| text(&e["message"], "tool_call_id") == "write-one")

@@ -281,6 +281,7 @@ fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
             }
             "decide" => {
                 let decision = Decision {
+                    author: None,
                     approval: "none".into(),
                     approved: true,
                     reason: String::new(),

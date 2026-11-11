@@ -196,7 +196,9 @@ mod tests {
 
 /// How a turn that did not finish ended; an interrupt has no error to name.
 pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
-    if end.error.is_empty() {
+    if let Some(by) = &end.by {
+        format!("turn {} by {}", end.status, by.name)
+    } else if end.error.is_empty() {
         format!("turn {}", end.status)
     } else {
         format!("turn {}: {}", end.status, end.error)

@@ -203,6 +203,7 @@ fn decide(session: &Session, approved: bool) -> Value {
         .decide(
             "client",
             Decision {
+                author: None,
                 approval: text(&approval, "id").into(),
                 approved,
                 reason: String::new(),
@@ -1255,6 +1256,7 @@ fn a_child_approval_settled_elsewhere_retires_the_parents_copy() {
     assert_eq!(text(&parent.info(), "status"), "approval");
     // another client answered on the child itself, so it refuses this one.
     let decision = Decision {
+        author: None,
         approval: "relayed".into(),
         approved: true,
         reason: String::new(),

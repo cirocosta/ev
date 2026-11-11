@@ -1419,11 +1419,16 @@ impl Session {
             } else {
                 ""
             };
+        let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage});
+        // a turn ends once, so whoever interrupted it is forgotten with it.
+        if let Some(by) = owner.interrupter.take().filter(|_| interrupted) {
+            end["by"] = json!(by);
+        }
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage}),
+            end,
             AppendClass::Finalization,
         )
     }

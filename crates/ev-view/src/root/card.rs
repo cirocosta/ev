@@ -1291,6 +1291,7 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         Act::Approve(id) | Act::Deny(id) => client.decide(
             session,
             &ev_protocol::Decision {
+                author: None,
                 approval: id.clone(),
                 approved: matches!(act, Act::Approve(_)),
                 reason: String::new(),
@@ -1299,6 +1300,7 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         Act::Answer(question, option) => client.answer(
             session,
             &ev_protocol::Answer {
+                author: None,
                 question: question.clone(),
                 answers: vec![ev_protocol::Reply {
                     options: vec![*option],

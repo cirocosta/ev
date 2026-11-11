@@ -166,6 +166,7 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
         .decide(
             "client",
             Decision {
+                author: None,
                 approval: text(&call, "id").into(),
                 approved: false,
                 reason: String::new(),

@@ -1360,6 +1360,13 @@ pub struct CodeModeResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Decision {
+    /// Who decided, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     pub approval: String,
     pub approved: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1421,6 +1428,13 @@ impl Query {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Answer {
+    /// Who answered, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub author: Option<Author>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Reply>,
@@ -1442,6 +1456,13 @@ pub struct Reply {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TurnEnd {
+    /// Who interrupted the turn, which the server writes; absent when they named no one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub by: Option<Author>,
     #[serde(default)]
     pub reason: EndReason,
     pub id: String,

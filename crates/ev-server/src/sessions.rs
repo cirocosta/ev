@@ -120,10 +120,22 @@ pub(crate) fn command(call: &Call) -> Reply {
                     "expect.turn names a turn; omit expect to interrupt whichever runs",
                 ));
             }
-            session.interrupt(client, turn.as_deref().unwrap_or_default())?;
+            session.interrupt_by(
+                client,
+                turn.as_deref().unwrap_or_default(),
+                call.author.clone(),
+            )?;
         }
-        Command::Decide(decision) => session.decide(client, decision.into())?,
-        Command::Answer(answer) => session.answer(client, answer.into())?,
+        Command::Decide(decision) => {
+            let mut decision: ev_protocol::Decision = decision.into();
+            decision.author.clone_from(&call.author);
+            session.decide(client, decision)?;
+        }
+        Command::Answer(answer) => {
+            let mut answer: ev_protocol::Answer = answer.into();
+            answer.author.clone_from(&call.author);
+            session.answer(client, answer)?;
+        }
         Command::Configure(change) => configure(call, &session, change)?,
         Command::Meta(meta) => {
             // the session names the client.

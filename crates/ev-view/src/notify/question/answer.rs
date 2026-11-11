@@ -129,6 +129,7 @@ impl Inbox {
             return;
         }
         let answer = Answer {
+            author: None,
             question: id.to_string(),
             answers: response.draft.replies(),
             reason: String::new(),

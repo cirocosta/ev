@@ -1250,6 +1250,7 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
         .decide(
             "client",
             ev_protocol::Decision {
+                author: None,
                 approval: text(&approval, "id").into(),
                 approved: true,
                 reason: String::new(),

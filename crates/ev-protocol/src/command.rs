@@ -143,6 +143,7 @@ pub struct Decide {
 impl From<Decide> for crate::Decision {
     fn from(value: Decide) -> Self {
         Self {
+            author: None,
             approval: value.approval,
             approved: value.approved,
             reason: value.reason,
@@ -163,6 +164,7 @@ pub struct AnswerCommand {
 impl From<AnswerCommand> for crate::Answer {
     fn from(value: AnswerCommand) -> Self {
         Self {
+            author: None,
             question: value.question,
             answers: value.answers,
             reason: value.reason,

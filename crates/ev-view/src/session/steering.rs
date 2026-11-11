@@ -196,6 +196,7 @@ impl SessionView {
         self.steering.deciding = Some(approval.clone());
         self.notice = None;
         let decision = ev_protocol::Decision {
+            author: None,
             approval,
             approved,
             reason: String::new(),

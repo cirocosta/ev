@@ -118,6 +118,7 @@ fn answer(session: &Session, previous: &str, approved: bool) -> String {
         .decide(
             "client",
             Decision {
+                author: None,
                 approval: id.clone(),
                 approved,
                 reason: String::new(),

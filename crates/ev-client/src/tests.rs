@@ -909,12 +909,14 @@ fn session_changes_are_commands() {
         )
         .unwrap();
     let decision = Decision {
+        author: None,
         approval: "a/1".into(),
         approved: true,
         reason: String::new(),
     };
     client.decide(s, &decision).unwrap();
     let answer = Answer {
+        author: None,
         question: "q".into(),
         answers: vec![ev_protocol::Reply {
             text: "small".into(),

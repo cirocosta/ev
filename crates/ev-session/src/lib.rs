@@ -1266,6 +1266,8 @@ struct Inner {
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
+    /// Who interrupted the running turn, for its end to name.
+    interrupter: Option<ev_protocol::Author>,
     auditing: bool,
     forwarding: bool,
     stopping: bool,
@@ -1421,6 +1423,7 @@ impl Session {
                 subscribers: HashMap::new(),
                 next_subscriber: 0,
                 cancel: None,
+                interrupter: None,
                 auditing: false,
                 forwarding: false,
                 stopping: false,
@@ -1749,7 +1752,17 @@ impl Session {
         )
     }
     pub fn interrupt(&self, client: &str, turn: &str) -> Result<()> {
-        let owner = lock(&self.inner);
+        self.interrupt_by(client, turn, None)
+    }
+    /// Interrupts as [`Self::interrupt`] does, for `author`, whom the
+    /// turn's end then names.
+    pub fn interrupt_by(
+        &self,
+        client: &str,
+        turn: &str,
+        author: Option<ev_protocol::Author>,
+    ) -> Result<()> {
+        let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if !turn.is_empty() && owner.state.turn.as_deref() != Some(turn) {
             return Err(SessionError::conflict(
@@ -1757,7 +1770,10 @@ impl Session {
             ));
         }
         if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
+            // the first to interrupt a turn is the one who did.
+            if !cancel.swap(true, Ordering::AcqRel) {
+                owner.interrupter = author;
+            }
             self.changed.notify_all();
             self.wake_tools();
         }
