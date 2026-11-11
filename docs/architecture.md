@@ -187,6 +187,16 @@ A journal holds at most 64 MiB. Records that end work, such as `turn.end`
 and the results that close open tool calls, may use 1.25 MiB of headroom
 past that, so a full session can still end its turn cleanly.
 
+The server always times two things and serves them at
+`GET /v1/server/timing`: `journal_sync`, the duration of each journal
+sync, and `lock_wait`, the time threads blocked on a contended lock in
+the session code, most often a session's own. Each histogram has 24
+buckets that double from 1 us: `counts` holds one per bucket, and
+`upper_ns` the exclusive upper edge of every bucket but the last, which
+starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
+inside a timed wait, or syncs made outside the journal, such as blobs
+and stores.
+
 ## The life of a turn
 
 ```mermaid

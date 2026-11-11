@@ -521,14 +521,13 @@ pub(crate) fn encode(event: &Value) -> Result<Bytes> {
 /// record. Without it the drive may lose its last acknowledged writes when
 /// power fails.
 pub(crate) fn sync(file: &File) -> std::io::Result<()> {
+    let start = std::time::Instant::now();
     #[cfg(target_vendor = "apple")]
-    {
-        rustix::fs::fsync(file).map_err(Into::into)
-    }
+    let synced = rustix::fs::fsync(file).map_err(Into::into);
     #[cfg(not(target_vendor = "apple"))]
-    {
-        file.sync_all()
-    }
+    let synced = file.sync_all();
+    crate::timing::SYNC.record(start.elapsed());
+    synced
 }
 
 fn open_bounded(path: &Path) -> Result<File> {

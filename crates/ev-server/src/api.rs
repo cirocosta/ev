@@ -124,6 +124,10 @@ fn refresh(call: &Call) -> bool {
 pub(crate) fn machine(call: &Call) -> Reply {
     Ok(json_response(call.app.machine.report(&call.app)?))
 }
+#[allow(clippy::unnecessary_wraps)] // route handlers share this signature
+pub(crate) fn timing(_: &Call) -> Reply {
+    Ok(json_response(ev_session::timing::snapshot()))
+}
 pub(crate) fn machines(call: &Call) -> Reply {
     Ok(json_response(call.app.targets.machines(refresh(call))?))
 }
