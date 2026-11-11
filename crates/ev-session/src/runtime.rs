@@ -104,35 +104,39 @@ impl Session {
         let cancel = Arc::new(AtomicBool::new(false));
         owner.cancel = Some(cancel.clone());
         let session = self.clone();
-        thread::spawn(move || {
-            let _completion = WorkerCompletion {
-                session: session.clone(),
-                cancel: cancel.clone(),
-            };
-            let outcome = catch_unwind(AssertUnwindSafe(|| session.run_loop(&settings, &cancel)));
-            let (usage, error) = match outcome {
-                Ok(result) => result,
-                Err(_) => (
-                    crate::recorded_usage(&lock(&session.inner)),
-                    Some("internal error: session runtime panicked".into()),
-                ),
-            };
-            let in_pod = session.finish_worker(&id, &cancel, usage, error.as_deref());
-            if in_pod {
-                session.checkpoint_after_turn();
-            }
-            if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
+        thread::Builder::new()
+            .name("ev-turn".into())
+            .spawn(move || {
+                let _completion = WorkerCompletion {
+                    session: session.clone(),
+                    cancel: cancel.clone(),
+                };
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| session.run_loop(&settings, &cancel)));
+                let (usage, error) = match outcome {
+                    Ok(result) => result,
+                    Err(_) => (
+                        crate::recorded_usage(&lock(&session.inner)),
+                        Some("internal error: session runtime panicked".into()),
+                    ),
+                };
+                let in_pod = session.finish_worker(&id, &cancel, usage, error.as_deref());
+                if in_pod {
+                    session.checkpoint_after_turn();
+                }
+                if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
+                    let mut owner = lock(&session.inner);
+                    owner.auditing = false;
+                    session.summary_changed();
+                    let _ = session.pause_goal_after_panic(&mut owner);
+                }
                 let mut owner = lock(&session.inner);
-                owner.auditing = false;
-                session.summary_changed();
-                let _ = session.pause_goal_after_panic(&mut owner);
-            }
-            let mut owner = lock(&session.inner);
-            owner.cancel = None;
-            session.changed.notify_all();
-            drop(owner);
-            session.start_turn();
-        });
+                owner.cancel = None;
+                session.changed.notify_all();
+                drop(owner);
+                session.start_turn();
+            })
+            .expect("failed to spawn thread");
     }
     /// Reconcile usage and end turn `id`; whether the session runs in a pod.
     fn finish_worker(
