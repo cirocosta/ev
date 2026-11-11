@@ -17,8 +17,8 @@ use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_li
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
-    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
-    "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
+    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "relay",
+    "remote", "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
 ];
 
 /// Sends `name`, which `source` gave, as the person's name with every
@@ -71,6 +71,7 @@ pub fn run(input: &[String]) -> Result<()> {
         Some("help" | "version") if input.len() == 2 => return Err(Error::Help),
         Some("worker") => return crate::worker::run(&input[1..]),
         Some("vm") => return crate::vm::run(&input[1..]),
+        Some("relay") => return crate::relay::run(&input[1..]),
         _ => {}
     }
     let paths = Paths::find().map_err(|error| match input.first().map(String::as_str) {

@@ -1,0 +1,20 @@
+[package]
+name = "ev-relay"
+version = "0.1.0"
+description = "Rendezvous relay that pairs two outbound connections and forwards their bytes"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.3"
+tokio = { version = "1", features = ["net", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio-tungstenite = "0.28"
+serde_json.workspace = true
+
+[lints]
+workspace = true

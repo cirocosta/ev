@@ -343,6 +343,12 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         (&["mcp", "trust", "nope"], "approve|reject NAME FINGERPRINT"),
         (&["volumes", "bogus"], "volumes accepts no arguments"),
         (&["dictate", "--bogus"], "unknown option --bogus"),
+        (&["relay"], "relay requires serve"),
+        (&["relay", "start"], "relay requires serve"),
+        (
+            &["relay", "serve", "--listen", "nope"],
+            "--listen must be an IP address and port",
+        ),
         (&["dictate", "extra"], "unexpected positional arguments"),
         (
             &["volumes", "bogus", "--remote", "nope"],

@@ -390,6 +390,45 @@ Both worker builds need a running Docker. For development, set
 `EV_POD_WORKER` in the server's environment to the path of one static
 Linux `ev` to use in place of the bundle.
 
+## Run a relay
+
+A relay joins two ends that cannot reach each other, such as an ev server
+and a client that both sit behind firewalls. Both ends dial out to the
+relay, which pairs their connections and forwards bytes between them.
+
+```sh
+ev relay serve --listen 0.0.0.0:7460
+```
+
+`--listen` defaults to `0.0.0.0:7460`. The relay prints `ev relay: listening
+on http://ADDR` and serves plain HTTP and WebSocket; put a TLS proxy in
+front of it for `https`. It forwards opaque binary messages, holds no
+session data, and logs no keys or addresses. It does not encrypt: the two
+ends must protect what they send. It stops on SIGINT or SIGTERM.
+
+A key is a name the server side chooses: 32 to 64 characters of `[a-z0-9]`.
+Anyone who knows a key can register under it or connect to it. All
+endpoints take a WebSocket upgrade.
+
+| Endpoint | Effect |
+| --- | --- |
+| `/v1/serve/KEY` | A server registers. The socket stays open; for each incoming client the relay sends one binary message, `{"incoming":"ID"}`. A newer registration under the same key closes the older socket. |
+| `/v1/connect/KEY` | A client asks for the server under KEY. With none registered the relay answers HTTP 404 and does not upgrade. Otherwise it waits up to 10 seconds for the accept, then closes the socket. |
+| `/v1/accept/ID` | The server opens a data socket for that client. The relay forwards each binary message between the two sockets unchanged and in order, and closes both when either ends. An unknown or expired ID gets HTTP 404. |
+
+A bad key gets HTTP 404, and a connect over a limit gets HTTP 429.
+
+Limits:
+
+- A message holds at most 65 KiB; a larger one, or a text message, closes
+  the socket and its pair.
+- The relay reads from one side only as fast as the other side accepts
+  writes, so it queues at most one message per direction.
+- It pings each socket every 25 seconds and drops one that has sent nothing
+  for 75 seconds. Pings stay between the relay and one socket.
+- Each key has at most 64 pending connects, and at most 256 pending and
+  spliced connects together.
+
 ## Related
 
 - [Sessions](sessions.md): session flags, closing, and deleting.
@@ -397,6 +436,7 @@ Linux `ev` to use in place of the bundle.
 - [Subagents](subagents.md): child sessions, including on other machines.
 - [HTTP API](http-api.md): how clients reach and authenticate to a server.
 - [compute.rs](../crates/ev-remote/src/compute.rs): the provider interface.
+- [lib.rs](../crates/ev-relay/src/lib.rs): the relay.
 - [pods.rs](../crates/ev-session/src/pods.rs): pod sessions.
 - [pools.rs](../crates/ev-session/src/pods/pools.rs): pool settings.
 - [discovery.rs](../crates/ev-remote/src/discovery.rs): tailnet discovery.
