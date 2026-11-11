@@ -257,12 +257,6 @@ A command runs only from a suggestion. If nothing matches, Enter shows
 command that takes none, such as `/new later`, is not a command, and Enter
 sends it as an ordinary message.
 
-`/stop`, `/goal`, `/plan`, and starting voice need control of the session.
-When another client has control, the first Enter only arms the command and
-the viewer shows a notice that ends with, for example, `Press Enter again
-to take control and stop the turn.` A second Enter takes control and runs
-the command.
-
 Starting or resuming a goal needs a server that supports goals. Otherwise
 the suggestion reads `/goal · unavailable` with the reason. `/goal pause`
 and `/goal clear` still work on an existing goal. See

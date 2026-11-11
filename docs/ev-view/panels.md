@@ -138,7 +138,7 @@ Settings has four tabs.
 
 | Tab | Holds | Stored |
 | --- | --- | --- |
-| General | Notification sounds, [Dictation](dictation.md), SSH workers | `~/.ev/settings.json` on your Mac (`EV_HOME` moves it) |
+| General | Your [name](composer.md#when-other-people-are-in-the-session), notification sounds, [Dictation](dictation.md), SSH workers | `~/.ev/settings.json` on your Mac (`EV_HOME` moves it) |
 | Providers | Model provider connections and their login | On the selected machine |
 | Defaults | Which connection, model, and effort each role uses | On the selected machine |
 | Shortcuts | Key bindings | See [Commands](commands.md) |
@@ -176,10 +176,7 @@ open its session. The buttons depend on the kind:
 | `Jev: not done`, `Jev: uncertain` (the goal judge; see [Plan mode](planning.md)) | **Continue**, **Dismiss** |
 | `Finished` | None |
 
-A button acts on the session at once. When another client controls the
-session, the first click only arms the button (`Another client has
-control; click again to take it`), and the second click takes control and
-acts. **Mark all read** clears the unread state on the viewer and on the
+A button acts on the session at once. **Mark all read** clears the unread state on the viewer and on the
 servers; an empty center reads `All caught up`.
 
 ## Archive a session
@@ -220,7 +217,6 @@ When the archive cannot finish, the archive review opens with the reason
 | Notice | What to do |
 | --- | --- |
 | `Workspace kept: uncommitted files or unpushed commits prevent cleanup.` | The session is already closed. **Inspect workspace** opens its files. To keep the work, commit and push it, then choose **Retry archive cleanup** in the session's menu or **Finish archive cleanup** in Archives. To drop it, discard as described below. |
-| `Another client has control. Click the archive button again to take control and archive.` | Click the archive button again. |
 
 **Discard changes… deletes work. It asks `Discard uncommitted files and
 unpushed commits permanently for MACHINE / SESSION? This cannot be

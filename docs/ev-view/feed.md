@@ -175,10 +175,10 @@ An approval asks you to allow or deny one pending tool call, for example
 in a session that runs in the `ask` permission mode. The row shows
 **Requested approval**, the tool, what the call would do (4 lines, with
 **Show all (N more lines)** for longer effects), and **Approve** and
-**Deny**. If another client controls the session, the row says
-**Answering takes control from** that client. A decided approval folds to
-one line: **Approved**, **Denied**, or the recorded reason, then the tool
-and the first line of the effect.
+**Deny**. A decided approval folds to one line: **Approved**,
+**Denied**, or the recorded reason, then the tool and the first line of
+the effect. When the person who decided goes by a name, the line names
+them, as **Approved by Alice**.
 
 A question comes from the model's `ask` tool. While it waits, the row
 reads **Answer in composer**; click it to answer in the

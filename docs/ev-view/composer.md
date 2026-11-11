@@ -29,17 +29,13 @@ edit`.
 
 ## Send, steer, or queue
 
-What Enter does depends on what the field holds, who controls the
-session, and whether a turn runs:
+What Enter does depends on what the field holds and whether a turn runs:
 
 ```mermaid
 flowchart TD
     K["Enter or Cmd-Enter"] --> S{"Field holds a slash command?"}
     S -->|"yes"| R["Run the highlighted command"]
-    S -->|"no"| C{"Another client has control?"}
-    C -->|"yes"| A["Ask first, then take control"]
-    C -->|"no"| T{"A turn runs?"}
-    A --> T
+    S -->|"no"| T{"A turn runs?"}
     T -->|"no"| N["Start a turn"]
     T -->|"yes, Enter"| E["Steer the running turn"]
     T -->|"yes, Cmd-Enter"| Q["Queue for the next turn"]
@@ -74,19 +70,24 @@ failures have their own text: `Another client took control first; your
 message is back in the box`, and `This session is closed`. A closed
 session accepts no input.
 
-### When another client has control
+### When other people are in the session
 
-One client at a time controls a session and may send input; the others
-observe. A client is this viewer, another viewer, a terminal client, or
-the parent of a child session. When another client has control, the
-footer reads, for example, **Control retained by a terminal**, and the
-send button reads **Take control and send**.
+Several clients can work in one session at the same time: this viewer,
+another viewer, a terminal client. Each can send input, answer an
+approval or a question, and stop the turn, and each sees what the others
+do.
 
-Press Enter once and the viewer asks you to confirm; press Enter again to
-take control and send. The button takes control on the first click. The
-same confirmation applies to `/stop`, `/goal`, `/plan`, and starting
-voice. **Stop**, approvals, and question answers take control on the
-first action and say so beside the control.
+To tell people apart, give yourself a name in Settings, under
+**General**, **Name**. The name appears above each message you send, and
+the model reads it in front of the message. It also marks what you
+settle: **Approved by Alice**, **Answered by Alice**, and **interrupted
+by Alice** in a turn's header. Leave the field blank to send no name.
+When `EV_USER` is set in the viewer's environment, it is used instead of
+the setting. The terminal client takes the same name from `--user`,
+`EV_USER`, or the same settings file; see
+[Work in a session with other people](../getting-started.md#work-in-a-session-with-other-people).
+
+The name tells people apart; it is not a login.
 
 ## Slash commands
 

@@ -109,9 +109,7 @@ session. Right-click a row, or a tab, for the context menu:
 | Next Needing You | Always. |
 | Delete... | The session is closed. |
 
-An action that takes control from another client asks for a second click
-first: the item reads `click again to take control`. **Delete...** removes
-a closed session for good, after a confirmation.
+**Delete...** removes a closed session for good, after a confirmation.
 
 ## Projects
 

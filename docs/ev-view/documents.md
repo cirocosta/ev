@@ -174,7 +174,6 @@ stays in the editor, and the notice names what to do:
 | Situation | Controls offered |
 | --- | --- |
 | The file changed on disk, or the outcome is unknown | **Copy draft**, **Reload from disk** |
-| Another client controls the session | **Take control to save** |
 | Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
 
 The editor accepts UTF-8 text files of at most 1 MiB (the server's error

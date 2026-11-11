@@ -78,12 +78,11 @@ for each thing that happens:
 
 When a connection drops, `follow` waits (200 ms, doubling up to 5 s) and
 asks again from the cursor, so no persisted event is skipped or repeated.
-It never claims control of the session. A long replay is read on one
+A long replay is read on one
 thread and decoded on others, so decoding overlaps the network read.
 
 Live frames are events the journal does not hold: `text` (streamed answer
-text), `status`, `control` (which client controls the session),
-`child.activity` (what a subagent's session is doing), and `live` (the
+text), `status`, `child.activity` (what a subagent's session is doing), and `live` (the
 mark that ends a replay). Their `seq` is zero, so they never move the
 cursor: a reconnect replays only persisted events and then sends a fresh
 `live` frame.
