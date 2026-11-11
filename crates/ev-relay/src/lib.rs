@@ -4,11 +4,13 @@
 pub mod dial;
 mod forward;
 mod link;
+mod peer;
 mod stream;
 mod tls;
 
 pub use forward::forward;
 pub use link::Link;
+pub use peer::{Peer, PeerConnection, PeerStream, RelayHandle, serve_relay};
 pub use stream::Stream;
 pub use tls::{Identity, TlsStream, tls_connect};
 
@@ -316,5 +318,7 @@ async fn pump(
 mod e2e;
 #[cfg(test)]
 mod forward_tests;
+#[cfg(test)]
+mod peer_tests;
 #[cfg(test)]
 mod tests;

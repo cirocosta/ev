@@ -59,6 +59,7 @@ impl Share {
 
 fn link(relay: &str, secret: [u8; 16], identity: &Identity, session: Option<String>) -> Link {
     Link {
+        peer: None,
         relay: relay.to_owned(),
         secret,
         fingerprint: identity.fingerprint().to_owned(),
