@@ -14,7 +14,7 @@ pub fn shell_host(call: &ToolCall) -> Option<&str> {
 pub fn shell_hint(call: &ToolCall) -> String {
     if let Some((_, command)) = remote(call) {
         // the payload runs on the remote host: this row never parses it.
-        return legacy_preview(command, false);
+        return text_preview(command, false);
     }
     if matches!(call.name.as_str(), "shell" | "experiment")
         && matches!(argument(call, "action"), "" | "run")
@@ -24,16 +24,15 @@ pub fn shell_hint(call: &ToolCall) -> String {
     display_atom(&hint(call))
 }
 
-// a local script previews its operations; anything else keeps the first-line
-// preview this row used before structural summaries existed.
+// summarize parsed local scripts; use a text preview when analysis is unavailable.
 fn shell_preview(text: &str, one_line: bool) -> String {
     if let Some(preview) = crate::shell::preview(text) {
         return preview.to_string();
     }
-    legacy_preview(text, one_line)
+    text_preview(text, one_line)
 }
 
-fn legacy_preview(text: &str, one_line: bool) -> String {
+fn text_preview(text: &str, one_line: bool) -> String {
     let (text, suffix) = if one_line {
         match text.trim().split_once('\n') {
             Some((first, _)) => (first.trim_end(), " ..."),
@@ -366,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn recognized_ssh_payloads_keep_their_legacy_preview() {
+    fn recognized_ssh_payloads_keep_their_text_preview() {
         // the payload runs on the remote host: this row never parses it.
         for (command, payload) in [
             ("ssh xps 'set -e; cargo test'", "set -e; cargo test"),
