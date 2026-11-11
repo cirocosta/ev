@@ -76,6 +76,11 @@ pub struct State {
     diagram_pending: Option<Arc<crate::DiagramRepair>>,
     planning_calls: Vec<String>,
     queue: Vec<Input>,
+    /// The distinct names that authored an input, first seen first.
+    authors: Vec<String>,
+    /// The input that brought a second author: the model learns with it
+    /// who wrote what came before.
+    joined: String,
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
     observation_seen: HashMap<String, crate::Observation>,
@@ -278,6 +283,19 @@ impl State {
     /// The input that is accepted but not yet delivered.
     pub fn queue(&self) -> &[Input] {
         &self.queue
+    }
+
+    /// The distinct names that authored an input so far. The model reads
+    /// names only when there are several, so a solo session reads as it
+    /// always did.
+    pub fn authors(&self) -> &[String] {
+        &self.authors
+    }
+
+    /// The author of every input before input `id`, when that input
+    /// brought the session its second author.
+    pub fn joined_by(&self, id: &str) -> Option<&str> {
+        (self.joined == id).then(|| self.authors.first().map(String::as_str))?
     }
 
     /// Whether the server recorded an input with this id.
@@ -572,6 +590,14 @@ impl State {
             self.title = title(&input.text);
         }
         self.seen.insert(input.id.clone(), seq);
+        if let Some(author) = &input.author
+            && !self.authors.contains(&author.name)
+        {
+            self.authors.push(author.name.clone());
+            if self.authors.len() == 2 {
+                self.joined.clone_from(&input.id);
+            }
+        }
         self.compaction_paused = None;
         self.queue.push(input.into_owned());
         Ok(())

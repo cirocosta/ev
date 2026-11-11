@@ -432,7 +432,7 @@ impl<'a> Host<'a> {
                 } else {
                     self.declined = true;
                     (
-                        ToolResult::failure(super::refusal(self.cancel)),
+                        ToolResult::failure(self.session.refusal(self.cancel)),
                         Data::FromText,
                     )
                 }

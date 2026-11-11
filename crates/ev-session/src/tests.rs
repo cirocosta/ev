@@ -363,6 +363,80 @@ fn tool_effect_requires_durable_approval_before_execution() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+/// An input of `name`, queued behind the running turn.
+fn queued_by(name: &str) -> Input {
+    Input {
+        mode: "queue".into(),
+        author: ev_protocol::Author::named(name).unwrap(),
+        ..input("later")
+    }
+}
+#[test]
+fn a_decline_names_who_declined_only_among_several_people() {
+    for several in [false, true] {
+        let script = Script::new(vec![
+            Message {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall {
+                    id: "write-one".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"created","content":"x"}),
+                }],
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "ok".into(),
+                ..Default::default()
+            },
+        ]);
+        let (root, manager, session) = fixture(&script);
+        {
+            let mut owner = lock(&session.inner);
+            owner.state.session["settings"]["permissions"] = json!("ask");
+            owner.state.view.session.settings.permissions = "ask".into();
+        }
+        let first = Input {
+            author: ev_protocol::Author::named("Alice").unwrap(),
+            ..input("write")
+        };
+        session.submit("client", first).unwrap();
+        wait(|| text(&session.info(), "status") == "approval");
+        if several {
+            session.submit("client", queued_by("Bob")).unwrap();
+        }
+        let approval = session.info()["approval"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let decision = Decision {
+            author: ev_protocol::Author::named("Bob").unwrap(),
+            approval,
+            approved: false,
+            reason: String::new(),
+        };
+        session.decide("client", decision).unwrap();
+        wait(|| {
+            session
+                .events()
+                .iter()
+                .any(|e| text(&e["message"], "tool_call_id") == "write-one")
+        });
+        let result = session
+            .events()
+            .iter()
+            .find(|e| text(&e["message"], "tool_call_id") == "write-one")
+            .map(|e| text(&e["message"], "text").to_owned())
+            .unwrap();
+        let who = if several { "Bob" } else { "the user" };
+        assert!(
+            result.starts_with(&format!("error: {who} declined this action")),
+            "{result}"
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
 #[test]
 fn an_approval_ended_without_a_decision_does_not_read_as_a_decline() {
     for server_stops in [false, true] {
@@ -1244,46 +1318,63 @@ fn restart_pauses_goal_even_when_crash_precedes_first_input() {
 }
 #[test]
 fn native_question_schema_accepts_model_output_and_records_answer() {
-    let script = Script::new(vec![
-        Message {
-            role: "assistant".into(),
-            tool_calls: vec![ToolCall {
-                id: "question-call".into(),
-                name: "ask".into(),
-                arguments: json!({"questions":[{"question":"Which scope?","options":[{"title":"small","description":"bounded change","recommended":true},{"title":"large"}]}]}),
-            }],
-            ..Default::default()
-        },
-        Message {
-            role: "assistant".into(),
-            text: "answered".into(),
-            ..Default::default()
-        },
-    ]);
-    let (root, manager, session) = fixture(&script);
-    session.submit("client", input("ask a question")).unwrap();
-    wait(|| session.info()["status"] == "question");
-    let question = session.info()["question"].clone();
-    session
+    for several in [false, true] {
+        let script = Script::new(vec![
+            Message {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall {
+                    id: "question-call".into(),
+                    name: "ask".into(),
+                    arguments: json!({"questions":[{"question":"Which scope?","options":[{"title":"small","description":"bounded change","recommended":true},{"title":"large"}]}]}),
+                }],
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "answered".into(),
+                ..Default::default()
+            },
+        ]);
+        let (root, manager, session) = fixture(&script);
+        let first = Input {
+            author: ev_protocol::Author::named("Alice").unwrap(),
+            ..input("ask a question")
+        };
+        session.submit("client", first).unwrap();
+        wait(|| session.info()["status"] == "question");
+        if several {
+            session.submit("client", queued_by("Bob")).unwrap();
+        }
+        let question = session.info()["question"].clone();
+        session
         .answer_raw(
             "client",
-            json!({"question":question["id"],"answers":[{"text":"small","options":[]}]}),
+            json!({"question":question["id"],"author":{"name":"Bob"},"answers":[{"text":"small","options":[]}]}),
         )
         .unwrap();
-    done(&session);
-    let requests = lock(&script.requests);
-    let advertised = &requests[0]
-        .tools
-        .iter()
-        .find(|t| t.name == "ask")
-        .unwrap()
-        .parameters;
-    assert_eq!(
-        advertised["properties"]["questions"]["items"]["required"][0],
-        "question"
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
+        done(&session);
+        let requests = lock(&script.requests);
+        let advertised = &requests[0]
+            .tools
+            .iter()
+            .find(|t| t.name == "ask")
+            .unwrap()
+            .parameters;
+        assert_eq!(
+            advertised["properties"]["questions"]["items"]["required"][0],
+            "question"
+        );
+        // the model reads who answered once several people are in the session.
+        let result = session
+            .events()
+            .iter()
+            .find(|e| text(&e["message"], "tool_call_id") == "question-call")
+            .map(|e| text(&e["message"], "text").to_owned())
+            .unwrap();
+        assert_eq!(result.starts_with("answered by Bob\n"), several, "{result}");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[derive(Clone)]

@@ -1281,6 +1281,8 @@ struct Inner {
     compaction_failed: bool,
     activity: String,
     decision: Option<bool>,
+    /// Who made `decision`, for a decline to name.
+    decider: Option<ev_protocol::Author>,
     answer: Option<Value>,
     environment: Arc<Environment>,
     requests: context::TurnRequests,
@@ -1437,6 +1439,7 @@ impl Session {
                 compaction_failed: false,
                 activity: String::new(),
                 decision: None,
+                decider: None,
                 answer: None,
                 environment,
                 requests: context::TurnRequests::default(),
@@ -1883,6 +1886,7 @@ impl Session {
             }
         }
         let approved = decision.approved;
+        let decider = decision.author.clone();
         self.append(
             &mut owner,
             "decision",
@@ -1892,6 +1896,7 @@ impl Session {
         )?;
         if delegated.is_empty() {
             owner.decision = Some(approved);
+            owner.decider = decider;
         }
         self.changed.notify_all();
         Ok(())
