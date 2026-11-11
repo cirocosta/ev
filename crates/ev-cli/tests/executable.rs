@@ -283,6 +283,13 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),
+        // a name is shown to people and to the model: one short line.
+        (
+            &["ask", "--user", "a[b]", "x"],
+            "--user: a user name takes at most 64 bytes, without brackets or control characters",
+        ),
+        // an unset "$NAME" must not send the prompt as no one.
+        (&["ask", "--user", "", "x"], "--user is empty"),
         // a typo must not start a paid turn.
         (&["sessoins"], "did you mean ev sessions?"),
         (&["--model", "m", "session"], "did you mean ev sessions?"),

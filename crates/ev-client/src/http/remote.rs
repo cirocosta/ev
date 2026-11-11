@@ -65,6 +65,9 @@ fn send_with(
         )
         .header("X-Ev-Client", head.client)
         .header("Accept", "application/json");
+    if let Some(user) = super::user() {
+        request = request.header("X-Ev-User", user);
+    }
     if !token.is_empty() {
         request = request.bearer_auth(token);
     }

@@ -18,6 +18,29 @@ pub(crate) use remote::runtime;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The name the person using this process goes by, percent-encoded as
+/// `X-Ev-User` carries it; empty for no one.
+static USER: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Sets the name the person using this process goes by, which every
+/// request from here on carries; a blank name is no name. A server names
+/// no one this way: it speaks for whoever called it.
+pub fn set_user(name: &str) {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    let name = utf8_percent_encode(name.trim(), NON_ALPHANUMERIC).to_string();
+    *USER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+}
+
+/// The `X-Ev-User` header value, when the person goes by a name.
+pub(crate) fn user() -> Option<String> {
+    let user = USER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (!user.is_empty()).then(|| user.clone())
+}
+
 /// Where a server listens.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Endpoint {
@@ -482,6 +505,9 @@ impl<'a> Exchange<'a> {
             first,
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{extra}"
         )?;
+        if let Some(user) = user() {
+            write!(first, "X-Ev-User: {user}\r\n")?;
+        }
         if let Some(tag) = unless {
             write!(first, "If-None-Match: {tag}\r\n")?;
         }

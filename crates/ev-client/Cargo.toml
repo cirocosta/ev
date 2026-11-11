@@ -11,6 +11,7 @@ flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "stream"] }
+percent-encoding = "2"
 url = "2"
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "fs"] }

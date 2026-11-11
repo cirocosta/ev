@@ -21,6 +21,33 @@ const COMMANDS: &[&str] = &[
     "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
 ];
 
+/// Sends `name`, which `source` gave, as the person's name with every
+/// request from here on.
+pub(crate) fn go_by(name: &str, source: &str) -> Result<()> {
+    ev_protocol::Author::named(name)
+        .map_err(|problem| Error::Usage(format!("{source}: {problem}")))?;
+    ev_client::set_user(name);
+    Ok(())
+}
+
+/// Goes by the name the person declared outside the command line:
+/// `EV_USER`, or else `user` in the settings file. `--user` overrides
+/// both; without any, requests name no one.
+fn declared_user(paths: &Paths) -> Result<()> {
+    if let Ok(name) = std::env::var("EV_USER") {
+        return go_by(&name, "EV_USER");
+    }
+    let path = paths.config.join("settings.json");
+    let name = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|settings| settings["user"].as_str().map(str::to_owned));
+    match name {
+        Some(name) => go_by(&name, &format!("user in {}", path.display())),
+        None => Ok(()),
+    }
+}
+
 pub fn run(input: &[String]) -> Result<()> {
     // more words make a prompt, as in ev help me fix this: answering that
     // with exit 0 on stdout would pass for the agent's reply.
@@ -45,6 +72,7 @@ pub fn run(input: &[String]) -> Result<()> {
         Some("decide") => Error::Failed(error.to_string()),
         _ => error,
     })?;
+    declared_user(&paths)?;
     let app = App {
         paths,
         client_id: ev_client::new_client_id("ev-cli"),

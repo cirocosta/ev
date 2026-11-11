@@ -1705,6 +1705,7 @@ dependencies = [
  "ev-protocol",
  "flate2",
  "futures-util",
+ "percent-encoding",
  "rcgen 0.14.10",
  "reqwest",
  "rustls",

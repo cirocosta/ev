@@ -84,7 +84,7 @@ impl Args {
                         return Err(Error::Usage(format!("--{name} requires true or false")));
                     }
                 }
-            } else if common && COMMON.contains(&name) || values.contains(&name) {
+            } else if common && COMMON.contains(&name) || name == "user" || values.contains(&name) {
                 let value = match inline {
                     Some(value) => value.to_owned(),
                     None => input
@@ -113,13 +113,17 @@ impl Args {
             }
         }
         parsed.check_combinations()?;
+        // who the person is holds for every request of the command.
+        if parsed.has("user") {
+            crate::app::go_by(parsed.get("user"), "--user")?;
+        }
         Ok(parsed)
     }
 
     /// Reject flags that cannot go together.
     fn check_combinations(&self) -> Result<()> {
         // an unset "$HOST" in a script must not run on this machine.
-        for name in ["remote", "permissions", "cwd"] {
+        for name in ["remote", "permissions", "cwd", "user"] {
             if self.has(name) && self.get(name).is_empty() {
                 return Err(Error::Usage(format!(
                     "--{name} is empty; give a value or leave it out"
