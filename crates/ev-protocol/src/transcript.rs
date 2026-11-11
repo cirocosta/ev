@@ -1240,6 +1240,7 @@ impl Transcript {
             || !m.mail.is_empty()
             || m.voice
             || m.text.starts_with(crate::event::VOICE_HEADER)
+            || (m.input.is_empty() && m.text.starts_with(crate::event::JOINED_HEADER))
         {
             return;
         }

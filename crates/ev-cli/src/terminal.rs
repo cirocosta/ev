@@ -1125,7 +1125,9 @@ impl<'a> Ui<'a> {
                     || !message.skill.is_empty()
                     || message.planning
                     || message.voice
-                    || !message.delegation.is_empty();
+                    || !message.delegation.is_empty()
+                    || (message.input.is_empty()
+                        && message.text.starts_with(ev_protocol::JOINED_HEADER));
                 let (kind, symbol) = match message.role.as_str() {
                     "user" if generated => (
                         feed::Kind::Context,

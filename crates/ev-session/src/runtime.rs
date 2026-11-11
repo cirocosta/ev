@@ -1469,7 +1469,7 @@ pub(crate) fn steering(owner: &Inner) -> bool {
 fn joined_message(view: &ev_protocol::State, input: &Input) -> Option<Value> {
     let first = view.joined_by(&input.id)?;
     Some(
-        json!({"role":"user","text":format!("Several people now write in this session. From here on, each of their messages opens with its author's name in brackets, which ev writes. The messages before this one were written by {first}.")}),
+        json!({"role":"user","text":format!("{} From here on, each of their messages opens with its author's name in brackets, which ev writes. The messages before this one were written by {first}.", ev_protocol::JOINED_HEADER)}),
     )
 }
 /// The message that delivers a queued input.

@@ -914,6 +914,10 @@ pub struct Message {
 /// conversation's discussion into the session's context.
 pub const VOICE_HEADER: &str = "Voice discussion context (";
 
+/// Starts the message that tells the model a second person writes in the
+/// session; the server writes it, so it has no input.
+pub const JOINED_HEADER: &str = "Several people now write in this session.";
+
 // mark kinds.
 pub const MARK_REF: &str = "ref";
 pub const MARK_FILE: &str = "file";
