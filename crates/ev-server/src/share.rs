@@ -263,6 +263,10 @@ async fn tunnel(
         shutdown,
         transport::HEADER_TIMEOUT,
     );
-    let copied = tokio::io::copy_bidirectional(&mut tls, &mut far);
-    let _ = tokio::join!(served, copied);
+    // the tunnel and the far end go as soon as either side ends, so that
+    // the connection sees a caller that left as one.
+    let copied = async move {
+        let _ = tokio::io::copy_bidirectional(&mut tls, &mut far).await;
+    };
+    tokio::join!(served, copied);
 }
