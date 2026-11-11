@@ -957,6 +957,8 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
 fn session_command(verb: &str, args: &Args, session: &str) -> String {
     match args.get("remote") {
         "" => format!("ev {verb} {session}"),
+        // a link is a secret, which a hint on the screen does not repeat.
+        remote if remote.starts_with("evr1:") => format!("ev {verb} --remote LINK {session}"),
         remote => format!("ev {verb} --remote {remote} {session}"),
     }
 }

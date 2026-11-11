@@ -694,9 +694,15 @@ impl<'a> Ui<'a> {
             Update::Follow(Signal::Lost(error)) => {
                 if !std::mem::replace(&mut self.disconnected, true) {
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
-                    self.print(&format!(
-                        "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
-                    ))?;
+                    // through a link the server is someone else's, and may
+                    // have stopped sharing: no restart of ours brings it back.
+                    self.print(&if self.args.get("remote").starts_with("evr1:") {
+                        "ev: disconnected: the server behind this link stopped sharing or cannot be reached; this reconnects if it shares again under the same link".to_owned()
+                    } else {
+                        format!(
+                            "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
+                        )
+                    })?;
                 }
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
