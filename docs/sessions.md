@@ -28,7 +28,7 @@ prints the answer, and exits. Both take the session flags:
 | `--provider NAME` | The provider connection to use; see [Providers](providers.md). | The server's default |
 | `--model ID` | The model. With `--provider` alone, ev takes that provider's first listed model. | The server's default |
 | `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
-| `--user NAME` | The name that other people in the session, and the model, see you by. See [Work in a session with other people](getting-started.md#work-in-a-session-with-other-people). | `EV_USER`, then `user` in `settings.json`, then none |
+| `--user NAME` | The name that other people in the session, and the model, see you by. See [Work in a session with other people](getting-started.md#work-in-a-session-with-other-people). | `EV_USER`, then `user` in `settings.json`, then `login@machine` |
 | `--permissions MODE` | `full-access` or `ask`. Fixed for the life of the session. | `full-access` |
 | `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
 | `--id ID` | A session to retry (with `--input`, `--pod`, or `--on`) or to continue (with `ev ask`), instead of a new one. | A new random ID |

@@ -200,16 +200,17 @@ Several people can attach to one session. Each can send input, answer an
 approval or a question, and press Esc to interrupt. Everyone sees what
 the others do as it happens.
 
-Say who you are with `--user`, so that the others and the model can tell
-you apart:
+Without a name, you go by your login and machine, as `ciro@studio`. Say
+who you are with `--user` to go by another name, so that the others and
+the model can tell you apart:
 
 ```sh
 ev --user Alice "review the parser with me"   # shows the session ID
 ev resume --user Bob ID                       # Bob joins from his terminal
 ```
 
-The name appears where the prompt mark stands, and on what a person
-settles:
+Once a second person has sent input, the name appears where the prompt
+mark stands, and on what a person settles:
 
 ```text
 Alice> review the parser with me
@@ -218,13 +219,18 @@ Bob> start with the tokenizer
   ev: turn interrupted by Bob
 ```
 
-The model reads each message with its author's name in front, as
-`[Bob] start with the tokenizer`, so you can ask it who said what.
+Once a second person has sent input, the model reads each message with
+its author's name in front, as `[Bob] start with the tokenizer`, so you
+can ask it who said what. It then also reads who declined an action or
+answered a question. Messages before that stay as they were, and a
+session of one person never shows the model a name. A line in a message
+that opens like another person's label gets a backslash in front.
 
 To set the name once, export `EV_USER`, or add `"user": "Alice"` to
 `settings.json` in the ev home directory (`~/.ev`). `--user` overrides
-`EV_USER`, which overrides the setting. A name is at most 64 bytes on one
-line, without brackets. Without a name, your messages carry none.
+`EV_USER`, which overrides the setting. A blank `EV_USER` or setting means
+the default. A name is at most 64 bytes on one line, without brackets.
+The terminal does not echo what you settle yourself.
 
 The name tells people apart; it is not a login. Anyone who can reach the
 server can use any name and do anything in any session.

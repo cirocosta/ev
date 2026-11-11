@@ -965,9 +965,13 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
-    /// With several people here, says who settled what all of them saw.
+    /// With several people here, says who settled what all of them saw,
+    /// unless it was the person at this terminal.
     fn settled(&self, verb: Option<&str>, author: Option<&ev_protocol::Author>) -> Result<()> {
-        match (verb, author.filter(|_| self.live)) {
+        match (
+            verb,
+            author.filter(|a| self.live && !replay::is_me(&a.name)),
+        ) {
             (Some(verb), Some(author)) => self.print(&format!("ev: {verb} by {}", author.name)),
             _ => Ok(()),
         }

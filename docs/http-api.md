@@ -257,7 +257,7 @@ command cannot set it.
 | Record | Field | Meaning |
 | --- | --- | --- |
 | `input` | `author` | Who submitted the input. |
-| `message` with `input` | `author` | Who wrote the input that the message delivers. Its `text` then starts with `[NAME] `, which is how the model reads who wrote it. |
+| `message` with `input` | `author` | Who wrote the input that the message delivers. Both appear only once the session has inputs from more than one author; its `text` then starts with `[NAME] `, which is how the model reads who wrote it. |
 | `decision` | `author` | Who allowed or denied the tool call. |
 | `answer` | `author` | Who answered the question. |
 | `turn.end` | `by` | Who interrupted the turn, when someone did. |

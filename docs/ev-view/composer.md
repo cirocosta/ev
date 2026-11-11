@@ -78,10 +78,10 @@ approval or a question, and stop the turn, and each sees what the others
 do.
 
 To tell people apart, give yourself a name in Settings, under
-**General**, **Name**. The name appears above each message you send, and
-the model reads it in front of the message. It also marks what you
+**General**, **Name**. Once a second person has sent input, the name appears above each
+message, and the model reads it in front of the message. It also marks what you
 settle: **Approved by Alice**, **Answered by Alice**, and **interrupted
-by Alice** in a turn's header. Leave the field blank to send no name.
+by Alice** in a turn's header. Leave the field blank to go by your login and machine, as `ciro@studio`.
 When `EV_USER` is set in the viewer's environment, it is used instead of
 the setting. The terminal client takes the same name from `--user`,
 `EV_USER`, or the same settings file; see

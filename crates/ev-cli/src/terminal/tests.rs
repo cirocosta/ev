@@ -160,6 +160,20 @@ fn replayed_turn_outcome_eviction_keeps_the_normal_omission_hint() {
 }
 
 #[test]
+fn what_you_did_yourself_is_not_echoed_back() {
+    let end = |name: &str| ev_protocol::TurnEnd {
+        status: "interrupted".into(),
+        by: ev_protocol::Author::named(name).unwrap(),
+        ..Default::default()
+    };
+    ev_client::set_user("Ann");
+    assert_eq!(replay::turn_outcome(&end("Bob")), "turn interrupted by Bob");
+    assert_eq!(replay::turn_outcome(&end("Ann")), "turn interrupted");
+    assert!(replay::is_me("Ann") && !replay::is_me("Bob"));
+    ev_client::set_user("");
+}
+
+#[test]
 fn live_turn_endings_do_not_enter_replay() {
     let app = test_app();
     let mut ui = test_ui(&app);

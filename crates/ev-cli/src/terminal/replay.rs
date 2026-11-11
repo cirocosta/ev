@@ -194,9 +194,15 @@ mod tests {
     }
 }
 
+/// Whether `name` is the person at this terminal, who needs no echo of
+/// what they did themselves.
+pub(crate) fn is_me(name: &str) -> bool {
+    ev_client::user().as_deref() == Some(name)
+}
+
 /// How a turn that did not finish ended; an interrupt has no error to name.
 pub(crate) fn turn_outcome(end: &ev_protocol::TurnEnd) -> String {
-    if let Some(by) = &end.by {
+    if let Some(by) = end.by.as_ref().filter(|by| !is_me(&by.name)) {
         format!("turn {} by {}", end.status, by.name)
     } else if end.error.is_empty() {
         format!("turn {}", end.status)
