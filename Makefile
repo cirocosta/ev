@@ -1,6 +1,6 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
-	install dev-install local-app-install signing-setup workers server-perf server-scale \
+	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test dictation-e2e
 
 BINDIR ?= $(HOME)/.cargo/bin
@@ -126,6 +126,14 @@ view-perf-baseline:
 server-perf server-scale: export EV_PERF_DIR ?= $(abspath $(CARGO_TARGET_DIR))/perf-scratch
 server-perf:
 	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_ --skip bench_server_scale
+
+# server-perf of BASE (default main) against the working tree: builds both in
+# release mode (a second target directory of several GB under
+# $(CARGO_TARGET_DIR)/perf-compare) and runs ROUNDS rounds (default 3), minutes
+# each. Reports slower rows and changed allocation, sync, and system call
+# counts. Other settings: CASE, CPUS, LOAD, WAIT, WARN, REGRESS, ALL.
+server-perf-compare:
+	python3 -B scripts/perf_compare.py
 
 # many loaded sessions and concurrent subagent turns in one Manager; slower
 # (about 2 minutes) and disk bound, so separate from server-perf.

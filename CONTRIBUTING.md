@@ -142,6 +142,11 @@ guides or navigation. This optional check needs uv and Python
 and heading links. It does not fetch link targets. The first run may download
 the parser dependency.
 
+Run `make server-perf-compare BASE=<rev>` after changing a server hot path. It
+builds `<rev>` and the working tree, runs `make server-perf` on both, and flags
+slower rows and changed allocation, sync, and system call counts. Its result is
+advice: times move with machine load, so repeat a flagged row before acting.
+
 ```sh
 make fmt check test
 make test-short
