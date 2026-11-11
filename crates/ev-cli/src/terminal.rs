@@ -876,27 +876,17 @@ impl<'a> Ui<'a> {
             }
             "decision" => {
                 self.approval = None;
-                // with several people here, say who settled what all saw.
-                if let Some(decision) = event.decision.as_deref()
-                    && let Some(author) = decision.author.as_ref().filter(|_| self.live)
-                {
-                    let verb = if decision.approved {
-                        "approved"
-                    } else {
-                        "denied"
-                    };
-                    self.print(&format!("ev: {verb} by {}", author.name))?;
-                }
+                let decision = event.decision.as_deref();
+                let verb =
+                    |d: &ev_protocol::Decision| if d.approved { "approved" } else { "denied" };
+                self.settled(decision.map(verb), decision.and_then(|d| d.author.as_ref()))?;
             }
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
                 self.question = None;
                 self.replies.clear();
-                if let Some(answer) = event.answer.as_deref()
-                    && let Some(author) = answer.author.as_ref().filter(|_| self.live)
-                {
-                    self.print(&format!("ev: answered by {}", author.name))?;
-                }
+                let author = event.answer.as_deref().and_then(|a| a.author.as_ref());
+                self.settled(Some("answered"), author)?;
             }
             ev_protocol::TYPE_CHILD_ACTIVITY => {
                 if self.live
@@ -973,6 +963,14 @@ impl<'a> Ui<'a> {
             }
         }
         Ok(())
+    }
+
+    /// With several people here, says who settled what all of them saw.
+    fn settled(&self, verb: Option<&str>, author: Option<&ev_protocol::Author>) -> Result<()> {
+        match (verb, author.filter(|_| self.live)) {
+            (Some(verb), Some(author)) => self.print(&format!("ev: {verb} by {}", author.name)),
+            _ => Ok(()),
+        }
     }
 
     fn turn_ended(&mut self, ended: Option<ev_protocol::TurnEnd>) -> Result<()> {
