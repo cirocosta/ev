@@ -199,10 +199,11 @@ past that, so a full session can still end its turn cleanly.
 
 The server always times two things and serves them at
 `GET /v1/server/timing`: `journal_sync`, the duration of each journal
-sync, and `lock_wait`, the time threads blocked on a contended lock in
-the session code, most often a session's own. Each histogram has 24
-buckets that double from 1 us: `counts` holds one per bucket, and
-`upper_ns` the exclusive upper edge of every bucket but the last, which
+sync, and `lock_wait`, the time threads blocked on a contended lock
+taken through the session crate's `lock` helper, which includes each
+session's own. Each histogram has 24 buckets that double from 1 us:
+`counts` holds one per bucket, and `upper_ns` the exclusive upper edge of
+every bucket but the last, which
 starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
 inside a timed wait, or syncs made outside the journal, such as blobs
 and stores.
@@ -212,7 +213,8 @@ journal, lock waits and the rest, per loaded session and in total since
 the server started. The split cannot see work a turn hands to other
 threads, such as parallel reads, code-mode readers, the shell waiter and
 request handlers: that time goes to the regime the turn thread is in
-while it waits. A subagent wait inside a tool call counts as tools.
+while it waits. A subagent wait inside a tool call counts as tools. Model
+time includes the hosted Claude Code runtime's run.
 
 ## The life of a turn
 
@@ -252,13 +254,15 @@ sequenceDiagram
    state, writes and syncs the line, applies the prepared event, and then
    publishes it. If the fold refuses the event, nothing is written.
 4. **Turn start.** `Session::submit` then calls `start_turn` in
-   [runtime.rs](../crates/ev-session/src/runtime.rs). When no turn runs,
-   it appends `turn.start` and the queued input as a user `message` in
-   one write, then starts a worker thread for the turn and releases the
-   mutex. The handler then answers `{"seq": N}`, the session's last
-   `seq` at that moment: after the opening records for an idle session,
-   after `input` alone when a turn already runs. The answer means the
-   input is accepted, not that the turn ran.
+   [runtime.rs](../crates/ev-session/src/runtime.rs). It starts nothing
+   when a turn runs, the session is closed, stopping, saving, or broken,
+   compaction is paused, or nothing is queued to run. Otherwise it
+   appends `turn.start` and the queued input as a user `message` in one
+   write, starts a worker thread for the turn, and releases the mutex.
+   The handler then reads the session's last `seq` and answers
+   `{"seq": N}`. N is at least the `seq` of the input's record, and may
+   include records that the turn thread or other clients appended since.
+   The answer means the input is accepted, not that the turn ran.
 5. **Model loop.** `run_loop` runs on the worker, outside the mutex. Each
    round delivers steering input, builds the request from the state,
    compacts the conversation when it nears the model's context window
