@@ -130,8 +130,11 @@ server-perf:
 # server-perf of BASE (default main) against the working tree: builds both in
 # release mode (a second target directory of several GB under
 # $(CARGO_TARGET_DIR)/perf-compare) and runs ROUNDS rounds (default 3), minutes
-# each. Reports slower rows and changed allocation, sync, and system call
-# counts. Other settings: CASE, CPUS, LOAD, WAIT, WARN, REGRESS, ALL.
+# each. Reports slower, warn, noisy, and faster rows, changed allocation
+# counts, and sync, system call, and context switch counts from one extra run
+# when both sides report them. A noisy row is one whose median rose but whose
+# minimum did not: rerun it before trusting either reading. Other settings:
+# CASE, CPUS, LOAD, WAIT, WARN, REGRESS, ALL.
 server-perf-compare:
 	python3 -B scripts/perf_compare.py
 

@@ -2,7 +2,7 @@
 
 import unittest
 
-from perf_compare import combine, compare, parse_bench
+from perf_compare import combine, compare, parse_bench, render, unreported
 
 
 def row(ns, ns_min=None, **counts):
@@ -18,6 +18,10 @@ def row(ns, ns_min=None, **counts):
 def flags(base, head):
     (result,) = compare(combine([[base]]), combine([[head]]))
     return result[4]
+
+
+def summary(rows):
+    return render(rows, False).splitlines()[-1]
 
 
 class PerfCompare(unittest.TestCase):
@@ -54,17 +58,40 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual(flags(row(100, allocs_per_event=31.6), jitter), [])
 
     def test_switches_alone_do_not_mark_a_row(self):
-        base, head = row(100, switches_per_event=1.0), row(100, switches_per_event=3.0)
-        (result,) = compare(combine([[base]]), combine([[head]]))
+        base = combine([[row(100)]], [row(1, switches_per_event=1.0)])
+        head = combine([[row(100)]], [row(1, switches_per_event=3.0)])
+        (result,) = compare(base, head)
         self.assertEqual(result[4], ["(switches_per_event 1 -> 3)"])
         self.assertEqual(result[5], "")
+        self.assertIn(" 0 with count changes", summary([result]))
 
-    def test_missing_count_is_not_flagged(self):
-        self.assertEqual(flags(row(100), row(100, syncs_per_event=2.0)), [])
+    def test_summary_counts_marked_count_changes(self):
+        base, head = row(100, allocs_per_event=1.0), row(100, allocs_per_event=2.0)
+        rows = compare(combine([[base]]), combine([[head]]))
+        self.assertIn(" 1 with count changes", summary(rows))
+
+    def test_system_counts_come_from_the_counts_run(self):
+        timed = [row(10, syncs_per_event=9.0, allocs_per_event=1.0)]
+        counted = [row(99, syncs_per_event=2.0, allocs_per_event=7.0)]
+        got = combine([timed], counted)[("w", "c")]
+        want = (10, 2.0, 1.0)
+        self.assertEqual(
+            (got["ns"], got["syncs_per_event"], got["allocs_per_event"]), want
+        )
+
+    def test_absent_count_is_reported_and_not_flagged(self):
+        base = combine([[row(100, allocs_per_event=1.0)]])
+        head = combine([[row(100)]], [row(1, syncs_per_event=2.0)])
+        self.assertIn("syncs_per_event", unreported(base))
+        self.assertNotIn("syncs_per_event", unreported(head))
+        self.assertEqual(compare(base, head)[0][4], [])
 
     def test_row_on_one_side(self):
         (result,) = compare(combine([[row(100)]]), {})
         self.assertEqual((result[4], result[5]), (["only in base"], "only"))
+        (result,) = compare({}, combine([[row(100)]]))
+        self.assertEqual((result[4], result[5]), (["only in head"], "only"))
+        self.assertIn("0 compared", summary([result]))
 
 
 if __name__ == "__main__":
