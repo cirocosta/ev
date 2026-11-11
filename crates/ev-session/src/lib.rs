@@ -32,7 +32,7 @@ mod read_budget;
 mod runtime;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
-pub mod timing;
+mod timing;
 mod unload;
 mod voice;
 mod volumes;
@@ -1189,18 +1189,19 @@ impl Manager {
     /// The timing histograms, process totals and each loaded session's
     /// turn-thread time by regime. No session's own lock is taken.
     pub fn timing(&self) -> ev_protocol::timing::Timing {
-        let loaded: Vec<_> = lock(&self.sessions)
-            .iter()
-            .map(|(id, session)| (id.clone(), session.timing.clone()))
-            .collect();
+        // an id is cloned only for a session that has charged time.
         let mut timing = timing::snapshot();
-        timing.sessions = loaded
-            .into_iter()
-            .map(|(id, slots)| ev_protocol::timing::SessionTiming {
-                id,
-                turn: slots.read(),
+        timing.sessions = lock(&self.sessions)
+            .iter()
+            .filter_map(|(id, session)| {
+                let turn = session.timing.read();
+                (turn != ev_protocol::timing::Regimes::default()).then(|| {
+                    ev_protocol::timing::SessionTiming {
+                        id: id.clone(),
+                        turn,
+                    }
+                })
             })
-            .filter(|row| row.turn != ev_protocol::timing::Regimes::default())
             .collect();
         timing.sessions.sort_by(|a, b| a.id.cmp(&b.id));
         timing

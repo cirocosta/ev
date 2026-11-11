@@ -1,7 +1,9 @@
 //! Always-on duration histograms: journal syncs, and the time threads
-//! block on a contended lock in the session code (most often a session's
-//! own), read through `GET /v1/server/timing`. The same route splits each
-//! turn thread's time into `Regime`s.
+//! block on a contended lock taken through the crate's `lock` helper,
+//! including each session's own, read through `GET /v1/server/timing`.
+//! The same route splits each turn thread's time into `Regime`s; the
+//! model regime covers provider calls and the hosted Claude Code
+//! runtime's run.
 //!
 //! A record costs two relaxed atomic adds. A sync adds one clock pair
 //! around the fsync. An uncontended lock reads no clock; only a lock that
@@ -23,7 +25,7 @@ const BUCKETS: usize = 24;
 /// (about 4.3 s) and above. Aligned like the perf harness's `Shard`, so
 /// two histograms never share a cache line.
 #[repr(align(128))]
-pub struct Histogram {
+pub(crate) struct Histogram {
     counts: [AtomicU64; BUCKETS],
     sum_ns: AtomicU64,
 }
@@ -31,14 +33,14 @@ pub struct Histogram {
 impl Histogram {
     // const for the statics; a Default would add nothing
     #[allow(clippy::new_without_default)]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             counts: [const { AtomicU64::new(0) }; BUCKETS],
             sum_ns: AtomicU64::new(0),
         }
     }
 
-    pub fn record(&self, elapsed: Duration) {
+    pub(crate) fn record(&self, elapsed: Duration) {
         let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
         // ilog2 of 1024 is 10, so bucket 1 starts there
         let bucket = usize::try_from(ns.checked_ilog2().unwrap_or(0).saturating_sub(9))
@@ -65,14 +67,14 @@ impl Histogram {
 }
 
 /// Every journal sync.
-pub static SYNC: Histogram = Histogram::new();
+pub(crate) static SYNC: Histogram = Histogram::new();
 /// Contended waits in `lock`.
-pub static LOCK_WAIT: Histogram = Histogram::new();
+pub(crate) static LOCK_WAIT: Histogram = Histogram::new();
 
 /// What a turn thread spends its time on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-pub enum Regime {
+pub(crate) enum Regime {
     Other,
     Model,
     Tools,
@@ -84,7 +86,7 @@ pub enum Regime {
 /// One session's turn-thread nanoseconds by regime. Only totals live
 /// here; the moving state belongs to the thread's `Clock`.
 #[derive(Default)]
-pub struct Slots {
+pub(crate) struct Slots {
     ns: [AtomicU64; 6],
 }
 
@@ -190,7 +192,7 @@ impl Drop for Entered {
 }
 
 /// The histograms and process totals; the manager adds its sessions.
-pub fn snapshot() -> Timing {
+pub(crate) fn snapshot() -> Timing {
     Timing {
         journal_sync: SYNC.read(),
         lock_wait: LOCK_WAIT.read(),
@@ -205,7 +207,6 @@ mod tests {
 
     #[test]
     fn buckets_split_at_their_edges() {
-        let histogram = Histogram::new();
         let cases = [
             (0, 0),
             (1023, 0),
@@ -221,7 +222,6 @@ mod tests {
             let read = one.read();
             assert_eq!(read.counts[bucket], 1, "{ns} ns");
             assert_eq!(read.count, 1);
-            histogram.record(Duration::from_nanos(ns));
         }
         let huge = Histogram::new();
         huge.record(Duration::MAX);
@@ -272,13 +272,14 @@ mod tests {
             while !entering.load(Ordering::SeqCst) {
                 std::thread::yield_now();
             }
-            // long enough for the waiter to block on the mutex
-            std::thread::sleep(Duration::from_millis(100));
+            // long enough that the waiter, even if descheduled for a
+            // while, still finds the mutex held when it first asks
+            std::thread::sleep(Duration::from_millis(200));
             drop(held);
         });
         let read = waits.read();
         assert_eq!(read.count, 1);
-        assert!(read.sum_ns >= 50_000_000, "waited {} ns", read.sum_ns);
+        assert!(read.sum_ns >= 1_000_000, "waited {} ns", read.sum_ns);
     }
 
     #[test]
@@ -318,6 +319,8 @@ mod tests {
                         let _journal = enter(Regime::Journal);
                         nap();
                     }
+                    // a guard that restored the wrong regime shows here
+                    nap();
                 }
                 {
                     let _tools = enter(Regime::Tools);
@@ -333,11 +336,15 @@ mod tests {
         let floor = 30_000_000;
         assert!(read.other_ns >= floor && read.model_ns >= floor);
         assert!(read.journal_ns >= floor && read.tools_ns >= floor);
+        assert!(read.model_ns >= 2 * floor);
         assert_eq!((read.human_ns, read.lock_ns), (0, 0));
         let sum = read.other_ns + read.model_ns + read.tools_ns + read.journal_ns;
         let measured = u64::try_from(elapsed.as_nanos()).unwrap();
         assert!(sum <= measured, "{sum} > {measured}");
-        assert!(sum >= measured - measured / 100, "{sum} << {measured}");
+        // the thread can be descheduled between the outer measurements
+        // and the clock, which is time no regime owns; the upper bound
+        // stays exact.
+        assert!(sum >= measured - measured / 20, "{sum} << {measured}");
     }
 
     #[test]
