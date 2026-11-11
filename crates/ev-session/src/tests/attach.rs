@@ -79,7 +79,7 @@ fn follow(
         followed.attaches += 1;
         match attached {
             Attached::Live(subscription) => {
-                followed.replay(&subscription.replay, subscription.next);
+                followed.replay(&subscription.replay.concat(), subscription.next);
                 if stopping {
                     return followed;
                 }
@@ -142,7 +142,7 @@ fn a_viewer_reads_a_settled_session_without_loading_it() {
     let Attached::Live(live) = manager.attach(&id, dormant.next).unwrap() else {
         panic!("a loaded session attached dormant");
     };
-    assert_eq!(lines(&live.replay).len(), 1);
+    assert_eq!(lines(&live.replay.concat()).len(), 1);
     assert_eq!(live.next, dormant.next + 1);
     // the viewer does not keep it loaded; the unload ends its queue.
     drop(session);
@@ -177,7 +177,7 @@ fn an_unsettled_session_loads_and_recovers_on_attach() {
     let Attached::Live(live) = restarted.attach(&id, 0).unwrap() else {
         panic!("an unsettled session attached dormant");
     };
-    let replayed: Vec<Value> = lines(&live.replay)
+    let replayed: Vec<Value> = lines(&live.replay.concat())
         .iter()
         .map(|line| serde_json::from_slice(line).unwrap())
         .collect();
@@ -462,7 +462,7 @@ fn a_load_in_either_attach_window_reaches_the_viewer_once() {
         };
         let mut followed = Followed::default();
         followed.replay(&first.replay, first.next);
-        followed.replay(&live.replay, live.next);
+        followed.replay(&live.replay.concat(), live.next);
         assert_eq!(
             followed.records,
             lines(&fs::read(manager.path(&id)).unwrap()),

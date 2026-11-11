@@ -500,8 +500,8 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
     // replay forwards the journal's own bytes after the cursor.
     let id = text(&session.info(), "id").to_owned();
     let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
-    assert!(journal.ends_with(&subscription.replay));
-    assert!(journal.len() > subscription.replay.len());
+    assert!(journal.ends_with(&subscription.replay.concat()));
+    assert!(journal.len() > subscription.replay.concat().len());
     let replay = subscription.take_replay().unwrap();
     assert_eq!(replay[0]["future"]["nested"][1]["retained"], true);
     drop(subscription);
@@ -525,11 +525,14 @@ fn subscribe_replays_retained_lines_without_reading_the_journal() {
         .map(|byte| if *byte == b'\n' { b'\n' } else { b' ' })
         .collect();
     fs::write(&path, &blank).unwrap();
-    assert_eq!(session.subscribe(0).unwrap().replay, journal);
-    assert_eq!(session.subscribe(1).unwrap().replay, journal[first..]);
+    assert_eq!(session.subscribe(0).unwrap().replay.concat(), journal);
+    assert_eq!(
+        session.subscribe(1).unwrap().replay.concat(),
+        journal[first..]
+    );
     let lines = memchr::memchr_iter(b'\n', &journal).count() as u64;
     let end = session.subscribe(lines).unwrap();
-    assert_eq!(end.replay, b"");
+    assert_eq!(end.replay.concat(), b"");
     assert_eq!(end.next, lines);
     let error = session.subscribe(lines + 1).err().unwrap();
     assert_eq!(error.code, ErrorCode::Cursor);
@@ -566,7 +569,10 @@ fn subscribing_to_a_closed_session_does_not_claim_it() {
     assert_eq!(session.claim("other").unwrap_err().code, ErrorCode::Closed);
     let subscription = session.subscribe(0).unwrap();
     // it still replays, and the controller stays as it was.
-    assert_eq!(subscription.replay, fs::read(manager.path(&id)).unwrap());
+    assert_eq!(
+        subscription.replay.concat(),
+        fs::read(manager.path(&id)).unwrap()
+    );
     assert_eq!(subscription.live["live"]["controller"], "owner");
     assert_eq!(session.info()["controller"], "owner");
     drop(subscription);

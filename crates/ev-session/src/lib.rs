@@ -1368,8 +1368,9 @@ impl Subscriber {
 }
 pub struct Subscription {
     /// Durable records after the cursor as journaled, one JSON line each.
-    /// Streams forward these bytes without decoding them.
-    pub replay: Vec<u8>,
+    /// The lines share the journal's buffers, so nothing is copied until a
+    /// piece is sent; streams forward them without decoding them.
+    pub replay: Vec<bytes::Bytes>,
     /// The cursor after `replay`: the number of durable records then.
     pub next: u64,
     pub live: Value,
@@ -1384,8 +1385,7 @@ impl Subscription {
     /// Decode and take the replayed records.
     pub fn take_replay(&mut self) -> Result<Vec<Value>> {
         std::mem::take(&mut self.replay)
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
+            .iter()
             .map(|line| serde_json::from_slice(line).map_err(Into::into))
             .collect()
     }
@@ -1611,8 +1611,7 @@ impl Session {
                 "the session log is shorter than the client's; attach again",
             ));
         }
-        // the retained lines share their buffers; joining them waits until
-        // the lock is released.
+        // the retained lines share their buffers, so cloning them is cheap.
         let replay = owner.journal.lines()
             [usize::try_from(after).expect("validated replay cursor")..]
             .to_vec();
@@ -1629,7 +1628,7 @@ impl Session {
         let next = owner.journal.len() as u64;
         drop(owner);
         Ok(Subscription {
-            replay: replay.concat(),
+            replay,
             next,
             live,
             receiver,

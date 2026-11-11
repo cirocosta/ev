@@ -116,7 +116,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                     subscription.next,
                 ),
                 ev_session::Attached::Dormant(dormant) => (
-                    std::mem::take(&mut dormant.replay),
+                    vec![Bytes::from(std::mem::take(&mut dormant.replay))],
                     &dormant.live,
                     dormant.next,
                 ),
@@ -190,25 +190,88 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
 }
-/// Send journaled `replay` bytes as they are, then the `live` frame.
+/// Send journaled `replay` pieces as they are, then the `live` frame.
 async fn send_replay(
     sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
-    replay: Vec<u8>,
+    replay: Vec<Bytes>,
     live: &Value,
 ) -> bool {
-    let mut replay = Bytes::from(replay);
-    while replay.len() > 64 << 10 {
-        if !send_bytes(sender, replay.split_to(64 << 10)).await {
-            return false;
-        }
-    }
     let Ok(live) = line(live) else {
         return false;
     };
-    let mut buffer = Vec::with_capacity(replay.len() + live.len());
-    buffer.extend_from_slice(&replay);
-    buffer.extend_from_slice(&live);
-    send(sender, buffer).await
+    for chunk in ReplayChunks::new(replay, live) {
+        if !send_bytes(sender, chunk).await {
+            return false;
+        }
+    }
+    true
+}
+/// The HTTP chunks of the joined replay pieces: 64 KiB while more than that
+/// remains, then the rest with the live line. Pieces are copied only into
+/// the one chunk being filled, and a whole 64 KiB of a piece is not copied.
+struct ReplayChunks {
+    pieces: std::vec::IntoIter<Bytes>,
+    piece: Bytes,
+    /// replay bytes not yet sent, including those in `buffer`.
+    left: usize,
+    buffer: Vec<u8>,
+    live: Option<Vec<u8>>,
+}
+impl ReplayChunks {
+    const CHUNK: usize = 64 << 10;
+
+    fn new(pieces: Vec<Bytes>, live: Vec<u8>) -> Self {
+        Self {
+            left: pieces.iter().map(Bytes::len).sum(),
+            pieces: pieces.into_iter(),
+            piece: Bytes::new(),
+            buffer: Vec::new(),
+            live: Some(live),
+        }
+    }
+}
+impl Iterator for ReplayChunks {
+    type Item = Bytes;
+
+    fn next(&mut self) -> Option<Bytes> {
+        let live = self.live.as_ref()?;
+        loop {
+            if self.piece.is_empty() {
+                let Some(piece) = self.pieces.next() else {
+                    break;
+                };
+                self.piece = piece;
+                continue;
+            }
+            // the buffer is empty whenever a chunk is due, so at the tail it
+            // holds only tail bytes.
+            let due = self.left > Self::CHUNK;
+            if due && self.buffer.is_empty() && self.piece.len() >= Self::CHUNK {
+                self.left -= Self::CHUNK;
+                return Some(self.piece.split_to(Self::CHUNK));
+            }
+            let take = if due {
+                (Self::CHUNK - self.buffer.len()).min(self.piece.len())
+            } else {
+                self.piece.len()
+            };
+            if self.buffer.is_empty() {
+                self.buffer.reserve_exact(if due {
+                    Self::CHUNK
+                } else {
+                    self.left + live.len()
+                });
+            }
+            self.buffer.extend_from_slice(&self.piece.split_to(take));
+            if due && self.buffer.len() == Self::CHUNK {
+                self.left -= Self::CHUNK;
+                return Some(Bytes::from(std::mem::take(&mut self.buffer)));
+            }
+        }
+        let live = self.live.take()?;
+        self.buffer.extend_from_slice(&live);
+        Some(Bytes::from(std::mem::take(&mut self.buffer)))
+    }
 }
 /// `first` and the frames already waiting after it, as `coalesce` joins
 /// them, moving `next` past each record; and whether every record followed
