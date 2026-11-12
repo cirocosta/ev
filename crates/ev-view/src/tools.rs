@@ -54,13 +54,14 @@ pub enum Delivery {
     Accepted,
     /// Some addresses were accepted and others were not.
     Mixed,
-    /// The call addressed recipients, and none accepted.
+    /// Every address the call made was refused.
     Rejected,
     /// The call never ran.
     NotSent,
     /// No result yet.
     Pending,
-    /// A result that carries no usable receipt, or an interrupted one.
+    /// A result that carries no usable receipt, an interrupted one, or one
+    /// with no acceptance where some outcome is not a refusal.
     Unknown,
 }
 
@@ -422,6 +423,8 @@ struct Receipts {
     /// Addresses the call named, or the receipts themselves when it named none.
     addressed: usize,
     accepted: usize,
+    /// Explicit refusals; an `unknown` receipt may still have been recorded.
+    rejected: usize,
     reported: usize,
 }
 
@@ -429,6 +432,11 @@ impl Receipts {
     /// Every address the call made was accepted, with no receipt left over.
     fn accepted_all(&self) -> bool {
         self.accepted == self.addressed && self.reported == self.addressed
+    }
+
+    /// Every address the call made was refused, with no receipt left over.
+    fn rejected_all(&self) -> bool {
+        self.rejected == self.addressed && self.reported == self.addressed
     }
 }
 
@@ -442,12 +450,15 @@ fn receipts(call: &ToolCall, result: &ToolResult) -> Option<Receipts> {
     if reported.is_empty() {
         return None;
     }
-    let accepted = reported
-        .iter()
-        .filter(|receipt| {
-            receipt.get("status").and_then(serde_json::Value::as_str) == Some("accepted")
-        })
-        .count();
+    let count = |status: &str| {
+        reported
+            .iter()
+            .filter(|receipt| {
+                receipt.get("status").and_then(serde_json::Value::as_str) == Some(status)
+            })
+            .count()
+    };
+    let (accepted, rejected) = (count("accepted"), count("rejected"));
     // without a recipients list, the receipts are what was addressed.
     let addressed = call
         .arguments
@@ -457,6 +468,7 @@ fn receipts(call: &ToolCall, result: &ToolResult) -> Option<Receipts> {
     Some(Receipts {
         addressed,
         accepted,
+        rejected,
         reported: reported.len(),
     })
 }
@@ -474,7 +486,8 @@ pub fn delivery(call: &ToolCall, result: Option<&ToolResult>) -> Option<Delivery
         Some(result) if result.interrupted => Delivery::Unknown,
         Some(result) => match receipts(call, result) {
             Some(counted) if !result.failed && counted.accepted_all() => Delivery::Accepted,
-            Some(counted) if counted.accepted == 0 => Delivery::Rejected,
+            Some(counted) if counted.rejected_all() => Delivery::Rejected,
+            Some(counted) if counted.accepted == 0 => Delivery::Unknown,
             Some(_) => Delivery::Mixed,
             None => Delivery::Unknown,
         },
@@ -1558,6 +1571,22 @@ mod tests {
         );
         let lost = result("response lost", true);
         assert_eq!(delivery(&send, Some(&lost)).unwrap().label(), "Unknown");
+        let unconfirmed = result(r#"{"receipts":[{"status":"unknown"}]}"#, true);
+        assert_eq!(
+            delivery(&send, Some(&unconfirmed)).unwrap().label(),
+            "Unknown",
+            "an unknown receipt may have been recorded, so it is not a refusal"
+        );
+        let refused_and_unconfirmed = result(
+            r#"{"receipts":[{"status":"rejected"},{"status":"unknown"}]}"#,
+            true,
+        );
+        assert_eq!(
+            delivery(&two, Some(&refused_and_unconfirmed))
+                .unwrap()
+                .label(),
+            "Unknown"
+        );
         let agent = call("subagent", json!({"session":"a".repeat(32)}));
         assert_eq!(
             delivery(&agent, Some(&accepted)),
