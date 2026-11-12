@@ -261,14 +261,36 @@ impl Root {
             owner: owner.clone(),
             id: id.clone(),
         };
-        cx.spawn(async move |root,cx| {
-            let close_id=id.clone();
-            let result=cx.background_executor().spawn(async move {client.close_terminal(&close_id)}).await;
-            let _=root.update(cx,|root,cx|match result {
-                Ok(())=>root.finish_terminal_close(&surface,cx),
-                Err(error)=>root.report("failed","Terminal close uncertain",format!("{id}: {error}; the tab remains available. Close again to retry this idempotent operation."),cx),
-            });
-        }).detach();
+        // The tab goes first and the request follows. Nothing the reader sees
+        // waits on the server's answer, and that answer can take a while: the
+        // server joins the shell's owner thread before replying, which runs the
+        // kill escalation and waits out a shell that is still writing output.
+        self.finish_terminal_close(&surface, cx);
+        cx.spawn(async move |root, cx| {
+            let close_id = id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match client.close_terminal(&close_id) {
+                        // deleting a terminal is idempotent, so one retry covers
+                        // a dropped connection or a refused request
+                        Err(error) if error.transient() => client.close_terminal(&close_id),
+                        other => other,
+                    }
+                })
+                .await;
+            if let Err(error) = result {
+                let _ = root.update(cx, |root, cx| {
+                    root.report(
+                        "failed",
+                        "Terminal closed locally",
+                        format!("{id}: {error}; the server may still hold this terminal."),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Forget unmounted presentations. This only detaches their connections.
