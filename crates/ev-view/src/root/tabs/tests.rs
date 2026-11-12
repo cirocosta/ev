@@ -887,7 +887,7 @@ fn signal_exit_keeps_terminal_open() {
 }
 
 #[test]
-fn closing_terminal_waits_for_server_before_keyboard_focus_returns() {
+fn closing_terminal_removes_the_tab_before_the_server_answers() {
     let mut cx = TestAppContext::single();
     let root = tabs_root(&mut cx, 5..6);
     root.update(&mut cx, |root, cx| {
@@ -897,29 +897,28 @@ fn closing_terminal_waits_for_server_before_keyboard_focus_returns() {
         root.activate_surface(&surface, cx);
         root.composer_focus = None;
         root.close_surface(&surface, cx);
-        assert_eq!(
-            root.workbench.focused,
-            Some(surface.clone()),
-            "pending close retains its identity"
+        // the close request is in flight; the reader does not wait for it
+        assert!(
+            !root.workbench.contains(&surface),
+            "the tab goes as soon as the reader closes it"
+        );
+        assert_eq!(root.workbench.focused, Some(Surface::Session(key)));
+        assert!(
+            root.composer_focus.is_some(),
+            "keyboard focus returns to the composer without a round trip"
         );
     });
     cx.run_until_parked();
-    root.update(&mut cx, |root, cx| {
+    root.update(&mut cx, |root, _cx| {
         let key = ("mac".into(), format!("{:032x}", 5));
         let surface = Surface::Terminal {
             owner: key.clone(),
             id: "b".repeat(32),
         };
         assert!(
-            root.workbench.contains(&surface),
-            "fixture close failed; tab must remain retryable"
+            !root.workbench.contains(&surface),
+            "a failed request must not resurrect the tab"
         );
-        root.finish_terminal_close(&surface, cx);
         assert_eq!(root.workbench.focused, Some(Surface::Session(key)));
-        assert_eq!(
-            root.composer_focus,
-            root.session.as_ref().map(ev_gui::Entity::entity_id)
-        );
-        assert!(root.composer_focus.is_some());
     });
 }
