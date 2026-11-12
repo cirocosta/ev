@@ -71,3 +71,54 @@ fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppCo
     cx.redraw();
     assert!(cx.debug_bounds("peer-sent-body").is_none());
 }
+
+#[ev_gui::test]
+fn a_received_note_renders_and_links_its_sender(cx: &mut TestAppContext) {
+    let session = cx.new(|cx| crate::session::closed_view("local", "owner", cx));
+    let sender = "b".repeat(32);
+    let item = Item::Note(ev_protocol::Note::PeerMail {
+        time: chrono::Utc::now().fixed_offset(),
+        mail: Box::new(ev_protocol::peer::Mail {
+            id: "mail".into(),
+            key: "key".into(),
+            from: ev_protocol::peer::PeerAddress {
+                machine: "remote".into(),
+                session: sender.clone(),
+            },
+            to: ev_protocol::peer::PeerAddress {
+                session: "owner".into(),
+                ..Default::default()
+            },
+            text: "The build finished.".into(),
+            evidence: Vec::new(),
+        }),
+        delivered: true,
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Note {
+        session: session.clone(),
+        item,
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("peer-mail-note").is_some(),
+        "the note renders"
+    );
+    let link = cx
+        .debug_bounds("activity-child-name")
+        .expect("the sender is a session link");
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = opened.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&session, move |_, event: &super::super::OpenSession, _| {
+            events
+                .borrow_mut()
+                .push((event.machine.clone(), event.session.clone()));
+        })
+    });
+    cx.simulate_click(link.center(), ev_gui::Modifiers::default());
+    assert_eq!(
+        opened.borrow().as_slice(),
+        &[("remote".to_string(), sender)],
+        "a note's sender opens on its own machine"
+    );
+}

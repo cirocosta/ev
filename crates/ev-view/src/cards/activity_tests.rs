@@ -297,10 +297,12 @@ impl Render for NoteNavigation {
         note.call.arguments = self.arguments.clone();
         note.result.as_mut().unwrap().text = r#"{"receipts":[{"status":"accepted"}]}"#.into();
         let summary = tools::coordination_summary(&note.call, note.result.as_ref());
+        let delivery = tools::delivery(&note.call, note.result.as_ref());
         div().w(px(600.)).child(peer_sent(
             key(0),
             &note,
             summary.as_deref().unwrap_or_default(),
+            delivery.unwrap_or(tools::Delivery::Unknown),
             &self.machine,
             false,
             &self.view,
@@ -402,10 +404,12 @@ impl Render for SentNote {
             "text": "Please review the layout change. ".repeat(30),
         });
         let summary = tools::coordination_summary(&tool.call, tool.result.as_ref());
+        let delivery = tools::delivery(&tool.call, tool.result.as_ref());
         div().w(px(self.width)).child(peer_sent(
             key(0),
             &tool,
             summary.as_deref().unwrap_or_default(),
+            delivery.unwrap_or(tools::Delivery::Unknown),
             "local",
             self.expanded,
             &self.view,
