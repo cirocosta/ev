@@ -46,6 +46,37 @@ impl Status {
     }
 }
 
+/// What a session note's delivery receipts confirm. A note reports what the
+/// peer accepted, never what the recipient read or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Every address the call made was accepted.
+    Accepted,
+    /// Some addresses were accepted and others were not.
+    Mixed,
+    /// The call addressed recipients, and none accepted.
+    Rejected,
+    /// The call never ran.
+    NotSent,
+    /// No result yet.
+    Pending,
+    /// A result that carries no usable receipt, or an interrupted one.
+    Unknown,
+}
+
+impl Delivery {
+    pub fn label(self) -> &'static str {
+        match self {
+            Delivery::Accepted => "Accepted",
+            Delivery::Mixed => "Mixed",
+            Delivery::Rejected => "Rejected",
+            Delivery::NotSent => "Not sent",
+            Delivery::Pending => "Pending",
+            Delivery::Unknown => "Unknown",
+        }
+    }
+}
+
 /// What an expanded card shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
@@ -385,32 +416,91 @@ fn recipient_hint(call: &ToolCall) -> String {
     }
 }
 
+/// What a send result's receipts say, counted against the addresses the call
+/// made. `None` when the result carries no readable receipt.
+struct Receipts {
+    /// Addresses the call named, or the receipts themselves when it named none.
+    addressed: usize,
+    accepted: usize,
+    reported: usize,
+}
+
+impl Receipts {
+    /// Every address the call made was accepted, with no receipt left over.
+    fn accepted_all(&self) -> bool {
+        self.accepted == self.addressed && self.reported == self.addressed
+    }
+}
+
+fn receipts(call: &ToolCall, result: &ToolResult) -> Option<Receipts> {
+    let value = (result.text.len() <= PARSE_BYTES)
+        .then(|| serde_json::from_str::<serde_json::Value>(&result.text).ok())
+        .flatten()?;
+    let reported = value
+        .get("receipts")
+        .and_then(serde_json::Value::as_array)?;
+    if reported.is_empty() {
+        return None;
+    }
+    let accepted = reported
+        .iter()
+        .filter(|receipt| {
+            receipt.get("status").and_then(serde_json::Value::as_str) == Some("accepted")
+        })
+        .count();
+    // without a recipients list, the receipts are what was addressed.
+    let addressed = call
+        .arguments
+        .get("recipients")
+        .and_then(serde_json::Value::as_array)
+        .map_or(reported.len(), Vec::len);
+    Some(Receipts {
+        addressed,
+        accepted,
+        reported: reported.len(),
+    })
+}
+
+/// What a note's delivery confirms, for the word beside its row. Only a send
+/// has one: its cards read the receipts rather than the sentence that
+/// renders them.
+pub fn delivery(call: &ToolCall, result: Option<&ToolResult>) -> Option<Delivery> {
+    if call.name != "session_send" {
+        return None;
+    }
+    Some(match result {
+        None => Delivery::Pending,
+        Some(result) if result.skipped => Delivery::NotSent,
+        Some(result) if result.interrupted => Delivery::Unknown,
+        Some(result) => match receipts(call, result) {
+            Some(counted) if !result.failed && counted.accepted_all() => Delivery::Accepted,
+            Some(counted) if counted.accepted == 0 => Delivery::Rejected,
+            Some(_) => Delivery::Mixed,
+            None => Delivery::Unknown,
+        },
+    })
+}
+
 /// Readable coordination evidence; exact arguments and receipts stay in the body.
 pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>) -> Option<String> {
     if call.name == "session_send" {
-        let delivery = match result {
+        let outcome = match result {
             None => "Delivery pending.".into(),
             Some(result) if result.skipped => "Not sent: call skipped.".into(),
             Some(result) if result.interrupted => "Delivery interrupted; outcome unknown. Inspect the original result before retrying.".into(),
-            Some(result) => {
-                let value = (result.text.len() <= PARSE_BYTES).then(|| serde_json::from_str::<serde_json::Value>(&result.text).ok()).flatten();
-                match value.as_ref().and_then(|v| v.get("receipts")).and_then(serde_json::Value::as_array) {
-                    Some(receipts) if !receipts.is_empty() => {
-                        let accepted = receipts.iter().filter(|r| r.get("status").and_then(serde_json::Value::as_str) == Some("accepted")).count();
-                        // without a recipients list, the receipts are what was addressed.
-                        let expected = call.arguments.get("recipients").and_then(serde_json::Value::as_array).map_or(receipts.len(), Vec::len);
-                        if !result.failed && accepted == expected && receipts.len() == expected {
-                            "Accepted - not confirmed read or completed.".into()
-                        } else {
-                            format!("Accepted {accepted} of {expected}; other delivery outcomes are not confirmed. Inspect the original receipts before retrying. Acceptance does not confirm reading or completed work.")
-                        }
-                    }
-                    _ => "Delivery outcome unknown. Inspect the original result before retrying.".into(),
+            Some(result) => match receipts(call, result) {
+                Some(counted) if !result.failed && counted.accepted_all() => {
+                    "Accepted - not confirmed read or completed.".into()
                 }
-            }
+                Some(counted) => format!(
+                    "Accepted {} of {}; other delivery outcomes are not confirmed. Inspect the original receipts before retrying. Acceptance does not confirm reading or completed work.",
+                    counted.accepted, counted.addressed
+                ),
+                None => "Delivery outcome unknown. Inspect the original result before retrying.".into(),
+            },
         };
         return Some(format!(
-            "To {}\n\n{}\n\n{delivery}",
+            "To {}\n\n{}\n\n{outcome}",
             recipient_hint(call),
             preview(argument(call, "text"))
         ));
@@ -1429,6 +1519,51 @@ mod tests {
                     .contains("Request did not complete successfully")
             );
         }
+    }
+
+    #[test]
+    fn a_note_delivery_word_comes_from_its_receipts() {
+        let send = call(
+            "session_send",
+            json!({"recipients":[{"session":"a".repeat(32)}],"text":"Review"}),
+        );
+        assert_eq!(delivery(&send, None), Some(Delivery::Pending));
+        let accepted = result(r#"{"receipts":[{"status":"accepted"}]}"#, false);
+        assert_eq!(
+            delivery(&send, Some(&accepted)).unwrap().label(),
+            "Accepted"
+        );
+        let rejected = result(r#"{"receipts":[{"status":"rejected"}]}"#, true);
+        assert_eq!(
+            delivery(&send, Some(&rejected)).unwrap().label(),
+            "Rejected"
+        );
+        let two = call(
+            "session_send",
+            json!({"recipients":[{"session":"a".repeat(32)},{"session":"b".repeat(32)}],"text":"Review"}),
+        );
+        let partial = result(
+            r#"{"receipts":[{"status":"accepted"},{"status":"rejected"}]}"#,
+            true,
+        );
+        assert_eq!(delivery(&two, Some(&partial)).unwrap().label(), "Mixed");
+        let mut skipped = accepted.clone();
+        skipped.skipped = true;
+        assert_eq!(delivery(&send, Some(&skipped)).unwrap().label(), "Not sent");
+        let mut interrupted = accepted.clone();
+        interrupted.interrupted = true;
+        assert_eq!(
+            delivery(&send, Some(&interrupted)).unwrap().label(),
+            "Unknown"
+        );
+        let lost = result("response lost", true);
+        assert_eq!(delivery(&send, Some(&lost)).unwrap().label(), "Unknown");
+        let agent = call("subagent", json!({"session":"a".repeat(32)}));
+        assert_eq!(
+            delivery(&agent, Some(&accepted)),
+            None,
+            "only a send reports delivery"
+        );
     }
 
     #[test]

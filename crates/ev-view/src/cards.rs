@@ -28,7 +28,7 @@ mod sessions;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView, ToolCache};
 use crate::theme;
-use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
+use crate::tools::{self, Body, CaseStatus, Delivery, Status, TestCase, TestFile, Tests, Tone};
 pub use layer::layer;
 pub use path::PathText;
 
@@ -1774,10 +1774,13 @@ fn session_link(
     task: String,
 ) -> Stateful<Div> {
     let name = crate::session::short(&session).to_string();
-    session_link_named(key, view, machine, session, task, name)
+    session_link_named("child-name", key, view, machine, session, task, name)
 }
 
+/// A link to another session: a subagent's child, or a note's sender. `id`
+/// separates the two element identities a row can hold.
 fn session_link_named(
+    id: &'static str,
     key: Key,
     view: &Entity<SessionView>,
     machine: String,
@@ -1789,12 +1792,7 @@ fn session_link_named(
     let tooltip_machine = machine.clone();
     let tooltip_session = session.clone();
     let mouse = view.clone();
-    let link_id = if name == "another session" {
-        "peer-name"
-    } else {
-        "child-name"
-    };
-    clickable(hashed(link_id, key))
+    clickable(hashed(id, key))
         .debug_selector(|| "activity-child-name".into())
         .ml_1()
         .flex_none()
@@ -2200,6 +2198,7 @@ pub fn peer_sent(
     key: Key,
     tool: &ToolCallItem,
     summary: &str,
+    delivery: Delivery,
     machine: &str,
     expanded: bool,
     view: &Entity<SessionView>,
@@ -2227,13 +2226,13 @@ pub fn peer_sent(
     {
         header = header.child(link);
     } else {
-        header = header.child(format!(" {} sessions", recipients.map_or(0, Vec::len)));
+        header = header.child(format!(
+            " {}",
+            tools::plural(recipients.map_or(0, Vec::len), "session", "sessions")
+        ));
     }
-    let status = summary
-        .rsplit("\n\n")
-        .next()
-        .unwrap_or("Delivery outcome unknown.");
-    let compact_status = peer_delivery_label(status);
+    // the last paragraph of the summary is the delivery sentence itself.
+    let status = summary.rsplit("\n\n").next().unwrap_or_default();
     let toggle = view.clone();
     let line = call_line(hashed("peer-sent", key))
         .debug_selector(|| "peer-sent-row".into())
@@ -2251,7 +2250,7 @@ pub fn peer_sent(
                 .flex_none()
                 .text_sm()
                 .text_color(theme::faint())
-                .child(compact_status),
+                .child(delivery.label()),
         );
     let mut card = div().id(hashed("peer-note", key)).child(line);
     if expanded {
@@ -2267,7 +2266,7 @@ pub fn peer_sent(
                 }
             }
         }
-        if compact_status != "Accepted" {
+        if delivery != Delivery::Accepted {
             card = card.child(
                 div()
                     .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
@@ -2323,22 +2322,6 @@ fn peer_recipient(
     )
 }
 
-fn peer_delivery_label(status: &str) -> &'static str {
-    if status.starts_with("Accepted -") {
-        "Accepted"
-    } else if status.starts_with("Accepted 0 ") {
-        "Unknown"
-    } else if status.starts_with("Accepted ") {
-        "Mixed"
-    } else if status.starts_with("Delivery pending") {
-        "Pending"
-    } else if status.starts_with("Not sent") {
-        "Not sent"
-    } else {
-        "Unknown"
-    }
-}
-
 pub fn peer_mail(
     key: Key,
     mail: &ev_protocol::peer::Mail,
@@ -2369,14 +2352,14 @@ pub fn peer_mail(
                         .text_color(theme::faint())
                         .child("Received a note from")
                         .child(session_link_named(
+                            "peer-name",
                             key,
                             view,
                             machine,
                             mail.from.session.clone(),
                             String::new(),
                             "another session".into(),
-                        ))
-                        .child(" (unverified)"),
+                        )),
                 )
                 .child(
                     div()
@@ -2402,7 +2385,7 @@ pub fn peer_mail(
             )));
         }
     }
-    if mail.text.chars().count() > 400 || !mail.evidence.is_empty() {
+    if mail.text.chars().count() > PEER_PREVIEW_CHARS || !mail.evidence.is_empty() {
         let toggle = view.clone();
         card = card.child(
             link_button(hashed("peer-mail-full", key))
@@ -2423,13 +2406,9 @@ pub fn peer_history(key: Key, text: &str, full: bool, view: &Entity<SessionView>
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div()
-                .text_color(theme::muted())
-                .child("Historical peer note · sender not verified"),
-        )
+        .child(div().text_color(theme::muted()).child("Earlier peer note"))
         .child(peer_preview(text, full));
-    if text.chars().count() > 400 {
+    if text.chars().count() > PEER_PREVIEW_CHARS {
         let toggle = view.clone();
         card = card.child(
             link_button(hashed("peer-history-full", key))
@@ -2440,11 +2419,17 @@ pub fn peer_history(key: Key, text: &str, full: bool, view: &Entity<SessionView>
     card.into_any_element()
 }
 
+/// Characters of a note a collapsed card shows.
+const PEER_PREVIEW_CHARS: usize = 400;
+
 fn peer_preview(text: &str, full: bool) -> String {
-    if full || text.chars().count() <= 400 {
+    if full || text.chars().count() <= PEER_PREVIEW_CHARS {
         return text.to_owned();
     }
-    format!("{}...", text.chars().take(400).collect::<String>())
+    format!(
+        "{}...",
+        text.chars().take(PEER_PREVIEW_CHARS).collect::<String>()
+    )
 }
 
 pub fn note(note: &Note, cwd: &str) -> AnyElement {

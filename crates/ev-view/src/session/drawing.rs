@@ -327,7 +327,8 @@ impl SessionView {
                 let machine = self.machine_for(key);
                 let shown = self.tool_view(key, tool);
                 let summary = shown.coordination.as_deref().unwrap_or_default();
-                let card = cards::peer_sent(key, tool, summary, machine, details, view);
+                let delivery = shown.delivery.unwrap_or(tools::Delivery::Unknown);
+                let card = cards::peer_sent(key, tool, summary, delivery, machine, details, view);
                 if top {
                     self.anchored(ix, whole, card, view)
                 } else {
@@ -2054,7 +2055,7 @@ mod readability_tests;
 mod copy_tests;
 
 #[cfg(test)]
-mod peer_sent_tests;
+mod peer_tests;
 
 #[cfg(test)]
 mod tail_reveal_tests {

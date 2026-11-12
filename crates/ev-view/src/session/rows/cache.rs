@@ -98,6 +98,8 @@ pub(in crate::session) struct ToolView {
     pub sessions: Option<tools::SessionResult>,
     /// The readable coordination summary, parsed once rather than per frame.
     pub coordination: Option<String>,
+    /// What a session note's receipts confirm, from the same result.
+    pub delivery: Option<tools::Delivery>,
     pub mcp: Option<tools::mcp::Preview>,
 }
 
@@ -127,6 +129,7 @@ pub(in crate::session) fn tool_view(
                 browser: tools::browser_snapshot(&tool.call, result),
                 sessions: tools::session_result(&tool.call, result),
                 coordination: tools::coordination_summary(&tool.call, result),
+                delivery: tools::delivery(&tool.call, result),
                 mcp: tools::mcp::preview(&tool.call, result),
             })
         })
