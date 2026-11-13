@@ -14,7 +14,11 @@ use crate::{
     theme,
 };
 
+mod remote;
 mod repositories;
+
+/// How long the repository field rests before its remote is asked.
+const BRANCH_LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone)]
 pub enum Reference {
@@ -156,6 +160,8 @@ struct GitForm {
     pin_open: bool,
     controls: [FocusHandle; 3],
     scroll: ev_gui::ScrollHandle,
+    /// Asks the typed remote for its default branch; replaced on each edit.
+    branch_lookup: Option<ev_gui::Task<()>>,
 }
 
 impl GitForm {
@@ -169,6 +175,7 @@ impl GitForm {
             pin_open: false,
             controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             scroll: ev_gui::ScrollHandle::new(),
+            branch_lookup: None,
             repository: cx
                 .new(|cx| Editor::new("Repository URL or SSH endpoint", cx).single_line()),
             branch: cx.new(|cx| Editor::new("Branch name", cx).single_line()),
@@ -630,6 +637,7 @@ impl NewSession {
             self.git.query = query;
             self.git.highlighted = 0;
             self.git.suggestions = true;
+            self.lookup_branch(cx);
         }
         let suggesting =
             self.git.open && self.git.suggestions && !self.repository_results(cx).is_empty();
@@ -637,6 +645,39 @@ impl NewSession {
             .repository
             .update(cx, |e, _| e.set_suggesting(suggesting));
         cx.notify();
+    }
+
+    /// Prefills the branch with the remote's default once typing rests. The
+    /// answer applies only while the endpoint is unchanged and the branch is
+    /// still empty, so it never overwrites what the reader typed.
+    fn lookup_branch(&mut self, cx: &mut Context<Self>) {
+        self.git.branch_lookup = None;
+        let endpoint = self.git.query.trim().to_owned();
+        if !self.git.open || endpoint.is_empty() || !self.branch_empty(cx) {
+            return;
+        }
+        self.git.branch_lookup = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BRANCH_LOOKUP_DELAY).await;
+            let asked = endpoint.clone();
+            let branch = cx
+                .background_executor()
+                .spawn(async move { remote::default_branch(&asked) })
+                .await;
+            let Some(branch) = branch else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let unchanged = this.git.repository.read(cx).text().trim() == endpoint;
+                if this.git.open && unchanged && this.branch_empty(cx) {
+                    this.git.branch.update(cx, |e, cx| e.set_text(&branch, cx));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn branch_empty(&self, cx: &App) -> bool {
+        self.git.branch.read(cx).text().trim().is_empty()
     }
 
     fn fill_repository(&mut self, endpoint: &str, branch: &str, cx: &mut Context<Self>) {
@@ -1525,22 +1566,13 @@ impl NewSession {
                 ))
                 .children(self.git_error(1)),
         )
-        .child(self.git_pin(cx))
-        .when(self.git.pin_open, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .child(field("Commit", input(&self.git.commit, 34.)))
-                    .children(self.git_error(2)),
-            )
-        })
+        // the optional pin follows the actions, so Tab reaches Add first.
         .child(
             div()
                 .flex_none()
                 .flex()
                 .gap_2()
                 .mt_1()
-                .pb_2()
                 .child(
                     button(
                         "add-git-copy",
@@ -1561,6 +1593,19 @@ impl NewSession {
                         .on_click(cx.listener(|this, _, _, cx| this.close_git(cx))),
                 ),
         )
+        .child(
+            self.git_pin(cx)
+                .when(!self.git.pin_open, ev_gui::Styled::mb_2),
+        )
+        .when(self.git.pin_open, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .pb_2()
+                    .child(field("Commit", input(&self.git.commit, 34.)))
+                    .children(self.git_error(2)),
+            )
+        })
     }
 
     fn git_pin(&self, cx: &mut Context<Self>) -> ev_gui::Stateful<ev_gui::Div> {
@@ -1781,18 +1826,13 @@ impl NewSession {
             .iter()
             .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
         let control = self.git.controls.iter().position(|h| h.is_focused(window));
+        // card children: heading, repository, branch, actions, pin, commit.
         let section = match (field, control) {
             (Some(0), _) => 1,
             (Some(1), _) => 2,
-            (Some(2), _) => 4,
-            (_, Some(0)) => 3,
-            (_, Some(_)) => {
-                if self.git.pin_open {
-                    5
-                } else {
-                    4
-                }
-            }
+            (Some(2), _) => 5,
+            (_, Some(0)) => 4,
+            (_, Some(_)) => 3,
             _ => return,
         };
         self.git.scroll.scroll_to_item(section);
@@ -2734,6 +2774,11 @@ mod tests {
 
     #[ev_gui::test]
     fn git_form_tab_moves_between_fields(cx: &mut ev_gui::TestAppContext) {
+        #[derive(Debug, PartialEq)]
+        enum Stop {
+            Field(usize),
+            Control(usize),
+        }
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         draft.update(cx, |draft, cx| {
@@ -2746,32 +2791,38 @@ mod tests {
             window.draw(cx).clear();
             window.draw(cx).clear();
         });
-        for (key, index) in [
-            ("tab", Some(1)),
-            ("tab", None),
-            ("tab", Some(2)),
-            ("shift-tab", None),
-            ("shift-tab", Some(1)),
-            ("shift-tab", Some(0)),
-        ] {
-            cx.simulate_keystrokes(key);
+        let focused = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear();
-                if let Some(index) = index {
-                    assert!(
-                        draft.read(cx).git.editors()[index]
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window)
-                    );
-                }
-            });
+                let git = &draft.read(cx).git;
+                git.editors()
+                    .iter()
+                    .position(|e| e.read(cx).focus_handle(cx).is_focused(window))
+                    .map(Stop::Field)
+                    .or_else(|| {
+                        git.controls
+                            .iter()
+                            .position(|h| h.is_focused(window))
+                            .map(Stop::Control)
+                    })
+            })
+        };
+        // repository, branch, then the actions; the optional pin comes last.
+        let (add, cancel, pin) = (Stop::Control(1), Stop::Control(2), Stop::Control(0));
+        assert_eq!(focused(cx), Some(Stop::Field(0)));
+        for (key, expected) in [
+            ("tab", Stop::Field(1)),
+            ("tab", add),
+            ("tab", cancel),
+            ("tab", pin),
+            ("tab", Stop::Field(2)),
+            ("shift-tab", Stop::Control(0)),
+            ("shift-tab", Stop::Control(2)),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(focused(cx), Some(expected), "after {key}");
         }
-        // both actions participate in traversal, and Cancel works without a mouse.
-        for _ in 0..5 {
-            cx.simulate_keystrokes("tab");
-            cx.update(|window, cx| window.draw(cx).clear());
-        }
+        // Cancel works without a mouse.
         cx.update(|window, cx| {
             window.dispatch_event(
                 ev_gui::PlatformInput::KeyUp(ev_gui::KeyUpEvent {
@@ -2781,6 +2832,51 @@ mod tests {
             );
             assert!(!draft.read(cx).git.open);
         });
+    }
+
+    #[ev_gui::test]
+    fn typed_repository_prefills_its_default_branch_unless_one_is_typed(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let remote = remote::fixture("trunk");
+        let path = remote.path().to_str().unwrap().to_owned();
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        let settle = |cx: &mut ev_gui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(BRANCH_LOOKUP_DELAY);
+            cx.run_until_parked();
+        };
+        let branch = |cx: &mut ev_gui::VisualTestContext| {
+            draft.read_with(cx, |draft, cx| draft.git.branch.read(cx).text().to_owned())
+        };
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text(&path, cx));
+        });
+        settle(cx);
+        assert_eq!(branch(cx), "trunk");
+
+        draft.update(cx, |draft, cx| {
+            draft.git.branch.update(cx, |e, cx| e.set_text("", cx));
+            // new field text for the same remote, so the lookup would succeed.
+            let other = format!(" {path}");
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text(&other, cx));
+        });
+        cx.run_until_parked();
+        draft.update(cx, |draft, cx| {
+            draft.git.branch.update(cx, |e, cx| e.set_text("mine", cx));
+        });
+        settle(cx);
+        assert_eq!(branch(cx), "mine", "a typed branch wins over the lookup");
     }
 
     #[ev_gui::test]

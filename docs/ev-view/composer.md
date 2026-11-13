@@ -198,9 +198,13 @@ the affected field; Esc closes setup and retains its typed values.
 
 The picker offers **Copy a folder...** (only for the local server),
 **Use existing directory...**, and **Add repository...** when they match
-the query. Repository setup asks for a repository and branch. Expand
-**Pin to commit** to enter a full 40-character commit hash. You can also
-type a directory path directly, as in `@dir:~/src/app`.
+the query. Repository setup asks for a repository and branch. When you
+type a repository and leave the branch empty, the viewer asks the remote
+for its default branch and fills it in; it runs `git ls-remote` from the
+viewer's machine with that machine's credentials, never prompts, and
+gives up after 10 seconds. Enter in a field adds the repository. Below
+the actions, expand **Pin to commit** to enter a full 40-character commit
+hash. You can also type a directory path directly, as in `@dir:~/src/app`.
 
 Repositories used on the selected machine appear in the picker and as
 suggestions in the Repository field. The suggestions use recent session
@@ -215,7 +219,9 @@ or directory; the X removes only that selection. Incompatible choices
 explain what must be removed first. Opening setup preserves the prompt's
 position, and setup can scroll in a short window.
 
-Tab and Shift-Tab traverse visible controls. Model and effort menus use
+Tab and Shift-Tab traverse visible controls. In repository setup, Tab
+goes from Repository to Branch, **Add repository**, **Cancel**, and then
+**Pin to commit**. Model and effort menus use
 Up and Down to browse, Enter to select, and Esc to dismiss. In the
 Repository field, Tab or Enter accepts its highlighted suggestion before
 the form can add a copy. Esc dismisses those suggestions first, then
