@@ -322,8 +322,10 @@ impl Session {
     }
     pub(crate) fn memory_tool(&self, call: &ev_protocol::model::ToolCall) -> ev_tools::ToolResult {
         let _edit = lock(&self.memory_edits);
-        let outcome = {
-            let action = text(&call.arguments, "action");
+        let action = text(&call.arguments, "action");
+        let outcome = if action == "search" && text(&call.arguments, "level").is_empty() {
+            self.search_every_level(text(&call.arguments, "query"))
+        } else {
             let level = match text(&call.arguments, "level") {
                 "" => "session",
                 level => level,
@@ -352,7 +354,6 @@ impl Session {
         };
         match outcome {
             Ok(mut facts) => {
-                let action = text(&call.arguments, "action");
                 let limited =
                     action == "search" && facts.as_array().is_some_and(|facts| facts.len() > 20);
                 if action == "search"
@@ -373,6 +374,29 @@ impl Session {
             }
             Err(error) => ev_tools::ToolResult::failure(error),
         }
+    }
+    /// Searches what recall reads: the session's facts, and its project's
+    /// and the machine's when a store keeps them.
+    fn search_every_level(&self, query: &str) -> Result<Value> {
+        let mut facts = self.memory_facts(false);
+        if let Some(store) = &self.config.memory {
+            let project = self.project();
+            if !project.is_empty() {
+                facts.extend(
+                    store
+                        .facts("project", &project, false)
+                        .map_err(dirty_as_invalid)?,
+                );
+            }
+            facts.extend(
+                store
+                    .facts("machine", "", false)
+                    .map_err(dirty_as_invalid)?,
+            );
+        }
+        Ok(json!(
+            memory::search(&facts, query, 21).map_err(dirty_as_invalid)?
+        ))
     }
     fn session_memory_tool(
         &self,
@@ -574,6 +598,88 @@ mod tests {
         assert!(result.failed);
         assert!(result.text.contains("requested level session"));
         assert!(result.text.contains("search the intended level"));
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_search_without_a_level_reads_every_level_the_session_sees() {
+        let root = std::env::temp_dir().join(format!("ev-memory-search-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let store = Arc::new(ev_store::memory::Store::open(root.join("memory"), "here").unwrap());
+        let mut config = Config::new(root.join("sessions"));
+        config.memory = Some(store.clone());
+        let manager = Manager::open(config).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"repository":"github.com/example/project","settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+        let memory = |arguments: Value| {
+            let result = session.memory_tool(&ev_protocol::model::ToolCall {
+                id: "memory-call".into(),
+                name: "memory".into(),
+                arguments,
+            });
+            assert!(!result.failed, "{}", result.text);
+            let value: Value = serde_json::from_str(&result.text).unwrap();
+            let mut found: Vec<_> = value["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|fact| {
+                    (
+                        text(fact, "level").to_owned(),
+                        text(fact, "text").to_owned(),
+                    )
+                })
+                .collect();
+            found.sort();
+            found
+        };
+        for (level, text) in [
+            ("session", "Deploy notes live in this conversation"),
+            ("project", "Deploy runs from the release branch"),
+            ("machine", "Deploy keys sit in the system keychain"),
+        ] {
+            memory(json!({"action":"add","level":level,"text":text}));
+        }
+        // another project's fact is not this session's to read.
+        store
+            .add(
+                Draft {
+                    level: "project".into(),
+                    scope: "github.com/example/other".into(),
+                    text: "Deploy elsewhere needs a different token".into(),
+                    ..Draft::default()
+                },
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+        let every = [
+            (
+                "machine".to_owned(),
+                "Deploy keys sit in the system keychain".to_owned(),
+            ),
+            (
+                "project".to_owned(),
+                "Deploy runs from the release branch".to_owned(),
+            ),
+            (
+                "session".to_owned(),
+                "Deploy notes live in this conversation".to_owned(),
+            ),
+        ];
+        assert_eq!(memory(json!({"action":"search","query":"deploy"})), every);
+        assert_eq!(memory(json!({"action":"search"})), every);
+        assert_eq!(
+            memory(json!({"action":"search","query":"release branch"})),
+            every[1..2]
+        );
+        // a named level still reads that level alone.
+        for (index, level) in ["machine", "project", "session"].into_iter().enumerate() {
+            assert_eq!(
+                memory(json!({"action":"search","level":level,"query":"deploy"})),
+                every[index..=index]
+            );
+        }
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
