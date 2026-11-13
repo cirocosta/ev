@@ -151,7 +151,11 @@ impl SessionView {
         let mut preview = Preview::default();
         if let Some(input) = self.transcript.state.queue().last() {
             preview.question = &input.text;
-            preview.status = "Question queued";
+            preview.status = if input.compact {
+                "Compaction queued"
+            } else {
+                "Question queued"
+            };
         } else if let Some(turn) = self.transcript.turns().next_back() {
             preview.read_turn(turn);
             if self.transcript.state.turn.as_deref() == Some(&turn.id) {

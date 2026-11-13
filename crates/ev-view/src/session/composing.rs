@@ -368,6 +368,7 @@ impl SessionView {
                     .map(|v| v.human.clone())
                     .unwrap_or_default()
             }
+            None if input.compact => "Compact earlier messages".into(),
             None if input.text.is_empty() => {
                 crate::tools::plural(input.attachments.len(), "image", "images")
             }
@@ -561,8 +562,7 @@ impl SessionView {
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
             && self.voice_here(cx) == crate::session::Here::Off;
-        let needs_control =
-            matches!(command, Command::Stop | Command::Goal | Command::Plan) || starts_voice;
+        let needs_control = command.needs_control() || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
         let confirmation = Confirm::Run {
@@ -587,6 +587,7 @@ impl SessionView {
                 Command::Plan if implementation => "implement the plan",
                 Command::Plan => "change Plan mode",
                 Command::Voice => "start voice",
+                Command::Compact => "compact the conversation",
                 _ => "stop the turn",
             };
             let hint = if draft.is_some() {
@@ -601,10 +602,7 @@ impl SessionView {
             return;
         }
         // local UI commands consume the slash text immediately; requests do not.
-        if !matches!(
-            command,
-            Command::Goal | Command::Plan | Command::Stop | Command::Voice | Command::Fork
-        ) {
+        if !command.keeps_text() {
             self.finish_draft(draft, true, cx);
         }
         self.confirm = None;
@@ -639,6 +637,7 @@ impl SessionView {
             }
             (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
+            (Command::Compact, _) => self.compact_conversation(claim, draft),
             _ => {}
         }
     }
@@ -674,6 +673,33 @@ impl SessionView {
             view.finish_draft(draft, result.is_ok(), cx);
             done(view, result, cx);
         });
+    }
+
+    /// Queues a compaction request; a running turn finishes first. A
+    /// refusal keeps the draft and says why.
+    fn compact_conversation(&mut self, claim: bool, draft: Option<u64>) {
+        let input = Input {
+            id: ev_client::new_input_id(),
+            mode: QUEUE.into(),
+            compact: true,
+            ..Input::default()
+        };
+        let running = self.transcript.state.turn.is_some();
+        self.run_draft(
+            claim,
+            draft,
+            move |client, id| client.submit(id, &input),
+            move |view, result, cx| {
+                match result {
+                    Err(err) => view.failed("compact the conversation", &err),
+                    Ok(()) if running => {
+                        view.notice = Some("Compaction runs when this turn ends".into());
+                    }
+                    Ok(()) => {}
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn change_planning(&mut self, value: Option<&str>, claim: bool, draft: Option<u64>) {
