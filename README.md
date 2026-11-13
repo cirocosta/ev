@@ -90,8 +90,9 @@ ev view                                         # open the viewer (macOS)
 
 **Sessions start in the `full-access` permission mode unless you pass
 `--permissions ask`, which makes ev ask before it runs commands or
-changes files. Neither mode is a sandbox: tools run with the access of
-the account that runs the server.**
+changes files, or `--permissions read-only`, which makes ev refuse them.
+No mode is a sandbox: tools run with the access of the account that runs
+the server.**
 
 ## Documentation
 

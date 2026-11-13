@@ -30,7 +30,7 @@ flowchart LR
 | Journal | The session's append-only record of messages, tool calls, and approvals. The server writes it to `sessions/ID.jsonl` in the state directory. |
 | Client | A program that shows a session's events and sends requests: the terminal client (`ev`), the desktop viewer (`ev view`), or a script (`ev ask`). |
 | Turn | One run of the model on your input, including the tool calls it makes, until it stops and waits for you. |
-| Permissions | The session's permission mode, `full-access` or `ask`, fixed when the session starts. |
+| Permissions | The session's permission mode, `full-access`, `ask`, or `read-only`, fixed when the session starts. |
 | Approval | In `ask` mode, the server's request that you allow or deny one tool call before it runs. |
 
 Because the server owns the session, closing a client does not stop the
@@ -39,15 +39,20 @@ the terminal or the viewer.
 
 ## Permissions
 
-**A session starts in `full-access` unless you pass `--permissions ask`.
-Neither mode is a sandbox: tools run with the access of the account that
-runs the server.**
+**A session starts in `full-access` unless you pass `--permissions ask`
+or `--permissions read-only`. No mode is a sandbox: tools run with the
+access of the account that runs the server.**
 
 In `full-access`, the model's tool calls run without asking. In `ask`,
 the server requests your approval before a tool call that has an effect,
 such as running a shell command, stopping a shell, or writing or editing
 a file. Calls that only read, such as reading or searching files, run
 without an approval.
+
+In `read-only`, the server refuses each call that has an effect, without
+asking anyone, and tells the model why. Use it for a review or an audit
+that must not change the checkout; see
+[Read-only sessions](tools.md#read-only-sessions).
 
 You cannot change the mode of an existing session. `ev resume` and
 `ev ask --id` refuse the flag:
@@ -244,6 +249,10 @@ reported on standard error, and a question from the model is left blank:
 ```text
 ev: refused TOOL: no one attends this session to approve it
 ```
+
+For a run that must not change anything, pass `--permissions read-only`
+instead. The session refuses those calls itself, so nothing is reported
+on standard error, and the model knows the mode from the start.
 
 Ctrl-C or SIGTERM interrupts the turn, and `ev ask` then ends as that
 signal ends a process. A second signal ends it without waiting for the

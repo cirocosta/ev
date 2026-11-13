@@ -156,7 +156,7 @@ own tools; see [Session tools](tools.md).
 | Conversation | None. The task text is its only context. |
 | Working directory | The parent's, unless the call gives `cwd` |
 | Environment variables | The parent's (a child on this machine) |
-| Permission mode | The parent's, always |
+| Permission mode | The parent's, always. The call has no field for it, and a `read-only` parent's server refuses a child in any other mode. |
 | Provider, model, effort | The executing server's defaults, not the parent's selection, unless the call gives them. A `provider` without a `model` uses that provider's default model. |
 | Instructions and skills | Discovered for the child's own working directory, as for any new session |
 | Tools | The same as any session, except `ask` |
@@ -237,7 +237,9 @@ there. Its working directory is the `cwd` of the call, or the remote
 server's own directory when the call gives none, so the task must say
 how to get the exact revision and how to return results. It keeps the
 parent's permission mode, and its approvals are forwarded to the parent
-like a local child's.
+like a local child's. A remote server too old to know the `read-only`
+mode refuses the child, so the delegation fails rather than run with
+more access.
 
 While the other server cannot be reached, the delegation's status is
 `unreachable`. The local server retries the launch with a growing delay,

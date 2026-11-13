@@ -200,6 +200,7 @@ instead of following the event stream.
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
 | `title`, `meta` | The shown title, and the title and description that a person set. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
+| `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
 | `controller` | The client name that holds control; empty when none does. |
 | `last_seq` | The `seq` of the last record in the log. |
 | `turn` | The id of the running turn; empty when none runs. |
@@ -395,7 +396,8 @@ call -N "http://localhost/v1/sessions/$id/events?after=0"
 In the `ask` permission mode, a tool call that has an effect, such as a
 shell command or a file write, waits for a decision. Some tool calls need
 a person's decision in `full-access` too; their `approval` record has
-`required` true.
+`required` true. A `read-only` session records no `approval`: it fails
+each such call itself.
 
 ```mermaid
 sequenceDiagram

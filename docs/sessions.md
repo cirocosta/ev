@@ -28,7 +28,7 @@ prints the answer, and exits. Both take the session flags:
 | `--provider NAME` | The provider connection to use; see [Providers](providers.md). | The server's default |
 | `--model ID` | The model. With `--provider` alone, ev takes that provider's first listed model. | The server's default |
 | `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
-| `--permissions MODE` | `full-access` or `ask`. Fixed for the life of the session. | `full-access` |
+| `--permissions MODE` | `full-access`, `ask`, or `read-only`. Fixed for the life of the session. | `full-access` |
 | `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
 | `--id ID` | A session to retry (with `--input`, `--pod`, or `--on`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
 | `--compact=false` | Shows expanded tool output in the terminal client. | Compact |
@@ -36,8 +36,10 @@ prints the answer, and exits. Both take the session flags:
 | `--pod`, `--on`, `--image` | Run the session's tools in a pod: a container, a Kubernetes pod, or a directory on another machine; see [Remote work](remote.md). | None |
 
 **In `full-access`, tool calls run without asking. Pass
-`--permissions ask` to approve each call that has an effect. Neither mode
-is a sandbox.**
+`--permissions ask` to approve each call that has an effect, or
+`--permissions read-only` to have every such call refused; see
+[Read-only sessions](tools.md#read-only-sessions). No mode is a
+sandbox.**
 
 Flags take `--name value` or `--name=value` and can appear before, after,
 or between the words of the prompt. `--` ends the flags; what follows is
@@ -116,7 +118,7 @@ removed when you delete the session.
 header:
 
 ```text
-ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE
+ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE	PERMISSIONS
 ```
 
 `MACHINE` is the server that holds the session; for a pod session, the
@@ -125,7 +127,9 @@ that started this one as a subagent, or `-`; see
 [Subagents](subagents.md). `UPDATED` is in your local time zone,
 as month-day and hour:minute. Within a machine, the most recently updated
 session comes first. `TITLE` is the session's title, or else the first
-line of its first input.
+line of its first input. `PERMISSIONS` is the session's permission mode,
+or `-` from a server that does not report it; it is the last column, so
+the columns before it keep their positions.
 
 | Flag | Effect |
 | --- | --- |
