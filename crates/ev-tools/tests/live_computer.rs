@@ -784,6 +784,39 @@ fn same_window_drag(driver: &mut Driver, window: &Value, win: &Value, button: &V
         after.to_string(),
     )
     .unwrap();
+    unverified_drop_drag(driver, window, &json!([start, outside]));
+}
+
+/// consented cross-window drop: `unverified_drop` skips the release guard on
+/// macOS, so the out-of-window release that was just rejected lands and the
+/// envelope names the skipped check. linux refuses the field before it posts
+/// anything.
+fn unverified_drop_drag(driver: &mut Driver, window: &Value, points: &Value) {
+    let request = json!({"action":"physical_drag","window":window,"space":"window","points":points,"unverified_drop":true});
+    if cfg!(target_os = "macos") {
+        let before = state(&driver.root, |_| true);
+        let base_drops = before["drops"].as_u64().unwrap();
+        let base_downs = before["downs"].as_u64().unwrap();
+        let base_ups = before["ups"].as_u64().unwrap();
+        let dropped = driver.call(request);
+        assert_eq!(dropped["delivery"], "delivered_unverified");
+        assert_eq!(dropped["unverified_drop"], true);
+        // move, down, the out-of-window waypoint, and the release all landed.
+        assert_eq!(dropped["posts_delivered"], 4);
+        // the app that took the down also receives the release outside its window.
+        let released = state(&driver.root, |v| {
+            v["ups"].as_u64().is_some_and(|n| n == base_ups + 1)
+        });
+        assert_eq!(released["downs"].as_u64().unwrap(), base_downs + 1);
+        assert_eq!(released["drops"].as_u64().unwrap(), base_drops);
+        fs::write(
+            driver.root.join("physical-drag-unverified-readback.json"),
+            released.to_string(),
+        )
+        .unwrap();
+    } else {
+        driver.error(request, "INVALID_ARGS");
+    }
 }
 
 #[cfg(target_os = "linux")]
