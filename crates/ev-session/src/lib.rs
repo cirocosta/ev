@@ -1301,8 +1301,9 @@ struct Inner {
     thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
     compaction_failed: bool,
-    /// The opening turn retires a compaction request, so its worker
-    /// compacts once and asks the model nothing; the worker takes it.
+    /// The open turn carries out a compaction request, so its worker
+    /// compacts once and asks the model nothing. It lasts until the turn
+    /// ends, so a second request meanwhile is refused.
     compact_turn: bool,
     activity: String,
     decision: Option<bool>,
@@ -1712,8 +1713,8 @@ impl Session {
         if let Some(seq) = owner.state.view.input_source(&input.id) {
             return resubmitted(&owner, seq, &input);
         }
-        if input.compact && owner.state.view.messages == 0 {
-            return Err(SessionError::conflict("there is nothing to compact yet"));
+        if input.compact {
+            check_compact_request(&owner)?;
         }
         self.action(&owner, client)?;
         if owner.broken.is_some() {
@@ -2511,6 +2512,24 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
 
 /// A retry of the input recorded at `seq` succeeds without a second turn;
 /// reusing its id for other content is a conflict.
+/// Refuse a compaction request that could only fail or repeat one. The
+/// log's message count bounds what a compaction would see: it compacts
+/// at least 4 messages.
+fn check_compact_request(owner: &Inner) -> Result<()> {
+    if owner.state.view.messages < 4 {
+        return Err(SessionError::conflict(
+            "the conversation is too short to compact yet",
+        ));
+    }
+    if owner.state.queue().iter().any(|input| input.compact) {
+        return Err(SessionError::conflict("a compaction is already queued"));
+    }
+    if owner.compact_turn {
+        return Err(SessionError::conflict("a compaction is already running"));
+    }
+    Ok(())
+}
+
 fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     let recorded = usize::try_from(seq - 1)
         .ok()

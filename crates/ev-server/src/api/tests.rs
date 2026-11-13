@@ -770,7 +770,7 @@ async fn a_compaction_request_reaches_the_session() {
         value(response).await["error"]
             .as_str()
             .unwrap()
-            .contains("nothing to compact")
+            .contains("too short to compact")
     );
     let response = submit(json!({"mode":"steer","compact":true})).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
