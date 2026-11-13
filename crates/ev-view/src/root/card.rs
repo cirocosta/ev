@@ -35,6 +35,7 @@ pub(super) const META: f32 = 12.;
 pub enum Act {
     Open,
     CopyId,
+    CopyCwd,
     Approve(String),
     Deny(String),
     /// A question and the option chosen.
@@ -54,6 +55,7 @@ impl Act {
         match self {
             Act::Open => "open".into(),
             Act::CopyId => "copy-id".into(),
+            Act::CopyCwd => "copy-cwd".into(),
             Act::Approve(_) => "approve".into(),
             Act::Deny(_) => "deny".into(),
             Act::Answer(_, i) => format!("answer-{i}"),
@@ -70,7 +72,7 @@ impl Act {
     fn needs_control(&self) -> bool {
         !matches!(
             self,
-            Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread
+            Act::Open | Act::CopyId | Act::CopyCwd | Act::Rename | Act::Read | Act::Unread
         )
     }
 }
@@ -204,6 +206,19 @@ impl Root {
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
         if act == Act::CopyId {
             cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(key.1));
+            self.menu = None;
+            self.hide_card(cx);
+            return;
+        }
+        if act == Act::CopyCwd {
+            // unlike the id, a directory needs listing data; Details can
+            // still copy a restored tab's directory from its transcript.
+            let Some(s) = self.listed(&key) else { return };
+            let path = session_directory(s);
+            if path.is_empty() {
+                return;
+            }
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path.to_string()));
             self.menu = None;
             self.hide_card(cx);
             return;
@@ -908,6 +923,12 @@ impl Root {
             Some((Act::Open, Icon::ArrowUpRight, "Open".into(), "")),
             Some((Act::Rename, Icon::Pencil, "Rename".into(), "")),
             copy,
+            Some((
+                Act::CopyCwd,
+                Icon::Folder,
+                "Copy Session Directory".into(),
+                "",
+            )),
         ];
         if let Some(a) = &s.approval {
             items.push(None);
@@ -988,6 +1009,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (busy, armed) = self.state(key, &act);
+        let unavailable = act == Act::CopyCwd
+            && self
+                .listed(key)
+                .is_none_or(|s| session_directory(s).is_empty());
         let id = format!("menu/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
         let label = if armed {
@@ -996,7 +1021,16 @@ impl Root {
             label
         };
         menu_row(id)
-            .when(!busy, |b| {
+            .when(act == Act::CopyCwd, |row| {
+                row.debug_selector(|| "copy-session-directory".into())
+            })
+            .when(unavailable, |b| {
+                b.opacity(0.5).cursor_default().tooltip(|_, cx| {
+                    cx.new(|_| crate::cards::Tip("Session directory unavailable"))
+                        .into()
+                })
+            })
+            .when(!busy && !unavailable, |b| {
                 b.on_click(cx.listener(move |root, _, _, cx| {
                     root.act(key.clone(), act.clone(), cx);
                 }))
@@ -1326,13 +1360,25 @@ fn faint(text: String) -> Div {
         .child(text)
 }
 
+fn session_directory(s: &SessionInfo) -> &str {
+    s.pod
+        .as_ref()
+        .map_or(s.cwd.as_str(), |pod| pod.workspace(&s.cwd))
+}
+
 fn verb(act: &Act) -> &'static str {
     match act {
         Act::Approve(_) => "approve",
         Act::Deny(_) => "deny",
         Act::Answer(..) => "answer the question",
         Act::Stop(_) => "stop the turn",
-        Act::Open | Act::CopyId | Act::Archive | Act::Rename | Act::Read | Act::Unread => "do that",
+        Act::Open
+        | Act::CopyId
+        | Act::CopyCwd
+        | Act::Archive
+        | Act::Rename
+        | Act::Read
+        | Act::Unread => "do that",
     }
 }
 
@@ -1359,7 +1405,13 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
         // these act locally, or as `begin_archive` does, before `send`.
-        Act::Open | Act::CopyId | Act::Archive | Act::Rename | Act::Read | Act::Unread => Ok(()),
+        Act::Open
+        | Act::CopyId
+        | Act::CopyCwd
+        | Act::Archive
+        | Act::Rename
+        | Act::Read
+        | Act::Unread => Ok(()),
     }
 }
 
@@ -1400,6 +1452,74 @@ mod tests {
             assert_eq!(root.selected.as_ref().unwrap().0, "other");
             assert_eq!(root.sending.len(), 1, "copy sends no RPC");
             assert!(root.armed.is_none());
+        });
+    }
+
+    #[ev_gui::test]
+    fn copy_session_directory_uses_clicked_workspace_without_control(cx: &mut TestAppContext) {
+        let root = cx.new(|cx| crate::root::fixture::root(Seen::new(at(150)), cx));
+        root.update(cx, |root, cx| {
+            let key = ("remote-host".into(), format!("{:032x}", 2));
+            root.selected = Some(("other".into(), "other-session".into()));
+            for (cwd, pod, expected) in [
+                (
+                    "/remote/project with spaces/東京",
+                    None,
+                    "/remote/project with spaces/東京",
+                ),
+                (
+                    "/server/volume",
+                    Some("/home/worker/work"),
+                    "/home/worker/work",
+                ),
+                ("/remote/fallback", Some(""), "/remote/fallback"),
+                ("", Some("/home/worker/work"), "/home/worker/work"),
+                ("", None, "unchanged"),
+            ] {
+                let mut s = session(2);
+                s.cwd = cwd.into();
+                s.controller = "another-client".into();
+                s.pod = pod.map(|workspace| ev_protocol::SessionPod {
+                    workspace: workspace.into(),
+                    ..Default::default()
+                });
+                let mut machines = listing(std::iter::once(s));
+                machines[0].server.machine = "remote-host".into();
+                machines[0].server.local = false;
+                root.machines = Ok(machines);
+                let actions: Vec<_> = root
+                    .menu_actions(&key, root.listed(&key))
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let i = actions
+                    .iter()
+                    .position(|(_, _, label, _)| label == "Copy Session Directory")
+                    .expect("directory action remains present");
+                assert_eq!(actions[i - 1].2, "Copy Session ID");
+                let action = actions[i].0.clone();
+                assert!(!action.needs_control());
+                cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("unchanged".into()));
+                root.menu = Some((key.clone(), ev_gui::point(px(0.), px(0.))));
+                root.act(key.clone(), action, cx);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some(expected)
+                );
+                assert!(root.sending.is_empty(), "copy sends no RPC");
+                assert!(root.armed.is_none());
+                assert_eq!(root.selected.as_ref().unwrap().0, "other");
+                if expected != "unchanged" {
+                    assert!(root.menu.is_none());
+                }
+            }
+            let actions: Vec<_> = root
+                .menu_actions(&key, None)
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].0, Act::CopyId);
         });
     }
 
@@ -1504,6 +1624,51 @@ mod tests {
     }
 
     struct CardView(Entity<Root>);
+
+    struct MenuView(Entity<Root>);
+
+    impl Render for MenuView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.0.update(cx, |root, cx| root.menu(cx)))
+        }
+    }
+
+    #[ev_gui::test]
+    fn unavailable_directory_menu_click_keeps_clipboard_and_menu(cx: &mut TestAppContext) {
+        let root = cx.new(|cx| {
+            let mut root = crate::root::fixture::root(Seen::new(at(150)), cx);
+            let mut s = session(2);
+            s.cwd.clear();
+            root.machines = Ok(listing(std::iter::once(s)));
+            root.menu = Some((
+                ("mac".into(), format!("{:032x}", 2)),
+                ev_gui::point(px(10.), px(10.)),
+            ));
+            root
+        });
+        let (_, cx) = cx.add_window_view(|_, _| MenuView(root.clone()));
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("unchanged".into()));
+            window.draw(cx).clear();
+        });
+        let bounds = cx
+            .debug_bounds("copy-session-directory")
+            .expect("disabled action stays visible");
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
+            root.read_with(cx, |root, _| {
+                assert!(root.menu.is_some());
+                assert!(root.armed.is_none());
+                assert!(root.sending.is_empty());
+            });
+        });
+    }
 
     impl Render for CardView {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

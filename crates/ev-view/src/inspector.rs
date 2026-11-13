@@ -558,7 +558,13 @@ fn session_primary(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows.extend(voice);
     rows.extend([
         fact(Icon::Server, d.machine.to_string()),
-        workspace(&s.session.cwd),
+        workspace(
+            s.session
+                .pod
+                .as_ref()
+                .map_or(s.session.cwd.as_str(), |pod| pod.workspace(&s.session.cwd)),
+            d.machine,
+        ),
         div()
             .debug_selector(|| "session-settings".into())
             .min_w_0()
@@ -644,17 +650,34 @@ fn session_identity(
 }
 
 /// a compact workspace label that copies the full path.
-fn workspace(cwd: &str) -> AnyElement {
+fn workspace(cwd: &str, machine: &str) -> AnyElement {
     let path = cwd.to_string();
+    let available = !cwd.is_empty();
+    let hint = if available {
+        format!("Copy {cwd} on {machine}")
+    } else {
+        "Session directory unavailable".into()
+    };
     clickable("session-workspace")
         .debug_selector(|| "session-workspace".into())
         .min_w_0()
         .rounded_md()
-        .hover(|row| row.bg(theme::hover()))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path.clone()));
+        .tooltip(move |_, cx| cx.new(|_| TextTip(hint.clone())).into())
+        .when(!available, |row| row.opacity(0.5).cursor_default())
+        .when(available, |row| {
+            row.hover(|row| row.bg(theme::hover()))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path.clone()));
+                })
         })
-        .child(fact(Icon::Folder, tilde(cwd)))
+        .child(fact(
+            Icon::Folder,
+            if available {
+                tilde(cwd)
+            } else {
+                "Directory unavailable".into()
+            },
+        ))
         .into_any_element()
 }
 
@@ -951,7 +974,7 @@ fn call_rows(
                 )
                 .debug_selector(move || format!("call-{entry}-{item}"))
                 .text_xs()
-                .tooltip(move |_, cx| cx.new(|_| CallTip(original.clone())).into())
+                .tooltip(move |_, cx| cx.new(|_| TextTip(original.clone())).into())
                 .on_click(move |_, _, cx| {
                     view.update(cx, |v, cx| v.jump((entry, item), cx));
                 })
@@ -982,9 +1005,9 @@ fn call_rows(
     rows
 }
 
-struct CallTip(String);
+struct TextTip(String);
 
-impl ev_gui::Render for CallTip {
+impl ev_gui::Render for TextTip {
     fn render(
         &mut self,
         _: &mut ev_gui::Window,
@@ -1286,7 +1309,7 @@ mod tests {
                 .font_family(theme::SANS)
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .child(workspace(&self.0))
+                .child(workspace(&self.0, "remote"))
         }
     }
 
@@ -1357,6 +1380,27 @@ mod tests {
             tilde_in("/elsewhere/home/me/file", "/home/me"),
             "/elsewhere/home/me/file"
         );
+    }
+
+    #[ev_gui::test]
+    fn unavailable_workspace_does_not_clear_clipboard(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Workspace(String::new()));
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+            window.draw(cx).clear();
+        });
+        let bounds = cx
+            .debug_bounds("session-workspace")
+            .expect("unavailable row stays visible");
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("unchanged")
+            );
+        });
     }
 
     #[ev_gui::test]
