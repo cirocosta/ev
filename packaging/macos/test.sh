@@ -29,6 +29,7 @@ test_launcher() {
     cat >"$macos/ev" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@"
+printf '%s\n' "${EV_LOGIN_PATH-unset}" >"$0.login-path"
 exit 37
 STUB
     chmod +x "$macos/ev"
@@ -37,6 +38,10 @@ STUB
     printf '%s\n' view --exec 'a b' --flag >"$work/expected"
     cmp "$work/expected" "$work/args"
     pass 'launcher forwards arguments and exit status without PATH tools'
+    [ "$(cat "$macos/ev.login-path")" = 1 ]
+    PATH=/nonexistent EV_LOGIN_PATH=0 "$macos/ev-launch" >/dev/null || status=$?
+    [ "$(cat "$macos/ev.login-path")" = 0 ]
+    pass 'launcher asks for the login PATH unless the launch already decided'
 }
 
 test_bundle_inputs() {
