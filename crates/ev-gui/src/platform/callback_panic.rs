@@ -29,6 +29,9 @@ pub fn on_callback_panic(end: fn() -> !) {
 /// `on_callback_panic`; with none set it goes on to the caller, and aborts
 /// at the `extern "C"` function as it always did. Once the process is
 /// ending, `callback` does not run and the platform gets `fallback`.
+// always inlined, so that a callback pays a load and a branch for the
+// guard and not a call.
+#[inline(always)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn guard<R>(fallback: R, callback: impl FnOnce() -> R) -> R {
     if ENDING.load(Ordering::Relaxed) {
