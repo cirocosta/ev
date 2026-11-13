@@ -33,6 +33,13 @@ pub(crate) fn refusal(cancel: &AtomicBool) -> &'static str {
     }
 }
 
+/// The reason recorded when a turn retires the compaction request it runs.
+pub(crate) const COMPACT_REQUESTED: &str = "compaction requested";
+
+/// Why a Claude session refuses a compaction request.
+const CLAUDE_COMPACTS: &str =
+    "Claude manages its own context, so this session cannot compact on request";
+
 // stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
 const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
 
@@ -60,6 +67,18 @@ impl Session {
             start["notice"] = json!(notice);
         }
         let mut opening = vec![("turn.start", "turn_start", start)];
+        // a compaction request is retired, never delivered: its turn sends
+        // the model nothing, so voice context and delegation results wait
+        // for the next turn.
+        if let Some(input) = owner.state.queue().first().filter(|input| input.compact) {
+            opening.push((
+                "discard",
+                "discard",
+                json!({"input":input.id,"reason":COMPACT_REQUESTED}),
+            ));
+            owner.compact_turn = true;
+            return self.open_turn(&mut owner, id, opening);
+        }
         let voice_context = owner.state.voice_context();
         if !voice_context.is_empty() {
             opening.push((
@@ -80,20 +99,51 @@ impl Session {
                 .into_iter()
                 .map(|message| ("message", "message", message)),
         );
-        if let Err(error) = self.append_group(&mut owner, opening, AppendClass::Normal) {
+        self.open_turn(&mut owner, id, opening);
+    }
+    /// Append the opening records of turn `id` and run it.
+    fn open_turn(
+        self: &Arc<Self>,
+        owner: &mut Inner,
+        id: String,
+        opening: Vec<(&str, &str, Value)>,
+    ) {
+        if let Err(error) = self.append_group(owner, opening, AppendClass::Normal) {
             if owner.state.turn.as_deref() == Some(id.as_str()) {
-                let _ = self.end_turn(
-                    &mut owner,
-                    Usage::default(),
-                    Some(&error.to_string()),
-                    false,
-                );
+                let _ = self.end_turn(owner, Usage::default(), Some(&error.to_string()), false);
             } else if owner.broken.is_none() {
-                let _ = self.discard_pending(&mut owner, &format!("no turn could start: {error}"));
+                owner.compact_turn = false;
+                let _ = self.discard_pending(owner, &format!("no turn could start: {error}"));
             }
+            // an uncertain opening keeps `compact_turn` for the repair that
+            // runs it.
             return;
         }
-        self.run_turn(&mut owner, id);
+        self.run_turn(owner, id);
+    }
+    /// Refuse a compaction request that no turn could carry out.
+    pub(crate) fn check_compactable(&self, owner: &Inner) -> Result<()> {
+        if owner.state.view.messages == 0 {
+            return Err(SessionError::conflict("there is nothing to compact yet"));
+        }
+        if self.config.runtime.is_none()
+            && self.uses_claude(&owner.state.view.session.settings.provider)
+        {
+            return Err(SessionError::conflict(CLAUDE_COMPACTS));
+        }
+        Ok(())
+    }
+    /// Whether `provider` names a connection that runs the Claude CLI.
+    fn uses_claude(&self, provider: &str) -> bool {
+        self.config
+            .provider
+            .store()
+            .connection(if provider.is_empty() {
+                "codex"
+            } else {
+                provider
+            })
+            .is_ok_and(|connection| connection.adapter == "claude")
     }
     /// Start the worker of turn `id`, whose opening records are durable,
     /// under the owner's lock. The worker takes the lock once the caller
@@ -517,6 +567,7 @@ impl Session {
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
+        let compact = std::mem::take(&mut lock(&self.inner).compact_turn);
         if let Err(error) = self.verify_workspace() {
             return (Usage::default(), Some(error.to_string()));
         }
@@ -528,6 +579,10 @@ impl Session {
                 &settings.provider
             }) && connection.adapter == "claude"
             {
+                if compact {
+                    // the provider may have changed since the request.
+                    return (Usage::default(), Some(CLAUDE_COMPACTS.into()));
+                }
                 if lock(&self.inner).state.has_pod() {
                     // the Claude CLI runs its own tools where it runs, which is
                     // the server, not the session's pod.
@@ -584,6 +639,9 @@ impl Session {
         } else {
             window.saturating_sub(8192.min(window / 4)) * 80 / 100
         };
+        if compact {
+            return self.compact_on_request(provider.as_ref(), settings, &tools, cancel);
+        }
         let mut usage = Usage::default();
         let mut empty = 0;
         let mut commentary = 0;
@@ -742,6 +800,48 @@ impl Session {
             }
             return (usage, None);
         }
+    }
+    /// Compact once, whatever the estimate, and end the turn without a
+    /// model request. The hard refusals of `compact_inner` still apply.
+    fn compact_on_request(
+        self: &Arc<Self>,
+        provider: &dyn Provider,
+        settings: &Settings,
+        tools: &Arc<ev_tools::ToolSet>,
+        cancel: &AtomicBool,
+    ) -> (Usage, Option<String>) {
+        let mut usage = Usage::default();
+        if let Err(error) = self.prepare_context(cancel) {
+            return (usage, Some(error.to_string()));
+        }
+        let query = self.recall_query();
+        if let Err(error) = self.recall(&query, false) {
+            return (usage, Some(error.to_string()));
+        }
+        let (request, record_end) = self.request_snapshot(settings, Some(tools), None);
+        if request.messages.len() < 4 {
+            return (
+                usage,
+                Some("the conversation is too short to compact".into()),
+            );
+        }
+        let result = self.compact(provider, &request, record_end, &mut usage, cancel);
+        // the reader asked for this one; a failure is the turn's error, not
+        // a pause that waits for new input.
+        lock(&self.inner).compaction_failed = false;
+        if let Err(error) = result {
+            if cancel.load(Ordering::Acquire) {
+                return (usage, None);
+            }
+            return (usage, Some(format!("compaction failed: {error}")));
+        }
+        if let Err(error) = self.prepare_context(cancel) {
+            return (usage, Some(error.to_string()));
+        }
+        if let Err(error) = self.recall(&query, true) {
+            return (usage, Some(error.to_string()));
+        }
+        (usage, None)
     }
     /// The text of the latest user input, which memory recall ranks by.
     pub(crate) fn recall_query(&self) -> String {
@@ -1397,6 +1497,8 @@ impl Session {
         let Some(id) = owner.state.turn.clone() else {
             return Ok(());
         };
+        // a turn ended before its worker ran leaves no request for the next.
+        owner.compact_turn = false;
         self.finish_thinking_locked(owner, interrupted || error.is_some())?;
         // a nested call closes before the code-mode call that made it.
         for (call, parent) in owner.state.open_nested_calls() {

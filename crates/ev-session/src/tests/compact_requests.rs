@@ -1,0 +1,219 @@
+//! A compaction request runs one compaction and asks the model nothing.
+use super::*;
+
+fn compact_request() -> Input {
+    Input {
+        id: new_id(),
+        mode: "queue".into(),
+        compact: true,
+        ..Input::default()
+    }
+}
+
+fn count(session: &Session, kind: &str) -> usize {
+    session
+        .events()
+        .iter()
+        .filter(|e| text(e, "type") == kind)
+        .count()
+}
+
+/// Wait until `turns` turns have ended and the session is idle.
+fn ended(session: &Session, turns: usize) {
+    wait(|| count(session, "turn.end") >= turns && text(&session.info(), "status") == "idle");
+}
+
+/// Run `turns` ordinary turns, each a question and an answer.
+fn converse(session: &Arc<Session>, turns: usize) {
+    for turn in 1..=turns {
+        session
+            .submit("client", input(&format!("question {turn}")))
+            .unwrap();
+        ended(session, turn);
+    }
+}
+
+fn last_turn_end(session: &Session) -> Value {
+    session
+        .events()
+        .iter()
+        .rev()
+        .find(|e| text(e, "type") == "turn.end")
+        .unwrap()["turn_end"]
+        .clone()
+}
+
+#[test]
+fn a_compaction_request_compacts_once_and_sends_no_message() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    converse(&session, 2);
+    let asked = script.requests().len();
+    let request = compact_request();
+    session.submit("client", request.clone()).unwrap();
+    ended(&session, 3);
+    // the fixture cannot compact natively, so the only call is the summary.
+    let requests = script.requests();
+    assert_eq!(requests.len(), asked + 1);
+    assert!(requests[asked].instructions.starts_with("Summarize"));
+    assert_eq!(count(&session, "compact"), 1);
+    assert_eq!(
+        count(&session, "turn.start"),
+        3,
+        "no turn delivers it later"
+    );
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "done");
+    assert_eq!(end["reason"], "");
+    let events = session.events();
+    let discard = events
+        .iter()
+        .find(|e| text(e, "type") == "discard")
+        .unwrap();
+    assert_eq!(discard["discard"]["input"], request.id.as_str());
+    assert_eq!(discard["discard"]["reason"], "compaction requested");
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["message"]["input"] == request.id.as_str())
+    );
+    let owner = lock(&session.inner);
+    assert_eq!(owner.state.queue(), [] as [Input; 0]);
+    assert!(!owner.compact_turn);
+    drop(owner);
+    // the next turn sends the compacted conversation.
+    session.submit("client", input("after")).unwrap();
+    ended(&session, 4);
+    let next = script.requests().pop().unwrap();
+    assert!(next.messages.len() < requests[asked - 1].messages.len() + 2);
+    // a retry of the request is the same request.
+    session.submit("client", request).unwrap();
+    assert_eq!(count(&session, "input"), 4);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_failed_compaction_request_is_the_turns_error_and_does_not_pause() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    converse(&session, 2);
+    // an empty summary is an empty checkpoint.
+    script.reply(Message {
+        role: "assistant".into(),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "error");
+    assert_eq!(end["reason"], "");
+    assert!(
+        text(&end, "error").starts_with("compaction failed:"),
+        "{end}"
+    );
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    assert_eq!(count(&session, "compact"), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_short_conversation_refuses_without_a_model_call() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    assert_eq!(
+        session
+            .submit("client", compact_request())
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(count(&session, "input"), 0);
+    converse(&session, 1);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 2);
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "error");
+    assert_eq!(end["error"], "the conversation is too short to compact");
+    assert_eq!(script.requests().len(), 1);
+    assert_eq!(count(&session, "compact.attempt"), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_compaction_request_retries_a_paused_compaction() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    converse(&session, 2);
+    for (kind, field, value) in [
+        ("turn.start", "turn_start", json!({"id":"stuck"})),
+        (
+            "turn.end",
+            "turn_end",
+            json!({"id":"stuck","status":"error","error":"compaction failed","reason":"compaction"}),
+        ),
+    ] {
+        append_event(&session, kind, field, value);
+    }
+    session.submit("client", compact_request()).unwrap();
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    assert_eq!(count(&session, "compact"), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn malformed_compaction_requests_are_invalid() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    converse(&session, 1);
+    let mut steer = compact_request();
+    steer.mode = "steer".into();
+    let mut text = compact_request();
+    text.text = "and say hi".into();
+    for request in [steer, text] {
+        assert_eq!(
+            session.submit("client", request).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_claude_session_refuses_a_compaction_request() {
+    let root = std::env::temp_dir().join(format!("ev-compact-claude-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "claude".into(),
+                model: "claude-sonnet-5-5".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    for (kind, field, value) in [
+        ("turn.start", "turn_start", json!({"id":"t"})),
+        ("message", "message", json!({"role":"user","text":"hi"})),
+        ("turn.end", "turn_end", json!({"id":"t","status":"done"})),
+    ] {
+        append_event(&session, kind, field, value);
+    }
+    let error = session.submit("client", compact_request()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.to_string().contains("Claude"), "{error}");
+    assert_eq!(count(&session, "input"), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
