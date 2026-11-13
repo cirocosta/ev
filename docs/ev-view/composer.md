@@ -179,8 +179,8 @@ to draw on, which becomes another attachment; see [Canvas](canvas.md).
 
 ## Mentions in a new session
 
-On the new-session screen the composer holds the first message, and the
-hint reads **@ adds project or working context**. Type `@` to open a
+On the new-session screen the composer holds the first message. Choose
+**Add context** or type `@` to open a
 picker, and keep typing to filter it. Up and Down move the highlight,
 Tab or Enter accepts the highlighted entry as a mention in the text, such as
 `@project:Research`, and Esc dismisses the picker.
@@ -195,11 +195,11 @@ the affected field; Esc closes setup and retains its typed values.
 | **Folders (copies)** | `@folder:NAME` | A copy of a folder. |
 | **Directory (in place)** | `@dir:PATH` | An existing directory on the selected machine; the session works in it directly. |
 
-Three buttons under the list add an entry that is not listed yet:
-**Choose folder...** (offered only for the local server),
-**Use existing directory...**, and **Copy Git repository...**, which
-asks for an endpoint, a branch, and optionally a full 40-character
-commit. You can also type a path directly, as in `@dir:~/src/app`.
+The picker offers **Copy a folder...** (only for the local server),
+**Use existing directory...**, and **Add repository...** when they match
+the query. Repository setup asks for a repository and branch. Expand
+**Pin to commit** to enter a full 40-character commit hash. You can also
+type a directory path directly, as in `@dir:~/src/app`.
 
 Repositories used on the selected machine appear in the picker and as
 suggestions in the Repository field. The suggestions use recent session
@@ -208,6 +208,17 @@ its endpoint and last-used branch for confirmation. It never reuses a
 previous session's pinned commit. SSH and HTTPS endpoints remain separate.
 Previous sessions are not searched here; use the session's fork action or
 an archive's **Start from context** for conversation context.
+
+Selected context appears below the composer. Its pencil edits a repository
+or directory; the X removes only that selection. Incompatible choices
+explain what must be removed first. Opening setup preserves the prompt's
+position, and setup can scroll in a short window.
+
+Tab and Shift-Tab traverse visible controls. Model and effort menus use
+Up and Down to browse, Enter to select, and Esc to dismiss. In the
+Repository field, Tab or Enter accepts its highlighted suggestion before
+the form can add a copy. Esc dismisses those suggestions first, then
+closes setup on the next press. Adding context returns to the prompt.
 
 The viewer refuses combinations that cannot work, and keeps your prompt:
 

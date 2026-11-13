@@ -324,7 +324,7 @@ impl Root {
     fn page_escape(
         &mut self,
         event: &ev_gui::KeyDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let keys = &event.keystroke;
@@ -344,6 +344,12 @@ impl Root {
             && self.page.is_some()
             && !self.settings.visible
         {
+            if let Some(super::Page::NewSession(view)) = &self.page
+                && view.update(cx, |view, cx| view.dismiss_layer(window, cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
             self.dismiss_page(cx);
             cx.stop_propagation();
         }

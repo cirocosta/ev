@@ -9,6 +9,7 @@ use ev_protocol::{Input, VolumeInput};
 
 use crate::{
     editor::{Editor, EditorEvent},
+    icons::{self, Icon},
     page::Place,
     theme,
 };
@@ -41,14 +42,9 @@ impl Reference {
     }
     fn detail(&self) -> &str {
         match self {
-            Self::Project(p) => p
-                .description
-                .as_deref()
-                .unwrap_or("Organizes sessions; no repository implied"),
+            Self::Project(p) => p.description.as_deref().unwrap_or("Project"),
             Self::Git { repository, .. } => repository,
-            Self::Directory(_) => {
-                "Works in place on the selected machine; no copied inputs or managed outputs"
-            }
+            Self::Directory(_) => "Uses your existing files directly",
             Self::Folder(path) => path,
         }
     }
@@ -92,14 +88,6 @@ impl Reference {
         };
         format!("{kind}:{}", self.label())
     }
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Project(_) => "Projects",
-            Self::Git { .. } => "Repositories (copies)",
-            Self::Directory(_) => "Directory (in place)",
-            Self::Folder(_) => "Folders (copies)",
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -111,9 +99,25 @@ enum ContextAction {
 impl ContextAction {
     fn label(self) -> &'static str {
         match self {
-            Self::Folder => "Choose folder...",
+            Self::Folder => "Copy a folder...",
             Self::Directory => "Use existing directory...",
-            Self::Git => "Copy Git repository...",
+            Self::Git => "Add repository...",
+        }
+    }
+}
+
+impl ContextAction {
+    fn icon(self) -> Icon {
+        match self {
+            Self::Folder | Self::Directory => Icon::Folder,
+            Self::Git => Icon::GitFork,
+        }
+    }
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Folder => "Make a separate working copy",
+            Self::Directory => "Work directly in an existing directory",
+            Self::Git => "Start with a fresh working copy",
         }
     }
 }
@@ -132,7 +136,7 @@ pub struct Submit {
 enum Focus {
     None,
     Prompt,
-    Send,
+    Next,
     Folder,
     Git,
     Directory,
@@ -149,6 +153,9 @@ struct GitForm {
     suggestions: bool,
     highlighted: usize,
     query: String,
+    pin_open: bool,
+    controls: [FocusHandle; 3],
+    scroll: ev_gui::ScrollHandle,
 }
 
 impl GitForm {
@@ -159,11 +166,13 @@ impl GitForm {
             suggestions: true,
             highlighted: 0,
             query: String::new(),
-            repository: cx.new(|cx| {
-                Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
-            }),
-            branch: cx.new(|cx| Editor::new("Required branch", cx).single_line()),
-            commit: cx.new(|cx| Editor::new("Optional full lowercase commit", cx).single_line()),
+            pin_open: false,
+            controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            scroll: ev_gui::ScrollHandle::new(),
+            repository: cx
+                .new(|cx| Editor::new("Repository URL or SSH endpoint", cx).single_line()),
+            branch: cx.new(|cx| Editor::new("Branch name", cx).single_line()),
+            commit: cx.new(|cx| Editor::new("Full commit hash", cx).single_line()),
         }
     }
 
@@ -185,7 +194,6 @@ pub struct NewSession {
     unavailable: Option<String>,
     editor: Entity<Editor>,
     session: Entity<crate::session::SessionView>,
-    send: FocusHandle,
     git: GitForm,
     directory: DirectoryForm,
     catalog: Vec<Reference>,
@@ -200,6 +208,13 @@ pub struct NewSession {
     error: Option<String>,
     focus: Focus,
     pending: bool,
+    editing: Option<String>,
+    picker_scroll: ev_gui::ScrollHandle,
+    repository_scroll: ev_gui::ScrollHandle,
+    page_scroll: ev_gui::ScrollHandle,
+    form_focus: [FocusHandle; 2],
+    picker_key_up: Option<String>,
+    reveal_form: Option<FocusHandle>,
     _events: Vec<Subscription>,
 }
 impl EventEmitter<Submit> for NewSession {}
@@ -221,13 +236,15 @@ impl NewSession {
         );
         let session = cx.new(|cx| crate::session::SessionView::empty(machine, client, cx));
         let editor = session.read(cx).composer_editor();
-        let send = session.read(cx).initial_send_focus();
+        editor.update(cx, |e, _| e.set_tab_stop(true));
         let git = GitForm::new(cx);
         for field in git.editors() {
             field.update(cx, |editor, _| editor.set_tab_stop(true));
         }
         let directory = cx.new(|cx| {
-            Editor::new("~/work/repo or absolute path (spaces allowed)", cx).single_line()
+            let mut editor = Editor::new("~/work/repository", cx).single_line();
+            editor.set_tab_stop(true);
+            editor
         });
         let mut events = vec![
             cx.observe(&editor, |this: &mut Self, _, cx| this.prompt_changed(cx)),
@@ -245,7 +262,6 @@ impl NewSession {
             unavailable: None,
             editor,
             session,
-            send,
             git,
             directory: DirectoryForm {
                 open: false,
@@ -265,6 +281,13 @@ impl NewSession {
             error: None,
             focus: Focus::Prompt,
             pending: false,
+            editing: None,
+            picker_scroll: ev_gui::ScrollHandle::new(),
+            repository_scroll: ev_gui::ScrollHandle::new(),
+            page_scroll: ev_gui::ScrollHandle::new(),
+            form_focus: std::array::from_fn(|_| cx.focus_handle()),
+            picker_key_up: None,
+            reveal_form: None,
             _events: events,
         };
         this.load(cx);
@@ -295,7 +318,7 @@ impl NewSession {
             }
             EditorEvent::Send | EditorEvent::Queue => self.submit(cx),
             EditorEvent::Complete => {
-                self.focus = Focus::Send;
+                self.focus = Focus::Next;
                 cx.notify();
             }
             EditorEvent::Move(delta) if self.picking(cx) => {
@@ -309,6 +332,7 @@ impl NewSession {
                         (self.highlighted + 1) % count
                     };
                 }
+                self.picker_scroll.scroll_to_item(self.highlighted);
                 cx.notify();
             }
             EditorEvent::Interrupt => {
@@ -399,6 +423,41 @@ impl NewSession {
                 .update(cx, |editor, cx| editor.set_text("@", cx));
             self.insert(Reference::Project(project), cx);
         }
+    }
+
+    pub(crate) fn dismiss_layer(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self
+            .session
+            .update(cx, crate::session::SessionView::dismiss_picker)
+        {
+            return true;
+        }
+        if self.git.open {
+            if self.git.suggestions
+                && self.repository_focused(window, cx)
+                && !self.repository_results(cx).is_empty()
+            {
+                self.git.suggestions = false;
+                self.git
+                    .repository
+                    .update(cx, |e, _| e.set_suggesting(false));
+                cx.notify();
+            } else {
+                self.close_git(cx);
+            }
+            return true;
+        }
+        if self.directory.open {
+            self.close_directory(cx);
+            return true;
+        }
+        if self.picking(cx) {
+            self.dismissed = true;
+            self.editor.update(cx, |e, _| e.set_suggesting(false));
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub fn editing_draft(&self, cx: &App) -> bool {
@@ -502,9 +561,21 @@ impl NewSession {
         cx: &mut Context<Self>,
     ) {
         let previous = self.selection_key(cx);
+        let repository = self
+            .repository_results(cx)
+            .get(self.git.highlighted)
+            .map(|r| r.endpoint.clone());
         let was_picking = self.picking(cx);
         self.catalog = catalog;
         self.repositories = repositories;
+        if self.git.open && self.git.suggestions {
+            self.git.highlighted = self
+                .repository_results(cx)
+                .iter()
+                .position(|r| Some(&r.endpoint) == repository.as_ref())
+                .unwrap_or(usize::MAX);
+            self.repository_changed(cx);
+        }
         if was_picking {
             self.highlighted = (0..self.choice_count(cx))
                 .find(|index| {
@@ -518,6 +589,10 @@ impl NewSession {
     }
 
     fn select_reference(&mut self, reference: Reference, cx: &mut Context<Self>) {
+        if self.reference_reason(&reference, cx).is_some() {
+            return;
+        }
+        self.editing = None;
         if let Reference::Git {
             repository, branch, ..
         } = reference
@@ -531,11 +606,16 @@ impl NewSession {
 
     fn repository_results(&self, cx: &App) -> Vec<repositories::Repository> {
         let query = self.git.repository.read(cx).text().trim().to_lowercase();
-        self.repositories
+        let mut matches: Vec<_> = self
+            .repositories
             .iter()
-            .filter(|r| r.matches(&query))
+            .filter_map(|r| r.rank(&query).map(|score| (score, r)))
+            .collect();
+        matches.sort_by_key(|(score, _)| *score);
+        matches
+            .into_iter()
             .take(5)
-            .cloned()
+            .map(|(_, r)| r.clone())
             .collect()
     }
 
@@ -594,17 +674,25 @@ impl NewSession {
     fn git_event(&mut self, field: usize, event: &EditorEvent, cx: &mut Context<Self>) {
         match event {
             EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete
-                if field == 0 && self.accept_repository(cx) => {}
+                if field == 0
+                    && self.git.suggestions
+                    && !self.repository_results(cx).is_empty() =>
+            {
+                self.accept_repository(cx);
+            }
             EditorEvent::Send | EditorEvent::Queue => self.add_git(cx),
             EditorEvent::Move(delta) if field == 0 => {
                 let count = self.repository_results(cx).len();
                 if count > 0 {
-                    self.git.highlighted = if *delta < 0 {
+                    self.git.highlighted = if self.git.highlighted >= count {
+                        0
+                    } else if *delta < 0 {
                         (self.git.highlighted + count - 1) % count
                     } else {
                         (self.git.highlighted + 1) % count
                     };
                 }
+                self.repository_scroll.scroll_to_item(self.git.highlighted);
                 cx.notify();
             }
             EditorEvent::Interrupt
@@ -623,35 +711,37 @@ impl NewSession {
         }
     }
 
-    fn repository_picker(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let mut picker = div().flex().flex_col().gap_1();
+    fn repository_picker(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Stateful<ev_gui::Div> {
+        let mut picker = div()
+            .id("repository-picker-rows")
+            .max_h(px(
+                (f32::from(window.viewport_size().height) * 0.4).min(260.)
+            ))
+            .overflow_y_scroll()
+            .track_scroll(&self.repository_scroll)
+            .flex()
+            .flex_col()
+            .gap_1();
         for (index, repository) in self.repository_results(cx).into_iter().enumerate() {
             picker = picker.child(
-                div()
-                    .id(("repository-suggestion", index))
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .when(index == self.git.highlighted, |d| d.bg(theme::selected()))
-                    .hover(|d| d.bg(theme::hover()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{} · {}", repository.name, repository.branch)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .truncate()
-                            .child(repository.endpoint.clone()),
-                    )
-                    .on_mouse_down(
-                        ev_gui::MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.fill_repository(&repository.endpoint, &repository.branch, cx);
-                        }),
-                    ),
+                menu_row(
+                    ("repository-suggestion", index),
+                    Icon::GitFork,
+                    format!("{} · {}", repository.name, repository.branch),
+                    repository.endpoint.clone(),
+                    self.git.highlighted == index,
+                    false,
+                )
+                .on_mouse_down(
+                    ev_gui::MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.fill_repository(&repository.endpoint, &repository.branch, cx);
+                    }),
+                ),
             );
         }
         picker
@@ -672,14 +762,12 @@ impl NewSession {
             .catalog
             .iter()
             .filter(|r| r.token().to_lowercase().contains(&query))
-            .take(8)
             .cloned()
             .collect();
         results.extend(
             self.repositories
                 .iter()
                 .filter(|r| r.matches(q))
-                .take(8)
                 .map(|r| Reference::Git {
                     repository: r.endpoint.clone(),
                     branch: r.branch.clone(),
@@ -687,8 +775,12 @@ impl NewSession {
                 }),
         );
         results.sort_by_key(|r| {
-            let label = r.display_label().to_lowercase();
-            if label == q {
+            let label = match r {
+                Reference::Git { repository, .. } => repositories::name(repository),
+                _ => r.label().to_owned(),
+            }
+            .to_lowercase();
+            if label == q || label.rsplit('/').next() == Some(q) {
                 0
             } else if label.starts_with(q) {
                 1
@@ -759,7 +851,186 @@ impl NewSession {
         }
     }
 
+    fn reference_reason(&self, reference: &Reference, cx: &App) -> Option<&'static str> {
+        let live: Vec<_> = self
+            .editor
+            .read(cx)
+            .mentions()
+            .iter()
+            .filter(|m| Some(&m.key) != self.editing.as_ref())
+            .filter_map(|m| self.references.get(&m.key))
+            .collect();
+        let directory = live.iter().any(|r| matches!(r, Reference::Directory(_)));
+        match reference {
+            Reference::Project(_) if live.iter().any(|r| matches!(r, Reference::Project(_))) => {
+                Some("A project is already selected")
+            }
+            Reference::Directory(_) if directory => Some("A directory is already selected"),
+            Reference::Directory(_)
+                if live
+                    .iter()
+                    .any(|r| matches!(r, Reference::Git { .. } | Reference::Folder(_))) =>
+            {
+                Some("Remove copied inputs to work in place")
+            }
+            Reference::Git { .. } | Reference::Folder(_) if directory => {
+                Some("Remove the existing directory to add a copy")
+            }
+            _ => None,
+        }
+    }
+
+    fn action_reason(&self, action: ContextAction, cx: &App) -> Option<&'static str> {
+        let reference = match action {
+            ContextAction::Directory => Reference::Directory(String::new()),
+            _ => Reference::Folder(String::new()),
+        };
+        self.reference_reason(&reference, cx)
+    }
+
+    fn add_context_at(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || self.git.open || self.directory.open {
+            return;
+        }
+        if self.editor.read(cx).mention_query().is_none() {
+            let end = self.editor.read(cx).text().len();
+            // use the editor's input path so accepted mention identities survive.
+            self.editor.update(cx, |editor, cx| {
+                use ev_gui::EntityInputHandler as _;
+                let offset = editor.text()[..end].encode_utf16().count();
+                let prefix =
+                    if editor.text().is_empty() || editor.text().ends_with(char::is_whitespace) {
+                        "@"
+                    } else {
+                        " @"
+                    };
+                editor.replace_text_in_range(Some(offset..offset), prefix, window, cx);
+            });
+        }
+        self.dismissed = false;
+        self.highlighted = 0;
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    fn edit_reference(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let Some(reference) = self.references.get(key).cloned() else {
+            return;
+        };
+        match reference {
+            Reference::Git {
+                repository,
+                branch,
+                commit,
+            } => {
+                self.open_git(cx);
+                self.fill_repository(&repository, &branch, cx);
+                self.git.pin_open = !commit.is_empty();
+                self.git.commit.update(cx, |e, cx| e.set_text(&commit, cx));
+            }
+            Reference::Directory(path) => {
+                self.open_directory(cx);
+                self.directory
+                    .path
+                    .update(cx, |e, cx| e.set_text(&path, cx));
+            }
+            _ => return,
+        }
+        self.editing = Some(key.into());
+    }
+
+    fn remove_reference(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if !self.editor.update(cx, |e, cx| e.remove_mention(key, cx)) {
+            return;
+        }
+        self.references.remove(key);
+        if self.editing.as_deref() == Some(key) {
+            self.close_git(cx);
+            self.close_directory(cx);
+        }
+        self.error = None;
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    fn context_controls(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        let mut row = div()
+            .px(px(theme::READING_INSET))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2();
+        if !self.git.open && !self.directory.open {
+            row = row.child(
+                quiet_button("add-context")
+                    .debug_selector(|| "new-session-add-context".into())
+                    .child(icons::icon(Icon::Plus, 12., theme::muted()))
+                    .child("Add context")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_context_at(window, cx))),
+            );
+        }
+        for mention in self.editor.read(cx).mentions() {
+            let Some(reference) = self.references.get(&mention.key) else {
+                continue;
+            };
+            let key = mention.key.clone();
+            let remove = key.clone();
+            let editable = matches!(reference, Reference::Git { .. } | Reference::Directory(_));
+            let label = reference.display_label();
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .max_w_full()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::panel())
+                    .child(if editable {
+                        quiet_button(ev_gui::ElementId::Name(
+                            format!("edit-context/{key}").into(),
+                        ))
+                        .child(div().min_w_0().truncate().child(label))
+                        .child(icons::icon(Icon::Pencil, 11., theme::muted()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit_reference(&key, cx)))
+                        .into_any_element()
+                    } else {
+                        div()
+                            .px_2()
+                            .py_1p5()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(label)
+                            .into_any_element()
+                    })
+                    .child(
+                        quiet_button(ev_gui::ElementId::Name(
+                            format!("remove-context/{remove}").into(),
+                        ))
+                        .child(icons::icon(Icon::X, 12., theme::muted()))
+                        .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("Remove context")).into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_reference(&remove, cx)),
+                        ),
+                    ),
+            );
+        }
+        row
+    }
+
     fn context_action(&mut self, action: ContextAction, cx: &mut Context<Self>) {
+        if self.action_reason(action, cx).is_some() {
+            return;
+        }
+        self.editing = None;
         match action {
             ContextAction::Folder => {
                 self.focus = Focus::Folder;
@@ -780,6 +1051,7 @@ impl NewSession {
                 .read(cx)
                 .mentions()
                 .iter()
+                .filter(|m| Some(&m.key) != self.editing.as_ref())
                 .any(|m| matches!(self.references.get(&m.key), Some(Reference::Project(_))))
         {
             self.error = Some("Only one project can organize a session. Remove the existing project mention first.".into());
@@ -791,6 +1063,7 @@ impl NewSession {
             .read(cx)
             .mentions()
             .iter()
+            .filter(|m| Some(&m.key) != self.editing.as_ref())
             .filter_map(|m| self.references.get(&m.key))
             .collect();
         live.push(&reference);
@@ -799,8 +1072,26 @@ impl NewSession {
             cx.notify();
             return false;
         }
-        let Some((range, _)) = self.editor.read(cx).mention_query() else {
-            self.error = Some("Type @ in the prompt to choose where to add this context.".into());
+        let range = if let Some(key) = &self.editing {
+            self.editor
+                .read(cx)
+                .mentions()
+                .iter()
+                .find(|m| &m.key == key)
+                .map(|m| {
+                    let mut range = m.range.clone();
+                    if self.editor.read(cx).text()[range.end..].starts_with(' ') {
+                        range.end += 1;
+                    }
+                    range
+                })
+        } else {
+            self.editor.read(cx).mention_query().map(|(range, _)| range)
+        };
+        let Some(range) = range else {
+            self.error = Some(
+                "This context changed. Close setup and choose it again with Add context.".into(),
+            );
             cx.notify();
             return false;
         };
@@ -816,6 +1107,8 @@ impl NewSession {
             self.git.open = false;
             self.close_directory(cx);
         }
+        self.editing = None;
+        self.focus = Focus::Prompt;
         self.error = None;
         self.dismissed = true;
         cx.notify();
@@ -1049,6 +1342,7 @@ impl NewSession {
     fn close_directory(&mut self, cx: &mut Context<Self>) {
         self.directory.open = false;
         self.directory.error = None;
+        self.editing = None;
         self.focus = Focus::Prompt;
         cx.notify();
     }
@@ -1068,13 +1362,36 @@ impl NewSession {
     }
 
     fn directory_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        div().px(px(theme::READING_INSET)).flex().flex_col().gap_2()
-            .child("Use an existing directory on the selected machine (no copied inputs or managed outputs)")
-            .child(crate::forms::field("Directory", crate::forms::input(&self.directory.path, 32.)))
-            .children(self.directory.error.as_ref().map(|error| div().text_sm().text_color(theme::danger()).child(error.clone())))
-            .child(div().flex().gap_2()
-                .child(button("add-directory", "Use directory").on_click(cx.listener(|this, _, _, cx| this.add_directory(cx))))
-                .child(button("cancel-directory", "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_directory(cx)))))
+        setup_card(
+            "Existing directory",
+            "Changes are made directly in this directory.",
+        )
+        .track_focus(&self.form_focus[1])
+        .capture_key_down(ev_view_ui::controls::plain_tab_navigation)
+        .capture_action(cx.listener(|_, _: &crate::editor::Complete, window, cx| {
+            window.focus_next();
+            cx.stop_propagation();
+        }))
+        .child(crate::forms::field(
+            "Directory",
+            crate::forms::input(&self.directory.path, 34.),
+        ))
+        .children(self.directory.error.as_ref().map(|error| validation(error)))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .mt_1()
+                .child(
+                    button("add-directory", "Use directory")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_directory(cx))),
+                )
+                .child(
+                    quiet_button("cancel-directory")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_directory(cx))),
+                ),
+        )
     }
 
     fn open_git(&mut self, cx: &mut Context<Self>) {
@@ -1111,11 +1428,14 @@ impl NewSession {
         };
         self.git.error = invalid.map(|(field, text)| (field, text.into()));
         if let Some((field, _)) = &self.git.error {
+            if *field == 2 {
+                self.git.pin_open = true;
+            }
             self.focus = Focus::GitField(*field);
             cx.notify();
             return;
         }
-        if self.editor.read(cx).mention_query().is_none() {
+        if self.editing.is_none() && self.editor.read(cx).mention_query().is_none() {
             self.error = Some("Type @ in the prompt to choose where to add this copy.".into());
             cx.notify();
             return;
@@ -1142,6 +1462,7 @@ impl NewSession {
     fn close_git(&mut self, cx: &mut Context<Self>) {
         self.git.open = false;
         self.git.error = None;
+        self.editing = None;
         self.focus = Focus::Prompt;
         cx.notify();
     }
@@ -1159,131 +1480,195 @@ impl NewSession {
             })
     }
 
-    fn git_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+    fn git_form(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Stateful<ev_gui::Div> {
         use crate::forms::{field, input};
-        div()
-            .tab_group()
-            .capture_key_down(
-                cx.listener(|this, event: &ev_gui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "tab"
-                        && !event.keystroke.modifiers.shift
-                        && !event.keystroke.modifiers.platform
-                        && !event.keystroke.modifiers.control
-                        && !event.keystroke.modifiers.alt
-                        && this.repository_focused(window, cx)
-                        && this.accept_repository(cx)
-                    {
-                        cx.stop_propagation();
-                    } else {
-                        ev_view_ui::controls::plain_tab_navigation(event, window, cx);
-                    }
-                }),
-            )
-            .capture_action(
-                cx.listener(|this, _: &crate::editor::Complete, window, cx| {
-                    if !this.repository_focused(window, cx) || !this.accept_repository(cx) {
-                        window.focus_next();
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .px(px(theme::READING_INSET))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        let view = cx.weak_entity();
+        setup_card(
+            "Repository",
+            "A fresh working copy, prepared when you send.",
+        )
+        .on_children_prepainted(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(target) = this.reveal_form.take()
+                    && target.is_focused(window)
+                    && this.reveal_page_to_form()
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .id("new-session-git-card")
+        .track_focus(&self.form_focus[0])
+        .max_h(px(
+            (f32::from(window.viewport_size().height) - 240.).max(180.)
+        ))
+        .overflow_y_scroll()
+        .track_scroll(&self.git.scroll)
+        .capture_key_down(
+            cx.listener(|this, event: &ev_gui::KeyDownEvent, window, cx| {
+                this.git_key(event, window, cx);
+            }),
+        )
+        .capture_action(
+            cx.listener(|this, _: &crate::editor::Complete, window, cx| {
+                if !this.repository_focused(window, cx) || !this.accept_repository(cx) {
+                    window.focus_next();
+                }
+                this.reveal_git_focus(window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .debug_selector(|| "new-session-git-form".into())
+        .child(self.repository_field(window, cx).flex_none())
+        .child(
+            div()
+                .flex_none()
+                .child(field(
+                    "Branch",
+                    input(&self.git.branch, 34.).debug_selector(|| "new-session-branch".into()),
+                ))
+                .children(self.git_error(1)),
+        )
+        .child(self.git_pin(cx))
+        .when(self.git.pin_open, |d| {
+            d.child(
                 div()
-                    .text_sm()
-                    .child("Copy a Git repository when this session starts"),
+                    .flex_none()
+                    .child(field("Commit", input(&self.git.commit, 34.)))
+                    .children(self.git_error(2)),
             )
-            .child(field("Repository", input(&self.git.repository, 32.)))
-            .when(self.git.suggestions, |d| {
-                d.child(self.repository_picker(cx))
-            })
-            .children(self.git_error(0))
-            .child(field("Branch", input(&self.git.branch, 32.)))
-            .children(self.git_error(1))
-            .child(field("Commit (optional)", input(&self.git.commit, 32.)))
-            .children(self.git_error(2))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        button("add-git-copy", "Add copy")
-                            .tab_index(0)
-                            .focus(|button| button.border_color(theme::accent()))
-                            .on_click(cx.listener(|this, _, _, cx| this.add_git(cx))),
+        })
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap_2()
+                .mt_1()
+                .pb_2()
+                .child(
+                    button(
+                        "add-git-copy",
+                        if self.editing.is_some() {
+                            "Update repository"
+                        } else {
+                            "Add repository"
+                        },
                     )
-                    .child(
-                        button("cancel-git-copy", "Cancel")
-                            .tab_index(0)
-                            .focus(|button| button.border_color(theme::accent()))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_git(cx))),
-                    ),
-            )
+                    .track_focus(&self.git.controls[1])
+                    .debug_selector(|| "new-session-add-repository".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.add_git(cx))),
+                )
+                .child(
+                    quiet_button("cancel-git-copy")
+                        .track_focus(&self.git.controls[2])
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_git(cx))),
+                ),
+        )
     }
 
-    fn context_picker(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let mut picker = div().flex().flex_col().gap_1();
-        if !self.picking(cx) {
-            return picker;
-        }
+    fn git_pin(&self, cx: &mut Context<Self>) -> ev_gui::Stateful<ev_gui::Div> {
+        quiet_button("pin-git-commit")
+            .flex_none()
+            .track_focus(&self.git.controls[0])
+            .debug_selector(|| "new-session-pin".into())
+            .child(icons::icon(
+                Icon::chevron(self.git.pin_open),
+                12.,
+                theme::muted(),
+            ))
+            .child(if self.git.commit.read(cx).text().is_empty() {
+                "Pin to commit".to_owned()
+            } else {
+                format!("Pinned to {}", self.git.commit.read(cx).text())
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.git.pin_open = !this.git.pin_open;
+                cx.notify();
+            }))
+    }
+
+    fn context_picker(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Stateful<ev_gui::Div> {
+        let mut picker = div()
+            .id("context-picker-rows")
+            .debug_selector(|| "new-session-context-results".into())
+            .max_h(px(
+                (f32::from(window.viewport_size().height) * 0.45).min(320.)
+            ))
+            .overflow_y_scroll()
+            .track_scroll(&self.picker_scroll)
+            .flex()
+            .flex_col()
+            .gap_1();
         let results = self.results(cx);
         let count = results.len();
-        let mut group = "";
         for (index, reference) in results.into_iter().enumerate() {
-            if reference.kind() != group {
-                group = reference.kind();
-                picker = picker.child(div().text_xs().text_color(theme::muted()).child(group));
-            }
+            let reason = self.reference_reason(&reference, cx);
+            let icon = match &reference {
+                Reference::Git { .. } => Icon::GitFork,
+                _ => Icon::Folder,
+            };
+            let detail = reason.unwrap_or(reference.detail()).to_owned();
             picker = picker.child(
-                div()
-                    .id(("mention", index))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .when(index == self.highlighted, |d| d.bg(theme::selected()))
-                    .hover(|d| d.bg(theme::hover()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(reference.display_label())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::muted())
-                                    .truncate()
-                                    .child(reference.detail().to_owned()),
-                            ),
-                    )
-                    .on_mouse_down(
+                menu_row(
+                    ("mention", index),
+                    icon,
+                    reference.display_label(),
+                    detail,
+                    self.highlighted == index,
+                    reason.is_some(),
+                )
+                .when(reason.is_none(), |d| {
+                    d.on_mouse_down(
                         ev_gui::MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.select_reference(reference.clone(), cx);
                         }),
-                    ),
+                    )
+                }),
             );
         }
         for (offset, action) in self.actions(cx).into_iter().enumerate() {
+            let reason = self.action_reason(action, cx);
             picker = picker.child(
-                button(("context-action", offset), action.label())
-                    .when(self.highlighted == count + offset, |d| {
-                        d.bg(theme::selected())
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.context_action(action, cx))),
+                menu_row(
+                    ("context-action", offset),
+                    action.icon(),
+                    action.label().into(),
+                    reason.unwrap_or(action.detail()).into(),
+                    self.highlighted == count + offset,
+                    reason.is_some(),
+                )
+                .when(count > 0 && offset == 0, |d| {
+                    d.mt_1().border_t_1().border_color(theme::border())
+                })
+                .when(reason.is_none(), |d| {
+                    d.on_mouse_down(
+                        ev_gui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.context_action(action, cx)),
+                    )
+                }),
             );
         }
         if self.loading {
-            picker = picker.child("Loading context...");
+            picker = picker.child(
+                div()
+                    .p_3()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("Loading context..."),
+            );
         } else if self.choice_count(cx) == 0 {
             picker = picker.child(
                 div()
-                    .p_2()
+                    .p_3()
                     .text_sm()
                     .text_color(theme::muted())
-                    .child("No matching context. Try a project name, git, or directory."),
+                    .child("No matches. Try a project, repository, or directory."),
             );
         }
         picker
@@ -1306,45 +1691,65 @@ impl NewSession {
         machines
     }
 
-    fn prompt_surface(
-        &self,
-        picker: ev_gui::Div,
+    fn page_key(
+        &mut self,
+        event: &ev_gui::KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> ev_gui::Stateful<ev_gui::Div> {
-        div()
-            .id("new-session-prompt")
-            .relative()
-            .w_full()
-            .min_w_0()
-            .child(self.session.clone())
-            .when(self.picking(cx), |surface| {
-                surface.child(ev_gui::deferred(
-                    div()
-                        .id("context-picker")
-                        .absolute()
-                        .occlude()
-                        .left_0()
-                        .top(ev_gui::relative(1.))
-                        .w_full()
-                        .max_h(px(240.))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border())
-                        .bg(theme::raised())
-                        .shadow_md()
-                        .child(picker),
-                ))
-            })
+    ) {
+        use ev_gui::Focusable as _;
+        if self
+            .session
+            .update(cx, |view, cx| view.picker_key(event, window, cx))
+        {
+            self.picker_key_up = matches!(event.keystroke.key.as_str(), "enter" | "space")
+                .then(|| event.keystroke.key.clone());
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "escape" && (self.git.open || self.directory.open) {
+            let field = self
+                .git
+                .editors()
+                .iter()
+                .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
+                || self
+                    .directory
+                    .path
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+            if !field {
+                self.close_git(cx);
+                self.close_directory(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.keystroke.key != "tab" || modifiers.platform || modifiers.control || modifiers.alt
+        {
+            return;
+        }
+        let prompt = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        if prompt && modifiers.shift {
+            self.dismissed = true;
+            window.focus_prev();
+            cx.stop_propagation();
+        } else if !prompt
+            && !self
+                .form_focus
+                .iter()
+                .any(|h| h.contains_focused(window, cx))
+        {
+            ev_view_ui::controls::plain_tab_navigation(event, window, cx);
+        }
     }
-}
 
-impl Render for NewSession {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn apply_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reveal = !matches!(self.focus, Focus::None);
         match self.focus {
             Focus::Prompt => self.session.read(cx).focus_box(window, cx),
-            Focus::Send => self.send.focus(window),
+            Focus::Next => window.focus_next(),
             Focus::None => {}
             Focus::Folder => self.folder(window, cx),
             Focus::Directory => {
@@ -1364,54 +1769,238 @@ impl Render for NewSession {
             }
         }
         self.focus = Focus::None;
-        let picker = self.context_picker(cx);
-        let machines = self.machine_controls(cx);
-        let prompt = self.prompt_surface(picker, cx);
+        if reveal {
+            self.reveal_git_focus(window, cx);
+        }
+    }
+
+    fn reveal_git_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ev_gui::Focusable as _;
+        if !self.git.open {
+            return;
+        }
+        let field = self
+            .git
+            .editors()
+            .iter()
+            .position(|e| e.read(cx).focus_handle(cx).is_focused(window));
+        let control = self.git.controls.iter().position(|h| h.is_focused(window));
+        let section = match (field, control) {
+            (Some(0), _) => 1,
+            (Some(1), _) => 2,
+            (Some(2), _) => 4,
+            (_, Some(0)) => 3,
+            (_, Some(_)) => {
+                if self.git.pin_open {
+                    5
+                } else {
+                    4
+                }
+            }
+            _ => return,
+        };
+        self.git.scroll.scroll_to_item(section);
+        self.reveal_form = window.focused(cx);
+        self.reveal_page_to_form();
+    }
+
+    fn reveal_page_to_form(&self) -> bool {
+        let bounds = self.git.scroll.bounds();
+        let viewport = self.page_scroll.bounds();
+        let delta = if bounds.bottom() > viewport.bottom() - px(12.) {
+            viewport.bottom() - bounds.bottom() - px(12.)
+        } else if bounds.top() < viewport.top() {
+            viewport.top() - bounds.top()
+        } else {
+            px(0.)
+        };
+        if bounds.size.height == px(0.) || viewport.size.height == px(0.) {
+            return false;
+        }
+        if delta == px(0.) {
+            return false;
+        }
+        let mut offset = self.page_scroll.offset();
+        offset.y += delta;
+        self.page_scroll.set_offset(offset);
+        true
+    }
+
+    fn git_key(
+        &mut self,
+        event: &ev_gui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "tab"
+            && !modifiers.shift
+            && !modifiers.platform
+            && !modifiers.control
+            && !modifiers.alt
+            && self.repository_focused(window, cx)
+            && self.accept_repository(cx)
+        {
+            cx.stop_propagation();
+        } else {
+            ev_view_ui::controls::plain_tab_navigation(event, window, cx);
+        }
+        self.reveal_git_focus(window, cx);
+    }
+
+    fn repository_field(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
+            .relative()
+            .child(crate::forms::field(
+                "Repository",
+                crate::forms::input(&self.git.repository, 34.)
+                    .debug_selector(|| "new-session-repository".into()),
+            ))
+            .children(self.git_error(0))
+            .when(
+                self.git.suggestions
+                    && self.repository_focused(window, cx)
+                    && !self.repository_results(cx).is_empty(),
+                |d| {
+                    d.child(div().absolute().left_0().top(ev_gui::relative(1.)).child(
+                        ev_gui::deferred(
+                            ev_gui::anchored().snap_to_window().child(
+                                menu_panel(window).child(self.repository_picker(window, cx)),
+                            ),
+                        ),
+                    ))
+                },
+            )
+    }
+
+    fn prompt_surface(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Stateful<ev_gui::Div> {
+        div()
+            .id("new-session-prompt")
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(self.session.clone())
+            .when(
+                self.picking(cx) && !self.git.open && !self.directory.open,
+                |surface| {
+                    surface.child(
+                        div()
+                            .absolute()
+                            .left(px(theme::READING_INSET))
+                            .top(ev_gui::relative(1.))
+                            .child(ev_gui::deferred(
+                                ev_gui::anchored().snap_to_window().child(
+                                    menu_panel(window)
+                                        .debug_selector(|| "new-session-context-menu".into())
+                                        .child(self.context_picker(window, cx))
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .pt_2()
+                                                .mt_1()
+                                                .border_t_1()
+                                                .border_color(theme::border())
+                                                .text_size(px(10.))
+                                                .text_color(theme::muted())
+                                                .child("↑ ↓ Browse   Tab Select   Esc Close"),
+                                        ),
+                                ),
+                            )),
+                    )
+                },
+            )
+    }
+}
+
+impl Render for NewSession {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_focus(window, cx);
+        let prompt = self.prompt_surface(window, cx);
+        let height = f32::from(window.viewport_size().height);
+        let top = if height < 650. {
+            28.
+        } else {
+            (height * 0.20).min(180.)
+        };
+        div()
+            .id("new-session-page")
+            .tab_group()
             .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .capture_key_up(cx.listener(|this, event: &ev_gui::KeyUpEvent, _, cx| {
+                if this.picker_key_up.as_deref() == Some(event.keystroke.key.as_str()) {
+                    this.picker_key_up = None;
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(
+                cx.listener(|this, event: &ev_gui::KeyDownEvent, window, cx| {
+                    this.page_key(event, window, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .bg(theme::ground())
             .text_color(theme::text())
             .child(
                 div()
+                    .flex_none()
                     .w_full()
                     .max_w(px(theme::READING_MEASURE + 2. * theme::READING_INSET))
-                    .py_8()
+                    .pt(px(top))
+                    .pb_8()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3()
                     .child(
                         div()
+                            .debug_selector(|| "new-session-heading".into())
                             .px(px(theme::READING_INSET))
+                            .mb_2()
                             .text_2xl()
                             .child("What would you like to do?"),
                     )
                     .child(prompt)
-                    .when(self.directory.open, |d| d.child(self.directory_form(cx)))
-                    .when(self.git.open, |d| d.child(self.git_form(cx)))
-                    .children(self.error.as_ref().map(|error| {
-                        div()
-                            .px(px(theme::READING_INSET))
-                            .text_sm()
-                            .text_color(theme::danger())
-                            .child(error.clone())
-                    }))
+                    .child(self.context_controls(cx))
+                    .when(self.directory.open, |d| {
+                        d.child(
+                            div()
+                                .px(px(theme::READING_INSET))
+                                .child(self.directory_form(cx)),
+                        )
+                    })
+                    .when(self.git.open, |d| {
+                        d.child(
+                            div()
+                                .px(px(theme::READING_INSET))
+                                .child(self.git_form(window, cx)),
+                        )
+                    })
+                    .children(
+                        self.error.as_ref().map(|error| {
+                            div().px(px(theme::READING_INSET)).child(validation(error))
+                        }),
+                    )
                     .when(self.places.len() > 1, |d| {
-                        d.child(div().px(px(theme::READING_INSET)).child(machines))
+                        d.child(
+                            div()
+                                .px(px(theme::READING_INSET))
+                                .child(self.machine_controls(cx)),
+                        )
                     })
                     .when(self.places.len() == 1, |d| {
                         d.child(
                             div()
                                 .px(px(theme::READING_INSET))
                                 .text_xs()
-                                .text_color(theme::faint())
-                                .child(format!(
-                                    "Runs on {} · @ adds a project, directory, or working copies",
-                                    self.places[0].machine
-                                )),
+                                .text_color(theme::muted())
+                                .child(format!("Runs on {}", self.places[0].machine)),
                         )
                     }),
             )
@@ -1422,7 +2011,123 @@ fn button(
     id: impl Into<ev_gui::ElementId>,
     label: impl Into<ev_gui::SharedString>,
 ) -> ev_gui::Stateful<ev_gui::Div> {
-    crate::cards::button(id, false).child(label.into())
+    crate::cards::button(id, false)
+        .tab_index(0)
+        .text_sm()
+        .focus(|b| b.border_color(theme::accent()))
+        .child(label.into())
+}
+
+fn quiet_button(id: impl Into<ev_gui::ElementId>) -> ev_gui::Stateful<ev_gui::Div> {
+    crate::cards::clickable(id)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(ev_gui::transparent_black())
+        .text_xs()
+        .text_color(theme::muted())
+        .hover(|d| d.bg(theme::hover()).text_color(theme::text()))
+        .focus(|d| d.border_color(theme::accent()))
+}
+
+fn validation(error: &str) -> ev_gui::Div {
+    div()
+        .text_xs()
+        .text_color(theme::danger())
+        .child(error.to_owned())
+}
+
+fn setup_card(title: &'static str, detail: &'static str) -> ev_gui::Div {
+    div()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::raised())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .mb_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(ev_gui::FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(div().text_xs().text_color(theme::muted()).child(detail)),
+        )
+}
+
+fn menu_panel(window: &Window) -> ev_gui::Div {
+    div()
+        .w(px(
+            360_f32.min(f32::from(window.viewport_size().width) - 24.)
+        ))
+        .p(px(6.))
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::raised())
+        .shadow_md()
+        .occlude()
+}
+
+fn menu_row(
+    id: impl Into<ev_gui::ElementId>,
+    icon: Icon,
+    title: String,
+    detail: String,
+    selected: bool,
+    disabled: bool,
+) -> ev_gui::Stateful<ev_gui::Div> {
+    crate::cards::clickable(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_2p5()
+        .py_2()
+        .rounded_md()
+        .when(selected, |d| d.bg(theme::selected()))
+        .when(!disabled, |d| d.hover(|d| d.bg(theme::hover())))
+        .child(icons::icon(icon, 15., theme::muted()).flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if disabled {
+                            theme::muted()
+                        } else {
+                            theme::text()
+                        })
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .truncate()
+                        .child(detail),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -1749,7 +2454,7 @@ mod tests {
             draft.open_directory(cx);
             draft.add_directory(cx);
             assert!(draft.directory.open, "missing range must retain the form");
-            assert!(draft.error.as_deref().unwrap().contains("Type @"));
+            assert!(draft.error.as_deref().unwrap().contains("context changed"));
         });
     }
 
@@ -1941,7 +2646,14 @@ mod tests {
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             window.draw(cx).clear();
-            assert!(draft.read(cx).send.is_focused(window));
+            assert!(
+                draft
+                    .read(cx)
+                    .session
+                    .read(cx)
+                    .initial_send_focus()
+                    .is_focused(window)
+            );
         });
     }
 
@@ -1951,6 +2663,7 @@ mod tests {
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         draft.update(cx, |draft, cx| {
             draft.git.open = true;
+            draft.git.pin_open = true;
             draft.focus = Focus::Git;
             cx.notify();
         });
@@ -1958,20 +2671,29 @@ mod tests {
             window.draw(cx).clear();
             window.draw(cx).clear();
         });
-        for (key, index) in [("tab", 1), ("tab", 2), ("shift-tab", 1), ("shift-tab", 0)] {
+        for (key, index) in [
+            ("tab", Some(1)),
+            ("tab", None),
+            ("tab", Some(2)),
+            ("shift-tab", None),
+            ("shift-tab", Some(1)),
+            ("shift-tab", Some(0)),
+        ] {
             cx.simulate_keystrokes(key);
             cx.update(|window, cx| {
                 window.draw(cx).clear();
-                assert!(
-                    draft.read(cx).git.editors()[index]
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                );
+                if let Some(index) = index {
+                    assert!(
+                        draft.read(cx).git.editors()[index]
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    );
+                }
             });
         }
         // both actions participate in traversal, and Cancel works without a mouse.
-        for _ in 0..4 {
+        for _ in 0..5 {
             cx.simulate_keystrokes("tab");
             cx.update(|window, cx| window.draw(cx).clear());
         }
@@ -2018,7 +2740,14 @@ mod tests {
                             .is_focused(window)
                     );
                 } else {
-                    assert!(draft.read(cx).send.is_focused(window));
+                    assert!(
+                        draft
+                            .read(cx)
+                            .session
+                            .read(cx)
+                            .initial_send_focus()
+                            .is_focused(window)
+                    );
                 }
             });
         }
@@ -2066,6 +2795,25 @@ mod tests {
             ..Default::default()
         });
         repositories::recent(vec![session]).pop().unwrap()
+    }
+
+    #[ev_gui::test]
+    fn escape_with_external_focus_closes_form_despite_matching_history(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|window, cx| {
+            let external = cx.focus_handle();
+            window.focus(&external);
+            draft.update(cx, |draft, cx| {
+                draft.repositories = vec![recent_repository()];
+                draft.git.open = true;
+                draft.git.suggestions = true;
+                assert!(!draft.repository_results(cx).is_empty());
+                assert!(draft.dismiss_layer(window, cx));
+                assert!(!draft.git.open);
+            });
+        });
     }
 
     #[ev_gui::test]
@@ -2150,6 +2898,255 @@ mod tests {
             draft.choose(cx);
             assert_eq!(draft.editor.read(cx).mentions(), []);
         });
+    }
+
+    #[ev_gui::test]
+    fn repository_refresh_preserves_endpoint_or_requires_new_selection(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            let first = recent_repository();
+            let mut other = first.clone();
+            other.endpoint = "git@work-alias:owner/other".into();
+            draft.repositories = vec![first.clone(), other.clone()];
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+            draft.git.highlighted = 1;
+            draft.set_catalog(vec![], vec![other.clone(), first.clone()], cx);
+            assert_eq!(
+                draft.repository_results(cx)[draft.git.highlighted].endpoint,
+                other.endpoint
+            );
+            draft.set_catalog(vec![], vec![first], cx);
+            assert!(!draft.accept_repository(cx));
+            draft.git_event(0, &EditorEvent::Send, cx);
+            assert!(draft.git.error.is_none());
+            assert_eq!(draft.editor.read(cx).mentions(), []);
+            assert_eq!(draft.git.repository.read(cx).text(), "");
+        });
+    }
+
+    #[ev_gui::test]
+    fn exact_repository_match_precedes_frequent_substring_matches(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            let sessions = (0..20)
+                .map(|i| {
+                    let mut session = crate::root::fixture::session(i);
+                    let name = if i == 19 {
+                        "ev".into()
+                    } else {
+                        format!("ev-{i}")
+                    };
+                    session.volume = Some(ev_protocol::SessionVolume {
+                        inputs: vec![VolumeInput {
+                            repository: format!("https://host/owner/{name}"),
+                            branch: "main".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    });
+                    session
+                })
+                .collect();
+            draft.repositories = repositories::recent(sessions);
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @ev", cx));
+            assert!(draft.results(cx)[0].token().contains("owner/ev#main"));
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text("ev", cx));
+            assert_eq!(
+                draft.repository_results(cx)[0].endpoint,
+                "https://host/owner/ev"
+            );
+        });
+    }
+
+    #[ev_gui::test]
+    fn editing_and_removing_context_preserves_other_mentions(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|window, cx| {
+            draft.update(cx, |draft, cx| {
+                draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+                assert!(draft.insert(project("Research"), cx));
+                draft.add_context_at(window, cx);
+                assert!(draft.insert(
+                    Reference::Git {
+                        repository: "https://github.com/cirocosta/ev".into(),
+                        branch: "main".into(),
+                        commit: String::new()
+                    },
+                    cx
+                ));
+                let mentions = draft.editor.read(cx).mentions().to_vec();
+                let project = mentions[0].key.clone();
+                let git = mentions[1].key.clone();
+                draft.edit_reference(&git, cx);
+                draft
+                    .git
+                    .branch
+                    .update(cx, |e, cx| e.set_text("refine", cx));
+                draft.add_git(cx);
+                assert_eq!(draft.editor.read(cx).mentions().len(), 2);
+                assert!(draft.editor.read(cx).text().contains("#refine"));
+                draft.remove_reference(&project, cx);
+                let live: Vec<_> = draft
+                    .editor
+                    .read(cx)
+                    .mentions()
+                    .iter()
+                    .filter_map(|m| draft.references.get(&m.key))
+                    .collect();
+                let (project, _, inputs) = freeze(&live).unwrap();
+                assert!(project.is_none());
+                assert_eq!(inputs.len(), 1);
+                assert_eq!(inputs[0].branch, "refine");
+                assert_eq!(inputs[0].name, "ev");
+            });
+        });
+    }
+
+    #[ev_gui::test]
+    fn setup_keeps_heading_stable_and_menu_inside_compact_window(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.simulate_resize(ev_gui::size(px(900.), px(750.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let before = cx.debug_bounds("new-session-heading").unwrap();
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            cx.debug_bounds("new-session-heading").unwrap().top(),
+            before.top()
+        );
+        draft.update(cx, |draft, cx| {
+            draft.close_git(cx);
+            draft.dismissed = false;
+        });
+        cx.simulate_resize(ev_gui::size(px(650.), px(400.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let menu = cx.debug_bounds("new-session-context-menu").unwrap();
+        assert!(menu.top() >= px(0.) && menu.left() >= px(0.));
+        assert!(
+            menu.bottom() <= px(400.) && menu.right() <= px(650.),
+            "{menu:?}"
+        );
+    }
+
+    #[ev_gui::test]
+    fn tab_leaves_setup_backwards_and_returns_without_a_trap(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(!draft.read(cx).form_focus[0].contains_focused(window, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(
+                draft
+                    .read(cx)
+                    .git
+                    .repository
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+    }
+
+    #[ev_gui::test]
+    fn initial_setup_focus_is_visible_after_a_tall_prompt(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.simulate_resize(ev_gui::size(px(650.), px(400.)));
+        draft.update(cx, |draft, cx| {
+            draft.editor.update(cx, |e, cx| {
+                e.set_text(
+                    &format!("{} @git", "Investigate this behavior\n".repeat(50)),
+                    cx,
+                );
+            });
+            draft.open_git(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let field = cx.debug_bounds("new-session-repository").unwrap();
+        assert!(
+            field.top() >= px(0.) && field.bottom() <= px(400.),
+            "{field:?}"
+        );
+    }
+
+    #[ev_gui::test]
+    fn compact_pin_and_actions_stay_reachable_by_keyboard(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.simulate_resize(ev_gui::size(px(650.), px(400.)));
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+            draft.git.pin_open = true;
+        });
+        for _ in 0..5 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.draw(cx).clear();
+            });
+            cx.simulate_keystrokes("tab");
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let action = cx.debug_bounds("new-session-add-repository").unwrap();
+        let card = cx.debug_bounds("new-session-git-form").unwrap();
+        assert!(
+            action.top() >= px(0.) && action.bottom() <= px(400.),
+            "{action:?}"
+        );
+        assert!(
+            action.bottom() <= card.bottom() - px(4.),
+            "{action:?} outside {card:?}"
+        );
+        cx.simulate_keystrokes("escape");
+        draft.update(cx, |draft, _| assert!(!draft.git.open));
     }
 
     #[ev_gui::test]

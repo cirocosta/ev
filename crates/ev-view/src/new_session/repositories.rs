@@ -12,13 +12,28 @@ pub(super) struct Repository {
     pub branch: String,
     pub name: String,
     search: String,
+    name_lower: String,
     uses: usize,
     last_used: ev_protocol::Time,
 }
 
 impl Repository {
     pub fn matches(&self, query: &str) -> bool {
-        self.search.contains(query)
+        self.rank(query).is_some()
+    }
+    pub fn rank(&self, query: &str) -> Option<u8> {
+        if !self.search.contains(query) {
+            return None;
+        }
+        Some(
+            if self.name_lower == query || self.name_lower.rsplit('/').next() == Some(query) {
+                0
+            } else if self.name_lower.starts_with(query) {
+                1
+            } else {
+                2
+            },
+        )
     }
 }
 
@@ -45,6 +60,7 @@ pub(super) fn recent(mut sessions: Vec<SessionInfo>) -> Vec<Repository> {
                     Repository {
                         endpoint: input.repository,
                         branch: input.branch,
+                        name_lower: name.to_lowercase(),
                         name,
                         search,
                         uses: 1,

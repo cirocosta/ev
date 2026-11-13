@@ -50,7 +50,7 @@ impl SessionView {
         view.initial = Some(State {
             pending: false,
             frozen: HashSet::new(),
-            send: cx.focus_handle(),
+            send: cx.focus_handle().tab_stop(true),
             defaults: ev_protocol::Settings::default(),
         });
         view.editor.update(cx, |editor, _| {
@@ -63,6 +63,7 @@ impl SessionView {
         self.editor.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn initial_send_focus(&self) -> FocusHandle {
         self.initial.as_ref().expect("empty session").send.clone()
     }
