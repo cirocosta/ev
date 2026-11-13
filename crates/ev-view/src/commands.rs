@@ -476,6 +476,24 @@ mod tests {
         suggest(text, &choices(&models, &efforts)).map(|s| s.into_iter().map(|s| s.label).collect())
     }
 
+    /// A session keeps the permission mode it started with, read-only
+    /// included, so the box offers nothing that would change it.
+    #[test]
+    fn no_command_changes_the_permission_mode() {
+        for (name, detail) in catalog() {
+            let text = format!("{name} {detail}").to_lowercase();
+            assert!(!text.contains("permission"), "{name}");
+            assert!(!text.contains("read-only"), "{name}");
+            assert!(!text.contains("full-access"), "{name}");
+        }
+        for typed in ["/permissions", "/permissions full-access", "/read-only"] {
+            assert!(
+                labels(typed).is_none_or(|labels| labels.is_empty()),
+                "{typed}"
+            );
+        }
+    }
+
     #[test]
     fn planning_suggestions_route_entry_and_explicit_modes() {
         let choices = choices(&[], &[]);

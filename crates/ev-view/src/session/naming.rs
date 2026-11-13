@@ -561,6 +561,65 @@ mod tests {
         });
     }
 
+    /// The journal of a read-only session as the server records it: a
+    /// refused write, and a child that inherits the mode.
+    #[ev_gui::test]
+    fn a_read_only_session_folds_and_shows_its_mode(cx: &mut ev_gui::TestAppContext) {
+        let child = ev_protocol::child_id("5e55", "launch");
+        let events: Vec<ev_protocol::Event> = [
+            serde_json::json!({"type": "session", "session": {"id": "5e55", "cwd": "/w",
+                "settings": {"model": "m", "permissions": "read-only"}}}),
+            serde_json::json!({"type": "input", "input": {"id": "i", "text": "Review", "mode": "queue"}}),
+            serde_json::json!({"type": "turn.start", "turn_start": {"id": "t"}}),
+            serde_json::json!({"type": "message", "message": {"role": "user", "text": "Review", "input": "i"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+                {"id": "write", "name": "write_file", "arguments": {"path": "a", "content": "x"}}]}}),
+            serde_json::json!({"type": "message", "message": {"role": "tool", "tool_call_id": "write",
+                "failed": true, "text": "error: this session is read-only"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+                {"id": "launch", "name": "subagent", "arguments": {"task": "Review labels"}}]}}),
+            serde_json::json!({"type": "delegation", "delegation": {"action": "start", "call": "launch",
+                "child": child, "task": "Review labels", "permissions": "read-only", "status": "starting"}}),
+            serde_json::json!({"type": "message", "message": {"role": "tool", "tool_call_id": "launch",
+                "text": "scheduled"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "text": "Reviewed."}}),
+            serde_json::json!({"type": "turn.end", "turn_end": {"id": "t", "status": "done"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = "2026-10-19T00:00:00Z".into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect();
+        let count = events.len() as u64;
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let mut panes = crate::layout::Panes::default();
+            panes.inspector_open = true;
+            panes.inspector = 280.;
+            cx.set_global(panes);
+            let mut view = crate::session::test_view("test", "5e55", cx);
+            view.apply(crate::session::batch(events), cx);
+            view
+        });
+        cx.simulate_resize(ev_gui::size(px(1200.), px(900.)));
+        cx.redraw();
+        view.read_with(cx, |view, _| {
+            let state = &view.transcript.state;
+            // every record folded: none was refused for its mode.
+            assert_eq!(state.last_seq, count);
+            assert_eq!(state.session.settings.permissions, "read-only");
+            assert_eq!(state.delegations.len(), 1);
+            assert_eq!(state.delegations[0].permissions, "read-only");
+            // a refused call is a failed result, never a pending approval.
+            assert!(state.approval.is_none());
+        });
+        let permissions = cx.debug_bounds("session-permissions").unwrap();
+        assert!(permissions.size.height > px(0.));
+        assert!(permissions.size.width > px(0.));
+    }
+
     #[ev_gui::test]
     fn overview_shows_identity_without_a_details_disclosure(cx: &mut ev_gui::TestAppContext) {
         let id = "6299687de3c2110123456789abcdef0123";
