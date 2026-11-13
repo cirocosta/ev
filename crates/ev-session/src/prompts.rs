@@ -263,6 +263,11 @@ mod tests {
             assert!(policy.contains(CHILD.trim()));
             assert!(policy.contains("Do not ask the user questions."));
             assert!(!policy.contains(QUESTIONS.trim()));
+            // the report advice names the bound a delivery is clipped to.
+            assert!(policy.contains(&format!(
+                "the parent is sent only its first {} KiB",
+                ev_protocol::DELEGATION_REPORT_BOUND >> 10
+            )));
         }
         assert!(compose(&child).contains(SUBAGENTS.trim()));
         assert!(!compose_claude(&child).contains(SUBAGENTS.trim()));
