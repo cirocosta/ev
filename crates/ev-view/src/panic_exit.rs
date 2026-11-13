@@ -104,6 +104,8 @@ mod tests {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "panic_exit::tests::child", "--nocapture"])
             .env(LOG, &log)
+            // set, it has `panic_log` add a backtrace to the record.
+            .env_remove("RUST_BACKTRACE")
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
