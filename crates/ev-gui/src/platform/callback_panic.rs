@@ -58,6 +58,10 @@ mod tests {
     use std::process::{Command, Output};
 
     use super::*;
+    use crate::{
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, Window, div, point,
+        prelude::*, px,
+    };
 
     /// Tells a child process whether to set `end`; the children do nothing
     /// without it.
@@ -100,6 +104,36 @@ mod tests {
             assert_eq!(guard(0, || 7), 7);
         }
         guard(0, fail);
+    }
+
+    struct Fails;
+
+    impl Render for Fails {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .on_mouse_down(MouseButton::Left, |_, _, _| {
+                    fail();
+                })
+        }
+    }
+
+    /// A child process that panics in a listener, under the test
+    /// platform's dispatch of a mouse press.
+    #[crate::test]
+    fn listener_child(cx: &mut TestAppContext) {
+        let Some(set_end) = child() else {
+            return;
+        };
+        if set_end {
+            on_callback_panic(end);
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Fails);
+        cx.simulate_mouse_down(
+            point(px(10.), px(10.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
     }
 
     /// Runs the child `name` and returns its status and stderr.
@@ -159,5 +193,15 @@ mod tests {
     #[test]
     fn a_panic_with_no_end_set_goes_on() {
         assert_went_on(run("callback_child", false));
+    }
+
+    #[test]
+    fn a_panic_in_a_listener_ends_the_process_once() {
+        assert_ended(run("listener_child", true));
+    }
+
+    #[test]
+    fn a_panic_in_a_listener_with_no_end_set_goes_on() {
+        assert_went_on(run("listener_child", false));
     }
 }
