@@ -728,11 +728,7 @@ fn nested_nodes(
 }
 
 fn prompt(turn: &Turn) -> String {
-    let text = turn.items.iter().find_map(|item| match item {
-        Item::User { text, .. } => Some(text.as_str()),
-        _ => None,
-    });
-    ev_protocol::title(text.unwrap_or("(no prompt)"))
+    ev_protocol::title(turn.prompt().unwrap_or("(no prompt)"))
         .chars()
         .take(LABEL_CHARS)
         .collect()
