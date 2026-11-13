@@ -1385,25 +1385,6 @@ impl Session {
             self.latch_thinking_error(&mut owner, error);
         }
     }
-    /// The length of the next delta record cut from `rest`, for a segment
-    /// that holds `bytes` in `events` records and a turn that spent
-    /// `turn`: within the record limit and both byte budgets, on a
-    /// character boundary. Zero when a budget is spent.
-    fn thinking_room(
-        bytes: usize,
-        events: usize,
-        turn: &ev_protocol::ThinkingBudget,
-        rest: &str,
-    ) -> usize {
-        if events >= ev_protocol::THINKING_EVENTS
-            || turn.events >= ev_protocol::THINKING_TURN_EVENTS
-        {
-            return 0;
-        }
-        let room = (ev_protocol::THINKING_BYTES - bytes)
-            .min(ev_protocol::THINKING_TURN_BYTES - turn.bytes);
-        rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(room))
-    }
     fn capture_thinking(&self, owner: &mut Inner, delta: &str, now: Instant) -> Result<()> {
         Self::admit_append(owner)?;
         if delta.is_empty() || owner.state.turn.is_none() {
@@ -1433,17 +1414,35 @@ impl Session {
             return Ok(());
         }
         open.flushed = Some(now);
+        self.flush_thinking(owner)
+    }
+    /// Journal the open segment's pending text, in records within the
+    /// record limit and the byte budgets, cut on a character boundary.
+    /// Text that a spent budget cuts is dropped and the segment marked.
+    /// Text that a failed or refused write leaves unwritten stays pending.
+    fn flush_thinking(&self, owner: &mut Inner) -> Result<()> {
+        let Some(open) = owner
+            .thinking
+            .as_mut()
+            .filter(|open| !open.pending.is_empty())
+        else {
+            return Ok(());
+        };
         let segment = open.segment.clone();
         let mut text = std::mem::take(&mut open.pending);
         let mut rest = text.as_str();
         let mut result = Ok(());
         while !rest.is_empty() {
             let view = &owner.state.view;
-            let (bytes, events) = view
-                .thinking
-                .as_ref()
-                .map_or((0, 0), |open| (open.bytes, open.events));
-            let end = Self::thinking_room(bytes, events, &view.thinking_budget, rest);
+            let state = view.thinking.as_ref();
+            let room = (ev_protocol::THINKING_BYTES - state.map_or(0, |s| s.bytes))
+                .min(ev_protocol::THINKING_TURN_BYTES - view.thinking_budget.bytes);
+            if state.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
+                || view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
+            {
+                break;
+            }
+            let end = rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(room));
             if end == 0 {
                 break;
             }
@@ -1486,35 +1485,33 @@ impl Session {
             return Ok(());
         };
         let segment = open.segment.clone();
-        let (mut bytes, mut events) = (open.bytes, open.events);
-        let turn = owner.state.turn.clone().unwrap_or_default();
+        // the pending text is journaled before the record that ends it, and
+        // within the normal size limit: the headroom past it belongs to the
+        // records that close the segment and the turn.
+        if owner
+            .thinking
+            .as_ref()
+            .is_some_and(|thinking| thinking.segment == segment)
+            && let Err(error) = self.flush_thinking(owner)
+        {
+            // an uncertain write is repaired before the segment can end; the
+            // text after it stays pending for the end that follows.
+            if owner.journal.pending() {
+                return Err(error);
+            }
+            // an end must not fail for its text: what was refused is cut.
+            if let Some(thinking) = owner.thinking.as_mut() {
+                thinking.truncated = true;
+                thinking.pending.clear();
+            }
+        }
         let runtime = owner
             .thinking
             .as_ref()
             .filter(|thinking| thinking.segment == segment);
-        // the pending text is journaled before the record that ends it, in
-        // the same write, so each record and the end count the ones before.
-        // it is one record unless a failed write left more behind.
-        let mut rest = runtime.map_or("", |thinking| thinking.pending.as_str());
-        let mut budget = owner.state.view.thinking_budget.clone();
-        let mut records = Vec::with_capacity(2);
-        while !rest.is_empty() {
-            let end = Self::thinking_room(bytes, events, &budget, rest);
-            if end == 0 {
-                break;
-            }
-            bytes += end;
-            events += 1;
-            budget.bytes += end;
-            budget.events += 1;
-            let delta = json!({"op":"delta","turn":turn,"segment":segment,"delta":&rest[..end]});
-            records.push(("thinking", "thinking", delta));
-            rest = &rest[end..];
-        }
-        let cut = !rest.is_empty();
-        let deltas = records.len() as u64;
-        let truncated =
-            cut || runtime.is_some_and(|thinking| thinking.truncated) || budget.exhausted();
+        let truncated = runtime.is_some_and(|thinking| thinking.truncated)
+            || owner.state.view.thinking_budget.exhausted();
+        let turn = owner.state.turn.clone().unwrap_or_default();
         let interrupted = interrupted
             || runtime.is_none()
             || owner
@@ -1524,25 +1521,7 @@ impl Session {
         let duration = runtime.filter(|_| !interrupted).map(|thinking| {
             u64::try_from(thinking.started.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
-        records.push(("thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted})));
-        // from here the tail is in the journal or dropped, never both, and
-        // an end written after this one failed still reports a cut.
-        if let Some(thinking) = owner.thinking.as_mut() {
-            thinking.truncated |= cut;
-            thinking.pending.clear();
-        }
-        let before = owner.state.last_seq;
-        // an end must not fail for its text: the tail may use the headroom.
-        if let Err(error) = self.append_group(owner, records, AppendClass::Finalization) {
-            // tail text refused past the headroom is gone.
-            if owner.state.last_seq - before < deltas
-                && !owner.journal.pending()
-                && let Some(thinking) = owner.thinking.as_mut()
-            {
-                thinking.truncated = true;
-            }
-            return Err(error);
-        }
+        self.append(owner, "thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted}), AppendClass::Finalization)?;
         owner.thinking = None;
         Ok(())
     }
