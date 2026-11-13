@@ -77,6 +77,22 @@ impl Reference {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ContextAction {
+    Folder,
+    Directory,
+    Git,
+}
+impl ContextAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "Choose folder...",
+            Self::Directory => "Use existing directory...",
+            Self::Git => "Copy Git repository...",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Submit {
     pub machine: String,
@@ -95,6 +111,7 @@ enum Focus {
     Folder,
     Git,
     Directory,
+    GitField(usize),
 }
 
 /// The Git copy form: an explicit endpoint, branch and optional commit.
@@ -103,12 +120,14 @@ struct GitForm {
     repository: Entity<Editor>,
     branch: Entity<Editor>,
     commit: Entity<Editor>,
+    error: Option<(usize, String)>,
 }
 
 impl GitForm {
     fn new(cx: &mut App) -> Self {
         Self {
             open: false,
+            error: None,
             repository: cx.new(|cx| {
                 Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
             }),
@@ -126,6 +145,7 @@ struct DirectoryForm {
     open: bool,
     prefill_origin: Option<String>,
     path: Entity<Editor>,
+    error: Option<String>,
 }
 
 pub struct NewSession {
@@ -142,6 +162,7 @@ pub struct NewSession {
     generation: u64,
     next_key: u64,
     highlighted: usize,
+    query: Option<(std::ops::Range<usize>, String)>,
     dismissed: bool,
     loading: bool,
     error: Option<String>,
@@ -177,46 +198,11 @@ impl NewSession {
             Editor::new("~/work/repo or absolute path (spaces allowed)", cx).single_line()
         });
         let mut events = vec![
-            cx.observe(&editor, |this: &mut Self, _, cx| {
-                this.dismissed = false;
-                this.highlighted = 0;
-                let suggesting = this.editor.read(cx).mention_query().is_some();
-                this.editor
-                    .update(cx, |editor, _| editor.set_suggesting(suggesting));
-                cx.notify();
-            }),
+            cx.observe(&editor, |this: &mut Self, _, cx| this.prompt_changed(cx)),
             cx.subscribe(
                 &session,
-                |this: &mut Self, _, event: &crate::session::initial::Event, cx| match &event.0 {
-                    EditorEvent::Send | EditorEvent::Queue => {
-                        if this.picking(cx) && this.choice_count(cx) > 0 {
-                            this.choose(cx);
-                        } else {
-                            this.submit(cx);
-                        }
-                    }
-                    EditorEvent::Move(delta) if this.picking(cx) => {
-                        let count = this.choice_count(cx);
-                        if count > 0 {
-                            this.highlighted = if *delta < 0 {
-                                (this.highlighted + count - 1) % count
-                            } else {
-                                (this.highlighted + 1) % count
-                            };
-                        }
-                        cx.notify();
-                    }
-                    EditorEvent::Complete => {
-                        this.focus = Focus::Send;
-                        cx.notify();
-                    }
-                    EditorEvent::Interrupt => {
-                        this.dismissed = true;
-                        this.editor
-                            .update(cx, |editor, _| editor.set_suggesting(false));
-                        cx.notify();
-                    }
-                    _ => {}
+                |this: &mut Self, _, event: &crate::session::initial::Event, cx| {
+                    this.composer_event(&event.0, cx);
                 },
             ),
         ];
@@ -233,12 +219,14 @@ impl NewSession {
                 open: false,
                 prefill_origin: None,
                 path: directory,
+                error: None,
             },
             catalog: Vec::new(),
             references: HashMap::new(),
             generation: 0,
             next_key: 0,
             highlighted: 0,
+            query: None,
             dismissed: false,
             loading: false,
             error: None,
@@ -248,6 +236,54 @@ impl NewSession {
         };
         this.load(cx);
         this
+    }
+
+    fn prompt_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .editor
+            .read(cx)
+            .mention_query()
+            .map(|(r, q)| (r, q.to_owned()));
+        if query != self.query {
+            self.query = query;
+            self.dismissed = false;
+            self.highlighted = 0;
+        }
+        let suggesting = self.picking(cx);
+        self.editor
+            .update(cx, |editor, _| editor.set_suggesting(suggesting));
+        cx.notify();
+    }
+
+    fn composer_event(&mut self, event: &EditorEvent, cx: &mut Context<Self>) {
+        match event {
+            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete if self.picking(cx) => {
+                self.choose(cx);
+            }
+            EditorEvent::Send | EditorEvent::Queue => self.submit(cx),
+            EditorEvent::Complete => {
+                self.focus = Focus::Send;
+                cx.notify();
+            }
+            EditorEvent::Move(delta) if self.picking(cx) => {
+                let count = self.choice_count(cx);
+                if count > 0 {
+                    self.highlighted = if *delta < 0 {
+                        (self.highlighted + count - 1) % count
+                    } else {
+                        (self.highlighted + 1) % count
+                    };
+                }
+                cx.notify();
+            }
+            EditorEvent::Interrupt => {
+                self.dismissed = true;
+                self.editor
+                    .update(cx, |editor, _| editor.set_suggesting(false));
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     fn form_events(
@@ -273,9 +309,7 @@ impl NewSession {
                     |this: &mut Self, _, event: &EditorEvent, cx| match event {
                         EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
                         EditorEvent::Interrupt => {
-                            this.git.open = false;
-                            this.focus = Focus::Prompt;
-                            cx.notify();
+                            this.close_git(cx);
                         }
                         _ => {}
                     },
@@ -452,35 +486,67 @@ impl NewSession {
         results
     }
 
-    fn folder_offered(&self, cx: &App) -> bool {
+    fn action_offered(&self, action: ContextAction, cx: &App) -> bool {
         let query = self
             .editor
             .read(cx)
             .mention_query()
             .map(|(_, q)| q.to_lowercase())
             .unwrap_or_default();
-        self.places
-            .get(self.selected)
-            .is_some_and(|p| matches!(p.client.endpoint(), ev_client::Endpoint::Socket(_)))
-            && (query.is_empty() || "folder".contains(&query) || query == "folder:")
+        let q = query.trim_end_matches(':');
+        let aliases = match action {
+            ContextAction::Folder => "folder copy",
+            ContextAction::Directory => "dir directory existing",
+            ContextAction::Git => "git repo repository clone",
+        };
+        let matches = q.is_empty()
+            || aliases.split_whitespace().any(|word| word.starts_with(q))
+            || matches!(action, ContextAction::Directory) && q.starts_with("dir:")
+            || matches!(action, ContextAction::Git)
+                && (q.starts_with("https://") || q.starts_with("ssh://") || q.starts_with("git@"));
+        matches
+            && (!matches!(action, ContextAction::Folder)
+                || self
+                    .places
+                    .get(self.selected)
+                    .is_some_and(|p| matches!(p.client.endpoint(), ev_client::Endpoint::Socket(_))))
+    }
+
+    fn actions(&self, cx: &App) -> Vec<ContextAction> {
+        [
+            ContextAction::Folder,
+            ContextAction::Directory,
+            ContextAction::Git,
+        ]
+        .into_iter()
+        .filter(|action| self.action_offered(*action, cx))
+        .collect()
     }
 
     fn choice_count(&self, cx: &App) -> usize {
-        self.results(cx).len() + usize::from(self.folder_offered(cx)) + 2
+        self.results(cx).len() + self.actions(cx).len()
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
         let results = self.results(cx);
-        let folder = self.folder_offered(cx);
         if let Some(reference) = results.get(self.highlighted).cloned() {
             self.insert(reference, cx);
-        } else if folder && self.highlighted == results.len() {
-            self.focus = Focus::Folder;
-            cx.notify();
-        } else if self.highlighted == results.len() + usize::from(folder) {
-            self.open_directory(cx);
-        } else {
-            self.open_git(cx);
+        } else if let Some(action) = self
+            .actions(cx)
+            .get(self.highlighted.saturating_sub(results.len()))
+        {
+            self.context_action(*action, cx);
+        }
+    }
+
+    fn context_action(&mut self, action: ContextAction, cx: &mut Context<Self>) {
+        match action {
+            ContextAction::Folder => {
+                self.focus = Focus::Folder;
+                cx.notify();
+            }
+            ContextAction::Directory => self.open_directory(cx),
+            ContextAction::Git => self.open_git(cx),
         }
     }
 
@@ -757,6 +823,8 @@ impl NewSession {
         }
         self.git.open = false;
         self.directory.open = true;
+        self.directory.error = None;
+        self.git.error = None;
         self.dismissed = true;
         self.focus = Focus::Directory;
         cx.notify();
@@ -764,12 +832,20 @@ impl NewSession {
 
     fn close_directory(&mut self, cx: &mut Context<Self>) {
         self.directory.open = false;
+        self.directory.error = None;
         self.focus = Focus::Prompt;
         cx.notify();
     }
 
     fn add_directory(&mut self, cx: &mut Context<Self>) {
         let path = self.directory.path.read(cx).text().to_owned();
+        if let Err(error) = crate::directory_session::check_path(&path) {
+            self.directory.error = Some(error);
+            self.focus = Focus::Directory;
+            cx.notify();
+            return;
+        }
+        self.directory.error = None;
         if self.insert(Reference::Directory(path), cx) {
             self.close_directory(cx);
         }
@@ -779,6 +855,7 @@ impl NewSession {
         div().px(px(theme::READING_INSET)).flex().flex_col().gap_2()
             .child("Use an existing directory on the selected machine (no copied inputs or managed outputs)")
             .child(crate::forms::field("Directory", crate::forms::input(&self.directory.path, 32.)))
+            .children(self.directory.error.as_ref().map(|error| div().text_sm().text_color(theme::danger()).child(error.clone())))
             .child(div().flex().gap_2()
                 .child(button("add-directory", "Use directory").on_click(cx.listener(|this, _, _, cx| this.add_directory(cx))))
                 .child(button("cancel-directory", "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_directory(cx)))))
@@ -790,6 +867,8 @@ impl NewSession {
         }
         self.directory.open = false;
         self.git.open = true;
+        self.git.error = None;
+        self.directory.error = None;
         self.dismissed = true;
         self.focus = Focus::Git;
         cx.notify();
@@ -802,11 +881,18 @@ impl NewSession {
         let repository = self.git.repository.read(cx).text().trim().to_owned();
         let branch = self.git.branch.read(cx).text().trim().to_owned();
         let commit = self.git.commit.read(cx).text().trim().to_owned();
-        if repository.is_empty()
-            || branch.is_empty()
-            || (!commit.is_empty() && !ev_protocol::is_lower_hex(&commit, 40))
-        {
-            self.error = Some("Enter a Git endpoint and branch, and optionally a full 40-character lowercase hexadecimal commit.".into());
+        let invalid = if repository.is_empty() {
+            Some((0, "Enter a repository URL or SSH endpoint."))
+        } else if branch.is_empty() {
+            Some((1, "Enter the branch to copy."))
+        } else if !commit.is_empty() && !ev_protocol::is_lower_hex(&commit, 40) {
+            Some((2, "Use a full 40-character lowercase commit hash."))
+        } else {
+            None
+        };
+        self.git.error = invalid.map(|(field, text)| (field, text.into()));
+        if let Some((field, _)) = &self.git.error {
+            self.focus = Focus::GitField(*field);
             cx.notify();
             return;
         }
@@ -834,6 +920,26 @@ impl NewSession {
         cx.notify();
     }
 
+    fn close_git(&mut self, cx: &mut Context<Self>) {
+        self.git.open = false;
+        self.git.error = None;
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    fn git_error(&self, field: usize) -> Option<ev_gui::Div> {
+        self.git
+            .error
+            .as_ref()
+            .filter(|(index, _)| *index == field)
+            .map(|(_, error)| {
+                div()
+                    .text_sm()
+                    .text_color(theme::danger())
+                    .child(error.clone())
+            })
+    }
+
     fn git_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         use crate::forms::{field, input};
         div()
@@ -852,9 +958,12 @@ impl NewSession {
                     .text_sm()
                     .child("Copy a Git repository when this session starts"),
             )
-            .child(field("Endpoint", input(&self.git.repository, 32.)))
+            .child(field("Repository", input(&self.git.repository, 32.)))
+            .children(self.git_error(0))
             .child(field("Branch", input(&self.git.branch, 32.)))
+            .children(self.git_error(1))
             .child(field("Commit (optional)", input(&self.git.commit, 32.)))
+            .children(self.git_error(2))
             .child(
                 div()
                     .flex()
@@ -869,88 +978,72 @@ impl NewSession {
                         button("cancel-git-copy", "Cancel")
                             .tab_index(0)
                             .focus(|button| button.border_color(theme::accent()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.git.open = false;
-                                this.focus = Focus::Prompt;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.close_git(cx))),
                     ),
             )
     }
 
     fn context_picker(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut picker = div().flex().flex_col().gap_1();
-        if self.picking(cx) {
-            let mut group = "";
-            let results = self.results(cx);
-            let folder_row = results.len();
-            let folder = self.folder_offered(cx);
-            let directory_row = folder_row + usize::from(folder);
-            for (index, reference) in results.into_iter().enumerate() {
-                if reference.kind() != group {
-                    group = reference.kind();
-                    picker = picker.child(div().text_xs().text_color(theme::faint()).child(group));
-                }
-                picker = picker.child(
-                    div()
-                        .id(("mention", index))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .when(index == self.highlighted, |d| d.bg(theme::selected()))
-                        .hover(|d| d.bg(theme::hover()))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(reference.label().to_owned())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::faint())
-                                        .truncate()
-                                        .child(reference.detail().to_owned()),
-                                ),
-                        )
-                        .on_mouse_down(
-                            ev_gui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.insert(reference.clone(), cx);
-                            }),
-                        ),
-                );
+        if !self.picking(cx) {
+            return picker;
+        }
+        let results = self.results(cx);
+        let count = results.len();
+        let mut group = "";
+        for (index, reference) in results.into_iter().enumerate() {
+            if reference.kind() != group {
+                group = reference.kind();
+                picker = picker.child(div().text_xs().text_color(theme::muted()).child(group));
             }
-            if folder {
-                picker = picker
+            picker = picker.child(
+                div()
+                    .id(("mention", index))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(index == self.highlighted, |d| d.bg(theme::selected()))
+                    .hover(|d| d.bg(theme::hover()))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme::faint())
-                            .child("Folders (copies)"),
+                            .flex()
+                            .flex_col()
+                            .child(reference.label().to_owned())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .truncate()
+                                    .child(reference.detail().to_owned()),
+                            ),
                     )
-                    .child(
-                        button("mention-folder", "Choose folder...")
-                            .when(self.highlighted == folder_row, |d| d.bg(theme::selected()))
-                            .on_click(cx.listener(|this, _, window, cx| this.folder(window, cx))),
-                    );
-            }
+                    .on_mouse_down(
+                        ev_gui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.insert(reference.clone(), cx);
+                        }),
+                    ),
+            );
+        }
+        for (offset, action) in self.actions(cx).into_iter().enumerate() {
             picker = picker.child(
-                button("mention-directory", "Use existing directory...")
-                    .when(self.highlighted == directory_row, |d| {
+                button(("context-action", offset), action.label())
+                    .when(self.highlighted == count + offset, |d| {
                         d.bg(theme::selected())
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.context_action(action, cx))),
             );
+        }
+        if self.loading {
+            picker = picker.child("Loading context...");
+        } else if self.choice_count(cx) == 0 {
             picker = picker.child(
-                button("mention-git", "Copy Git repository...")
-                    .when(self.highlighted == directory_row + 1, |d| {
-                        d.bg(theme::selected())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.open_git(cx))),
+                div()
+                    .p_2()
+                    .text_sm()
+                    .text_color(theme::muted())
+                    .child("No matching context. Try a project name, git, or directory."),
             );
-            if self.loading {
-                picker = picker.child("Loading context...");
-            }
         }
         picker
     }
@@ -1016,6 +1109,13 @@ impl Render for NewSession {
             Focus::Directory => {
                 use ev_gui::Focusable as _;
                 self.directory.path.read(cx).focus_handle(cx).focus(window);
+            }
+            Focus::GitField(field) => {
+                use ev_gui::Focusable as _;
+                self.git.editors()[field]
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window);
             }
             Focus::Git => {
                 use ev_gui::Focusable as _;
@@ -1298,7 +1398,8 @@ mod tests {
                 .update(cx, |e, cx| e.set_text("Inspect @dir:", cx));
             draft.dismissed = false;
             assert!(draft.picking(cx));
-            draft.highlighted = draft.results(cx).len() + usize::from(draft.folder_offered(cx));
+            draft.highlighted = draft.results(cx).len()
+                + usize::from(draft.action_offered(ContextAction::Folder, cx));
             draft.choose(cx);
             assert!(draft.directory.open);
             assert!(!draft.git.open);
@@ -1387,7 +1488,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         draft.update(cx, |draft, cx| {
             assert!(draft.directory.open);
-            assert!(draft.error.is_some());
+            assert!(draft.directory.error.is_some());
             assert_eq!(draft.directory.path.read(cx).text(), "relative");
             draft
                 .directory
@@ -1649,7 +1750,7 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn tab_focuses_actual_send_with_or_without_suggestions(cx: &mut ev_gui::TestAppContext) {
+    fn tab_accepts_context_and_otherwise_focuses_send(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -1657,6 +1758,7 @@ mod tests {
         });
         for text in ["Prompt", "Prompt @"] {
             draft.update(cx, |draft, cx| {
+                draft.catalog = vec![project("Research")];
                 draft.editor.update(cx, |e, cx| e.set_text(text, cx));
                 draft.focus_prompt(cx);
             });
@@ -1668,9 +1770,92 @@ mod tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear();
                 window.draw(cx).clear();
-                assert!(draft.read(cx).send.is_focused(window));
+                if text.ends_with('@') {
+                    assert_eq!(draft.read(cx).editor.read(cx).mentions().len(), 1);
+                    assert!(
+                        draft
+                            .read(cx)
+                            .editor
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    );
+                } else {
+                    assert!(draft.read(cx).send.is_focused(window));
+                }
             });
         }
+    }
+
+    #[ev_gui::test]
+    fn git_query_accepts_git_and_unknown_query_never_submits(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            crate::shortcuts::init(cx);
+        });
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.focus_prompt(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("enter");
+        draft.update(cx, |draft, cx| {
+            assert!(draft.git.open);
+            assert!(!draft.directory.open);
+            draft.git.open = false;
+            draft.dismissed = false;
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @no-match", cx));
+            assert_eq!(draft.choice_count(cx), 0);
+        });
+    }
+
+    #[ev_gui::test]
+    fn git_validation_focuses_missing_branch_and_escape_clears_error(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @git", cx));
+            draft.open_git(cx);
+            draft.git.repository.update(cx, |e, cx| {
+                e.set_text("https://github.com/cirocosta/ev", cx);
+            });
+            draft.add_git(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+            assert!(
+                draft
+                    .read(cx)
+                    .git
+                    .branch
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.git.open);
+            assert!(draft.git.error.is_none());
+            assert!(draft.error.is_none());
+            assert_eq!(
+                draft.git.repository.read(cx).text(),
+                "https://github.com/cirocosta/ev"
+            );
+        });
     }
 
     #[ev_gui::test]
@@ -1729,7 +1914,7 @@ mod tests {
                 .update(cx, |e, cx| e.set_text("git@host:owner/app.git", cx));
             draft.add_git(cx);
             assert!(draft.git.open);
-            assert!(draft.error.is_some());
+            assert!(draft.git.error.is_some());
             draft.git.branch.update(cx, |e, cx| e.set_text("main", cx));
             draft
                 .git

@@ -182,8 +182,11 @@ to draw on, which becomes another attachment; see [Canvas](canvas.md).
 On the new-session screen the composer holds the first message, and the
 hint reads **@ adds project or working context**. Type `@` to open a
 picker, and keep typing to filter it. Up and Down move the highlight,
-Enter inserts the highlighted entry as a mention in the text, such as
+Tab or Enter accepts the highlighted entry as a mention in the text, such as
 `@project:Research`, and Esc dismisses the picker.
+Actions also match what you type: `@git` offers Git setup. When no entry
+matches, accepting does not send the prompt. Setup errors appear beside
+the affected field; Esc closes setup and retains its typed values.
 
 | Group | Mention | What it adds |
 | --- | --- | --- |
