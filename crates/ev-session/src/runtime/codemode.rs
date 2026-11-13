@@ -408,33 +408,27 @@ impl<'a> Host<'a> {
         let (mut result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
-                let allowed = effect.is_none()
-                    || self.settings.permissions == "full-access"
-                    || match self.session.approve(
-                        &call,
-                        effect.as_deref().unwrap_or_default(),
-                        self.cancel,
-                    ) {
-                        Ok(allowed) => allowed,
-                        Err(error) => {
-                            let message = error.to_string();
-                            self.fatal.get_or_insert(error);
-                            return Err(message);
-                        }
-                    };
-                if allowed {
-                    // set before execution: a failed or cancelled call may still have acted.
-                    self.effects |= !ev_protocol::READ_ONLY_TOOLS.contains(&name);
-                    if self.tools.local_file_mutation(&call) {
-                        publication = Some(ev_tools::files::coordination::publication());
+                let permitted =
+                    self.session
+                        .permit(&call, effect.as_deref(), self.settings, &[self.cancel]);
+                match permitted {
+                    Err(error) => {
+                        let message = error.to_string();
+                        self.fatal.get_or_insert(error);
+                        return Err(message);
                     }
-                    self.tools.execute_structured(&call, self.cancel)
-                } else {
-                    self.declined = true;
-                    (
-                        ToolResult::failure(super::refusal(self.cancel)),
-                        Data::FromText,
-                    )
+                    Ok(Ok(())) => {
+                        // set before execution: a failed or cancelled call may still have acted.
+                        self.effects |= !ev_protocol::READ_ONLY_TOOLS.contains(&name);
+                        if self.tools.local_file_mutation(&call) {
+                            publication = Some(ev_tools::files::coordination::publication());
+                        }
+                        self.tools.execute_structured(&call, self.cancel)
+                    }
+                    Ok(Err(reason)) => {
+                        self.declined = true;
+                        (ToolResult::failure(reason), Data::FromText)
+                    }
                 }
             }
         };

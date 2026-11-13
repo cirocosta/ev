@@ -24,9 +24,13 @@ pub(crate) const DECLINED: &str = "the user declined this action; do not retry i
 /// A turn cancelled while an approval waited heard no decision from anyone.
 pub(crate) const INTERRUPTED: &str = "interrupted before a decision; the action did not run";
 
+/// What a read-only session answers a call that would change something. It
+/// names the mode, so the model plans around it instead of retrying.
+pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and no one can approve one. Do not retry it; read, search, and report instead";
+
 /// Why an approval let nothing run.
-pub(crate) fn refusal(cancel: &AtomicBool) -> &'static str {
-    if cancel.load(Ordering::Acquire) {
+fn refusal(cancels: &[&AtomicBool]) -> &'static str {
+    if cancels.iter().any(|cancel| cancel.load(Ordering::Acquire)) {
         INTERRUPTED
     } else {
         DECLINED
@@ -1189,16 +1193,10 @@ impl Session {
         } else if call.name == "report_bug" {
             match ev_tools::bug::effect(&call.arguments) {
                 Err(error) => ev_tools::ToolResult::failure(error),
-                Ok(effect) => {
-                    let allowed = effect.is_none()
-                        || settings.permissions == "full-access"
-                        || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
-                    if allowed {
-                        self.bug_tool(call, cancel)
-                    } else {
-                        ev_tools::ToolResult::failure(refusal(cancel))
-                    }
-                }
+                Ok(effect) => match self.permit(call, effect.as_deref(), settings, &[cancel])? {
+                    Ok(()) => self.bug_tool(call, cancel),
+                    Err(reason) => ev_tools::ToolResult::failure(reason),
+                },
             }
         } else if call.name == "memory" {
             self.memory_tool(call)
@@ -1209,19 +1207,15 @@ impl Session {
         } else {
             match tools.effect(call) {
                 Err(error) => ev_tools::ToolResult::failure(error),
-                Ok(effect) => {
-                    let allowed = effect.is_none()
-                        || settings.permissions == "full-access"
-                        || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
-                    if allowed {
+                Ok(effect) => match self.permit(call, effect.as_deref(), settings, &[cancel])? {
+                    Ok(()) => {
                         if tools.local_file_mutation(call) {
                             publication = Some(ev_tools::files::coordination::publication());
                         }
                         tools.execute(call, cancel)
-                    } else {
-                        ev_tools::ToolResult::failure(refusal(cancel))
                     }
-                }
+                    Err(reason) => ev_tools::ToolResult::failure(reason),
+                },
             }
         };
         let recorded = self.record_tool(call, result);
@@ -1250,8 +1244,27 @@ impl Session {
         }
         Ok(owner.state.last_seq)
     }
-    fn approve(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<bool> {
-        self.approve_with(call, effect, false, cancel)
+    /// Decides whether `call` may run, given the `effect` its tool names.
+    /// Every site that can run an effect asks here, so the permission mode
+    /// is read in one place: a call with no effect runs, full access runs
+    /// the rest, read-only refuses them and asks no one, and ask waits for
+    /// a person. `Err` holds what the model is told instead.
+    pub(crate) fn permit(
+        &self,
+        call: &ToolCall,
+        effect: Option<&str>,
+        settings: &Settings,
+        cancels: &[&AtomicBool],
+    ) -> Result<std::result::Result<(), &'static str>> {
+        let Some(effect) = effect else {
+            return Ok(Ok(()));
+        };
+        Ok(match settings.permissions.as_str() {
+            "full-access" => Ok(()),
+            ev_protocol::PERMISSIONS_READ_ONLY => Err(READ_ONLY),
+            _ if self.approve_any(call, effect, false, cancels)? => Ok(()),
+            _ => Err(refusal(cancels)),
+        })
     }
     /// Waits for a person's decision. `required` marks authority that the
     /// permission mode cannot grant; callers skip this only for ordinary effects.
