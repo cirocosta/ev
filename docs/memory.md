@@ -106,7 +106,8 @@ The model writes memory through one tool:
 | `level` | `session`, `project`, or `machine`. `add`, `update`, and `forget` default to `session`; `search` without it reads every level. |
 | `id` | The fact to `update` or `forget`. |
 | `text` | The text to `add`, or the new text for `update`. |
-| `tags` | Tags for `add`. |
+| `tags` | Tags for `add`, or the new tags for `update`. |
+| `reason` | Why an `update` or `forget` changes the fact, in at most 300 characters. The new version records it. |
 | `query` | Words for `search`. |
 
 `search` matches the query's words against each fact's words and tags,
@@ -114,6 +115,12 @@ and returns up to 20 facts. Without `level`, it reads every level the
 session sees: its own facts, its project's, and the machine's. With
 `level`, it reads that level alone. Each returned fact carries its `level`.
 `update` and `forget` must name the level that holds the fact.
+
+`update` changes only what it names. With `tags` alone it keeps the text,
+and with `text` alone it keeps the tags. An `update` that names no `text`,
+`tags`, or `reason` would write a version that changes nothing, so the
+tool refuses it with `update needs text, tags, or a reason: pass what
+should change; what you omit stays as it is`.
 
 Search ignores words of fewer than 3 letters and common words such as
 `the`. An empty query lists the newest facts. A query that holds only
