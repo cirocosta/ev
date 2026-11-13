@@ -1,4 +1,5 @@
 mod app_menu;
+mod callback_panic;
 mod keystroke;
 
 #[cfg(target_os = "macos")]
@@ -32,6 +33,7 @@ use std::{
 use strum::EnumIter;
 
 pub use app_menu::*;
+pub use callback_panic::on_callback_panic;
 pub use keystroke::*;
 
 #[cfg(target_os = "macos")]
