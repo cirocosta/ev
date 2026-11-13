@@ -2435,11 +2435,8 @@ fn a_signal_in_the_delegation_wait_keeps_the_answer_in_the_object() {
     );
 }
 
-/// The server that comes back ends the turn it lost, and the object says so.
-#[test]
-fn ask_json_reports_a_turn_cut_by_a_lost_server() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+/// `ev ask --json` in a turn, with the server it follows killed.
+fn ask_json_without_its_server(root: &Path) -> RunningAsk {
     let requests = silent_provider(root);
     let mut server = command(root)
         .arg("serve")
@@ -2450,10 +2447,19 @@ fn ask_json_reports_a_turn_cut_by_a_lost_server() {
         .unwrap();
     let inspector = human(root);
     wait_until("the server to start", || inspector.info().is_ok());
-    let mut ask = RunningAsk::spawn(root, &["--json", "test prompt"]);
+    let ask = RunningAsk::spawn(root, &["--json", "test prompt"]);
     requests.recv_timeout(Duration::from_secs(15)).unwrap();
     rustix::process::kill_process(Pid::from_child(&server), Signal::KILL).unwrap();
     exit_of_signalled(&mut server);
+    ask
+}
+
+/// The server that comes back ends the turn it lost, and the object says so.
+#[test]
+fn ask_json_reports_a_turn_cut_by_a_lost_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ask = ask_json_without_its_server(root);
     // the ask starts no server; this does, and its recovery ends the turn.
     checked(command(root).arg("sessions").output().unwrap());
     let (status, stderr) = ask.finish();
@@ -2482,6 +2488,37 @@ fn ask_json_reports_a_turn_cut_by_a_lost_server() {
             "usage": usage_of(&ends),
             "error": error,
         })
+    );
+    assert!(stderr.ends_with(&format!("ev: {error}\n")), "{stderr}");
+}
+
+/// With no server coming back, no turn's end is known: only the session
+/// and the loss.
+#[test]
+#[ignore = "waits out the 30 s bound; a_server_that_stays_gone_ends_the_turn_within_the_bound covers the status"]
+fn ask_json_names_a_server_that_stayed_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ask = ask_json_without_its_server(dir.path());
+    let until = Instant::now() + Duration::from_secs(45);
+    while ask.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the ask never gave up");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let result = json_result(&stdout);
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("stayed unreachable for 30s"), "{error}");
+    assert_eq!(
+        result,
+        json!({"session": ask.session, "status": "lost", "error": error})
     );
     assert!(stderr.ends_with(&format!("ev: {error}\n")), "{stderr}");
 }
