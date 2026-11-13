@@ -491,14 +491,14 @@ fn a_proposal_about_an_older_text_is_closed_without_a_decision() {
     assert!(created);
     let (again, created) = forget(was);
     assert_eq!((again.id, created), (first.id.clone(), false));
-    assert_eq!(open(), [first.id.clone()]);
+    assert_eq!(open(), [first.id.as_str()]);
     // a pin leaves the text alone, so the proposal still describes the fact.
     let edit = |edit: Edit| store.change(&fact.id, edit, FactSource::default()).unwrap();
     edit(Edit {
         pinned: Some(true),
         ..Edit::default()
     });
-    assert_eq!(open(), [first.id.clone()]);
+    assert_eq!(open(), [first.id.as_str()]);
 
     let seen = store.proposals_version().unwrap();
     let now = "Journal benchmarks need a tmpfs since the storage move";
@@ -511,7 +511,7 @@ fn a_proposal_about_an_older_text_is_closed_without_a_decision() {
     // nobody decided on the new text, so it can be proposed.
     let (second, created) = forget(now);
     assert!(created);
-    assert_eq!(open(), [second.id.clone()]);
+    assert_eq!(open(), [second.id.as_str()]);
     // a restart reads the same open list.
     drop(store);
     let store = Store::open(directory.path(), "alpha").unwrap();

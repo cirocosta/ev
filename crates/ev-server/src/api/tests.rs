@@ -2456,16 +2456,16 @@ async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
     };
     // a machine fact lives in the store, a session fact in its journal.
     for owner in ["", session.as_str()] {
-        let was = "Run the checks before pushing";
-        let add = if owner.is_empty() {
-            json!({"level":"machine","text":was})
+        let level = if owner.is_empty() {
+            "machine"
         } else {
-            json!({"level":"session","scope":owner,"text":was})
+            "session"
         };
-        let response = request(app.clone(), "POST", "/v1/memory/facts", &add.to_string()).await;
-        assert_eq!(response.status(), StatusCode::OK, "{owner}");
+        let was = "Run the checks before pushing";
+        let add = json!({"level":level,"scope":owner,"text":was}).to_string();
+        let response = request(app.clone(), "POST", "/v1/memory/facts", &add).await;
+        assert_eq!(response.status(), StatusCode::OK, "{level}");
         let fact = value(response).await["id"].as_str().unwrap().to_owned();
-        let patch = format!("/v1/memory/facts/{fact}");
         let history = format!("/v1/memory/facts/{fact}/history?session={owner}");
         let versions = async || {
             let response = request(app.clone(), "GET", &history, "").await;
@@ -2474,75 +2474,63 @@ async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
                 .unwrap()
                 .clone()
         };
-        let forget = |text: &str| {
-            app.memory
-                .propose(ev_store::memory::Proposal {
-                    kind: "forget".into(),
-                    fact: fact.clone(),
-                    session: owner.into(),
-                    level: if owner.is_empty() {
-                        "machine"
-                    } else {
-                        "session"
-                    }
-                    .into(),
-                    text: text.into(),
-                    reason: "no longer true".into(),
-                    ..ev_store::memory::Proposal::default()
-                })
-                .unwrap()
-                .0
+        let patch = async |mut change: Value| {
+            change["session"] = json!(owner);
+            let route = format!("/v1/memory/facts/{fact}");
+            let response = request(app.clone(), "PATCH", &route, &change.to_string()).await;
+            assert_eq!(response.status(), StatusCode::OK, "{level}");
         };
-        let stale = forget(was);
-        let decision = format!("/v1/memory/proposals/{}/decision", stale.id);
+        let forget = |text: &str| {
+            let proposal = ev_store::memory::Proposal {
+                kind: "forget".into(),
+                fact: fact.clone(),
+                session: owner.into(),
+                level: level.into(),
+                text: text.into(),
+                reason: "no longer true".into(),
+                ..ev_store::memory::Proposal::default()
+            };
+            app.memory.propose(proposal).unwrap().0.id
+        };
+        let accept = async |proposal: &str| {
+            let route = format!("/v1/memory/proposals/{proposal}/decision");
+            let response = request(app.clone(), "PUT", &route, r#"{"accept":true}"#).await;
+            (response.status(), value(response).await["error"].clone())
+        };
 
         // a person corrects the fact while the proposal waits.
+        let stale = forget(was);
         let now = "Run make check before pushing";
-        let edit = json!({"text":now,"session":owner}).to_string();
-        let response = request(app.clone(), "PATCH", &patch, &edit).await;
-        assert_eq!(response.status(), StatusCode::OK, "{owner}");
+        patch(json!({"text":now})).await;
         let before = versions().await;
-        let response = request(app.clone(), "PUT", &decision, r#"{"accept":true}"#).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{owner}");
+        let refusal = "the fact changed after this was proposed; the proposal no longer applies";
         assert_eq!(
-            value(response).await["error"],
-            "the fact changed after this was proposed; the proposal no longer applies",
-            "{owner}"
+            accept(&stale).await,
+            (StatusCode::CONFLICT, json!(refusal)),
+            "{level}"
         );
-        assert_eq!(versions().await, before, "{owner}: the refusal wrote");
-        assert_eq!(
-            app.memory.proposal(&stale.id).unwrap().unwrap().status,
-            "open",
-            "{owner}"
-        );
+        assert_eq!(versions().await, before, "{level}: the refusal wrote");
+        let recorded = app.memory.proposal(&stale).unwrap().unwrap();
+        assert_eq!(recorded.status, "open", "{level}");
 
         // a forget of the text as it is now is a new proposal, and a pin
         // refuses it until the person unpins.
         let fresh = forget(now);
-        assert_ne!(fresh.id, stale.id, "{owner}");
-        let decision = format!("/v1/memory/proposals/{}/decision", fresh.id);
-        let pin = |pinned: bool| json!({"pinned":pinned,"session":owner}).to_string();
-        let response = request(app.clone(), "PATCH", &patch, &pin(true)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{owner}");
+        assert_ne!(fresh, stale, "{level}");
+        patch(json!({"pinned":true})).await;
         let before = versions().await;
-        let response = request(app.clone(), "PUT", &decision, r#"{"accept":true}"#).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{owner}");
+        let refusal = "the fact is pinned now; unpin it to forget it, or reject the proposal";
         assert_eq!(
-            value(response).await["error"],
-            "the fact is pinned now; unpin it to forget it, or reject the proposal",
-            "{owner}"
+            accept(&fresh).await,
+            (StatusCode::CONFLICT, json!(refusal)),
+            "{level}"
         );
-        assert_eq!(versions().await, before, "{owner}: the refusal wrote");
-        assert!(open().await.contains(&fresh.id), "{owner}");
-        let response = request(app.clone(), "PATCH", &patch, &pin(false)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{owner}");
-        let response = request(app.clone(), "PUT", &decision, r#"{"accept":true}"#).await;
-        assert_eq!(response.status(), StatusCode::OK, "{owner}");
-        assert_eq!(
-            versions().await.last().unwrap()["forgotten"],
-            true,
-            "{owner}"
-        );
+        assert_eq!(versions().await, before, "{level}: the refusal wrote");
+        assert!(open().await.contains(&fresh), "{level}");
+        patch(json!({"pinned":false})).await;
+        assert_eq!(accept(&fresh).await.0, StatusCode::OK, "{level}");
+        let last = versions().await.pop().unwrap();
+        assert_eq!(last["forgotten"], true, "{level}");
         if owner.is_empty() {
             // the store sees its own fact, so the outdated proposal has
             // left the open list without a decision.
