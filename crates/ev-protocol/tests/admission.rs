@@ -276,3 +276,28 @@ fn prepare_preserves_wrapped_decode_errors_and_strict_validation_precedence() {
         assert_eq!(record, original);
     }
 }
+#[test]
+fn a_delegation_start_admits_each_permission_mode_and_no_other() {
+    for (mode, admitted) in [
+        ("ask", true),
+        ("full-access", true),
+        ("read-only", true),
+        ("", false),
+        ("readonly", false),
+        ("write", false),
+    ] {
+        assert_eq!(ev_protocol::valid_permissions(mode), admitted, "{mode:?}");
+        let mut state = State::default();
+        apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
+        let start = event(
+            state.last_seq + 1,
+            "delegation",
+            json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":mode,"status":"starting"}),
+        );
+        assert_eq!(state.validate_event(&start).is_ok(), admitted, "{mode:?}");
+        assert_eq!(state.apply(&start).is_ok(), admitted, "{mode:?}");
+        if admitted {
+            assert_eq!(state.delegations[0].permissions, mode);
+        }
+    }
+}
