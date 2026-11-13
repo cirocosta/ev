@@ -138,16 +138,24 @@ impl Background {
             if self.cancelled(cancel) {
                 return self.check_cancel(cancel);
             }
-            if !self.policy("background")?.0 {
+            let enabled = self.policy("background")?.0;
+            if !enabled && result.is_err() {
                 break;
             }
+            // a run that ended after the role went off applied nothing, but
+            // its call was made. keep what it spent, under no marker, so
+            // that the same facts are examined again.
+            let marker = if enabled { scope.marker.as_str() } else { "" };
             self.save_result(
                 "consolidate",
                 &scope.target,
-                &scope.marker,
+                marker,
                 previous.as_ref(),
                 result,
             )?;
+            if !enabled {
+                break;
+            }
         }
         Ok(())
     }

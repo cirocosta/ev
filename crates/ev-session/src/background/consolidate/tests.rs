@@ -254,6 +254,11 @@ fn disabling_background_during_inference_does_not_apply_changes_or_proposals() {
     );
     drop(original);
     *model.reply.lock().unwrap() = json!({"rewrite":[{"id":facts[0].id,"text":"Alpha uses spaces.","reason":"style"}],"forget":[{"id":facts[1].id,"reason":"obsolete"}]}).to_string();
+    *model.usage.lock().unwrap() = model::Usage {
+        input_tokens: 900,
+        output_tokens: 40,
+        ..Default::default()
+    };
     model.blocked.store(true, Ordering::Release);
     std::thread::scope(|scope| {
         let tick = scope.spawn(|| background.tick(&AtomicBool::new(false)));
@@ -268,5 +273,15 @@ fn disabling_background_during_inference_does_not_apply_changes_or_proposals() {
     });
     assert_eq!(memory.get(&facts[0].id).unwrap(), Some(facts[0].clone()));
     assert_eq!(memory.proposals().unwrap().len(), 0);
+    // the call was made: its cost is kept, under no marker of these facts,
+    // so they are examined again.
+    let target = format!("project-{:x}", Sha256::digest(b"repo"));
+    let result = background.results.get("consolidate", &target).unwrap();
+    let result = result.expect("the run that was switched off left no result");
+    assert_eq!(result.error, "");
+    assert_eq!(result.marker, "");
+    assert_eq!(result.data["usage"]["input_tokens"], 900);
+    assert_eq!(result.data["usage"]["output_tokens"], 40);
+    assert_eq!(result.data["rewritten"], 0);
     finish(root, manager, background);
 }
