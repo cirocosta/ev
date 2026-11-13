@@ -324,6 +324,9 @@ impl Shortcuts {
             .id(ev_gui::SharedString::from(name))
             .track_focus(&self.controls[id])
             .px_2()
+            .py_1()
+            .rounded_md()
+            .text_size(ev_gui::px(12.))
             .border_1()
             .border_color(ev_gui::transparent_black())
             .focus(|s| s.border_color(crate::theme::accent()))
@@ -440,31 +443,42 @@ impl Shortcuts {
         let first = 3 + CATALOG.iter().position(|e| e.id == id).unwrap() * 3;
         div()
             .flex()
-            .gap_3()
-            .p_2()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_3()
             .border_b_1()
             .border_color(crate::theme::border())
+            .child(div().flex_1().min_w(ev_gui::px(160.)).child(entry.name))
             .child(
                 div()
-                    .flex_1()
-                    .child(entry.name)
-                    .child(div().text_xs().child(if entry.composer {
-                        "Composer"
-                    } else {
-                        "Application"
-                    })),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_size(ev_gui::px(12.))
+                            .bg(crate::theme::ground())
+                            .border_1()
+                            .border_color(crate::theme::border())
+                            .child(hints::key(entry.id, cx).unwrap_or(key)),
+                    )
+                    .child(
+                        div()
+                            .w(ev_gui::px(52.))
+                            .text_size(ev_gui::px(11.))
+                            .text_color(crate::theme::muted())
+                            .child(if modified { "Modified" } else { "Default" }),
+                    )
+                    .child(self.button(first, format!("record-{id}"), "Record", cx))
+                    .child(self.button(first + 1, format!("clear-{id}"), "Clear", cx))
+                    .child(self.button(first + 2, format!("reset-{id}"), "Reset", cx)),
             )
-            .child(
-                div()
-                    .px_2()
-                    .border_1()
-                    .border_color(crate::theme::border())
-                    .child(key),
-            )
-            .child(if modified { "Modified" } else { "Default" })
-            .child(self.button(first, format!("record-{id}"), "Record", cx))
-            .child(self.button(first + 1, format!("clear-{id}"), "Clear", cx))
-            .child(self.button(first + 2, format!("reset-{id}"), "Reset", cx))
     }
 
     fn recording_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -492,7 +506,7 @@ impl Render for Shortcuts {
             owner.error.clone().unwrap_or_default()
         };
         let query = self.search.read(cx).text().to_lowercase();
-        let mut content = div().id("shortcuts").size_full().flex().flex_col().gap_3().p_4()
+        let mut content = super::settings::content_column().id("shortcuts").flex().flex_col().gap_3().pb_8()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             // the search editor binds Tab before raw key handlers run.
@@ -506,28 +520,47 @@ impl Render for Shortcuts {
                     cx.propagate();
                 }
             }))
-            .child("Keyboard Shortcuts")
-            .child("Single-stroke shortcuts in ev-view only. Record, then Save or Cancel. Escape can be recorded.")
-            .child(div().flex_shrink_0().debug_selector(|| "shortcuts-search".into()).child(self.search.clone()))
-            .child(div().child(status).child(self.button(0, "reload-shortcuts".into(), "Retry / Reload", cx)));
+            .child(div().text_size(ev_gui::px(12.)).text_color(crate::theme::muted())
+                .child("Record a single shortcut, then Save or Cancel. Escape can also be recorded."))
+            .child(div().flex().flex_wrap().items_center().gap_3()
+                .child(div().flex_1().min_w(ev_gui::px(160.)).p_3().rounded_md().bg(crate::theme::panel())
+                    .border_1().border_color(crate::theme::border()).flex().items_center().gap_2()
+                    .child(crate::icons::icon(crate::icons::Icon::Search, 14., crate::theme::muted()))
+                    .child(div().flex_1().min_w_0().debug_selector(|| "shortcuts-search".into()).child(self.search.clone())))
+                .child(self.button(0, "reload-shortcuts".into(), "Retry / Reload", cx)))
+            .when(!status.is_empty(), |s| s.child(div().text_color(crate::theme::muted()).child(status)));
 
         if self.recording.is_some() {
             content = content.child(self.recording_controls(cx));
         }
         let mut matched = false;
         for composer in [false, true] {
+            let mut group = div()
+                .rounded_lg()
+                .bg(crate::theme::raised())
+                .border_1()
+                .border_color(crate::theme::border());
             let mut heading_shown = false;
             for entry in CATALOG.iter().filter(|entry| entry.composer == composer) {
                 let key = model::effective(entry, &self.owner.read(cx).active).unwrap_or("");
                 let text = format!("{} {} {}", entry.name, entry.id, key).to_lowercase();
                 if text.contains(&query) {
-                    if !heading_shown {
-                        content = content.child(if composer { "Composer" } else { "Application" });
-                        heading_shown = true;
-                    }
+                    heading_shown = true;
                     matched = true;
-                    content = content.child(self.row(entry, cx));
+                    group = group.child(self.row(entry, cx));
                 }
+            }
+            if heading_shown {
+                content = content.child(
+                    div()
+                        .mt_4()
+                        .child(super::settings::section_title(if composer {
+                            "Composer"
+                        } else {
+                            "Application"
+                        }))
+                        .child(group),
+                );
             }
         }
         if !matched {
@@ -538,6 +571,11 @@ impl Render for Shortcuts {
                     .child("No shortcuts match your search."),
             );
         }
-        content.overflow_y_scroll()
+        div()
+            .id("shortcuts-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(content)
     }
 }
