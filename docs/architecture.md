@@ -290,7 +290,7 @@ sequenceDiagram
 6. **Tools.** For each tool call in the reply, `calls` asks the tool for
    its effect. In the `ask` permission mode an effect appends an
    `approval` event and waits for a `decision`; `full-access` skips the
-   wait. Up to 4 consecutive calls that only read run in parallel. Each result
+   wait, and `read-only` fails the call without either. Up to 4 consecutive calls that only read run in parallel. Each result
    becomes a `message` event with role `tool`, and the loop calls the
    model again.
 7. **Turn end.** When a reply has no tool calls, the loop validates the

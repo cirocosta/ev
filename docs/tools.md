@@ -15,8 +15,9 @@ shows what the call does, for example `run cargo test in /home/me/project`
 (an example), and waits for your answer.
 
 **Tools are not sandboxed. They run with the access of the account that
-runs the ev server, in either permission mode. Sessions start in
-`full-access` unless you pass `--permissions ask`.** The working directory
+runs the ev server, in every permission mode. Sessions start in
+`full-access` unless you pass `--permissions ask` or
+`--permissions read-only`.** The working directory
 is where relative paths start, not a boundary: the shell and file tools
 accept absolute paths and `..`, and can reach any file that account can.
 
@@ -63,7 +64,8 @@ the server machine itself, so a pod session does not get them.
 the tool loop. A provider connection that uses the `claude` adapter is
 different: Claude Code runs its own Read, Edit, Write, Bash, and search
 tools on the server, and ev offers none of the tools above. ev still
-applies the permission mode to each of Claude's tool calls. Such a
+applies the permission mode to each of Claude's tool calls; in
+`read-only` it lets only `Read`, `Glob`, and `Grep` run. Such a
 provider cannot work in a pod; the turn fails with "Claude runs its own
 tools on the server, so it cannot work in a pod; choose another provider
 for this session". See [Providers](providers.md).
@@ -71,14 +73,16 @@ for this session". See [Providers](providers.md).
 **`report_bug` can publish.** It queues an investigation of the session's
 recorded evidence that may open an issue in the public `cirocosta/ev`
 repository through the `gh` command on the server. In `ask` mode you
-approve the report first. In `full-access` mode you are not asked.
+approve the report first. In `full-access` mode you are not asked. In
+`read-only` mode a new report is refused.
 
 ## Permission checks and approvals
 
 Before a call runs, ev asks the tool what the call would change. A call
 that changes nothing runs at once. A call with an effect runs at once in
 `full-access` mode. In `ask` mode, ev records an approval request that
-names the effect and waits for your decision.
+names the effect and waits for your decision. In `read-only` mode, ev
+fails the call without running it and asks no one.
 
 ```mermaid
 flowchart TD
@@ -86,6 +90,7 @@ flowchart TD
     effect -- no --> run["Run the call"]
     effect -- yes --> mode{"Permission mode"}
     mode -- "full-access" --> run
+    mode -- "read-only" --> refuse
     mode -- ask --> request["Record an approval request and wait"]
     request -- approved --> run
     request -- declined --> refuse["Fail the call without running it"]
@@ -122,6 +127,48 @@ to answer, so it refuses each request and prints
 The session tools follow a separate policy, `approvals.sessions`, which
 can require your approval even in `full-access` mode. See
 [Subagents](subagents.md).
+
+## Read-only sessions
+
+`--permissions read-only` starts a session that may observe and report,
+and may not change anything outside its own journal. Use it for a review
+or an audit:
+
+```sh
+ev ask --permissions read-only "review the error handling in src/"
+```
+
+ev refuses each call below before it runs. It records no approval
+request and asks no one, attended or not. The failed result names the
+mode, and the session's prompt states it once, so the model reads and
+reports instead of retrying.
+
+| Refused | Still works |
+| --- | --- |
+| `shell` and `experiment` that run a command; `shell` with `stop` | `shell` with `poll` or `list` |
+| `write_file`, `edit_file` | `read_file`, `glob_files`, `grep_files`, `skill`, `view_artifact` |
+| The same calls inside a `codemode` program | A `codemode` program that only reads |
+| `memory` with `add`, `update`, or `forget` | `memory` with `search` |
+| `session_send` | The other session tools |
+| A new `report_bug` | `report_bug` with `action: "status"` |
+| `browser`, `computer`, and `record` actions that act; every selected MCP tool | Their actions that only observe; `mcp_search`, `mcp_select_tool` |
+| With the `claude` adapter, every Claude Code tool but the three reads | `Read`, `Glob`, `Grep` |
+
+No shell command runs, because ev cannot tell a command that only reads
+from one that writes. `plan`, `ask`, `present_plan`, and the Decisions
+tools work as in other modes; they change only the session's journal. A
+plan draft is a file, so a read-only session cannot save one.
+
+The mode is fixed when the session starts. No command changes it,
+`ev ask --id` and `ev resume` keep it, and a fork is read-only too.
+`subagent` works, and every child is read-only: a task cannot ask for
+more, and a server too old to know the mode refuses the child rather
+than run it with more access.
+
+**Read-only is a guardrail on ev's tools, not an OS sandbox.** It stops
+the model's calls; it does not restrict the server account, a process
+that already runs, or a person who edits files or uses a terminal through
+a client.
 
 ## How calls run
 

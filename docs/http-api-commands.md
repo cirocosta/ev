@@ -218,7 +218,8 @@ An empty or absent field keeps its value. The change applies from the
 next turn. With a `provider` and no `model`, the server picks that
 provider's first listed model; an unknown provider answers `400` with
 `unknown provider "<name>"`. The permission mode is not a field of
-this command; sending `permissions` answers `400`.
+this command; sending `permissions` answers `400`, so no client can
+widen a `read-only` session or narrow another one.
 
 ### `meta.change`
 

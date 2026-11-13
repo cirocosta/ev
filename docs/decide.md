@@ -19,7 +19,8 @@ role](#enable-the-decisions-role).
 **Each run costs one full session turn on your work model plus one
 request to the Jev service. The session has the normal session tools and
 the default permission mode, `full-access`. Its prompt tells the agent
-not to change files, but nothing enforces that.**
+not to change files, but nothing enforces that unless you pass
+`--permissions read-only`.**
 
 ## How it works
 
@@ -107,7 +108,7 @@ characters.
 | `--cwd DIR` | Directory the question is about. Default: the current directory |
 | `--remote NAME` | Run on a remote server instead of the local one |
 | `--provider NAME`, `--model ID`, `--effort LEVEL` | The model that investigates. Jev itself is fixed. |
-| `--permissions full-access\|ask` | Permission mode of the session |
+| `--permissions full-access\|ask\|read-only` | Permission mode of the session |
 | `--input ...` | Session inputs |
 | `--id ID` | Session ID, accepted only together with `--input`, `--pod`, or `--on` |
 | `--` | Ends the flags; what follows is question text |

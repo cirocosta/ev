@@ -93,7 +93,7 @@ never echoes a credential.
 | `id` | Client-chosen session id: 32 lowercase hexadecimal characters. |
 | `cwd` | Working directory on the server. Defaults to the server's own. A leading `~` expands to the server account's home. |
 | `provider`, `model`, `effort` | Override the server defaults. |
-| `permissions` | `full-access` or `ask`. |
+| `permissions` | `full-access`, `ask`, or `read-only`. |
 | `general` | `true` for a session without a directory of its own; `cwd` and `parent` are then refused. |
 | `project_id` | The work project to group the session under. |
 | `env` | Environment as `NAME=value` strings. Honored only on the Unix socket; other callers get the server's environment. |
@@ -101,19 +101,24 @@ never echoes a credential.
 
 **`permissions` defaults to `full-access`: the session runs commands and
 changes files without asking. Pass `"permissions": "ask"` if the session
-must ask first.** No command changes the mode after creation.
+must ask first, or `"permissions": "read-only"` if it must change
+nothing; see [Read-only sessions](tools.md#read-only-sessions).** No
+command changes the mode after creation.
 
 An existing `id` returns that session when `cwd` and `parent` match it,
 and `409` with `session id belongs to a different creation request`
 when they do not. The server does not compare `provider`, `model`,
 `effort`, or `permissions`: the session keeps the settings it was
-created with. The answer shows `provider`, `model`, and `effort`; the
-permission mode is in `session.settings.permissions` of the first record
-of the event stream.
+created with, and the answer shows them. One case is refused: a request
+for `read-only` whose `id` names a session in another mode answers `409`
+with `session id belongs to a session that is not read-only`, here and
+on `POST /v1/volume-sessions`, so that a caller that asked for read-only
+is never handed a session that can write.
 
 `cwd` must be an existing absolute directory. Other refusals answer
 `400`:
-`permissions must be full-access or ask`, `unknown provider "<name>"`,
+`permissions must be full-access, ask or read-only`,
+`unknown provider "<name>"`,
 `general sessions cannot specify cwd or parent`, and, for `project_id`
 with `parent`, `a child inherits its project association`.
 
