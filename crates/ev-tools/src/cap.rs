@@ -61,6 +61,13 @@ pub fn cap_at(text: &str, limit: usize) -> String {
         &text[tail..]
     )
 }
+/// Whether `capped`, a result of [`cap_at`] with `limit`, may be less than
+/// the text it was made from. A cut text keeps all of the limit but 64
+/// bytes, less a character at each cut, and gains the line that counts
+/// the omission, so a shorter result is the whole text.
+pub fn may_be_capped(capped: &str, limit: usize) -> bool {
+    capped.len() + 64 > limit
+}
 /// [`cap_at`] for a shell's output, cut at line boundaries where that
 /// keeps at least half of each end. The shell may already have dropped
 /// output; the omission counts against `written`, the bytes the command
@@ -86,4 +93,27 @@ fn cap_output(text: &str, limit: usize, written: u64) -> String {
 }
 pub(crate) fn cut(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_text_is_never_taken_for_a_whole_one() {
+        for limit in [0, 1, 63, 64, 65, 200, 64 << 10] {
+            for unit in ["x", "é", "😀"] {
+                for extra in [0, 1, 2, 3, 64, 65, 500] {
+                    let whole = unit.repeat((limit + extra) / unit.len() + 1);
+                    let capped = cap_at(&whole, limit);
+                    assert!(capped != whole, "{limit} {unit} {extra}");
+                    assert!(may_be_capped(&capped, limit), "{limit} {unit} {extra}");
+                }
+            }
+        }
+        // a text with 64 bytes of the limit to spare is known whole.
+        for limit in [64, 65, 200, 64 << 10] {
+            assert!(!may_be_capped(&"x".repeat(limit - 64), limit));
+        }
+    }
 }
