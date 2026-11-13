@@ -244,3 +244,21 @@ fn paused_children_stay_pending_in_any_status() {
         assert!(!ev_protocol::delegation_pending(&d.call_text()), "{status}");
     }
 }
+
+#[test]
+fn a_compaction_request_leaves_paused_delegations_paused() {
+    let (mut t, _child) = setup();
+    apply(&mut t, "delegation", json!({"action":"pause"}));
+    apply(
+        &mut t,
+        "input",
+        json!({"id":"compact","mode":"queue","compact":true}),
+    );
+    assert!(t.state.delegations[0].paused);
+    apply(
+        &mut t,
+        "input",
+        json!({"id":"other","mode":"queue","text":"work"}),
+    );
+    assert!(!t.state.delegations[0].paused);
+}
