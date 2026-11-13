@@ -192,6 +192,7 @@ model. Start the line with a space to send it as text instead.
 | `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
 | `/plan [on\|off\|implement]` | Toggles plan mode, or starts the implementation of a presented plan. |
 | `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
+| `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
 
 ### When another client controls the session

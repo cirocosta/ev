@@ -105,6 +105,7 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 | `/stop` | Stops the running turn. |
 | `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Goals](../goals.md). |
 | `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
+| `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
 | `/timeline`, `/changes`, `/files` | Shows or hides the timeline or Changes, or browses the workspace files. See [Panels](panels.md). |
@@ -114,9 +115,9 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 | `/archive` | Archives the session at once, without a confirmation, and removes its managed workspace if it has one. See [Panels](panels.md). |
 | `/help` | Lists the commands. |
 
-`/goal`, `/plan`, `/stop`, and `/voice` send a request to the server and
-keep their text in the field until the server accepts it, so a failure
-leaves the text for another try. `/fork` turns its text into the fork's
+`/goal`, `/plan`, `/stop`, `/compact`, and `/voice` send a request to
+the server and keep their text in the field until the server accepts
+it, so a failure leaves the text for another try. `/fork` turns its text into the fork's
 prompt. The other commands clear the field at once.
 
 Starting or resuming a goal needs a completion judge on the server. When
