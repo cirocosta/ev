@@ -4,7 +4,9 @@ use crate::{
     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Size,
-    WindowAppearance, WindowParams, platform::PlatformInputHandler, point, px, size,
+    WindowAppearance, WindowParams,
+    platform::{PlatformInputHandler, callback_panic},
+    point, px, size,
 };
 use block::ConcreteBlock;
 use cocoa::{
@@ -1187,10 +1189,12 @@ extern "C" fn handle_key_up(this: &Object, _: Sel, native_event: id) {
 //  Japanese (Romaji) layout:
 //   - type `a i left down up enter enter` should create an unmarked text "愛"
 extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
-    let idle = clock_paused(this);
-    let handled = dispatch_key_event(this, native_event, key_equivalent);
-    frame_if_idle(this, idle);
-    handled
+    callback_panic::guard(NO, || {
+        let idle = clock_paused(this);
+        let handled = dispatch_key_event(this, native_event, key_equivalent);
+        frame_if_idle(this, idle);
+        handled
+    })
 }
 
 fn dispatch_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
@@ -1311,9 +1315,11 @@ fn dispatch_key_event(this: &Object, native_event: id, key_equivalent: bool) -> 
 }
 
 extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
-    let idle = clock_paused(this);
-    dispatch_view_event(this, native_event);
-    frame_if_idle(this, idle);
+    callback_panic::guard((), || {
+        let idle = clock_paused(this);
+        dispatch_view_event(this, native_event);
+        frame_if_idle(this, idle);
+    })
 }
 
 /// Whether the window's display clock stopped for being idle.
@@ -1518,13 +1524,15 @@ pub(crate) fn is_macos_version_at_least(version: NSOperatingSystemVersion) -> bo
 }
 
 extern "C" fn window_did_move(this: &Object, _: Sel, _: id) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
-    if let Some(mut callback) = lock.moved_callback.take() {
-        drop(lock);
-        callback();
-        window_state.lock().moved_callback = Some(callback);
-    }
+    callback_panic::guard((), || {
+        let window_state = unsafe { get_window_state(this) };
+        let mut lock = window_state.as_ref().lock();
+        if let Some(mut callback) = lock.moved_callback.take() {
+            drop(lock);
+            callback();
+            window_state.lock().moved_callback = Some(callback);
+        }
+    })
 }
 
 extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
@@ -1534,87 +1542,91 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
 }
 
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.lock();
-    let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
-
-    // When opening a pop-up while the application isn't active, Cocoa sends a spurious
-    // `windowDidBecomeKey` message to the previous key window even though that window
-    // isn't actually key. This causes a bug if the application is later activated while
-    // the pop-up is still open, making it impossible to activate the previous key window
-    // even if the pop-up gets closed. The only way to activate it again is to de-activate
-    // the app and re-activate it, which is a pretty bad UX.
-    // The following code detects the spurious event and invokes `resignKeyWindow`:
-    // in theory, we're not supposed to invoke this method manually but it balances out
-    // the spurious `becomeKeyWindow` event and helps us work around that bug.
-    if selector == sel!(windowDidBecomeKey:) && !is_active {
-        unsafe {
-            let _: () = msg_send![lock.native_window, resignKeyWindow];
-            return;
-        }
-    }
-
-    let executor = lock.executor.clone();
-    drop(lock);
-
-    // When a window becomes active, trigger an immediate synchronous frame request to prevent
-    // tab flicker when switching between windows in native tabs mode.
-    //
-    // This is only done on subsequent activations (not the first) to ensure the initial focus
-    // path is properly established. Without this guard, the focus state would remain unset until
-    // the first mouse click, causing keybindings to be non-functional.
-    if selector == sel!(windowDidBecomeKey:) && is_active {
+    callback_panic::guard((), || {
         let window_state = unsafe { get_window_state(this) };
         let mut lock = window_state.lock();
+        let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
 
-        if lock.activated_least_once {
-            if let Some(mut callback) = lock.request_frame_callback.take() {
-                lock.renderer.set_presents_with_transaction(true);
-                lock.stop_display_link();
-                drop(lock);
-                let _ = callback(Default::default());
-
-                let mut lock = window_state.lock();
-                lock.request_frame_callback = Some(callback);
-                lock.renderer.set_presents_with_transaction(false);
-                lock.start_display_link();
+        // When opening a pop-up while the application isn't active, Cocoa sends a spurious
+        // `windowDidBecomeKey` message to the previous key window even though that window
+        // isn't actually key. This causes a bug if the application is later activated while
+        // the pop-up is still open, making it impossible to activate the previous key window
+        // even if the pop-up gets closed. The only way to activate it again is to de-activate
+        // the app and re-activate it, which is a pretty bad UX.
+        // The following code detects the spurious event and invokes `resignKeyWindow`:
+        // in theory, we're not supposed to invoke this method manually but it balances out
+        // the spurious `becomeKeyWindow` event and helps us work around that bug.
+        if selector == sel!(windowDidBecomeKey:) && !is_active {
+            unsafe {
+                let _: () = msg_send![lock.native_window, resignKeyWindow];
+                return;
             }
-        } else {
-            lock.activated_least_once = true;
         }
-    }
 
-    executor
-        .spawn(async move {
-            let mut lock = window_state.as_ref().lock();
-            if is_active {
-                lock.move_traffic_light();
+        let executor = lock.executor.clone();
+        drop(lock);
+
+        // When a window becomes active, trigger an immediate synchronous frame request to prevent
+        // tab flicker when switching between windows in native tabs mode.
+        //
+        // This is only done on subsequent activations (not the first) to ensure the initial focus
+        // path is properly established. Without this guard, the focus state would remain unset until
+        // the first mouse click, causing keybindings to be non-functional.
+        if selector == sel!(windowDidBecomeKey:) && is_active {
+            let window_state = unsafe { get_window_state(this) };
+            let mut lock = window_state.lock();
+
+            if lock.activated_least_once {
+                if let Some(mut callback) = lock.request_frame_callback.take() {
+                    lock.renderer.set_presents_with_transaction(true);
+                    lock.stop_display_link();
+                    drop(lock);
+                    let _ = callback(Default::default());
+
+                    let mut lock = window_state.lock();
+                    lock.request_frame_callback = Some(callback);
+                    lock.renderer.set_presents_with_transaction(false);
+                    lock.start_display_link();
+                }
+            } else {
+                lock.activated_least_once = true;
             }
+        }
 
-            if let Some(mut callback) = lock.activate_callback.take() {
-                drop(lock);
-                callback(is_active);
-                window_state.lock().activate_callback = Some(callback);
-            };
-        })
-        .detach();
+        executor
+            .spawn(async move {
+                let mut lock = window_state.as_ref().lock();
+                if is_active {
+                    lock.move_traffic_light();
+                }
+
+                if let Some(mut callback) = lock.activate_callback.take() {
+                    drop(lock);
+                    callback(is_active);
+                    window_state.lock().activate_callback = Some(callback);
+                };
+            })
+            .detach();
+    })
 }
 
 extern "C" fn window_should_close(this: &Object, _: Sel, _: id) -> BOOL {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
-    if let Some(mut callback) = lock.should_close_callback.take() {
-        drop(lock);
-        let should_close = callback();
-        window_state.lock().should_close_callback = Some(callback);
-        should_close as BOOL
-    } else {
-        YES
-    }
+    callback_panic::guard(NO, || {
+        let window_state = unsafe { get_window_state(this) };
+        let mut lock = window_state.as_ref().lock();
+        if let Some(mut callback) = lock.should_close_callback.take() {
+            drop(lock);
+            let should_close = callback();
+            window_state.lock().should_close_callback = Some(callback);
+            should_close as BOOL
+        } else {
+            YES
+        }
+    })
 }
 
 extern "C" fn close_window(this: &Object, _: Sel) {
-    unsafe {
+    callback_panic::guard((), || unsafe {
         let close_callback = {
             let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
@@ -1626,7 +1638,7 @@ extern "C" fn close_window(this: &Object, _: Sel) {
         }
 
         let _: () = msg_send![super(this, class!(NSWindow)), close];
-    }
+    })
 }
 
 extern "C" fn make_backing_layer(this: &Object, _: Sel) -> id {
@@ -1636,75 +1648,81 @@ extern "C" fn make_backing_layer(this: &Object, _: Sel) -> id {
 }
 
 extern "C" fn view_did_change_backing_properties(this: &Object, _: Sel) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
+    callback_panic::guard((), || {
+        let window_state = unsafe { get_window_state(this) };
+        let mut lock = window_state.as_ref().lock();
 
-    let scale_factor = lock.scale_factor();
-    let size = lock.content_size();
-    let drawable_size = size.to_device_pixels(scale_factor);
-    unsafe {
-        let _: () = msg_send![
-            lock.renderer.layer(),
-            setContentsScale: scale_factor as f64
-        ];
-    }
-
-    lock.renderer.update_drawable_size(drawable_size);
-
-    if let Some(mut callback) = lock.resize_callback.take() {
-        let content_size = lock.content_size();
         let scale_factor = lock.scale_factor();
-        drop(lock);
-        callback(content_size, scale_factor);
-        window_state.as_ref().lock().resize_callback = Some(callback);
-    };
+        let size = lock.content_size();
+        let drawable_size = size.to_device_pixels(scale_factor);
+        unsafe {
+            let _: () = msg_send![
+                lock.renderer.layer(),
+                setContentsScale: scale_factor as f64
+            ];
+        }
+
+        lock.renderer.update_drawable_size(drawable_size);
+
+        if let Some(mut callback) = lock.resize_callback.take() {
+            let content_size = lock.content_size();
+            let scale_factor = lock.scale_factor();
+            drop(lock);
+            callback(content_size, scale_factor);
+            window_state.as_ref().lock().resize_callback = Some(callback);
+        };
+    })
 }
 
 extern "C" fn set_frame_size(this: &Object, _: Sel, size: NSSize) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
+    callback_panic::guard((), || {
+        let window_state = unsafe { get_window_state(this) };
+        let mut lock = window_state.as_ref().lock();
 
-    let new_size = Size::<Pixels>::from(size);
-    let old_size = unsafe {
-        let old_frame: NSRect = msg_send![this, frame];
-        Size::<Pixels>::from(old_frame.size)
-    };
+        let new_size = Size::<Pixels>::from(size);
+        let old_size = unsafe {
+            let old_frame: NSRect = msg_send![this, frame];
+            Size::<Pixels>::from(old_frame.size)
+        };
 
-    if old_size == new_size {
-        return;
-    }
+        if old_size == new_size {
+            return;
+        }
 
-    unsafe {
-        let _: () = msg_send![super(this, class!(NSView)), setFrameSize: size];
-    }
+        unsafe {
+            let _: () = msg_send![super(this, class!(NSView)), setFrameSize: size];
+        }
 
-    let scale_factor = lock.scale_factor();
-    let drawable_size = new_size.to_device_pixels(scale_factor);
-    lock.renderer.update_drawable_size(drawable_size);
-
-    if let Some(mut callback) = lock.resize_callback.take() {
-        let content_size = lock.content_size();
         let scale_factor = lock.scale_factor();
-        drop(lock);
-        callback(content_size, scale_factor);
-        window_state.lock().resize_callback = Some(callback);
-    };
+        let drawable_size = new_size.to_device_pixels(scale_factor);
+        lock.renderer.update_drawable_size(drawable_size);
+
+        if let Some(mut callback) = lock.resize_callback.take() {
+            let content_size = lock.content_size();
+            let scale_factor = lock.scale_factor();
+            drop(lock);
+            callback(content_size, scale_factor);
+            window_state.lock().resize_callback = Some(callback);
+        };
+    })
 }
 
 extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.lock();
-    if let Some(mut callback) = lock.request_frame_callback.take() {
-        lock.renderer.set_presents_with_transaction(true);
-        lock.stop_display_link();
-        drop(lock);
-        let _ = callback(Default::default());
-
+    callback_panic::guard((), || {
+        let window_state = unsafe { get_window_state(this) };
         let mut lock = window_state.lock();
-        lock.request_frame_callback = Some(callback);
-        lock.renderer.set_presents_with_transaction(false);
-        lock.start_display_link();
-    }
+        if let Some(mut callback) = lock.request_frame_callback.take() {
+            lock.renderer.set_presents_with_transaction(true);
+            lock.stop_display_link();
+            drop(lock);
+            let _ = callback(Default::default());
+
+            let mut lock = window_state.lock();
+            lock.request_frame_callback = Some(callback);
+            lock.renderer.set_presents_with_transaction(false);
+            lock.start_display_link();
+        }
+    })
 }
 
 /// Whether the system asks for less work: Low Power Mode is on, or the
@@ -1753,26 +1771,28 @@ unsafe fn steady_refresh(screen: id) -> bool {
 }
 
 unsafe extern "C" fn step(view: *mut c_void) {
-    let view = view as id;
-    let window_state = unsafe { get_window_state(&*view) };
-    let mut lock = window_state.lock();
+    callback_panic::guard((), || {
+        let view = view as id;
+        let window_state = unsafe { get_window_state(&*view) };
+        let mut lock = window_state.lock();
 
-    if let Some(mut callback) = lock.request_frame_callback.take() {
-        let display_link = lock.display_link.clone();
-        let paused = lock.display_link_paused.clone();
-        let steady_refresh = unsafe { steady_refresh(lock.native_window.screen()) };
-        drop(lock);
-        let more = callback(RequestFrameOptions {
-            steady_refresh,
-            reduced_power: reduced_power(),
-        });
-        window_state.lock().request_frame_callback = Some(callback);
-        // an idle window stops its clock until the requester starts it.
-        if !more && let Some(display_link) = display_link.borrow_mut().as_mut() {
-            display_link.stop().log_err();
-            paused.set(true);
+        if let Some(mut callback) = lock.request_frame_callback.take() {
+            let display_link = lock.display_link.clone();
+            let paused = lock.display_link_paused.clone();
+            let steady_refresh = unsafe { steady_refresh(lock.native_window.screen()) };
+            drop(lock);
+            let more = callback(RequestFrameOptions {
+                steady_refresh,
+                reduced_power: reduced_power(),
+            });
+            window_state.lock().request_frame_callback = Some(callback);
+            // an idle window stops its clock until the requester starts it.
+            if !more && let Some(display_link) = display_link.borrow_mut().as_mut() {
+                display_link.stop().log_err();
+                paused.set(true);
+            }
         }
-    }
+    })
 }
 
 extern "C" fn valid_attributes_for_marked_text(_: &Object, _: Sel) -> id {
@@ -1920,25 +1940,27 @@ extern "C" fn attributed_substring_for_proposed_range(
 // We ignore which selector it asks us to do because the user may have
 // bound the shortcut to something else.
 extern "C" fn do_command_by_selector(this: &Object, _: Sel, _: Sel) {
-    let state = unsafe { get_window_state(this) };
-    let mut lock = state.as_ref().lock();
-    let keystroke = lock.keystroke_for_do_command.take();
-    let mut event_callback = lock.event_callback.take();
-    drop(lock);
+    callback_panic::guard((), || {
+        let state = unsafe { get_window_state(this) };
+        let mut lock = state.as_ref().lock();
+        let keystroke = lock.keystroke_for_do_command.take();
+        let mut event_callback = lock.event_callback.take();
+        drop(lock);
 
-    if let Some((keystroke, mut callback)) = keystroke.zip(event_callback.as_mut()) {
-        let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
-            keystroke,
-            is_held: false,
-        }));
-        state.as_ref().lock().do_command_handled = Some(!handled.propagate);
-    }
+        if let Some((keystroke, mut callback)) = keystroke.zip(event_callback.as_mut()) {
+            let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke,
+                is_held: false,
+            }));
+            state.as_ref().lock().do_command_handled = Some(!handled.propagate);
+        }
 
-    state.as_ref().lock().event_callback = event_callback;
+        state.as_ref().lock().event_callback = event_callback;
+    })
 }
 
 extern "C" fn view_did_change_effective_appearance(this: &Object, _: Sel) {
-    unsafe {
+    callback_panic::guard((), || unsafe {
         let state = get_window_state(this);
         let mut lock = state.as_ref().lock();
         if let Some(mut callback) = lock.appearance_changed_callback.take() {
@@ -1946,7 +1968,7 @@ extern "C" fn view_did_change_effective_appearance(this: &Object, _: Sel) {
             callback();
             state.lock().appearance_changed_callback = Some(callback);
         }
-    }
+    })
 }
 
 extern "C" fn accepts_first_mouse(this: &Object, _: Sel, _: id) -> BOOL {
@@ -2068,14 +2090,17 @@ async fn synthetic_drag(
 }
 
 fn send_new_event(window_state_lock: &Mutex<MacWindowState>, e: PlatformInput) -> bool {
-    let window_state = window_state_lock.lock().event_callback.take();
-    if let Some(mut callback) = window_state {
-        callback(e);
-        window_state_lock.lock().event_callback = Some(callback);
-        true
-    } else {
-        false
-    }
+    // the drag callbacks reach the application only through here.
+    callback_panic::guard(false, || {
+        let window_state = window_state_lock.lock().event_callback.take();
+        if let Some(mut callback) = window_state {
+            callback(e);
+            window_state_lock.lock().event_callback = Some(callback);
+            true
+        } else {
+            false
+        }
+    })
 }
 
 fn drag_event_position(window_state: &Mutex<MacWindowState>, dragging_info: id) -> Point<Pixels> {
@@ -2087,16 +2112,19 @@ fn with_input_handler<F, R>(window: &Object, f: F) -> Option<R>
 where
     F: FnOnce(&mut PlatformInputHandler) -> R,
 {
-    let window_state = unsafe { get_window_state(window) };
-    let mut lock = window_state.as_ref().lock();
-    if let Some(mut input_handler) = lock.input_handler.take() {
-        drop(lock);
-        let result = f(&mut input_handler);
-        window_state.lock().input_handler = Some(input_handler);
-        Some(result)
-    } else {
-        None
-    }
+    // the text input callbacks reach the application only through here.
+    callback_panic::guard(None, || {
+        let window_state = unsafe { get_window_state(window) };
+        let mut lock = window_state.as_ref().lock();
+        if let Some(mut input_handler) = lock.input_handler.take() {
+            drop(lock);
+            let result = f(&mut input_handler);
+            window_state.lock().input_handler = Some(input_handler);
+            Some(result)
+        } else {
+            None
+        }
+    })
 }
 
 unsafe fn display_id_for_screen(screen: id) -> CGDirectDisplayID {
