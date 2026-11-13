@@ -453,8 +453,13 @@ fn event_limits(source: &str, limits: Limits) -> Result<(), String> {
                         diagrams += 1;
                         if diagrams > limits.max_mermaid_diagrams {
                             return Err(format!(
-                                "more than {} Mermaid diagrams",
-                                limits.max_mermaid_diagrams
+                                "more than {} Mermaid diagram{}",
+                                limits.max_mermaid_diagrams,
+                                if limits.max_mermaid_diagrams == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
                             ));
                         }
                     }
@@ -475,8 +480,10 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         return Err("nesting exceeds 32 levels");
     }
     let size = match block {
-        // these have independent parser budgets and bounded source excerpts.
-        Block::Frontmatter(_) | Block::Diagram { .. } => 0,
+        // YAML and its source excerpt have independent parser and row budgets.
+        Block::Frontmatter(_) => 0,
+        // allow larger diagrams, but keep enclosing quotes and lists bounded.
+        Block::Diagram { source, .. } => document::diagram_source(source).len(),
         Block::List { items, .. } => {
             if items.len() > 128 {
                 return Err("list exceeds 128 items");

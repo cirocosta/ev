@@ -1304,11 +1304,11 @@ fn visual_panel(
                 };
                 selectable_text(shown, diagrams, None)
             }))
-            .children(
-                (label == "mermaid")
-                    .then(|| source_notice(source, diagrams))
-                    .flatten(),
-            )
+            .children(if label == "mermaid" {
+                source_notice(source, diagrams)
+            } else {
+                None
+            })
             .into_any_element()
     } else {
         visual()

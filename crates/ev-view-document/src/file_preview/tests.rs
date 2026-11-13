@@ -189,6 +189,13 @@ fn complexity_keeps_nested_totals() {
         complexity(&Block::Quote(vec![code(8192), code(8192), Block::Rule]), 0),
         Err("a Markdown block exceeds preview complexity limits")
     );
+    let diagram = || Block::Diagram {
+        source: "x".repeat(32 * 1024),
+        hash: 0,
+        problem: Some("showing source".into()),
+    };
+    assert_eq!(complexity(&diagram(), 0), Ok(8192));
+    assert!(complexity(&Block::Quote(vec![diagram(), diagram(), diagram()]), 0).is_err());
 }
 
 #[test]
@@ -226,7 +233,7 @@ fn configured_mermaid_limits_apply_before_parsing() {
     };
     assert_eq!(
         prepare_with_limits(&diagram.repeat(2), limits).err(),
-        Some("more than 1 Mermaid diagrams".into())
+        Some("more than 1 Mermaid diagram".into())
     );
     assert!(prepare_with_limits(diagram, limits).is_ok());
     for limits in [
@@ -299,7 +306,7 @@ fn preview_owns_loading_configured_limits(cx: &mut TestAppContext) {
     preview.read_with(cx, |preview, _| {
         assert_eq!(
             preview.status.as_deref(),
-            Some("Preview unavailable: more than 1 Mermaid diagrams. Use Edit.")
+            Some("Preview unavailable: more than 1 Mermaid diagram. Use Edit.")
         );
         assert_eq!(preview.blocks, []);
     });
