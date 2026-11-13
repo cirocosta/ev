@@ -230,13 +230,18 @@ end. Then it runs a turn that compacts once and asks the model nothing:
 the feed shows the compaction rows below, and the turn ends `done`.
 Messages sent meanwhile wait for the next turn.
 
-Only the hard limits still apply. Fewer than 4 messages, a newest tool
-exchange that reaches the first message, or a provider failure ends
-that turn with the status `error`. It does not pause the session, but
-like any failed turn it pauses a running [goal](goals.md). A
-session with no messages yet, or on the `claude` adapter, refuses the
-request at once. Over HTTP, `/compact` is `input.submit` with `compact`;
-see [Session commands](http-api-commands.md#inputsubmit).
+The request is refused at once, and the viewer keeps your draft, when
+the conversation has fewer than 4 messages, when a compaction is
+already queued or running, or when the session uses the `claude`
+adapter.
+
+Otherwise only the hard limits still apply. Fewer than 4 messages left
+since the last compaction, a newest tool exchange that reaches the
+first message, or a provider failure ends that turn with the status
+`error`, and the viewer shows **Compaction failed** with the reason. It
+does not pause the session, but like any failed turn it pauses a
+running [goal](goals.md). Over HTTP, `/compact` is `input.submit` with
+`compact`; see [Session commands](http-api-commands.md#inputsubmit).
 
 ### The threshold
 
@@ -299,9 +304,9 @@ While it runs, the session's activity is `compacting`, and the viewer
 shows the row **Compacting earlier messages for the model**. When it
 finishes, the feed keeps the note **Earlier messages compacted for the
 model** at that point, and the turn continues. A turn that `/compact`
-started shows `/compact` as its prompt, and ends after the note. Nothing in your feed is
-removed: the note marks where the model's view of the conversation now
-starts.
+started shows `/compact` as its prompt, and ends after the note.
+Nothing in your feed is removed: the note marks where the model's view
+of the conversation now starts.
 
 A compaction has an overall time limit of 30 minutes. Its tokens count
 toward the turn's usage.
@@ -316,9 +321,9 @@ not even for a subagent result, because the next request would be too
 large again.
 
 The viewer shows **Compaction paused** with the reason, the line "Your
-history is preserved. Resume to try again, or send a new message.", and
-a **Resume** button. The pause survives a server restart. You have two
-ways out:
+history is preserved. Resume to try again, send a new message, or use
+/compact to retry the compaction alone.", and a **Resume** button. The
+pause survives a server restart. You have three ways out:
 
 - **Resume** sends the input `Continue from where you stopped.` for the
   paused turn. Over HTTP this is an `input` command with the `resume`
