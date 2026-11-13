@@ -479,6 +479,35 @@ fn recovery_error_wraps_in_a_narrow_column(cx: &mut ev_gui::TestAppContext) {
     assert!(cx.debug_bounds("compaction-resume").is_some());
 }
 
+#[ev_gui::test]
+fn a_failed_compact_request_reads_as_a_compaction_failure(cx: &mut ev_gui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let mut view = crate::session::closed_view("test", "s", cx);
+        for value in [
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            json!({"type":"input","input":{"id":"c","mode":"queue","compact":true}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"discard","discard":{"input":"c","reason":ev_protocol::COMPACT_REQUESTED}}),
+        ] {
+            event(&mut view, cx, value);
+        }
+        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
+        event(&mut view, cx, json!({"type":"live","live":{}}));
+        event(&mut view, cx, json!({"type":"turn.end","turn_end":{"id":"t","status":"error","error":"compaction failed: The summary request timed out while waiting for the provider. Check your connection and try again when the service is available."}}));
+        view
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Feed(view.clone()));
+    cx.simulate_resize(ev_gui::size(px(380.), px(700.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("compact-requested").is_some());
+    let error = cx
+        .debug_bounds("compaction-error")
+        .expect("the reason reads in full, not as a clipped footer");
+    assert!(error.size.height > px(30.), "{error:?}");
+    // the session never paused, so there is nothing to resume.
+    assert!(cx.debug_bounds("compaction-resume").is_none());
+}
+
 #[test]
 fn failed_recovery_leaves_draft_and_attachments_untouched() {
     let mut cx = ev_gui::TestAppContext::single();

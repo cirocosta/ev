@@ -196,11 +196,7 @@ impl SessionView {
         turn: &ev_protocol::Turn,
         view: &Entity<Self>,
     ) -> AnyElement {
-        if turn
-            .end
-            .as_ref()
-            .is_some_and(|(_, end)| end.reason == ev_protocol::EndReason::Compaction)
-        {
+        if super::compaction::compaction_failed(turn) {
             return self.compaction_failure(turn, view);
         }
         let end = cards::turn_end(turn);

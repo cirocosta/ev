@@ -242,6 +242,11 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.push(json!({"type":"discard","discard":{"input":"compact-request","reason":ev_protocol::COMPACT_REQUESTED}}));
             h.push(json!({"type":"compact","compact":{"summary":"Synthetic summary of the conversation so far.","start":1,"before_tokens":2400,"after_tokens":600}}));
             h.push(json!({"type":"turn.end","turn_end":{"id":"compact-turn","status":"done"}}));
+            // and one whose compaction failed.
+            h.push(json!({"type":"input","input":{"id":"failed-compact","mode":"queue","compact":true}}));
+            h.push(json!({"type":"turn.start","turn_start":{"id":"failed-compact-turn"}}));
+            h.push(json!({"type":"discard","discard":{"input":"failed-compact","reason":ev_protocol::COMPACT_REQUESTED}}));
+            h.push(json!({"type":"turn.end","turn_end":{"id":"failed-compact-turn","status":"error","error":"compaction failed: the latest tool exchange is too large to compact safely"}}));
         }
         7 | 8 => {
             let content = format!("# Fix the terminal insertion cursor\n\n## Objective\nKeep the cursor aligned with the active cell.\n\n{}\n## Final verification\nThe entire accepted scope stays reachable.", "## Scope and approach\n\n- Preserve requested cursor shapes and verify offset panels.\n- Add a failing regression before changing rendering.\n\n".repeat(70));
