@@ -429,7 +429,7 @@ impl Session {
     /// The pod runs the core tools in its workspace; host integrations
     /// would escape it, so a pod session does without them. The session's
     /// volume, `cwd`, holds the same files on this server.
-    fn pod_toolset(
+    pub(crate) fn pod_toolset(
         self: &Arc<Self>,
         description: &Value,
         cwd: PathBuf,
@@ -475,7 +475,7 @@ impl Session {
         self.request_snapshot(settings, tools, decoded).0
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
-    fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
+    pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
         let mut specs = tools.fixed_specs();
         specs.push(ev_tools::codemode::spec());
         let pod = session["pod"].is_object();

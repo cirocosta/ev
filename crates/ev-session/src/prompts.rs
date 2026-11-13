@@ -20,7 +20,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
     let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
         .trim_end()
         .to_owned();
-    section(&mut result, NATIVE);
+    guarded(&mut result, NATIVE, offers);
     // a pod session's tools work in the pod's workspace.
     let cwd = crate::pods::pod_workspace(session);
     if !cwd.is_empty() {
@@ -94,6 +94,24 @@ fn section(target: &mut String, text: &str) {
         target.push_str("\n\n");
         target.push_str(text);
     }
+}
+
+/// Appends a section that guards what it says about single tools: its text
+/// from `{{if tool ...}}` to the next `{{end}}` is left out unless the
+/// request offers every tool the guard names.
+fn guarded(target: &mut String, text: &str, offers: impl Fn(&str) -> bool) {
+    target.push_str("\n\n");
+    let mut rest = text.trim();
+    while let Some((before, guard)) = rest.split_once("{{if ") {
+        target.push_str(before);
+        let (tools, after) = guard.split_once("}}").unwrap_or((guard, ""));
+        let (span, after) = after.split_once("{{end}}").unwrap_or((after, ""));
+        if tools.split(' ').all(&offers) {
+            target.push_str(span);
+        }
+        rest = after;
+    }
+    target.push_str(rest);
 }
 
 /// The copies the working directory holds, each with the revision it came
@@ -184,6 +202,7 @@ pub(crate) fn compose_claude(session: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{path::PathBuf, sync::Arc};
 
     /// A request's tools; the prompt reads only their names.
     fn tools(names: &[&str]) -> Vec<ToolSpec> {
@@ -278,15 +297,64 @@ mod tests {
             json!({"cwd":"/project","parent":{"session":"parent"}}),
         ] {
             let native = compose(&session, &[]);
-            assert_eq!(native.matches(NATIVE.trim()).count(), 1);
+            assert_eq!(native.matches("## Native execution").count(), 1);
             let hosted = compose_claude(&session);
             assert!(hosted.contains("Use those native tools"));
-            for fragment in [NATIVE, QUESTIONS, SUBAGENTS, CODEMODE, MEMORY, SESSIONS] {
+            assert!(!hosted.contains("## Native execution"));
+            for fragment in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY, SESSIONS] {
                 assert!(!hosted.contains(fragment.trim()));
             }
             assert!(!hosted.contains("call `plan`"));
             assert!(!hosted.contains("call `ask`"));
         }
+    }
+
+    /// A section's text with every guard open.
+    fn unguarded(text: &str) -> String {
+        text.trim()
+            .split("{{")
+            .map(|piece| piece.split_once("}}").map_or(piece, |(_, kept)| kept))
+            .collect()
+    }
+
+    #[test]
+    fn native_guidance_keeps_what_it_says_about_offered_tools() {
+        let session = json!({"cwd":"/project"});
+        let every = [
+            "read_file",
+            "grep_files",
+            "shell",
+            "edit_file",
+            "browser",
+            "computer",
+            "plan",
+            "skill",
+            "session_self",
+        ];
+        // with every guard open the section is the file less its guards.
+        let whole = compose(&session, &tools(&every));
+        assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
+        assert!(!whole.contains("{{"), "{whole}");
+        // with none open, what is left still reads as whole sentences.
+        let bare = compose(&session, &[]);
+        for name in every {
+            assert!(!bare.contains(&format!("`{name}`")), "{name}: {bare}");
+        }
+        for seam in [
+            "keep unrelated changes out.\n- Group independent file reads",
+            "change shared files.\n- Prefer a separate shell call",
+            "use `set -o pipefail`.\n- Discover configured MCP tools",
+            "based on a skill.\n\nRead a matching skill's `SKILL.md` before following it. Announce the\nskills you use.",
+            "while a turn is running. Configured `auto` effort",
+        ] {
+            assert!(bare.contains(seam), "{seam}: {bare}");
+        }
+        assert!(!bare.contains("{{") && !bare.contains("\n\n\n"), "{bare}");
+        // a guard needs every tool it names.
+        let shell = compose(&session, &tools(&["shell", "edit_file"]));
+        assert!(shell.contains("- Use `shell` for noninteractive commands"));
+        assert!(shell.contains("keep unrelated changes out. For several changes to"));
+        assert!(!shell.contains("`grep_files`"), "{shell}");
     }
 
     #[test]
@@ -438,5 +506,132 @@ mod tests {
                 "{session}"
             );
         }
+    }
+
+    /// A root session on a server that keeps memory, with a skill: its
+    /// requests offer every tool the server has.
+    struct Server {
+        root: PathBuf,
+        manager: crate::Manager,
+        session: Arc<crate::Session>,
+    }
+    impl Server {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("ev-prompt-tools-{}", crate::new_id()));
+            std::fs::create_dir(&root).unwrap();
+            let mut config = crate::Config::new(root.join("sessions"));
+            config.user_home = root.clone();
+            config.config_directory = root.join("home");
+            config.provider = Arc::new(ev_provider::Factory {
+                home: config.config_directory.clone(),
+                codex_home: root.join("codex"),
+                environment: std::collections::BTreeMap::new(),
+                version: "test".into(),
+            });
+            config.runtime = Some(Arc::new(crate::tests::Script::default()));
+            config.memory = Some(Arc::new(
+                ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
+            ));
+            let manager = crate::Manager::open(config).unwrap();
+            let session = manager
+                .create_raw(
+                    json!({"id":crate::new_id(),"cwd":root,"instructions":"",
+                        "skills":[{"name":"review","description":"review a change","path":root.join("SKILL.md")}],
+                        "settings":{"provider":"test","model":"test-model","permissions":"full-access"}}),
+                    Vec::new(),
+                )
+                .unwrap();
+            Self {
+                root,
+                manager,
+                session,
+            }
+        }
+        /// The session as a root, a child, in a pod and on a machine over
+        /// SSH, each with the tools its requests offer.
+        fn native(&self) -> Vec<(&'static str, Value, Vec<ToolSpec>)> {
+            let root = crate::lock(&self.session.inner).state.session.clone();
+            let mut child = root.clone();
+            child["parent"] = json!({"session":"parent","call":"call"});
+            let mut pod = root.clone();
+            pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
+            let mut machine = root.clone();
+            machine["pod"] = json!({"provider":"ssh","workspace":"/home/dev/work"});
+            [
+                ("root", root),
+                ("child", child),
+                ("pod", pod),
+                ("machine", machine),
+            ]
+            .into_iter()
+            .map(|(kind, session)| {
+                let tools = if session["pod"].is_object() {
+                    let skills = serde_json::from_value(session["skills"].clone()).unwrap();
+                    self.session
+                        .pod_toolset(&session, self.root.clone(), skills)
+                } else {
+                    self.session.toolset()
+                };
+                let offered = self.session.tool_specs(&session, &tools);
+                (kind, session, offered)
+            })
+            .collect()
+        }
+        fn end(self) {
+            self.manager.shutdown().unwrap();
+            std::fs::remove_dir_all(self.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_prompt_names_no_tool_its_request_lacks() {
+        let server = Server::new();
+        let native = server.native();
+        let registry: std::collections::BTreeSet<&str> = native
+            .iter()
+            .flat_map(|(_, _, offered)| offered.iter().map(|tool| tool.name.as_str()))
+            .collect();
+        // a root is offered every tool a section or a guard asks for, so a
+        // renamed tool cannot silently take its advice away.
+        let (_, root, offered) = &native[0];
+        let whole = compose(root, offered);
+        for section in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY] {
+            assert!(whole.contains(section.trim()), "{section}");
+        }
+        assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
+        // a pod has no host integrations and cannot delegate; its root can ask.
+        for (kind, session, offered) in &native {
+            if session["pod"].is_object() {
+                let prompt = compose(session, offered);
+                assert!(!prompt.contains(SUBAGENTS.trim()), "{kind}");
+                assert!(!prompt.contains("`browser`"), "{kind}");
+                assert!(prompt.contains(QUESTIONS.trim()), "{kind}");
+            }
+        }
+        let mut named = Vec::new();
+        for tool in &registry {
+            let quoted = format!("`{tool}`");
+            for (kind, session, offered) in &native {
+                let without: Vec<ToolSpec> = offered
+                    .iter()
+                    .filter(|spec| spec.name != *tool)
+                    .cloned()
+                    .collect();
+                if compose(session, &without).contains(&quoted) {
+                    named.push(format!("native {kind} without {tool}"));
+                }
+                // Claude Code brings its own tools, so its request offers
+                // none of ev's; it does not run in a pod.
+                if !session["pod"].is_object() && compose_claude(session).contains(&quoted) {
+                    named.push(format!("hosted {kind} names {tool}"));
+                }
+            }
+        }
+        assert!(
+            named.is_empty(),
+            "the prompt names a tool the request lacks:\n{}",
+            named.join("\n")
+        );
+        server.end();
     }
 }
