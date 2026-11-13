@@ -1463,36 +1463,25 @@ impl Session {
         };
         let segment = open.segment.clone();
         let turn = owner.state.turn.clone().unwrap_or_default();
-        // the pending text is journaled before the record that ends it.
-        let tail = owner
-            .thinking
-            .as_ref()
-            .filter(|thinking| thinking.segment == segment)
-            .map_or("", |thinking| thinking.pending.as_str());
-        let kept = Self::thinking_room(owner, tail);
-        let cut = kept < tail.len();
-        if kept > 0 {
-            let record = json!({"op":"delta","turn":turn,"segment":segment,"delta":&tail[..kept]});
-            // after this the text is in the journal or dropped, never both.
-            if let Some(thinking) = owner.thinking.as_mut() {
-                thinking.pending.clear();
-            }
-            // an end must not fail for its text: the tail may use the headroom.
-            self.append(
-                owner,
-                "thinking",
-                "thinking",
-                record,
-                AppendClass::Finalization,
-            )?;
-        }
         let runtime = owner
             .thinking
             .as_ref()
             .filter(|thinking| thinking.segment == segment);
-        let truncated = cut
+        // the pending text is journaled before the record that ends it, in
+        // the same write, so the end describes the budget with it counted.
+        let tail = runtime.map_or("", |thinking| thinking.pending.as_str());
+        let kept = Self::thinking_room(owner, tail);
+        let mut budget = owner.state.view.thinking_budget.clone();
+        let mut records = Vec::with_capacity(2);
+        if kept > 0 {
+            budget.bytes += kept;
+            budget.events += 1;
+            let delta = json!({"op":"delta","turn":turn,"segment":segment,"delta":&tail[..kept]});
+            records.push(("thinking", "thinking", delta));
+        }
+        let truncated = kept < tail.len()
             || runtime.is_some_and(|thinking| thinking.truncated)
-            || owner.state.view.thinking_budget.exhausted();
+            || budget.exhausted();
         let interrupted = interrupted
             || runtime.is_none()
             || owner
@@ -1502,7 +1491,13 @@ impl Session {
         let duration = runtime.filter(|_| !interrupted).map(|thinking| {
             u64::try_from(thinking.started.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
-        self.append(owner, "thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted}), AppendClass::Finalization)?;
+        records.push(("thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted})));
+        // from here the tail is in the journal or dropped, never both.
+        if let Some(thinking) = owner.thinking.as_mut() {
+            thinking.pending.clear();
+        }
+        // an end must not fail for its text: the tail may use the headroom.
+        self.append_group(owner, records, AppendClass::Finalization)?;
         owner.thinking = None;
         Ok(())
     }
