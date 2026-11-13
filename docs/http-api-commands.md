@@ -111,9 +111,9 @@ step, and tool calls of that step that have not started are skipped. A
 `queue` input waits in the queue until the turn ends.
 
 An input with blank text and no attachments is accepted and ignored: the
-response is `200` and no record is written. A `compact` input is the
-exception. A `mode` other than `steer`
-or `queue` answers `400` with `input mode must be steer or queue`.
+response is `200` and no record is written; a `compact` input is
+recorded. A `mode` other than `steer` or `queue` answers `400` with
+`input mode must be steer or queue`.
 
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with

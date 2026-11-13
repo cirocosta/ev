@@ -117,8 +117,8 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 
 `/goal`, `/plan`, `/stop`, `/compact`, and `/voice` send a request to
 the server and keep their text in the field until the server accepts
-it, so a failure leaves the text for another try. `/fork` turns its text into the fork's
-prompt. The other commands clear the field at once.
+it, so a failure leaves the text for another try. `/fork` turns its
+text into the fork's prompt. The other commands clear the field at once.
 
 Starting or resuming a goal needs a completion judge on the server. When
 it is missing, the `/goal` chip reads `/goal · unavailable` and explains
