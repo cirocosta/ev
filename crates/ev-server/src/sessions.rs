@@ -51,6 +51,7 @@ pub(crate) fn create(call: &Call) -> Reply {
             "permissions must be full-access, ask or read-only",
         ));
     }
+    let permissions = settings.permissions.clone();
     let cwd = if request.cwd.is_empty() {
         app.config.cwd.to_string_lossy().into_owned()
     } else {
@@ -81,7 +82,7 @@ pub(crate) fn create(call: &Call) -> Reply {
         app.sessions
             .create(&request.id, &cwd, environment, settings, request.parent)?
     };
-    Ok(json_response(session.info()))
+    Ok(json_response(session.created(&permissions)?))
 }
 
 pub(crate) fn events(call: Call) -> Pending {

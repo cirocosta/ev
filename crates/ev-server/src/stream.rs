@@ -356,9 +356,13 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
         // a pod's first image pull can take a while.
         Duration::from_mins(20),
         move |cancel, progress| {
-            Ok(manager
+            let permissions = request["settings"]["permissions"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            manager
                 .create_volumes(request, environment, listed_only, cancel, progress)?
-                .info())
+                .created(&permissions)
         },
     )
 }

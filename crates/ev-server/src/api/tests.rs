@@ -470,6 +470,27 @@ async fn prepared_stream_serializes_session_error_code_as_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_retry_is_not_handed_a_volume_session_that_can_write() {
+    let (_root, app) = fixture(true);
+    let id = "f".repeat(32);
+    let create = async |mode: &str| {
+        let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":mode}}).to_string();
+        let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let last = bytes.split(|b| *b == b'\n').rev().nth(1).unwrap();
+        serde_json::from_slice::<Value>(last).unwrap()
+    };
+    let created = create("ask").await;
+    assert_eq!(created["result"]["permissions"], "ask", "{created}");
+    let refused = create("read-only").await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "conflict", "{refused}");
+    // the same request again still finds the session.
+    assert_eq!(create("ask").await["result"]["permissions"], "ask");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn volume_outputs_stream_out_and_back_in() {
     let (root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
@@ -1132,6 +1153,23 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
         let changes: Vec<_> = events.iter().filter(|e| e["type"] == "settings").collect();
         assert_eq!(changes.len(), 1);
         assert!(changes[0]["settings"].get("permissions").is_none());
+    }
+    // an existing id answers with the session it names and its mode. A
+    // caller that asked for read-only is never handed one that can write.
+    let (read_only, asks) = ("0".repeat(32), "1".repeat(32));
+    let response = create(asks.clone(), "read-only").await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(value(response).await["code"], "conflict");
+    for (id, mode, kept) in [
+        (&asks, "ask", "ask"),
+        (&asks, "", "ask"),
+        (&read_only, "read-only", "read-only"),
+        (&read_only, "", "read-only"),
+        (&read_only, "full-access", "read-only"),
+    ] {
+        let response = create(id.clone(), mode).await;
+        assert_eq!(response.status(), StatusCode::OK, "{mode}");
+        assert_eq!(value(response).await["permissions"], kept, "{mode}");
     }
     app.sessions.shutdown().unwrap();
 }
