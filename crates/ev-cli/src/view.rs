@@ -1,6 +1,8 @@
 //! Resolve directory launches before starting a viewer or creating a session.
-use std::os::unix::fs::MetadataExt;
+use std::fs::OpenOptions;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use ev_client::{Client, Create, SessionInfo};
 
@@ -48,6 +50,22 @@ pub fn window(input: &[String]) -> bool {
     input
         .first()
         .is_none_or(|word| !["sessions", "dump", "perf"].contains(&word.as_str()))
+}
+
+/// Where the stderr of a viewer spawned for a window goes: the end of the
+/// log its panic hook writes (`panic_log` in ev-view names the same file),
+/// or nowhere when the log cannot be opened.
+pub fn stderr(state: &Path) -> Stdio {
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs)
+        .and_then(|()| {
+            OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(logs.join("view.log"))
+        })
+        .map_or_else(|_| Stdio::null(), Stdio::from)
 }
 
 pub fn needs_server(input: &[String]) -> bool {
@@ -140,6 +158,35 @@ mod tests {
         for command in ["sessions", "dump", "perf"] {
             assert!(!window(&strings(&[command])));
         }
+    }
+    /// Runs a process that writes `line` to the viewer's stderr target.
+    fn write_stderr(state: &Path, line: &str) {
+        let status = std::process::Command::new("sh")
+            .args(["-c", "echo \"$0\" >&2", line])
+            .stderr(stderr(state))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[test]
+    fn a_spawned_viewers_stderr_appends_to_the_log() {
+        let state = tempfile::tempdir().unwrap();
+        // the first launch makes the directory; the second must not truncate.
+        write_stderr(state.path(), "first");
+        write_stderr(state.path(), "second");
+        let log = state.path().join("logs/view.log");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "first\nsecond\n");
+        let mode = std::fs::metadata(&log).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    #[test]
+    fn a_log_that_cannot_open_discards_stderr() {
+        let state = tempfile::tempdir().unwrap();
+        // a file where the log's directory would be.
+        let blocker = state.path().join("logs");
+        std::fs::write(&blocker, "in the way").unwrap();
+        write_stderr(state.path(), "lost");
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "in the way");
     }
     #[test]
     fn reserved_viewer_commands_are_not_directory_paths() {
