@@ -47,12 +47,20 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         if self.turn.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
             return Ok(Err(ev_provider::claude::DENIED));
         }
-        // every Claude tool has an effect, except a read in a read-only
-        // session: in ask a person still approves each one.
-        let reads = super::refuses(self.settings).is_some() && READS.contains(&call.name.as_str());
-        let effect = (!reads).then(|| format!("run Claude tool {}", call.name));
+        // a read needs no decision in a read-only session; in ask a person
+        // still approves each one.
+        if self.settings.permissions == "full-access"
+            || super::refuses(self.settings).is_some() && READS.contains(&call.name.as_str())
+        {
+            return Ok(Ok(()));
+        }
         self.session
-            .permit(call, effect.as_deref(), self.settings, &[cancel, self.turn])
+            .permit(
+                call,
+                Some(&format!("run Claude tool {}", call.name)),
+                self.settings,
+                &[cancel, self.turn],
+            )
             // a person's refusal is worded for ev's own tools; the mode's
             // is the one Claude should read.
             .map(|permitted| {
