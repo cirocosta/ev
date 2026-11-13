@@ -276,8 +276,11 @@ impl Session {
                 );
                 let computer = ev_tools::integrations::ComputerTools::new(&id, blobs.clone());
                 let recorder = ev_tools::recording::RecordingTools::new(&id, cwd.clone());
-                let viewer =
-                    ev_tools::integrations::ArtifactViewer::new(cwd.clone(), blobs.clone());
+                let viewer = ev_tools::integrations::ArtifactViewer::new(
+                    cwd.clone(),
+                    blobs.clone(),
+                    self.blob_reader(),
+                );
                 let mcp = ev_tools::integrations::McpTools::new(
                     ev_mcp::Config {
                         profile_dir: self.config.config_directory.clone(),
@@ -323,6 +326,18 @@ impl Session {
                 .map_err(|e| ev_tools::ToolError(e.to_string()))?;
             description["name"] = json!("");
             serde_json::from_value(description).map_err(Into::into)
+        })
+    }
+    /// Reads attachments through the owning session's validated reader.
+    fn blob_reader(self: &Arc<Self>) -> ev_tools::integrations::BlobReader {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |reference| {
+            let session = weak
+                .upgrade()
+                .ok_or_else(|| ev_tools::ToolError("session closed".into()))?;
+            session
+                .blob(reference)
+                .map_err(|error| ev_tools::ToolError(error.to_string()))
         })
     }
     /// The decision tools, drawing on the shared Decisions budget.
