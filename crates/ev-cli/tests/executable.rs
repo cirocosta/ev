@@ -925,7 +925,8 @@ fn a_signal_stops_the_script_around_an_ask() {
 }
 
 /// A chat provider for `turns` requests; `reply` checks each request's
-/// body and returns the delta that answers it, which ends the call.
+/// body and returns the delta that answers it, which ends the call, or an
+/// `error` for the provider to refuse the request with.
 fn fixture_chat(
     root: &Path,
     turns: usize,
@@ -982,6 +983,11 @@ fn fixture_chat(
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["model"], "fixture-model");
             let delta = reply(&body);
+            if delta.get("error").is_some() {
+                let refusal = delta.to_string();
+                write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{refusal}", refusal.len()).unwrap();
+                continue;
+            }
             let finish = if delta.get("tool_calls").is_some() {
                 "tool_calls"
             } else {
@@ -2029,6 +2035,70 @@ fn a_following_client_does_not_replace_a_lost_server() {
             "{stderr}"
         );
     }
+}
+
+/// The ends of the turns in the journal of `session`, in order.
+fn turn_ends(root: &Path, session: &str) -> Vec<Value> {
+    journal(root, session)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "turn.end")
+        .map(|event| event["turn_end"].clone())
+        .collect()
+}
+
+/// What scripts already parse: the answer alone on stdout, and the session
+/// and a failure on stderr.
+#[test]
+fn ask_without_json_writes_what_it_always_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut replies = [
+        json!({"role":"assistant","content":"fixture answer"}),
+        json!({"error":{"message":"fixture refused"}}),
+    ]
+    .into_iter();
+    let provider = fixture_chat(root, 2, move |_| replies.next().unwrap());
+    let server = guard(root);
+    // the session an ask named first, which the server must know.
+    let session = |output: &Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let id = stderr.lines().next().unwrap_or_default();
+        let id = id.strip_prefix("ev: session ").unwrap().to_owned();
+        assert!(
+            server
+                .0
+                .list()
+                .unwrap()
+                .iter()
+                .any(|listed| listed.id == id)
+        );
+        id
+    };
+
+    let done = run(root, &["ask", "test prompt"]);
+    let id = session(&done);
+    assert_eq!(done.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&done.stdout), "fixture answer\n");
+    assert_eq!(
+        String::from_utf8_lossy(&done.stderr),
+        format!("ev: session {id}\n")
+    );
+
+    let failed = run(root, &["ask", "test prompt"]);
+    provider.join().unwrap();
+    let id = session(&failed);
+    let end = turn_ends(root, &id).remove(0);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&failed.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&failed.stderr),
+        format!(
+            "ev: session {id}\nev: turn error: {}\n",
+            end["error"].as_str().unwrap()
+        )
+    );
 }
 
 /// A forwarder from `listener` to `target` that, once `cut` is set, closes
