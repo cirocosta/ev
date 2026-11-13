@@ -43,10 +43,10 @@ impl Fixture {
         fs::hard_link(env!("CARGO_BIN_EXE_ev"), bin.join("ev")).unwrap();
         script(&bin.join("ev-view"), "#!/bin/sh\nprintf '%s' \"$PATH\"\n");
         let fixture = Self { root };
-        // a banner around the answer, as a profile prints one.
+        // a banner before the answer, as a profile prints one.
         script(
             &fixture.shell(),
-            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\nPATH=$(cat \"$0.path\")\neval \"$4\"\necho goodbye\n",
+            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
         );
         fixture.report(login);
         fixture

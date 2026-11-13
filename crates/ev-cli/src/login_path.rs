@@ -136,13 +136,21 @@ fn known(shell: &OsStr) -> Option<&Path> {
 }
 
 /// Asks `shell`, run as a login and interactive shell, for its `PATH`.
-/// Nothing in the shell's process group outlives the call.
+/// Neither the shell nor a descendant of it outlives the call.
 fn capture(shell: &Path, deadline: Duration) -> Option<String> {
     // new for each run, so nothing a profile prints passes for one.
     let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
+    let own = match shell.file_name() {
+        Some(name) if name == "fish" => "%self",
+        _ => "$$",
+    };
     let mut child = Command::new(shell)
         .args(["-l", "-i", "-c"])
-        .arg(format!("printf '%s%s%s' {marker} \"$PATH\" {marker}"))
+        // the shell stops itself after its answer: one that exited would
+        // no longer be the parent that leads to the jobs it left.
+        .arg(format!(
+            "printf '%s%s%s' {marker} \"$PATH\" {marker}; kill -STOP {own}"
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -157,10 +165,67 @@ fn capture(shell: &Path, deadline: Duration) -> Option<String> {
         let _ = sender.send(printed.and_then(|printed| read(printed, marker.as_bytes())));
     });
     let path = receiver.recv_timeout(deadline).ok().flatten();
-    // the answer is in or the deadline passed; a profile may have left jobs.
-    let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    // the answer is in or the deadline passed.
+    end(Pid::from_child(&child));
     let _ = child.wait();
     path.filter(|path| valid(path))
+}
+
+/// Kills `shell` and its descendants. A signal to the shell's process
+/// group alone misses the jobs of a shell with job control, which gives
+/// each one a group of its own.
+fn end(shell: Pid) {
+    // stopped first, so that it starts nothing while its jobs are listed.
+    let _ = kill_process_group(shell, Signal::STOP);
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let listed = listed.map_or_else(
+        |_| String::new(),
+        |ps| String::from_utf8_lossy(&ps.stdout).into_owned(),
+    );
+    let own = rustix::process::getpgrp();
+    for group in groups(&listed, shell.as_raw_pid()) {
+        // a descendant that joined the group of this process is left alone.
+        if let Some(group) = Pid::from_raw(group).filter(|group| *group != own) {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
+    let _ = kill_process_group(shell, Signal::KILL);
+}
+
+/// The process groups of the descendants of `ancestor` in `listed`, which
+/// has the pid, the parent and the group of one process on each line.
+fn groups(listed: &str, ancestor: i32) -> Vec<i32> {
+    let processes: Vec<[i32; 3]> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(str::parse);
+            Some([
+                fields.next()?.ok()?,
+                fields.next()?.ok()?,
+                fields.next()?.ok()?,
+            ])
+        })
+        .collect();
+    let mut family = vec![ancestor];
+    let mut groups = Vec::new();
+    let mut next = 0;
+    while let Some(&parent) = family.get(next) {
+        next += 1;
+        for &[pid, ppid, group] in &processes {
+            if ppid == parent && !family.contains(&pid) {
+                family.push(pid);
+                // 0 and 1 are not groups a signal may go to.
+                if group > 1 && !groups.contains(&group) {
+                    groups.push(group);
+                }
+            }
+        }
+    }
+    groups
 }
 
 /// Reads what the shell prints until the answer is complete.
@@ -274,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn the_groups_of_all_descendants_are_found() {
+        // 10 is the shell; 11 shares its group; 12 is a job with a child, 13,
+        // and a grandchild, 14, that made a group; 20 and 21 are strangers.
+        let listed = "    1     0     1\n   10     5    10\n   11    10    10\n   12    10    12\n\
+                         13    12    12\n   14    13    14\n   20     1    20\n   21    20    20\n\
+                         not a line\n   30    10\n   31    10     1\n";
+        assert_eq!(groups(listed, 10), [10, 12, 14]);
+        assert_eq!(groups(listed, 14), [0i32; 0]);
+        assert_eq!(groups("", 10), [0i32; 0]);
+        // a process listed as its own parent ends the walk.
+        assert_eq!(groups("0 0 0\n7 7 7\n", 7), [0i32; 0]);
+    }
+
+    #[test]
     fn only_absolute_entries_within_the_limit_are_valid() {
         assert!(valid("/usr/bin"));
         assert!(valid("/opt/a b/bin:/usr/bin"));
@@ -319,7 +398,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // a login, interactive shell with nothing to read.
         let body = format!(
-            "[ \"$1 $2 $3\" = '-l -i -c' ] || exit 1\nread line && exit 1\necho 'welcome, PATH=/not/this'\n{}echo goodbye\n",
+            "[ \"$1 $2 $3\" = '-l -i -c' ] || exit 1\nread line && exit 1\necho 'welcome, PATH=/not/this'\n{}",
             answer("/go/bin:/usr/bin")
         );
         let shell = shell(dir.path(), &body);
@@ -369,6 +448,35 @@ mod tests {
         assert_eq!(capture(&shell, deadline).as_deref(), Some("/go/bin"));
         assert!(started.elapsed() < deadline);
         assert_eq!(gone.recv_timeout(Duration::from_secs(10)).unwrap(), "");
+    }
+
+    #[test]
+    fn a_job_in_a_group_of_its_own_dies_with_the_shell() {
+        // job control, which bash takes from set -m, gives each background
+        // job a process group. the first shell then hangs; the second
+        // answers and has nothing more to do.
+        let cases = [
+            ("wait", Duration::from_secs(1), None),
+            (
+                "PATH=/go/bin; eval \"$1\"",
+                Duration::from_secs(30),
+                Some("/go/bin"),
+            ),
+        ];
+        for (rest, deadline, path) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (pipe, gone) = held(dir.path());
+            let body = format!(
+                "exec 3>'{}'\necho started >&3\nexec bash -c 'set -m; sleep 60 & {rest}' bash \"$4\"\n",
+                pipe.display()
+            );
+            let shell = shell(dir.path(), &body);
+            assert_eq!(capture(&shell, deadline).as_deref(), path);
+            assert_eq!(
+                gone.recv_timeout(Duration::from_secs(10)).unwrap(),
+                "started\n"
+            );
+        }
     }
 
     #[test]
