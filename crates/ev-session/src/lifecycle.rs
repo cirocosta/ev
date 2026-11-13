@@ -1394,21 +1394,17 @@ fn fork_events(
                 }
             }
         }
-        if let Some(fact) = event
-            .get_mut("memory")
-            .and_then(|memory| memory.get_mut("fact"))
-        {
+        // a journaled version holds its fact's fields itself.
+        if let Some(fact) = event.get_mut("memory") {
             adopt_fact(fact, &source_id, target);
         }
-        if let Some(facts) = event
-            .get_mut("message")
-            .and_then(|message| message.get_mut("facts"))
-            .and_then(|facts| facts.get_mut("memory"))
-            .and_then(|memory| memory.get_mut("facts"))
-            .and_then(Value::as_array_mut)
-        {
-            for fact in facts {
-                adopt_fact(fact, &source_id, target);
+        // a recall and a memory tool result copy facts into their message;
+        // a copy left with the source's scope reads as a changed fact.
+        for facts in ["/message/memory/facts", "/message/facts/memory/facts"] {
+            if let Some(facts) = event.pointer_mut(facts).and_then(Value::as_array_mut) {
+                for fact in facts {
+                    adopt_fact(fact, &source_id, target);
+                }
             }
         }
         event["seq"] = json!(events.len() + 1);

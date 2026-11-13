@@ -576,6 +576,94 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_owns_the_session_facts_it_copies_and_recalls_none_again() {
+        let root = std::env::temp_dir().join(format!("ev-memory-fork-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = Config::new(root.join("sessions"));
+        config.memory = Some(Arc::new(
+            ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let id = new_id();
+        let session = manager.create_raw(json!({"id":id,"cwd":root,"instructions":"test","settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+        let record = |session: &Session, kind: &str, key: &str, value: Value| {
+            let mut owner = lock(&session.inner);
+            session
+                .append(&mut owner, kind, key, value, AppendClass::Normal)
+                .unwrap();
+        };
+        let turn = |session: &Session| {
+            let input = new_id();
+            record(
+                session,
+                "input",
+                "input",
+                json!({"id":input,"text":"question","mode":"queue"}),
+            );
+            record(session, "turn.start", "turn_start", json!({"id":new_id()}));
+            record(
+                session,
+                "message",
+                "message",
+                json!({"role":"user","text":"question","input":input}),
+            );
+        };
+        // a version as journals have always held it: the fact's fields lie
+        // beside the change, with no `fact` object around them.
+        record(
+            &session,
+            "memory",
+            "memory",
+            json!({"id":"m00000000a1","level":"session","scope":id,"text":"alpha note","change":"add","by":{"client":"test"}}),
+        );
+        turn(&session);
+        let added = session.memory_tool(&ev_protocol::model::ToolCall {
+            id: "memory-call".into(),
+            name: "memory".into(),
+            arguments: json!({"action":"add","text":"bravo detail"}),
+        });
+        assert!(!added.failed, "{}", added.text);
+        session.recall("question", true).unwrap();
+        record(
+            &session,
+            "message",
+            "message",
+            json!({"role":"assistant","text":"answer"}),
+        );
+        let boundary = lock(&session.inner).state.last_seq;
+        let shown =
+            session.events()[usize::try_from(boundary).unwrap() - 2]["message"]["memory"]["facts"]
+                .as_array()
+                .map(Vec::len);
+        assert_eq!(shown, Some(2));
+
+        let target = new_id();
+        let fork = manager.fork(&id, &target, boundary).unwrap();
+        let facts = fork.memory_facts(false);
+        assert_eq!(facts.len(), 2);
+        assert!(facts.iter().all(|fact| fact.scope == target));
+        // the source keeps its own.
+        assert!(
+            session
+                .memory_facts(false)
+                .iter()
+                .all(|fact| fact.scope == id)
+        );
+        turn(&fork);
+        let before = fork.events().len();
+        fork.recall("question", false).unwrap();
+        let events = fork.events();
+        assert_eq!(
+            events.len(),
+            before,
+            "the fork recalled a fact it had already shown: {}",
+            events[events.len() - 1]
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn recall_reads_only_what_the_conversation_showed_since_compaction() {
         let root = std::env::temp_dir().join(format!("ev-recall-{}", new_id()));
         fs::create_dir(&root).unwrap();
