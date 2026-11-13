@@ -747,6 +747,41 @@ async fn commands_check_their_preconditions_after_the_session() {
 }
 
 #[tokio::test]
+async fn a_compaction_request_reaches_the_session() {
+    let (_root, app) = fixture(true);
+    let id = "e".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let commands = format!("/v1/sessions/{id}/commands");
+    let submit = |input: Value| {
+        let mut command = json!({"type":"input.submit","id":"f".repeat(32)});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(input.as_object().unwrap().clone());
+        let (app, commands) = (app.clone(), commands.clone());
+        async move { request(app, "POST", &commands, &command.to_string()).await }
+    };
+    // the session refuses it, which proves the flag was not dropped on
+    // the way: a blank ordinary input is accepted and ignored.
+    let response = submit(json!({"mode":"queue","compact":true})).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(
+        value(response).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to compact")
+    );
+    let response = submit(json!({"mode":"steer","compact":true})).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = submit(json!({"mode":"queue","text":"hi","compact":true})).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = submit(json!({"mode":"queue"})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_session_reads_as_its_listing_row_without_loading() {
     let (_root, app) = fixture(true);
     let id = "c".repeat(32);
