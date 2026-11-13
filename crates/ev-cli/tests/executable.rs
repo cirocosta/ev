@@ -2279,6 +2279,70 @@ fn ask_json_names_a_session_that_is_not_idle() {
     assert_eq!(listed(&client, &id).controller, "human");
 }
 
+/// A refusal that is no turn's end has ev's own word, and the session.
+#[test]
+fn ask_json_names_a_change_the_server_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _requests = silent_provider(root);
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let refused = run(
+        root,
+        &["ask", "--json", "--id", &id, "--provider", "nope", "hi"],
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    let result = json_result(&refused.stdout);
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("unknown provider \"nope\""), "{error}");
+    assert_eq!(
+        result,
+        json!({"session": id, "status": "failed", "error": error})
+    );
+    assert_eq!(stderr, format!("ev: {error}\n"));
+}
+
+/// The answer that follows is another input's, so the object ends with
+/// what this one had.
+#[test]
+fn ask_json_names_an_input_that_took_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ask = ask_waiting_on_a_subagent(root, &["--json"]);
+    let client = human(root);
+    client.claim(&ask.session).unwrap();
+    submit(&client, &ask.session, "from a person");
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    // the person's turn may have ended since; the ask's own is the first.
+    let ends = turn_ends(root, &ask.session);
+    let error = format!(
+        "another input reached the session; ev resume {} shows it",
+        ask.session
+    );
+    assert_eq!(
+        json_result(&stdout),
+        json!({
+            "session": ask.session,
+            "turn": ends[0]["id"],
+            "status": "superseded",
+            "answer": "parent answer",
+            "usage": usage_of(&ends[..1]),
+            "error": error,
+        })
+    );
+    assert!(stderr.ends_with(&format!("ev: {error}\n")), "{stderr}");
+}
+
 /// With no session there is nothing for an object to name.
 #[test]
 fn ask_json_fails_plainly_before_a_session_exists() {
@@ -2342,7 +2406,8 @@ fn ask_without_json_writes_what_it_always_did() {
         id
     };
 
-    let done = run(root, &["ask", "test prompt"]);
+    // the flag turned off is the flag left out.
+    let done = run(root, &["ask", "--json=false", "test prompt"]);
     let id = session(&done);
     assert_eq!(done.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&done.stdout), "fixture answer\n");
