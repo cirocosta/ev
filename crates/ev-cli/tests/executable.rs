@@ -348,6 +348,10 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["show", "me", "the", "code"],
             "ev -- show me the code sends it as a prompt",
         ),
+        (
+            &["show", "x", "--answer", "--transcript"],
+            "--answer and --transcript are two views; give one",
+        ),
         (&["show", "x", "--cwd", "/tmp"], "unknown option --cwd"),
     ] {
         let output = command(dir.path()).args(args).output().unwrap();
@@ -3202,4 +3206,66 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let streams = asked.iter().filter(|asked| asked.contains("/events?"));
         assert_eq!(streams.count(), 1, "{expected}: {asked:?}");
     }
+}
+
+/// The transcript is every turn in order: what it was asked, a line for
+/// each tool it called, and its answer; with `--json`, the object of
+/// `ev ask --json` for each turn, with its input and tools.
+#[test]
+fn show_transcript_lists_each_turn_with_its_tool_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut replies = [
+        tool_call("shell", &json!({"command":"true"})),
+        json!({"role":"assistant","content":"first answer"}),
+        tool_call("no-such-tool", &json!({})),
+        json!({"role":"assistant","content":"second answer"}),
+    ]
+    .into_iter();
+    let provider = fixture_chat(root, 4, move |_| replies.next().unwrap());
+    let server = guard(root);
+    let first = "run it\nthen say so";
+    checked(run(root, &["ask", "--permissions", "full-access", first]));
+    let id = server.0.list().unwrap().remove(0).id;
+    checked(run(root, &["ask", "--id", &id, "again"]));
+    provider.join().unwrap();
+    let before = journal(root, &id);
+
+    let shown = checked(show(root, &["--transcript", &id]));
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "> run it\n> then say so\ntool shell: done\nfirst answer\n\n\
+         > again\ntool no-such-tool: failed\nsecond answer\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
+
+    let shown = checked(show(root, &["--transcript", "--json", &id]));
+    let text = std::str::from_utf8(&shown.stdout).unwrap();
+    assert_eq!(text.matches('\n').count(), 1, "{text:?}");
+    let ends = turn_ends(root, &id);
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!([
+            {
+                "session": id, "turn": ends[0]["id"], "status": "done",
+                "answer": "first answer", "usage": usage_of(&ends[..1]),
+                "input": first, "tools": [{"name": "shell", "status": "done"}],
+            },
+            {
+                "session": id, "turn": ends[1]["id"], "status": "done",
+                "answer": "second answer", "usage": usage_of(&ends[1..]),
+                "input": "again", "tools": [{"name": "no-such-tool", "status": "failed"}],
+            },
+        ])
+    );
+    // the last object, less what the transcript adds, is the answer's.
+    let answer = json_result(&checked(show(root, &["--json", &id])).stdout);
+    assert_eq!(answer["turn"], ends[1]["id"]);
+    assert_eq!(answer["usage"], usage_of(&ends[1..]));
+    assert_eq!(
+        journal(root, &id),
+        before,
+        "reading the session wrote to it"
+    );
 }

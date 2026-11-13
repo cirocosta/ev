@@ -1,19 +1,21 @@
-//! `ev show`: a session's last answer, read from its events without
-//! attaching: it claims no control and sends the session nothing.
+//! `ev show`: a session's last answer or its turns, read from its events
+//! without attaching: it claims no control and sends the session nothing.
 
 use std::io::Write as _;
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
-use ev_protocol::{Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, Transcript};
+use ev_protocol::{
+    Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript, Turn,
+};
 use serde::Serialize;
 
 use crate::app::App;
-use crate::{Error, Result, args::Args, turn::Outcome};
+use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
 impl App {
     pub fn show(&self, input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &["remote"], &["answer", "json"])?;
+        let args = Args::plain(input, &["remote"], &["answer", "transcript", "json"])?;
         let reference = match args.words.as_slice() {
             [reference] => reference,
             [] => {
@@ -29,8 +31,18 @@ impl App {
                 )));
             }
         };
+        if args.flag("answer") && args.flag("transcript") {
+            return Err(Error::Usage(
+                "--answer and --transcript are two views; give one".into(),
+            ));
+        }
         let (client, session, _) = self.locate(&args, reference)?;
-        History::read(&client, &session.id)?.answer(args.flag("json"))
+        let history = History::read(&client, &session.id)?;
+        if args.flag("transcript") {
+            history.print_turns(args.flag("json"))
+        } else {
+            history.answer(args.flag("json"))
+        }
     }
 }
 
@@ -52,17 +64,119 @@ struct Answer<'a> {
     running: bool,
 }
 
+/// A turn of `ev show --transcript --json`: the object `ev ask --json`
+/// gives for it, what it was asked, and the tools it called.
+#[derive(Serialize)]
+struct Shown<'a> {
+    #[serde(flatten)]
+    outcome: &'a Outcome,
+    /// The inputs the turn took, each from its own line; a turn that a
+    /// subagent's result started took none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    input: String,
+    tools: Vec<Tool<'a>>,
+}
+
+/// A tool call of a turn, and how it came out.
+#[derive(Serialize)]
+struct Tool<'a> {
+    name: &'a str,
+    status: &'static str,
+}
+
+impl<'a> Shown<'a> {
+    fn new(turn: &'a Turn, outcome: &'a Outcome) -> Self {
+        let mut input = String::new();
+        let mut tools = Vec::new();
+        for item in &turn.items {
+            match item {
+                // a message the server wrote delivers no input.
+                Item::User {
+                    text, input: id, ..
+                } if !id.is_empty() => {
+                    if !input.is_empty() {
+                        input.push('\n');
+                    }
+                    input.push_str(text);
+                }
+                Item::Tool(tool) => tools.push(Tool {
+                    name: &tool.call.name,
+                    status: tool_status(tool, turn.end.is_some()),
+                }),
+                _ => {}
+            }
+        }
+        Self {
+            outcome,
+            input,
+            tools,
+        }
+    }
+
+    /// The turn as plain text: each line of its input behind `>`, a line
+    /// for each tool call, the answer as `ev ask` printed it, and how the
+    /// turn ended unless it ended done.
+    fn write(&self, text: &mut String) {
+        for line in self.input.lines() {
+            text.push('>');
+            if !line.is_empty() {
+                text.push(' ');
+                text.push_str(line);
+            }
+            text.push('\n');
+        }
+        for tool in &self.tools {
+            // the name is the model's text: it stays on its line.
+            text.push_str("tool ");
+            text.push_str(&single_line(tool.name));
+            text.push_str(": ");
+            text.push_str(tool.status);
+            text.push('\n');
+        }
+        if let Some(answer) = self.outcome.printed() {
+            text.push_str(answer);
+            text.push('\n');
+        }
+        let end = if self.outcome.ended() {
+            self.outcome.error()
+        } else {
+            "turn running"
+        };
+        if !end.is_empty() {
+            text.push_str(end);
+            text.push('\n');
+        }
+    }
+}
+
+/// How a tool call came out, in a word.
+fn tool_status(tool: &ToolCallItem, ended: bool) -> &'static str {
+    match &tool.result {
+        Some(result) if result.skipped => "skipped",
+        Some(result) if result.interrupted => "interrupted",
+        Some(result) if result.failed => "failed",
+        Some(_) => "done",
+        // the turn ended before the call's result was recorded.
+        None if ended => "interrupted",
+        None => "running",
+    }
+}
+
 impl History {
+    fn new(session: &str) -> Self {
+        Self {
+            session: session.to_owned(),
+            transcript: Transcript::default(),
+            outcomes: Vec::new(),
+        }
+    }
+
     /// Reads the session's events from the first to the end of the replay:
     /// the server's `live` frame, or the close of a closed session. The
     /// stream itself never ends, and `follow` retries a lost one for good;
     /// a command that runs once fails at the first loss instead.
     fn read(client: &Client, session: &str) -> Result<Self> {
-        let mut history = Self {
-            session: session.to_owned(),
-            transcript: Transcript::default(),
-            outcomes: Vec::new(),
-        };
+        let mut history = Self::new(session);
         let mut failed = None;
         client.follow(session, 0, |signal| {
             let pushed = match signal {
@@ -94,9 +208,10 @@ impl History {
         }
         if event.kind == TYPE_TURN_START {
             self.outcomes.push(Outcome::new(&self.session));
-        } else if self.transcript.state.turn.is_some()
-            && let Some(outcome) = self.outcomes.last_mut()
+        } else if let Some(outcome) = self.outcomes.last_mut()
+            && !outcome.ended()
         {
+            // what comes between two turns is neither's.
             outcome.record(&event);
         }
         let seq = event.seq;
@@ -156,5 +271,212 @@ impl History {
             "" => Ok(()),
             error => Err(Error::Message(error.to_owned())),
         }
+    }
+
+    /// Every turn in order, the one that runs included.
+    fn turns(&self) -> impl Iterator<Item = Shown<'_>> {
+        // both grow by one at each turn's start.
+        self.transcript
+            .turns()
+            .zip(&self.outcomes)
+            .map(|(turn, outcome)| Shown::new(turn, outcome))
+    }
+
+    /// The turns as plain text, an empty line between two.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for (index, turn) in self.turns().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            turn.write(&mut text);
+        }
+        text
+    }
+
+    /// Prints the turns as plain text, or as one JSON array on a line.
+    fn print_turns(&self, json: bool) -> Result<()> {
+        let text = if json {
+            let mut array = serde_json::to_string(&self.turns().collect::<Vec<_>>())?;
+            array.push('\n');
+            array
+        } else {
+            self.text()
+        };
+        Ok(std::io::stdout().write_all(text.as_bytes())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// The history of a session whose log is `events` after its first.
+    fn history(events: &[Value]) -> History {
+        let mut history = History::new("abc");
+        let first = json!({"type": "session", "session": {"id": "abc", "cwd": "/"}});
+        for (index, event) in std::iter::once(&first).chain(events).enumerate() {
+            let mut event = event.clone();
+            event["seq"] = (index + 1).into();
+            event["time"] = "2026-11-13T00:00:00Z".into();
+            let event = serde_json::from_value(event).unwrap();
+            history.push(event).unwrap();
+        }
+        history
+    }
+
+    fn input(id: &str, text: &str) -> Value {
+        json!({"type": "input", "input": {"id": id, "text": text, "mode": "queue"}})
+    }
+
+    fn start(id: &str) -> Value {
+        json!({"type": "turn.start", "turn_start": {"id": id}})
+    }
+
+    fn message(body: &Value) -> Value {
+        json!({"type": "message", "message": body})
+    }
+
+    fn user(input: &str, text: &str) -> Value {
+        message(&json!({"role": "user", "input": input, "text": text}))
+    }
+
+    fn says(text: &str) -> Value {
+        message(&json!({"role": "assistant", "text": text}))
+    }
+
+    fn calls(id: &str, name: &str) -> Value {
+        let call = json!({"id": id, "name": name, "arguments": {}});
+        message(&json!({"role": "assistant", "text": "working", "tool_calls": [call]}))
+    }
+
+    fn result(call: &str, outcome: &str) -> Value {
+        let mut body = json!({"role": "tool", "tool_call_id": call, "text": "output"});
+        if !outcome.is_empty() {
+            body[outcome] = true.into();
+        }
+        message(&body)
+    }
+
+    fn end(id: &str, status: &str, error: &str) -> Value {
+        json!({"type": "turn.end", "turn_end": {"id": id, "status": status, "error": error}})
+    }
+
+    fn turns(history: &History) -> Value {
+        serde_json::to_value(history.turns().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_running_turn_is_shown_as_far_as_it_went() {
+        let history = history(&[
+            input("i1", "first"),
+            start("t1"),
+            user("i1", "first"),
+            says("first answer"),
+            end("t1", "done", ""),
+            input("i2", "second\n\nthird"),
+            start("t2"),
+            user("i2", "second\n\nthird"),
+            calls("c1", "shell"),
+            result("c1", ""),
+            says("so far"),
+            // a name is the model's to write.
+            calls("c2", "odd\nname"),
+        ]);
+        assert!(history.running());
+        assert_eq!(
+            history.text(),
+            "> first\nfirst answer\n\n\
+             > second\n>\n> third\ntool shell: done\ntool odd name: running\nso far\nturn running\n"
+        );
+        // what is not known yet of the turn is left out.
+        assert_eq!(
+            turns(&history)[1],
+            json!({
+                "session": "abc", "answer": "so far", "input": "second\n\nthird",
+                "tools": [{"name": "shell", "status": "done"},
+                    {"name": "odd\nname", "status": "running"}],
+            })
+        );
+    }
+
+    #[test]
+    fn a_turn_that_did_not_end_done_says_how() {
+        let history = history(&[
+            input("i1", "go"),
+            start("t1"),
+            user("i1", "go"),
+            calls("c1", "read"),
+            result("c1", "failed"),
+            calls("c2", "shell"),
+            result("c2", "interrupted"),
+            calls("c3", "edit"),
+            result("c3", "skipped"),
+            calls("c4", "shell"),
+            end("t1", "interrupted", ""),
+            input("i2", "again"),
+            start("t2"),
+            user("i2", "again"),
+            end("t2", "error", "provider said no"),
+        ]);
+        assert!(!history.running());
+        assert_eq!(
+            history.text(),
+            "> go\ntool read: failed\ntool shell: interrupted\ntool edit: skipped\n\
+             tool shell: interrupted\nturn interrupted\n\n\
+             > again\nturn error: provider said no\n"
+        );
+        let turns = turns(&history);
+        assert_eq!(turns[0]["status"], "interrupted");
+        assert_eq!(turns[0]["error"], "turn interrupted");
+        assert_eq!(turns[1]["error"], "turn error: provider said no");
+        assert_eq!(turns[1]["tools"], json!([]));
+    }
+
+    #[test]
+    fn the_input_is_what_was_sent_and_no_more() {
+        let history = history(&[
+            input("i1", "first"),
+            start("t1"),
+            user("i1", "first"),
+            // what the server tells the model is no one's input.
+            message(&json!({"role": "user", "text": "a notice"})),
+            input("i2", "second"),
+            user("i2", "second"),
+            says("answer"),
+            end("t1", "done", ""),
+            start("t2"),
+            message(&json!({"role": "user", "text": "a notice"})),
+            says("more"),
+            end("t2", "done", ""),
+        ]);
+        let turns = turns(&history);
+        assert_eq!(turns[0]["input"], "first\nsecond");
+        assert_eq!(turns[1].get("input"), None);
+        assert_eq!(history.text(), "> first\n> second\nanswer\n\nmore\n");
+    }
+
+    #[test]
+    fn a_session_with_no_turn_has_an_empty_transcript() {
+        let history = history(&[input("i1", "first")]);
+        assert_eq!(history.text(), "");
+        assert_eq!(turns(&history), json!([]));
+        assert!(!history.running());
+    }
+
+    #[test]
+    fn an_event_the_fold_refuses_ends_the_reading() {
+        let mut history = history(&[input("i1", "first"), start("t1")]);
+        let mut stray = end("none", "done", "");
+        stray["seq"] = 4.into();
+        stray["time"] = "2026-11-13T00:00:00Z".into();
+        let refused = history.push(serde_json::from_value(stray).unwrap());
+        let why = refused.unwrap_err();
+        assert!(
+            why.starts_with("cannot fold session history: event 4"),
+            "{why}"
+        );
     }
 }
