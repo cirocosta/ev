@@ -313,6 +313,7 @@ mod tests {
             provider: String::new(),
             model: String::new(),
             effort: String::new(),
+            permissions: String::new(),
             turn: String::new(),
             activity: String::new(),
             started: None,

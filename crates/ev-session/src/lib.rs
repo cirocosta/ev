@@ -3031,7 +3031,7 @@ fn summarize(
         .filter(|p| !p.is_empty())
         .unwrap_or("codex");
     object.insert("provider".into(), json!(provider));
-    for field in ["model", "effort"] {
+    for field in ["model", "effort", "permissions"] {
         object.insert(field.into(), state.session["settings"][field].clone());
     }
     if let Some(ended) = &state.ended {

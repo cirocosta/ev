@@ -222,6 +222,10 @@ pub struct SessionInfo {
     pub model: String,
     #[serde(default)]
     pub effort: String,
+    /// The permission mode, fixed when the session started; empty from
+    /// older servers.
+    #[serde(default)]
+    pub permissions: String,
     /// The running turn, which an interrupt names.
     #[serde(default)]
     pub turn: String,
