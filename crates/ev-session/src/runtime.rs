@@ -523,16 +523,18 @@ impl Session {
             Some(decoded) => conversation.decode_reusing(decoded),
             None => conversation.decode(),
         };
-        let mut instructions = if tools.is_some() {
-            crate::prompts::compose(&session)
-        } else {
-            crate::prompts::compose_claude(&session)
+        // the prompt names only the tools this request offers.
+        let (mut instructions, specs) = match tools {
+            Some(tools) => {
+                let specs = self.tool_specs(&session, tools);
+                (crate::prompts::compose(&session, &specs), specs)
+            }
+            None => (crate::prompts::compose_claude(&session), Vec::new()),
         };
         if let Some(notice) = notice {
             instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
             instructions.push_str(&notice);
         }
-        let specs = tools.map_or_else(Vec::new, |tools| self.tool_specs(&session, tools));
         let weak = Arc::downgrade(self);
         (
             Request {
