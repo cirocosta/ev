@@ -251,11 +251,10 @@ deterministic. [Testing](testing.md) describes it.
 ### A panic under a callback
 
 AppKit and Grand Central Dispatch call the macOS platform through
-`extern "C"` functions, and Rust cannot unwind through one: a panic
-that reaches it aborts the process. The callbacks under which
-application code runs therefore have their bodies in `guard`
-([callback_panic.rs](../../crates/ev-gui/src/platform/callback_panic.rs)),
-which catches the panic first:
+`extern "C"` functions, which Rust cannot unwind through: a panic that
+reaches one aborts the process. The callbacks that run application
+code have their bodies in `guard`, which catches the panic first
+([callback_panic.rs](../../crates/ev-gui/src/platform/callback_panic.rs)):
 
 | Callbacks | Run |
 | --- | --- |
@@ -267,18 +266,19 @@ which catches the panic first:
 
 `ev_gui::on_callback_panic(fn() -> !)` sets, once per process, the
 function that ends the process after such a panic; only the first one
-counts. It runs after the panic hook, on the thread that panicked, and
-must not return. ev-gui does not keep the window alive, because the
-panic may have left entities and window state half changed: from the
-first panic caught, every guarded callback returns without running, so
-the function may show a modal alert, whose event loop still calls
-them. With no function set, the panic goes on and aborts as before.
-The test platform dispatches simulated input under the same guard.
+counts. It runs once, after the panic hook, on the thread that
+panicked, and must not return. ev-gui does not keep the window alive,
+because the panic may have left entities and window state half
+changed: from the first panic caught, every guarded callback returns
+without running, so the function may show a modal alert, whose event
+loop still calls them. A callback that panics on another thread
+meanwhile waits for the process to end. With no function set, the
+panic goes on and aborts as before.
 
-The headless tests do not reach the `extern "C"` functions. A test
-with a real window does
-([callback_panic.rs](../../crates/ev-gui/tests/callback_panic.rs)); it
-needs a GUI session, so it runs only with `-- --ignored`.
+The test platform dispatches simulated input under the same guard, but
+headless tests do not reach the `extern "C"` functions. A test with a
+real window does; it needs a GUI session and runs only with
+`-- --ignored` ([callback_panic.rs](../../crates/ev-gui/tests/callback_panic.rs)).
 
 ## Measuring presents
 

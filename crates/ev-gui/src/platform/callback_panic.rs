@@ -15,11 +15,11 @@ static END: OnceLock<fn() -> !> = OnceLock::new();
 static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Has `end` end the process after a panic under a platform callback, in
-/// place of the abort. It runs after the panic hook, on the thread that
-/// panicked, which may be any. From then on no callback runs application
-/// code, whose state the panic may have left half changed: `end` may run
-/// the event loop, as a modal alert does, and the callbacks under it
-/// return at once. Only the first `end` counts.
+/// place of the abort. It runs once, after the panic hook, on the thread
+/// that panicked, which may be any. From then on no callback runs
+/// application code, whose state the panic may have left half changed:
+/// `end` may run the event loop, as a modal alert does, and the callbacks
+/// under it return at once. Only the first `end` counts.
 pub fn on_callback_panic(end: fn() -> !) {
     let _ = END.set(end);
 }
@@ -48,14 +48,25 @@ fn caught(panic: Box<dyn Any + Send>) -> ! {
     let Some(end) = END.get() else {
         resume_unwind(panic);
     };
-    ENDING.store(true, Ordering::Relaxed);
-    // `panic` is never dropped: its destructor is application code too.
-    end()
+    if ENDING.swap(true, Ordering::Relaxed) {
+        // a callback that was running on another thread when the first
+        // panic was caught: `end` runs once, and it has the process.
+        loop {
+            std::thread::park();
+        }
+    }
+    // a panic in `end` aborts here. it must not unwind to a guard further
+    // up this thread, which would wait above for an `end` that is gone.
+    // neither payload is dropped: its destructor is application code too.
+    let _unwound = catch_unwind(end);
+    std::process::abort()
 }
 
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Output};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use super::*;
     use crate::{
@@ -68,15 +79,22 @@ mod tests {
     const SET_END: &str = "EV_GUI_TEST_ON_CALLBACK_PANIC";
     /// What `end` exits with.
     const STATUS: i32 = 70;
+    /// What the child whose `end` panics exits with when it aborts.
+    const ABORTED: i32 = 71;
     const ENDED: &str = "end ran";
     const MESSAGE: &str = "boom at line ";
+
+    /// Set by `end`, for the callback on the other thread to panic.
+    static ENDS: AtomicBool = AtomicBool::new(false);
+    /// Set by that callback as it panics.
+    static OTHER_PANICS: AtomicBool = AtomicBool::new(false);
 
     // the message carries the line, so the parent can check the location.
     #[rustfmt::skip]
     fn fail() -> u32 { panic!("{MESSAGE}{}", line!()) }
 
-    /// What an application sets, with a callback that fires while the
-    /// process ends where the application would show its alert.
+    /// What an application sets. Where it would show its alert, a
+    /// callback fires, and the one on the other thread panics.
     fn end() -> ! {
         eprintln!("{ENDED}");
         let late = guard("its fallback", || {
@@ -84,7 +102,31 @@ mod tests {
             "its value"
         });
         eprintln!("a late callback returned {late}");
+        ENDS.store(true, Ordering::Relaxed);
+        while !OTHER_PANICS.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        // time for that panic to come to `end` again, if it wrongly does.
+        std::thread::sleep(Duration::from_millis(50));
         std::process::exit(STATUS)
+    }
+
+    /// Sets `end`, and starts a callback on another thread that runs until
+    /// `end` does and panics then.
+    fn set_end() {
+        on_callback_panic(end);
+        let (running, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            guard((), || {
+                running.send(()).unwrap();
+                while !ENDS.load(Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+                OTHER_PANICS.store(true, Ordering::Relaxed);
+                panic!("a panic on another thread");
+            });
+        });
+        wait.recv().unwrap();
     }
 
     /// Whether this is a child process, and whether it sets `end`.
@@ -96,13 +138,39 @@ mod tests {
     /// process of its own may reach them. It panics under a guard.
     #[test]
     fn callback_child() {
-        let Some(set_end) = child() else {
+        let Some(sets_end) = child() else {
             return;
         };
-        if set_end {
-            on_callback_panic(end);
+        if sets_end {
+            set_end();
             assert_eq!(guard(0, || 7), 7);
         }
+        guard(0, fail);
+    }
+
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+        fn _exit(status: i32) -> !;
+    }
+
+    extern "C" fn aborted(_: i32) {
+        unsafe { _exit(ABORTED) }
+    }
+
+    fn failing_end() -> ! {
+        panic!("end panicked")
+    }
+
+    /// A child process whose `end` panics. It turns the abort into an
+    /// exit: an abort leaves a crash report behind on macOS.
+    #[test]
+    fn failing_end_child() {
+        if child().is_none() {
+            return;
+        }
+        const SIGABRT: i32 = 6;
+        unsafe { signal(SIGABRT, aborted) };
+        on_callback_panic(failing_end);
         guard(0, fail);
     }
 
@@ -122,11 +190,11 @@ mod tests {
     /// platform's dispatch of a mouse press.
     #[crate::test]
     fn listener_child(cx: &mut TestAppContext) {
-        let Some(set_end) = child() else {
+        let Some(sets_end) = child() else {
             return;
         };
-        if set_end {
-            on_callback_panic(end);
+        if sets_end {
+            set_end();
         }
         let (_, cx) = cx.add_window_view(|_, _| Fails);
         cx.simulate_mouse_down(
@@ -137,14 +205,14 @@ mod tests {
     }
 
     /// Runs the child `name` and returns its status and stderr.
-    fn run(name: &str, set_end: bool) -> (Option<i32>, String) {
+    fn run(name: &str, sets_end: bool) -> (Option<i32>, String) {
         let Output { status, stderr, .. } = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("platform::callback_panic::tests::{name}"),
                 "--nocapture",
             ])
-            .env(SET_END, if set_end { "1" } else { "0" })
+            .env(SET_END, if sets_end { "1" } else { "0" })
             .output()
             .unwrap();
         (status.code(), String::from_utf8(stderr).unwrap())
@@ -193,6 +261,13 @@ mod tests {
     #[test]
     fn a_panic_with_no_end_set_goes_on() {
         assert_went_on(run("callback_child", false));
+    }
+
+    #[test]
+    fn a_panic_in_end_aborts() {
+        let (status, stderr) = run("failing_end_child", true);
+        assert_eq!(status, Some(ABORTED), "{stderr}");
+        assert!(stderr.contains("end panicked"), "{stderr}");
     }
 
     #[test]
