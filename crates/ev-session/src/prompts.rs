@@ -12,6 +12,17 @@ const MEMORY: &str = include_str!("../prompts/memory.md");
 const CODEMODE: &str = include_str!("../prompts/codemode.md");
 const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
+/// What a read-only session is told once, so that it plans to observe
+/// rather than learn its mode one refused call at a time. It names kinds
+/// of calls, not tools, so it holds whatever the request offers.
+const READ_ONLY: &str = "Read-only session: this session's permission mode is `read-only`. Calls that would change something are refused before they run, and no one can approve them: writing or editing files, running or stopping commands, changing memory, messaging other sessions, reporting bugs, and any browser, desktop or MCP action that acts. Read, search, and report what you find.";
+const READ_ONLY_CHILDREN: &str = "A subagent you start is read-only too.";
+const READ_ONLY_CLAUDE: &str = "Read-only session: this session's permission mode is `read-only`. Every native tool except Read, Glob and Grep is refused before it runs, and no one can approve it. Read, search, and report what you find.";
+
+fn read_only(session: &Value) -> bool {
+    text(&session["settings"], "permissions") == ev_protocol::PERMISSIONS_READ_ONLY
+}
+
 /// The instructions of a native request. `offered` is the tools that
 /// request offers: a section that instructs about a tool is left out when
 /// the tool is not among them.
@@ -28,6 +39,13 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
         result.push_str(cwd);
     }
     section(&mut result, &copies(session, cwd));
+    if read_only(session) {
+        section(&mut result, READ_ONLY);
+        if offers(ev_protocol::SUBAGENT_TOOL) {
+            result.push(' ');
+            result.push_str(READ_ONLY_CHILDREN);
+        }
+    }
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     } else if offers("ask") {
@@ -172,6 +190,9 @@ pub(crate) fn compose_claude(session: &Value) -> String {
         result.push_str(cwd);
     }
     section(&mut result, &copies(session, text(session, "cwd")));
+    if read_only(session) {
+        section(&mut result, READ_ONLY_CLAUDE);
+    }
     section(
         &mut result,
         "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, memory, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
@@ -266,6 +287,35 @@ mod tests {
             );
             assert!(policy.starts_with(SYSTEM.trim_end()), "{runtime}");
         }
+    }
+
+    #[test]
+    fn only_a_read_only_session_is_told_its_mode_and_only_once() {
+        let session = |mode: &str| json!({"cwd":"/project","settings":{"permissions":mode}});
+        let native = |session: &Value| compose(session, &tools(&["subagent"]));
+        for (runtime, compose) in [
+            ("native", &native as &dyn Fn(&Value) -> String),
+            ("hosted Claude", &compose_claude),
+        ] {
+            let policy = compose(&session("read-only"));
+            assert_eq!(policy.matches("Read-only session:").count(), 1, "{runtime}");
+            for required in ["`read-only`", "refused", "no one can approve", "report"] {
+                assert!(policy.contains(required), "{runtime}: missing {required}");
+            }
+            for mode in ["ask", "full-access", ""] {
+                assert!(
+                    !compose(&session(mode)).contains("Read-only session:"),
+                    "{runtime}: {mode}"
+                );
+            }
+        }
+        // each runtime names the calls its own tools refuse.
+        assert!(native(&session("read-only")).contains("running or stopping commands"));
+        assert!(compose_claude(&session("read-only")).contains("Read, Glob and Grep"));
+        // a session that cannot delegate is told nothing of children.
+        assert!(native(&session("read-only")).contains(READ_ONLY_CHILDREN));
+        assert!(!compose(&session("read-only"), &[]).contains(READ_ONLY_CHILDREN));
+        assert!(!native(&session("ask")).contains(READ_ONLY_CHILDREN));
     }
 
     #[test]
@@ -610,6 +660,12 @@ mod tests {
         let mut named = Vec::new();
         for tool in &registry {
             let quoted = format!("`{tool}`");
+            // the read-only section is the same whatever a request offers.
+            for text in [READ_ONLY, READ_ONLY_CHILDREN, READ_ONLY_CLAUDE] {
+                if text.contains(&quoted) {
+                    named.push(format!("the read-only section names {tool}"));
+                }
+            }
             for (kind, session, offered) in &native {
                 let without: Vec<ToolSpec> = offered
                     .iter()
