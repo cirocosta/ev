@@ -2557,6 +2557,85 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn saved_draft_keeps_project_directory_and_copied_inputs(cx: &mut ev_gui::TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys(crate::file_editor::bindings());
+            cx.bind_keys(crate::draft_editor::bindings());
+        });
+        for directory in [false, true] {
+            let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+            let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let captured = submitted.clone();
+            let _subscription = cx.update(|_, cx| {
+                cx.subscribe(&draft, move |_, submit: &Submit, _| {
+                    captured.borrow_mut().push(submit.clone());
+                })
+            });
+            let group = project("Research");
+            let Reference::Project(group_info) = &group else {
+                unreachable!()
+            };
+            let project_id = group_info.id.clone();
+            draft.update_in(cx, |draft, window, cx| {
+                draft.places = places(&["selected", "other"], false);
+                draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+                assert!(draft.insert(group, cx));
+                let contexts = if directory {
+                    vec![Reference::Directory("~/Case/雪 work".into())]
+                } else {
+                    vec![
+                        Reference::Git {
+                            repository: "https://host/repo.git".into(),
+                            branch: "main".into(),
+                            commit: "123456789abcdef".into(),
+                        },
+                        Reference::Folder("/Case/雪 copy".into()),
+                    ]
+                };
+                for reference in contexts {
+                    draft.editor.update(cx, |e, cx| {
+                        e.replace_text_in_range(None, "@", window, cx);
+                    });
+                    assert!(draft.insert(reference, cx));
+                }
+                draft
+                    .editor
+                    .update(cx, |_, cx| cx.emit(EditorEvent::EditDraft));
+            });
+            cx.run_until_parked();
+            draft.read_with(cx, |draft, cx| assert!(draft.editing_draft(cx)));
+            cx.simulate_keystrokes("cmd-enter");
+            draft.read_with(cx, |draft, cx| assert!(!draft.editing_draft(cx)));
+            draft.update(cx, NewSession::submit);
+            let submitted = submitted.borrow();
+            assert_eq!(submitted.len(), 1);
+            let submit = &submitted[0];
+            assert_eq!(submit.create.project_id.as_ref(), Some(&project_id));
+            if directory {
+                assert_eq!(submit.create.cwd, "~/Case/雪 work");
+                assert!(!submit.create.general);
+                assert_eq!(submit.inputs, [] as [VolumeInput; 0]);
+            } else {
+                assert_eq!(submit.create.cwd, "");
+                assert_eq!(submit.inputs.len(), 2);
+                assert_eq!(submit.inputs[0].repository, "https://host/repo.git");
+                assert_eq!(submit.inputs[0].branch, "main");
+                assert_eq!(submit.inputs[0].commit, "123456789abcdef");
+                assert_eq!(submit.inputs[1].directory, "/Case/雪 copy");
+            }
+            draft.update(cx, |draft, cx| {
+                draft.rejected(cx);
+                draft.select_machine("other", cx);
+                assert_eq!(
+                    draft.selected, 0,
+                    "saved references still pin the executing server"
+                );
+            });
+        }
+    }
+
+    #[ev_gui::test]
     fn empty_session_restores_composer_focus_after_closing_the_draft(
         cx: &mut ev_gui::TestAppContext,
     ) {
