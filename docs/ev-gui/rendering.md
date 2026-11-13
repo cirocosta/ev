@@ -259,7 +259,7 @@ code have their bodies in `guard`, which catches the panic first
 | Callbacks | Run |
 | --- | --- |
 | Mouse, scroll, key, text input, and file drag events | Listeners, actions, and the input handler |
-| The display link's frame and `displayLayer:` | Rendering |
+| The display link's frame, `displayLayer:`, and a frame's presented handler | Rendering, and the observers of presents |
 | The window's move, resize, key status, close, and appearance events | The window's observers |
 | Finish launching, reopen, will terminate, open URLs, menu actions and validation | The closures given to `Application` and `App` |
 | The executors' tasks, on any thread | Every spawned future |

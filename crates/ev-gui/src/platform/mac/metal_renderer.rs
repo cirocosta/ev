@@ -1,8 +1,8 @@
 use super::metal_atlas::MetalAtlas;
 use crate::{
     AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, MonochromeSprite, Path, Point,
-    PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline, point,
-    size,
+    PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+    platform::callback_panic, point, size,
 };
 use anyhow::Result;
 use block::ConcreteBlock;
@@ -579,25 +579,29 @@ impl MetalRenderer {
                     if observe.is_some() || detail.is_some() {
                         let committed = media_time();
                         let block = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
-                            let detail = detail.map(|(observer, report, clock)| {
-                                (observer, report, clock, Instant::now())
-                            });
-                            let at = drawable.presented_time();
-                            if let Some((observer, report, clock, callback_at)) = detail {
-                                observer(crate::Presentation {
-                                    at: callback_at,
-                                    event: crate::PresentationEvent::Callback {
-                                        presented_time: at,
-                                        clock,
-                                    },
-                                    ..report
+                            // the application's observers run under this block,
+                            // which a panic cannot leave either.
+                            callback_panic::guard((), || {
+                                let detail = detail.map(|(observer, report, clock)| {
+                                    (observer, report, clock, Instant::now())
                                 });
-                            }
-                            if let Some(observe) = observe {
-                                observe(crate::Presented {
-                                    latency: (at > 0.).then(|| at - committed),
-                                });
-                            }
+                                let at = drawable.presented_time();
+                                if let Some((observer, report, clock, callback_at)) = detail {
+                                    observer(crate::Presentation {
+                                        at: callback_at,
+                                        event: crate::PresentationEvent::Callback {
+                                            presented_time: at,
+                                            clock,
+                                        },
+                                        ..report
+                                    });
+                                }
+                                if let Some(observe) = observe {
+                                    observe(crate::Presented {
+                                        latency: (at > 0.).then(|| at - committed),
+                                    });
+                                }
+                            })
                         });
                         drawable.add_presented_handler(&block.copy());
                     }
