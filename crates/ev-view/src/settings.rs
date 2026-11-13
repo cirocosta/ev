@@ -46,7 +46,7 @@ pub fn open(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(580.), px(700.)),
+                size(px(1040.), px(760.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -549,15 +549,192 @@ impl Settings {
             .child(label.to_string())
     }
 }
+// one width and gutter keep every section aligned, including its fixed footer.
+fn content_column() -> ev_gui::Div {
+    div().w_full().max_w(px(928.)).mx_auto().px_6()
+}
+
+fn section_title(title: &str) -> ev_gui::Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(ev_gui::FontWeight::SEMIBOLD)
+        .mb_3()
+        .child(title.to_string())
+}
+
+impl Settings {
+    fn preference(
+        &self,
+        id: usize,
+        title: &str,
+        description: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_6()
+            .p(px(20.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(title.to_string())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::muted())
+                            .child(description.to_string()),
+                    ),
+            )
+            .child(
+                self.button(id, if on { "On" } else { "Off" }, self.editable(), cx)
+                    .flex_shrink_0()
+                    .min_w(px(64.))
+                    .text_center()
+                    .bg(if on {
+                        theme::selected()
+                    } else {
+                        theme::ground()
+                    })
+                    .text_color(if on { theme::accent() } else { theme::muted() })
+                    .border_color(theme::border()),
+            )
+    }
+
+    fn general(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        div().flex_1().min_h_0().flex().flex_col()
+            .child(div().id("settings-form").debug_selector(|| "settings-form".into())
+                .flex_1().min_h_0().overflow_y_scroll()
+                .child(content_column().pb_8()
+                    .child(section_title("Preferences"))
+                    .child(div().rounded_lg().border_1().border_color(theme::border()).bg(theme::raised())
+                        .child(self.preference(5, "Notification sounds", "Play sounds for other sessions at the alert volume.", !self.sounds_off, cx))
+                        .child(div().border_t_1().border_color(theme::border())
+                            .child(self.preference(10, "System-wide dictation", "Hold left Option-Space in any app to type into the focused field.", self.dictation_on, cx)))
+                        .child(div().px_5().pb(px(20.)).text_size(px(12.)).text_color(theme::muted())
+                            .child("Dictation asks for Accessibility and Microphone access. It sees every keystroke’s keycode and modifiers, never the text. Off by default.")))
+                    .child(div().mt(px(32.)).child(section_title("Connections"))
+                        .child(self.workers_section(cx)))))
+            .child(div().flex_shrink_0().border_t_1().border_color(theme::border())
+                .child(content_column().py_3().flex().flex_wrap().items_center().gap_2()
+                    .child(div().flex_1().text_size(px(12.)).text_color(theme::muted())
+                        .child(if self.status.is_empty() { if self.dirty(cx) { "Unsaved changes" } else { "Preferences for this viewer" }.to_string() } else { self.status.clone() }))
+                    .child(self.button(7, if self.conflict { "Reload (conflict)" } else { "Reload" }, !self.busy, cx))
+                    .child(self.button(6, if self.busy { "Working..." } else { "Save changes" }, !self.busy && self.dirty(cx), cx).bg(theme::selected()))))
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::icons::{Icon, icon};
         theme::set_appearance(window.appearance());
-        div().size_full().flex().flex_col().font_family(theme::SANS).text_size(px(13.)).bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
-            .child(div().px_8().py_3().when(self.embedded,|s|s.pt(px(crate::layout::Panes::chrome_inset(cx)))).child(div().text_size(px(18.)).child("Settings")).child(div().flex().flex_wrap().gap_2().mt_3().children([(0,"General",Tab::General),(1,"Providers",Tab::Providers),(2,"Defaults",Tab::Defaults),(3,"Shortcuts",Tab::Shortcuts)].into_iter().map(|(i,label,tab)|self.button(i,label,!self.confirming,cx).when(self.tab==tab,|s|s.bg(theme::selected())))).child(self.button(4,if self.embedded{"Back"}else{"Close"},true,cx))))
-            .when(self.confirming,|s|s.child(div().p_4().bg(theme::raised()).child("Unsaved settings. Keep editing to save in each tab, or discard all edits.").child(div().flex().gap_2().child(self.button(8,"Keep editing",true,cx)).child(self.button(9,"Discard and close",!self.busy&&!self.providers.read(cx).is_busy(),cx)))))
-            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(div().text_size(px(16.)).child("Dictation")).child("Hold left Option-Space in any app and the words are typed into the focused field. Off by default: it asks for Accessibility and Microphone access, and sees every keystroke's keycode and modifiers, never the text.").child(self.button(10,if self.dictation_on{"Dictation: On"}else{"Dictation: Off"},!self.busy&&self.snapshot.is_some(),cx)).child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
-            .when(matches!(self.tab,Tab::Providers|Tab::Defaults),|s|s.child(self.providers.clone()))
-            .when(self.tab==Tab::Shortcuts,|s|s.child(self.shortcuts.clone()))
+        let (title, description) = match self.tab {
+            Tab::General => (
+                "General",
+                "Make ev feel at home. These preferences belong to this viewer.",
+            ),
+            Tab::Providers => (
+                "Providers",
+                "Manage model connections and authentication on each machine.",
+            ),
+            Tab::Defaults => (
+                "Defaults",
+                "Choose the models and behavior used for new work.",
+            ),
+            Tab::Shortcuts => (
+                "Keyboard shortcuts",
+                "Make common actions your own. Shortcuts apply to this viewer.",
+            ),
+        };
+        let rail = div()
+            .w(px(200.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme::panel())
+            .border_r_1()
+            .border_color(theme::border())
+            .px_3()
+            .pt_4()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(self.embedded, |s| s.pt(px(theme::BAR + 16.)))
+            .child(
+                div()
+                    .px_3()
+                    .mb_3()
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child("Settings"),
+            )
+            .children(
+                [
+                    (0, "General", Tab::General, Icon::ListChecks),
+                    (1, "Providers", Tab::Providers, Icon::Plug),
+                    (2, "Defaults", Tab::Defaults, Icon::CircleDot),
+                    (3, "Shortcuts", Tab::Shortcuts, Icon::Square),
+                ]
+                .into_iter()
+                .map(|(id, label, tab, glyph)| {
+                    self.button(id, "", !self.confirming, cx)
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_color(if self.tab == tab {
+                            theme::text()
+                        } else {
+                            theme::muted()
+                        })
+                        .when(self.tab == tab, |s| s.bg(theme::selected()))
+                        .child(icon(
+                            glyph,
+                            16.,
+                            if self.tab == tab {
+                                theme::accent()
+                            } else {
+                                theme::muted()
+                            },
+                        ))
+                        .child(label)
+                }),
+            )
+            .child(div().flex_1())
+            .child(
+                self.button(
+                    4,
+                    if self.embedded {
+                        "Back to app"
+                    } else {
+                        "Close settings"
+                    },
+                    true,
+                    cx,
+                )
+                .text_color(theme::muted())
+                .mb_3(),
+            )
+            .pb_4();
+        div().size_full().flex().font_family(theme::SANS).text_size(px(13.))
+            .bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
+            .child(rail)
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+                .child(content_column().pt_8().pb_8().flex_shrink_0()
+                    .child(div().text_size(px(24.)).font_weight(ev_gui::FontWeight::SEMIBOLD).child(title))
+                    .child(div().mt_2().text_color(theme::muted()).child(description)))
+                .when(self.confirming, |s| s.child(content_column().pb_4()
+                    .child(div().p_4().rounded_lg().bg(theme::raised()).border_1().border_color(theme::accent())
+                        .child("Unsaved settings. Keep editing to save in each tab, or discard all edits.")
+                        .child(div().mt_3().flex().flex_wrap().gap_2()
+                            .child(self.button(8, "Keep editing", true, cx))
+                            .child(self.button(9, "Discard and close", !self.busy && !self.providers.read(cx).is_busy(), cx))))))
+                .when(self.tab == Tab::General, |s| s.child(self.general(cx)))
+                .when(matches!(self.tab, Tab::Providers | Tab::Defaults), |s| s.child(self.providers.clone()))
+                .when(self.tab == Tab::Shortcuts, |s| s.child(self.shortcuts.clone())))
     }
 }
 #[cfg(test)]
