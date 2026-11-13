@@ -1166,3 +1166,41 @@ fn turn_model_is_historical_and_does_not_follow_later_settings() {
     ]));
     assert_eq!(old.turn_model(0), None);
 }
+
+#[test]
+fn a_compaction_request_shows_its_compaction_not_a_discard() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-18T12:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T12:00:00Z","type":"input","input":{"id":"c","mode":"queue","compact":true}}"#,
+        r#"{"seq":3,"time":"2026-10-18T12:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":4,"time":"2026-10-18T12:00:00Z","type":"discard","discard":{"input":"c","reason":"compaction requested"}}"#,
+        r#"{"seq":5,"time":"2026-10-18T12:00:00Z","type":"compact","compact":{"start":0,"summary":"earlier"}}"#,
+        r#"{"seq":6,"time":"2026-10-18T12:00:00Z","type":"turn.end","turn_end":{"id":"t","status":"done"}}"#,
+    ]));
+    let turn = only_turn(&t);
+    let notes: Vec<_> = turn
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Note(note) => Some(note),
+            _ => None,
+        })
+        .chain(t.entries.iter().filter_map(|entry| match entry {
+            Entry::Note(note) => Some(note),
+            _ => None,
+        }))
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| matches!(note, Note::Compact { .. })),
+        "{notes:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, Note::Discard { .. })),
+        "{notes:?}"
+    );
+    assert_eq!(t.state.queue(), []);
+}

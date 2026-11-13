@@ -169,6 +169,10 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
             json!({"type":"goal.set","objective":"objective"}),
         ),
         ("/plan on  ", json!({"type":"planning.set","enabled":true})),
+        (
+            "/compact",
+            json!({"type":"input.submit","mode":"queue","compact":true}),
+        ),
     ] {
         let mut cx = TestAppContext::single();
         let (client, worker) = server(400);
@@ -202,7 +206,12 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
 
 #[test]
 fn accepted_requests_clear_only_the_unchanged_revision() {
-    for draft in ["/goal objective  ", "/plan on  ", "  hello\n\t "] {
+    for draft in [
+        "/goal objective  ",
+        "/plan on  ",
+        "/compact",
+        "  hello\n\t ",
+    ] {
         for replacement in [None, Some("newer draft"), Some(draft)] {
             let mut cx = TestAppContext::single();
             let (client, worker) = server(200);

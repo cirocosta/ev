@@ -24,10 +24,11 @@ pub enum Command {
     Changes,
     Files,
     Search,
+    Compact,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 17] = [
+const COMMANDS: [(Command, &str, &str); 18] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -45,6 +46,11 @@ const COMMANDS: [(Command, &str, &str); 17] = [
         Command::Plan,
         "/plan",
         "Plan before implementing; send a prompt to draft the plan",
+    ),
+    (
+        Command::Compact,
+        "/compact",
+        "Compact earlier messages to free the model's context",
     ),
     (Command::Voice, "/voice", "Talk to this session"),
     (Command::Fold, "/fold", "Fold every turn"),
@@ -78,6 +84,28 @@ impl Command {
             .iter()
             .find(|(c, ..)| *c == self)
             .map_or("", |(_, name, _)| name)
+    }
+
+    /// Whether the command acts for the controller of the session.
+    pub fn needs_control(self) -> bool {
+        matches!(
+            self,
+            Command::Stop | Command::Goal | Command::Plan | Command::Compact
+        )
+    }
+
+    /// Whether the command keeps its text until its request answers, so a
+    /// refusal leaves the draft; local UI commands consume it at once.
+    pub fn keeps_text(self) -> bool {
+        matches!(
+            self,
+            Command::Goal
+                | Command::Plan
+                | Command::Stop
+                | Command::Voice
+                | Command::Fork
+                | Command::Compact
+        )
     }
 
     /// Whether the command takes a choice after its name.

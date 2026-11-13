@@ -537,6 +537,18 @@ impl Transcript {
         }
     }
 
+    /// The text of the input `e` discards, read before the fold forgets
+    /// it; `None` when no note is due. A compaction request has none: its
+    /// turn retires it as it compacts, and the compaction's notes say so.
+    fn discarded_text(&self, e: &Event) -> Option<String> {
+        let d = e.discard.as_ref()?;
+        match self.state.queue().iter().find(|i| i.id == d.input) {
+            Some(input) if input.compact => None,
+            Some(input) => Some(input.text.clone()),
+            None => Some(String::new()),
+        }
+    }
+
     /// Adds all of the event but the payload [`Rest`] names, which the
     /// caller copies or moves in. `moved` holds payloads taken out of the
     /// event.
@@ -544,12 +556,8 @@ impl Transcript {
         if !e.persisted() {
             return Rest::Nothing;
         }
-        // the discarded input leaves the queue when it is applied, so read
-        // its text first.
-        let discarded = e.discard.as_ref().and_then(|d| {
-            let input = self.state.queue().iter().find(|i| i.id == d.input)?;
-            Some(input.text.clone())
-        });
+        // the discarded input leaves the queue when it is applied.
+        let discarded = self.discarded_text(e);
         let mode = modes::Before::capture(&self.state, e);
         if let Err(err) = self.state.apply_with(e, moved) {
             // step over an event that the fold refused, so the rest still
@@ -627,10 +635,10 @@ impl Transcript {
             TYPE_TURN_END => return Rest::TurnEnd,
             TYPE_DISCARD => {
                 // the fold refuses a discard without its payload.
-                if let Some(d) = &e.discard {
+                if let (Some(d), Some(text)) = (&e.discard, discarded) {
                     self.note(Note::Discard {
                         time: e.time,
-                        text: discarded.unwrap_or_default(),
+                        text,
                         reason: d.reason.clone(),
                         input: d.input.clone(),
                     });
