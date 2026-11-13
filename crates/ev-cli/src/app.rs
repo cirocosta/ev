@@ -322,20 +322,26 @@ impl App {
         session: &SessionInfo,
         prompt: &str,
     ) -> Result<()> {
+        // queued behind a turn, this input would take the control that
+        // turn's own approval needs, and both would wait for good. the
+        // claim refuses a closed session, which no resume brings back.
+        if args.continues() && !matches!(session.status.as_str(), "idle" | "closed") {
+            return Err(Error::Turn(
+                "busy".into(),
+                format!(
+                    "the session's status is {}; ev ask --id needs it idle; {} shows it",
+                    session.status,
+                    resume_command(args, &session.id)
+                ),
+            ));
+        }
+        // what follows can block, and a signal must not end ev without the
+        // object. only past the check above: the watcher interrupts the
+        // session, and a busy one runs work that is not this input's.
+        if args.flag("json") {
+            watch_signals(client, args, &session.id);
+        }
         if args.continues() {
-            // queued behind a turn, this input would take the control that
-            // turn's own approval needs, and both would wait for good. the
-            // claim refuses a closed session, which no resume brings back.
-            if !matches!(session.status.as_str(), "idle" | "closed") {
-                return Err(Error::Turn(
-                    "busy".into(),
-                    format!(
-                        "the session's status is {}; ev ask --id needs it idle; {} shows it",
-                        session.status,
-                        resume_command(args, &session.id)
-                    ),
-                ));
-            }
             configure(client, &session.id, args)?;
         }
         say!("ev: session {}", session.id);
@@ -806,9 +812,7 @@ fn run_turn(
         mode: "queue".into(),
         ..Input::default()
     };
-    // with no handler the signal's default action still ends ev.
-    let close = session_command("close", args, session);
-    let _ = stop_on_signal(client.clone(), session.to_owned(), resume.clone(), close);
+    watch_signals(client, args, session);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
     let result = follow_turn(client, session, &input, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
@@ -997,6 +1001,19 @@ static SUBMIT: Once = Once::new();
 
 /// Whether the server holds an input it has yet to deliver, as while a pod saves.
 static UNDELIVERED: AtomicBool = AtomicBool::new(false);
+
+/// Starts the watcher of the signals that stop this process's one
+/// unattended input. Once: `--json` owes its object from the session on,
+/// and so starts it before the turn does.
+fn watch_signals(client: &Client, args: &Args, session: &str) {
+    static WATCHED: Once = Once::new();
+    WATCHED.call_once(|| {
+        let resume = resume_command(args, session);
+        let close = session_command("close", args, session);
+        // with no handler the signal's default action still ends ev.
+        let _ = stop_on_signal(client.clone(), session.to_owned(), resume, close);
+    });
+}
 
 /// Stopping `ev ask` means stopping its work: a script's Ctrl-C or a supervisor's
 /// SIGTERM should not leave a turn spending tokens unseen. A second signal exits
