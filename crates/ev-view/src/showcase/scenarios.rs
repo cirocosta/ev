@@ -222,6 +222,13 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 json!({"location":"/synthetic/skills/review/SKILL.md"}),
                 Some(json!({"text":"Synthetic skill loaded"})),
             );
+            h.call("session_send", json!({"recipients":[{"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"text":"Synthetic rejected delivery.","key":"synthetic-rejected-note"}), Some(json!({"text":"{\"receipts\":[{\"status\":\"rejected\"}]}","failed":true})));
+            for (id, delivered) in [("waiting-note", false), ("delivered-note", true)] {
+                h.push(json!({"type":"mail","mail":{"id":id,"key":id,"from":{"machine":"showcase","session":"dddddddddddddddddddddddddddddddd"},"to":{"session":"synthetic-feed"},"text":"Synthetic peer note for reviewing compact sender attribution."}}));
+                if delivered {
+                    h.push(json!({"type":"message","message":{"role":"user","mail":id,"text":"Synthetic attributed note"}}));
+                }
+            }
         }
         6 => {
             h.say("Test outcomes keep their existing green/red/neutral semantics. Expand the failing file and case; compaction is a separate system note.");

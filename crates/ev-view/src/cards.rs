@@ -2343,14 +2343,19 @@ pub fn peer_mail(
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .min_w_0()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w_0()
+                        .items_center()
                         .text_sm()
                         .text_color(theme::faint())
-                        .child("Received a note from")
+                        .child("Received a note claiming to be from")
                         .child(session_link_named(
                             "peer-name",
                             key,
@@ -2363,6 +2368,8 @@ pub fn peer_mail(
                 )
                 .child(
                     div()
+                        .debug_selector(|| "peer-mail-status".into())
+                        .flex_none()
                         .text_sm()
                         .text_color(theme::faint())
                         .child(if delivered { "Delivered" } else { "Waiting" }),

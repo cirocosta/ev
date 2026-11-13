@@ -505,6 +505,10 @@ pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>)
                 Some(counted) if !result.failed && counted.accepted_all() => {
                     "Accepted - not confirmed read or completed.".into()
                 }
+                Some(counted) if counted.rejected_all() => format!(
+                    "Rejected by {}. No delivery was accepted.",
+                    plural(counted.addressed, "recipient", "recipients")
+                ),
                 Some(counted) => format!(
                     "Accepted {} of {}; other delivery outcomes are not confirmed. Inspect the original receipts before retrying. Acceptance does not confirm reading or completed work.",
                     counted.accepted, counted.addressed
@@ -1654,7 +1658,7 @@ mod tests {
         assert!(
             coordination_summary(&send, Some(&rejected))
                 .unwrap()
-                .contains("Accepted 0 of 1")
+                .contains("Rejected by 1 recipient. No delivery was accepted.")
         );
         let unaddressed = call("session_send", json!({"text":"Review the changes"}));
         let partial = result(
