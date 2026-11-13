@@ -1741,7 +1741,7 @@ fn compact_sends_a_compaction_request_and_prints_a_refusal() {
     let app = test_app();
     let (client, worker) = one_command(
         "409 Conflict",
-        r#"{"code":"conflict","error":"there is nothing to compact yet"}"#,
+        r#"{"code":"conflict","error":"the conversation is too short to compact yet"}"#,
     );
     let (sender, updates) = mpsc::sync_channel(64);
     let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
@@ -1777,7 +1777,10 @@ fn a_compaction_request_is_shown_as_compaction_not_a_discard() {
         ui.event(serde_json::from_value(event).unwrap()).unwrap();
     }
     let shown = ui.replay.take_text("abc").join("\n");
-    assert!(shown.contains("ev: compacting earlier messages"), "{shown}");
+    assert!(
+        shown.contains("ev: compacting earlier messages for the model"),
+        "{shown}"
+    );
     assert!(
         shown.contains("ev: earlier messages compacted for the model"),
         "{shown}"
