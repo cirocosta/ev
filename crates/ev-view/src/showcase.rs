@@ -215,6 +215,48 @@ mod tests {
         }
     }
     #[ev_gui::test]
+    fn a_compact_turn_opens_with_the_command_not_a_discard(cx: &mut TestAppContext) {
+        cx.set_global(crate::layout::Panes::default());
+        let (view, cx) = cx.add_window_view(|_, cx| Showcase::new(cx));
+        cx.simulate_resize(size(px(1180.), px(860.)));
+        let transcript = ev_protocol::Transcript::from_events(&scenarios::events(6));
+        let target = transcript
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(entry, value)| {
+                let ev_protocol::Entry::Turn(turn) = value else {
+                    return None;
+                };
+                turn.items
+                    .iter()
+                    .position(|item| {
+                        matches!(
+                            item,
+                            ev_protocol::Item::Note(ev_protocol::Note::CompactRequested { .. })
+                        )
+                    })
+                    .map(|item| (entry, item))
+            })
+            .expect("the scenario has a compact turn");
+        view.update(cx, |view, cx| {
+            view.select(6, cx);
+            view.session
+                .update(cx, |session, cx| session.reveal(target, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let row = cx
+            .debug_bounds("compact-requested")
+            .expect("the request opens its turn");
+        // one line of prompt bubble, without a prompt's copy control.
+        assert!(row.size.height < px(48.), "{row:?}");
+        assert!(
+            cx.debug_bounds("user-copy")
+                .is_none_or(|copy| !row.intersects(&copy))
+        );
+    }
+    #[ev_gui::test]
     fn expand_control_opens_process_output(cx: &mut TestAppContext) {
         cx.set_global(crate::layout::Panes::default());
         for scenario in [1, 6] {

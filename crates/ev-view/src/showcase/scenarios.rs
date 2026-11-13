@@ -235,6 +235,13 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.call("shell", json!({"command":"cargo test --verbose"}), Some(json!({"text":json!({"id":"sh-tests","running":false,"exit_code":101,"output":"test aligned ... ok\ntest narrow ... FAILED\ntest optional ... ignored\n"}).to_string(),"facts":{"shell":{"id":"sh-tests","exit_code":101,"duration_ms":180},"tests":{"runner":"cargo","files":[{"file":"/synthetic/project/src/feed_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"narrow","status":"fail","message":"Synthetic assertion: target exceeded row bounds","location":"src/feed_tests.rs:42"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}}}})));
             h.call("shell", json!({"command":"cargo test passing_file"}), Some(json!({"text":json!({"id":"sh-pass","running":false,"exit_code":0,"output":"test readable ... ok\n"}).to_string(),"facts":{"shell":{"id":"sh-pass","exit_code":0,"duration_ms":90},"tests":{"runner":"cargo","files":[{"file":"/synthetic/project/src/passing_tests.rs","tests":1,"cases":[{"name":"readable","status":"pass"}]}],"totals":{"tests":1,"passed":1,"failed":0,"skipped":0}}}})));
             h.push(json!({"type":"compact","compact":{"summary":"Synthetic earlier context retained for the visual reference.","start":0,"before_tokens":12000,"after_tokens":2000}}));
+            // a turn that /compact started, which reads as the command.
+            h.push(json!({"type":"turn.end","turn_end":{"id":"showcase-turn","status":"done"}}));
+            h.push(json!({"type":"input","input":{"id":"compact-request","mode":"queue","compact":true}}));
+            h.push(json!({"type":"turn.start","turn_start":{"id":"compact-turn"}}));
+            h.push(json!({"type":"discard","discard":{"input":"compact-request","reason":ev_protocol::COMPACT_REQUESTED}}));
+            h.push(json!({"type":"compact","compact":{"summary":"Synthetic summary of the conversation so far.","start":1,"before_tokens":2400,"after_tokens":600}}));
+            h.push(json!({"type":"turn.end","turn_end":{"id":"compact-turn","status":"done"}}));
         }
         7 | 8 => {
             let content = format!("# Fix the terminal insertion cursor\n\n## Objective\nKeep the cursor aligned with the active cell.\n\n{}\n## Final verification\nThe entire accepted scope stays reachable.", "## Scope and approach\n\n- Preserve requested cursor shapes and verify offset panels.\n- Add a failing regression before changing rendering.\n\n".repeat(70));
@@ -284,7 +291,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
         }
         _ => unreachable!(),
     }
-    h.finish(!matches!(index, 1 | 2 | 4 | 7))
+    h.finish(!matches!(index, 1 | 2 | 4 | 6 | 7))
 }
 
 #[cfg(test)]

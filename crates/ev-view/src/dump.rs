@@ -279,6 +279,7 @@ fn note_line(note: &Note) -> String {
             one_line(&repair.diagnostic)
         ),
         Note::Discard { text, reason, .. } => format!("discarded {:?}: {reason}", one_line(text)),
+        Note::CompactRequested { .. } => format!("you: {}", ev_protocol::COMPACT_LABEL),
         Note::Compact { .. } => "earlier messages compacted".to_string(),
         Note::FileEdit { edit, .. } => format!(
             "Human edit by {}: {} (+{}, -{})",
