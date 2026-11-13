@@ -50,18 +50,7 @@ impl Session {
             .delegations
             .iter()
             .filter(|d| undelivered_result(d))
-            .map(|delegation| {
-                let machine = if delegation.machine.is_empty() {
-                    "this machine"
-                } else {
-                    &delegation.machine
-                };
-                let body = format!(
-                    "Subagent {} on {machine} ({}):\n{}",
-                    delegation.child, delegation.status, delegation.text
-                );
-                json!({"role":"user","delegation":delegation.child,"text":body})
-            })
+            .map(|d| json!({"role":"user","delegation":d.child,"text":d.result_text()}))
             .collect()
     }
     #[expect(

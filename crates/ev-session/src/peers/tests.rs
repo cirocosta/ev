@@ -1,3 +1,5 @@
+mod subagents;
+
 use super::*;
 use crate::tests::Script;
 use crate::{Config, Decision, Input, Parent, RuntimeFactory, Settings, new_id};

@@ -48,12 +48,28 @@ sequenceDiagram
    activity to clients of the parent and updates the delegation's status.
 4. When the turn that ran the task ends, the server records the outcome
    in the parent. The parent reads it as a message that starts with
-   `Subagent ID on MACHINE (STATUS):`, followed by the child's final
-   answer and any error, cut to 64 KiB. If the parent is idle, the result
+   `Subagent ID on MACHINE (STATUS):`, followed by the child's report:
+   its final answer and any error. If the parent is idle, the result
    starts a new turn. If the parent is working, it arrives between steps.
 
 A result is labeled as data from a child. The model is told that it is
 not a request from you and grants no new authorization.
+
+The parent's journal records up to 64 KiB of a report. The message the
+model reads carries at most the first 8 KiB, cut between characters, so
+that many children do not fill the parent's context. A report that was
+cut ends with one line:
+
+```text
+[report clipped: 8192 of 44167 bytes delivered; the full report is the final answer of session ID: read it with the session tools]
+```
+
+The child's ID is the handle: the child's journal keeps its whole
+answer, and no other copy is stored. The parent can read that session
+with `session_read`, which returns at most 4 KiB of one record: the
+start and the end of a longer answer. A child is told to lead its report
+with the outcome, decisions, blockers, and verification. A report of
+8 KiB or less arrives whole.
 
 | Status | Meaning |
 | --- | --- |
