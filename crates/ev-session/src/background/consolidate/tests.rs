@@ -8,6 +8,7 @@ use std::{path::PathBuf, sync::Mutex};
 #[derive(Clone, Default)]
 struct Model {
     reply: Arc<Mutex<String>>,
+    usage: Arc<Mutex<model::Usage>>,
     requests: Arc<Mutex<Vec<Request>>>,
     blocked: Arc<AtomicBool>,
     release: Arc<AtomicBool>,
@@ -38,6 +39,7 @@ impl Provider for Model {
                 text: self.reply.lock().unwrap().clone(),
                 ..Default::default()
             },
+            usage: *self.usage.lock().unwrap(),
             ..Default::default()
         })
     }
@@ -90,6 +92,37 @@ fn finish(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
     drop(background);
     drop(manager);
     std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_run_records_what_its_model_call_spent() {
+    let (root, manager, background, memory, model) = fixture();
+    for text in [
+        "Run checks before committing.",
+        "the bench needs quiet",
+        "Releases were tagged manually.",
+        "Journals live under the state directory.",
+    ] {
+        add(&memory, text);
+    }
+    *model.usage.lock().unwrap() = model::Usage {
+        input_tokens: 1200,
+        output_tokens: 30,
+        ..Default::default()
+    };
+    // a plan that changes nothing still cost its call.
+    *model.reply.lock().unwrap() = "{}".into();
+    background.tick(&AtomicBool::new(false)).unwrap();
+    let target = format!("project-{:x}", Sha256::digest(b"repo"));
+    let result = background
+        .results
+        .get("consolidate", &target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.error, "");
+    assert_eq!(result.data["merged"], 0);
+    assert_eq!(result.data["usage"]["input_tokens"], 1200);
+    assert_eq!(result.data["usage"]["output_tokens"], 30);
+    finish(root, manager, background);
 }
 #[test]
 fn scheduled_consolidation_merges_rewrites_and_only_proposes_forgetting() {
