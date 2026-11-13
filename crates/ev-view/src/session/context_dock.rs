@@ -149,14 +149,24 @@ impl SessionView {
             return preview;
         }
         let mut preview = Preview::default();
-        if let Some(input) = self.transcript.state.queue().last() {
+        // a compaction request has no exchange of its own: the preview is
+        // the last real one, which is what a fork copies.
+        let queued = self.transcript.state.queue().iter().rev();
+        let compacting = self.transcript.state.turn.is_some()
+            && self
+                .transcript
+                .turns()
+                .next_back()
+                .is_some_and(ev_protocol::Turn::compact_requested);
+        if let Some(input) = queued.into_iter().find(|input| !input.compact) {
             preview.question = &input.text;
-            preview.status = if input.compact {
-                "Compaction queued"
-            } else {
-                "Question queued"
-            };
-        } else if let Some(turn) = self.transcript.turns().next_back() {
+            preview.status = "Question queued";
+        } else if let Some(turn) = self
+            .transcript
+            .turns()
+            .rev()
+            .find(|t| !t.compact_requested())
+        {
             preview.read_turn(turn);
             if self.transcript.state.turn.as_deref() == Some(&turn.id) {
                 preview.append(&self.streamed.text);
@@ -165,6 +175,9 @@ impl SessionView {
                 } else {
                     "Replying"
                 };
+            }
+            if compacting {
+                preview.status = "Compacting earlier messages";
             }
         }
         self.preview_connection(&mut preview);

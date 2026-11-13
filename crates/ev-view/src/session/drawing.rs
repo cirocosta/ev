@@ -1111,13 +1111,7 @@ fn spoken(note: &ev_protocol::Note) -> bool {
 
 /// What the reader asked in a turn, shown when it is folded.
 fn prompt(turn: &Turn) -> &str {
-    turn.items
-        .iter()
-        .find_map(|item| match item {
-            Item::User { text, .. } => Some(text.trim()),
-            _ => None,
-        })
-        .unwrap_or_default()
+    turn.prompt().map(str::trim).unwrap_or_default()
 }
 
 // a child's words read quieter and smaller than the parent's.

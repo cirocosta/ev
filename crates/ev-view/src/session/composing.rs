@@ -153,6 +153,15 @@ impl SessionView {
     pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let placeholder = if self.fork_composer.is_some() {
             "Optional first prompt for the fork"
+        } else if self
+            .transcript
+            .turns()
+            .next_back()
+            .is_some_and(ev_protocol::Turn::compact_requested)
+            && self.transcript.state.turn.is_some()
+        {
+            // a compaction takes no steer: what is sent waits for it.
+            "Message for the next turn"
         } else if self.transcript.state.turn.is_some() {
             "Steer the running turn"
         } else {
@@ -368,7 +377,7 @@ impl SessionView {
                     .map(|v| v.human.clone())
                     .unwrap_or_default()
             }
-            None if input.compact => "Compact earlier messages".into(),
+            None if input.compact => ev_protocol::COMPACT_LABEL.into(),
             None if input.text.is_empty() => {
                 crate::tools::plural(input.attachments.len(), "image", "images")
             }
@@ -587,7 +596,7 @@ impl SessionView {
                 Command::Plan if implementation => "implement the plan",
                 Command::Plan => "change Plan mode",
                 Command::Voice => "start voice",
-                Command::Compact => "compact the conversation",
+                Command::Compact => "compact earlier messages",
                 _ => "stop the turn",
             };
             let hint = if draft.is_some() {
@@ -675,8 +684,8 @@ impl SessionView {
         });
     }
 
-    /// Queues a compaction request; a running turn finishes first. A
-    /// refusal keeps the draft and says why.
+    /// Queues a compaction request; a running turn finishes first, and the
+    /// queued chip says so. A refusal keeps the draft and says why.
     fn compact_conversation(&mut self, claim: bool, draft: Option<u64>) {
         let input = Input {
             id: ev_client::new_input_id(),
@@ -689,17 +698,10 @@ impl SessionView {
             draft,
             move |client, id| client.submit(id, &input),
             move |view, result, cx| {
-                match result {
-                    Err(err) => view.failed("compact the conversation", &err),
-                    Ok(()) if view.transcript.state.turn.is_some() => {
-                        view.notice = Some(
-                            "Compaction waits for the running turn and earlier queued messages"
-                                .into(),
-                        );
-                    }
-                    Ok(()) => {}
+                if let Err(err) = result {
+                    view.failed("compact earlier messages", &err);
+                    cx.notify();
                 }
-                cx.notify();
             },
         );
     }
