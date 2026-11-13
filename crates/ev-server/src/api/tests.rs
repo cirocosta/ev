@@ -1081,6 +1081,55 @@ async fn create_claim_and_replay_preserve_cursor_contract() {
     assert!(frames[1].get("seq").is_none());
 }
 #[tokio::test]
+async fn create_takes_each_permission_mode_and_a_command_changes_none() {
+    let (root, app) = fixture(true);
+    let create = async |id: String, mode: &str| {
+        let body = json!({"id":id,"cwd":root.path(),"permissions":mode}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &body).await
+    };
+    for mode in ["", "readonly", "write"] {
+        let response = create("d".repeat(32), mode).await;
+        // an empty mode takes the server's default.
+        if mode.is_empty() {
+            assert_eq!(response.status(), StatusCode::OK);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mode}");
+        let refusal = value(response).await;
+        let error = refusal["error"].as_str().unwrap();
+        assert!(error.contains("read-only"), "{error}");
+    }
+    // the mode is fixed when the session starts: no command sets or leaves it.
+    for (index, (mode, other)) in [("read-only", "full-access"), ("ask", "read-only")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = index.to_string().repeat(32);
+        let response = create(id.clone(), mode).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{mode}: {}",
+            value(response).await
+        );
+        assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+        let change = json!({"type":"settings.change","permissions":other}).to_string();
+        let path = format!("/v1/sessions/{id}/commands");
+        let response = request(app.clone(), "POST", &path, &change).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mode}");
+        let change = json!({"type":"settings.change","effort":"high"}).to_string();
+        let response = request(app.clone(), "POST", &path, &change).await;
+        assert_eq!(response.status(), StatusCode::OK, "{mode}");
+        let events = app.sessions.get(&id).unwrap().events();
+        assert_eq!(events[0]["session"]["settings"]["permissions"], mode);
+        // the change of effort is the only settings record.
+        let changes: Vec<_> = events.iter().filter(|e| e["type"] == "settings").collect();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0]["settings"].get("permissions").is_none());
+    }
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
 async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
     let (root, app) = fixture(true);

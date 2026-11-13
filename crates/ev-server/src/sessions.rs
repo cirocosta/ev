@@ -46,9 +46,9 @@ pub(crate) fn create(call: &Call) -> Reply {
     if !request.permissions.is_empty() {
         settings.permissions = request.permissions;
     }
-    if !matches!(settings.permissions.as_str(), "ask" | "full-access") {
+    if !ev_protocol::valid_permissions(&settings.permissions) {
         return Err(ServerError::invalid(
-            "permissions must be full-access or ask",
+            "permissions must be full-access, ask or read-only",
         ));
     }
     let cwd = if request.cwd.is_empty() {
