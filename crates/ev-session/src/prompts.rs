@@ -508,12 +508,10 @@ mod tests {
         }
     }
 
-    /// A root session on a server that keeps memory, with a skill: its
-    /// requests offer every tool the server has.
+    /// A server that keeps memory, so its requests can offer every tool.
     struct Server {
         root: PathBuf,
         manager: crate::Manager,
-        session: Arc<crate::Session>,
     }
     impl Server {
         fn new() -> Self {
@@ -532,25 +530,25 @@ mod tests {
             config.memory = Some(Arc::new(
                 ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
             ));
+            std::fs::create_dir(&config.config_directory).unwrap();
             let manager = crate::Manager::open(config).unwrap();
-            let session = manager
-                .create_raw(
-                    json!({"id":crate::new_id(),"cwd":root,"instructions":"",
-                        "skills":[{"name":"review","description":"review a change","path":root.join("SKILL.md")}],
-                        "settings":{"provider":"test","model":"test-model","permissions":"full-access"}}),
-                    Vec::new(),
-                )
-                .unwrap();
-            Self {
-                root,
-                manager,
-                session,
-            }
+            Self { root, manager }
         }
-        /// The session as a root, a child, in a pod and on a machine over
-        /// SSH, each with the tools its requests offer.
+        /// A root session in the server's directory. `captured` holds its
+        /// instructions and skills; without them it discovers its own.
+        fn session(&self, mut captured: Value) -> Arc<crate::Session> {
+            captured["id"] = json!(crate::new_id());
+            captured["cwd"] = json!(self.root);
+            captured["settings"] =
+                json!({"provider":"test","model":"test-model","permissions":"full-access"});
+            self.manager.create_raw(captured, Vec::new()).unwrap()
+        }
+        /// A session with a skill as a root, a child, in a pod and on a
+        /// machine over SSH, each with the tools its requests offer.
         fn native(&self) -> Vec<(&'static str, Value, Vec<ToolSpec>)> {
-            let root = crate::lock(&self.session.inner).state.session.clone();
+            let owner = self.session(json!({"instructions":"","skills":[
+                {"name":"review","description":"review a change","path":self.root.join("SKILL.md")}]}));
+            let root = crate::lock(&owner.inner).state.session.clone();
             let mut child = root.clone();
             child["parent"] = json!({"session":"parent","call":"call"});
             let mut pod = root.clone();
@@ -567,12 +565,11 @@ mod tests {
             .map(|(kind, session)| {
                 let tools = if session["pod"].is_object() {
                     let skills = serde_json::from_value(session["skills"].clone()).unwrap();
-                    self.session
-                        .pod_toolset(&session, self.root.clone(), skills)
+                    owner.pod_toolset(&session, self.root.clone(), skills)
                 } else {
-                    self.session.toolset()
+                    owner.toolset()
                 };
-                let offered = self.session.tool_specs(&session, &tools);
+                let offered = owner.tool_specs(&session, &tools);
                 (kind, session, offered)
             })
             .collect()
@@ -631,6 +628,78 @@ mod tests {
             named.is_empty(),
             "the prompt names a tool the request lacks:\n{}",
             named.join("\n")
+        );
+        server.end();
+    }
+
+    /// Phrases that give opposite orders: one prompt must not hold both
+    /// phrases of a pair.
+    const CONTRADICTIONS: &[(&str, &str)] = &[
+        // who may delegate.
+        (
+            "Native sessions can schedule workers at any level",
+            "Only the root schedules workers",
+        ),
+        // whether a push the request authorizes still waits for a confirmation.
+        (
+            "unless the request already authorizes that push",
+            "Confirm with the user before any `git push`.",
+        ),
+    ];
+
+    /// The pairs of `CONTRADICTIONS` that `prompt` holds whole. Files wrap
+    /// and capitalize a phrase differently, so neither counts.
+    fn contradictions(prompt: &str) -> Vec<&'static (&'static str, &'static str)> {
+        let flat = |text: &str| {
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let prompt = flat(prompt);
+        CONTRADICTIONS
+            .iter()
+            .filter(|(one, other)| prompt.contains(&flat(one)) && prompt.contains(&flat(other)))
+            .collect()
+    }
+
+    #[test]
+    fn repository_text_holds_no_known_contradiction() {
+        let server = Server::new();
+        for (kind, session, offered) in server.native() {
+            assert_eq!(
+                contradictions(&compose(&session, &offered)),
+                Vec::<&(&str, &str)>::new(),
+                "native {kind}"
+            );
+            assert_eq!(
+                contradictions(&compose_claude(&session)),
+                Vec::<&(&str, &str)>::new(),
+                "hosted {kind}"
+            );
+        }
+        server.end();
+    }
+
+    #[test]
+    fn a_captured_instruction_file_can_contradict_the_prompt() {
+        let server = Server::new();
+        // the global file, wrapped and capitalized as its author pleased.
+        std::fs::write(
+            server.root.join("home/AGENTS.md"),
+            "# Rules\n\nUse native `subagent` for bounded work; only the root schedules\nworkers.\n\nConfirm with the user before any `git\npush`. Commits have a separate scope.\n",
+        )
+        .unwrap();
+        let session = server.session(json!({}));
+        let request = session.request(&crate::Settings::default(), &session.toolset());
+        assert!(
+            request
+                .instructions
+                .contains("only the root schedules\nworkers")
+        );
+        assert_eq!(
+            contradictions(&request.instructions),
+            CONTRADICTIONS.iter().collect::<Vec<_>>()
         );
         server.end();
     }
