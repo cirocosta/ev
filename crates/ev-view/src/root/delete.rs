@@ -350,6 +350,7 @@ impl Root {
         self.deletion = None;
         self.deleting_files(&plan.targets, false, cx);
         for key in &removed {
+            self.closing_terminals.retain(|(owner, _)| owner != key);
             self.retained.remove(key);
             self.session_events.remove(key);
             self.file_tabs.remove(key);
