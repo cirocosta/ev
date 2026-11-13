@@ -8,6 +8,7 @@ mod listing;
 mod origins;
 mod prefix;
 mod provider_calls;
+mod read_only;
 mod requests;
 mod retries;
 mod shell_lifecycle;
@@ -119,6 +120,12 @@ fn fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
     fixture_with(Arc::new(script.clone()))
 }
 fn fixture_with(runtime: Arc<dyn RuntimeFactory>) -> (PathBuf, Manager, Arc<Session>) {
+    fixture_as(runtime, settings_for_test())
+}
+fn fixture_as(
+    runtime: Arc<dyn RuntimeFactory>,
+    settings: Settings,
+) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
@@ -131,7 +138,7 @@ fn fixture_with(runtime: Arc<dyn RuntimeFactory>) -> (PathBuf, Manager, Arc<Sess
             &new_id(),
             root.to_str().unwrap(),
             vec!["PATH=/usr/bin:/bin".into()],
-            settings_for_test(),
+            settings,
             None,
         )
         .unwrap();

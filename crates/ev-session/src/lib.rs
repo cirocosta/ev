@@ -364,7 +364,7 @@ impl Manager {
         // while running, as late as possible: archive closes the parent
         // after it releases the fence.
         if let Some(parent) = &parent {
-            admit_child(parent)?;
+            admit_child(parent, &description)?;
         }
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
@@ -400,7 +400,7 @@ impl Manager {
         }
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
-            admit_child(parent)?;
+            admit_child(parent, &description)?;
         }
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
@@ -419,10 +419,9 @@ impl Manager {
                 "session directory must be an existing absolute directory",
             ));
         }
-        let permissions = text(&description["settings"], "permissions");
-        if permissions != "ask" && permissions != "full-access" {
+        if !ev_protocol::valid_permissions(text(&description["settings"], "permissions")) {
             return Err(SessionError::invalid(
-                "permissions must be ask or full-access",
+                "permissions must be ask, full-access or read-only",
             ));
         }
         if description["parent"].is_object() {
@@ -2927,10 +2926,18 @@ fn local_parent(description: &Value) -> Option<&str> {
 }
 
 /// Refuse a child while its parent is closing or closed.
-fn admit_child(parent: &Session) -> Result<()> {
+fn admit_child(parent: &Session, child: &Value) -> Result<()> {
     let parent = lock(&parent.inner);
     if parent.ending() {
         return Err(SessionError::closed());
+    }
+    // a child with more access would be the way around the parent's mode.
+    if parent.state.view.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+        && text(&child["settings"], "permissions") != ev_protocol::PERMISSIONS_READ_ONLY
+    {
+        return Err(SessionError::invalid(
+            "a child of a read-only session must be read-only",
+        ));
     }
     Ok(())
 }
