@@ -68,7 +68,7 @@ unavailable: <reason>. Use Edit.`
 | Document size | 256 KiB |
 | Lines | 4000 |
 | Nesting | 32 levels |
-| Mermaid diagrams | 8, each at most 2048 bytes and 96 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
+| Mermaid diagrams | 50, each at most 2048 bytes and 96 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
 | List | 128 items |
 | Table | 128 rows, 16 columns |
 | One block | 16 KiB |

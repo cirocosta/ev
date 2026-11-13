@@ -192,10 +192,18 @@ fn complexity_keeps_nested_totals() {
 }
 
 #[test]
+fn previews_fifty_mermaid_diagrams() {
+    let diagram = "```mermaid\nflowchart LR\nA --> B\n```\n\n";
+    assert!(prepare(&diagram.repeat(50)).is_ok());
+    assert_eq!(
+        prepare(&diagram.repeat(51)).err(),
+        Some("more than 50 Mermaid diagrams")
+    );
+}
+
+#[test]
 fn bounds_mermaid_before_shared_parser() {
     let diagram = "```mermaid\nflowchart LR\nA --> B\n```\n\n";
-    assert!(prepare(&diagram.repeat(8)).is_ok());
-    assert!(prepare(&diagram.repeat(9)).is_err());
     assert!(
         prepare(&format!(
             "```mermaid\nflowchart LR\n{}\n```",
