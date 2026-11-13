@@ -126,9 +126,9 @@ impl Args {
                 )));
             }
         }
-        if !matches!(self.get("permissions"), "" | "ask" | "full-access") {
+        if self.has("permissions") && !ev_protocol::valid_permissions(self.get("permissions")) {
             return Err(Error::Usage(
-                "--permissions must be full-access or ask".into(),
+                "--permissions must be full-access, ask or read-only".into(),
             ));
         }
         if self.has("input") && self.has("cwd") {
@@ -248,6 +248,20 @@ mod tests {
             &["status"],
             &["top-level"],
         )
+    }
+
+    #[test]
+    fn permissions_takes_each_mode_and_no_other() {
+        for mode in ["ask", "full-access", "read-only"] {
+            let args = parse(&["--permissions", mode, "review"]).unwrap();
+            assert_eq!(args.get("permissions"), mode);
+        }
+        for mode in ["readonly", "read_only", "write"] {
+            let Err(Error::Usage(message)) = parse(&["--permissions", mode, "review"]) else {
+                panic!("{mode} was accepted");
+            };
+            assert!(message.contains("read-only"), "{message}");
+        }
     }
 
     #[test]
