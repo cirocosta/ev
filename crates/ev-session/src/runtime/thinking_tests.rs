@@ -2,7 +2,7 @@
 //! script the clock and check record boundaries, budgets, and every way
 //! out of a segment.
 use super::*;
-use ev_protocol::{THINKING_BYTES, THINKING_DELTA_BYTES, THINKING_EVENTS};
+use ev_protocol::{THINKING_BYTES, THINKING_DELTA_BYTES, THINKING_EVENTS, THINKING_TURN_BYTES};
 
 struct Fixture {
     root: PathBuf,
@@ -128,7 +128,8 @@ fn a_burst_inside_one_window_is_two_records() {
     f.session.finish_thinking(false).unwrap();
     let tail = format!("+{}", &input["word0 ".len()..]);
     assert_eq!(f.shape(), ["+word0 ", tail.as_str(), "end"]);
-    assert_eq!(f.syncs() - syncs, 3);
+    // the tail and the end share a write and a sync.
+    assert_eq!(f.syncs() - syncs, 2);
     f.close();
 }
 
@@ -327,6 +328,30 @@ fn the_byte_budget_counts_pending_text() {
 }
 
 #[test]
+fn an_end_counts_its_tail_in_the_turn_budget() {
+    let f = Fixture::new();
+    let full = "x".repeat(THINKING_BYTES);
+    for segment in 0..3 {
+        f.reason(segment, &full);
+        f.session.progress(Progress::Text("answer".into()));
+    }
+    f.reason(10, &full[..THINKING_BYTES - 6]);
+    f.reason(11, "abcdef");
+    assert_eq!(f.pending(), "abcdef");
+    f.session.finish_thinking(false).unwrap();
+    // the tail spends the turn's budget exactly: nothing is cut, and the
+    // end says no more fits, as it did after a delta of its own record.
+    let deltas = f.deltas();
+    assert_eq!(deltas.last().unwrap(), "abcdef");
+    assert_eq!(
+        deltas.iter().map(String::len).sum::<usize>(),
+        THINKING_TURN_BYTES
+    );
+    assert_eq!(f.shape().last().unwrap(), "end truncated");
+    f.close();
+}
+
+#[test]
 fn the_event_budget_cuts_pending_text() {
     let f = Fixture::new();
     // a delta a window after the last is its own record, as before.
@@ -426,8 +451,9 @@ fn a_failed_write_of_pending_text_repairs_once_in_order() {
     f.session
         .repair_storage(&mut lock(&f.session.inner))
         .unwrap();
+    // the repair writes both as the unit they were.
     let shape = f.shape();
-    assert_eq!(shape[..2], ["+a", "+b"]);
+    assert_eq!(shape[..3], ["+a", "+b", "end"]);
     assert_eq!(f.deltas().len(), 2);
     assert_eq!(shape.iter().filter(|r| r.starts_with("end")).count(), 1);
     assert_eq!(shape.last().unwrap(), "turn.end");
