@@ -389,8 +389,10 @@ fn walk(
             source,
             problem: Some(_),
             ..
-        } => push(source.trim_end()),
-        Block::Diagram { source, hash, .. } if sources.contains(hash) => push(source.trim_end()),
+        } => push(markdown::document::diagram_source(source)),
+        Block::Diagram { source, hash, .. } if sources.contains(hash) => {
+            push(markdown::document::diagram_source(source));
+        }
         Block::Svg { source, hash, .. } if sources.contains(hash) => push(source.trim_end()),
         Block::Frontmatter(metadata) => {
             markdown::frontmatter::texts(metadata, sources, &mut out.texts, pending);

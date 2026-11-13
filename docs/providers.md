@@ -419,6 +419,7 @@ session approvals from <path>`.
 | `ssh_workers` | Array of machines the server reaches over SSH | none | [Remote work](remote.md) |
 | `dictation` | Boolean. Computer-wide dictation in the viewer | `false` | [Dictation](ev-view/dictation.md) |
 | `notification_sounds` | Boolean. Viewer notification sounds | `true` | [Viewer](ev-view/README.md) |
+| `preview` | Object with file-preview Mermaid diagram, byte, and structural-mark limits | 50 diagrams, 16384 bytes, 768 marks | [Documents](ev-view/documents.md#the-file-preview) |
 
 ## HTTP routes
 

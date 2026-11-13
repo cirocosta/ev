@@ -68,11 +68,38 @@ unavailable: <reason>. Use Edit.`
 | Document size | 256 KiB |
 | Lines | 4000 |
 | Nesting | 32 levels |
-| Mermaid diagrams | 50, each at most 2048 bytes and 96 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
+| Mermaid diagrams | 50; each at most 16 KiB and 768 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
 | List | 128 items |
 | Table | 128 rows, 16 columns |
-| One block | 16 KiB |
+| One block other than a Mermaid diagram | 16 KiB |
 | Images loaded | 8 |
+
+A Mermaid diagram over its byte or mark limit shows its source instead;
+the rest of the document remains available. Diagram source views show at
+most 8 KiB and 128 lines, with an excerpt notice when shortened. Use Edit
+for the complete source. The document size, line, and nesting limits still
+apply, including when you increase the diagram budgets.
+
+Override Mermaid limits in the viewer machine's `$EV_HOME/settings.json`
+(`~/.ev/settings.json` by default):
+
+```json
+{
+  "preview": {
+    "max_mermaid_diagrams": 50,
+    "max_mermaid_bytes": 16384,
+    "max_mermaid_marks": 768
+  }
+}
+```
+
+Omitted keys keep their defaults. Values must be nonnegative integers.
+A diagram count of zero refuses documents containing Mermaid fences;
+zero bytes or marks uses source fallback for diagrams exceeding that
+budget. Invalid preview settings show a preview error. These settings are
+read in the background each time a preview is created: switch to Edit
+and back to Preview, or reopen the file, after changing them. They affect
+file previews, including remote files, rather than conversation diagrams.
 
 ### Image sources
 
