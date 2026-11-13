@@ -98,8 +98,10 @@ impl Settings {
             .flex()
             .flex_col()
             .gap_3()
-            .pt_2()
-            .border_t_1()
+            .p(px(20.))
+            .rounded_lg()
+            .bg(theme::raised())
+            .border_1()
             .border_color(theme::border())
             .child(
                 div()

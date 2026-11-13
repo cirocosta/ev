@@ -30,7 +30,11 @@ impl Render for Root {
         self.sync_session_focus(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(window, cx);
-        let width = crate::layout::Panes::sidebar_width(cx);
+        let width = if self.settings.visible {
+            0.
+        } else {
+            crate::layout::Panes::sidebar_width(cx)
+        };
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
         style.size.height = Some(ev_gui::relative(1.).into());
@@ -78,14 +82,16 @@ impl Render for Root {
             .when(crate::perf::tracing(), |root| root.child(phase_mark(true)))
             .when(width > 0., |frame| frame.child(sidebar))
             .child(main)
-            .child(crate::cards::resize_edge(
-                "sidebar-edge",
-                width - 3.,
-                SidebarEdge {
-                    from: crate::layout::Panes::of(cx).sidebar,
-                },
-                crate::layout::Panes::reset_sidebar,
-            ))
+            .when(!self.settings.visible, |frame| {
+                frame.child(crate::cards::resize_edge(
+                    "sidebar-edge",
+                    width - 3.,
+                    SidebarEdge {
+                        from: crate::layout::Panes::of(cx).sidebar,
+                    },
+                    crate::layout::Panes::reset_sidebar,
+                ))
+            })
             .children(self.voice.as_ref().map(|hub| hub.read(cx).meter.clone()))
             .when(width > 0., |frame| {
                 frame.child(
@@ -96,7 +102,9 @@ impl Render for Root {
                         .child(overlay(self.bell.clone().into(), false)),
                 )
             })
-            .child(sidebar_toggle(width))
+            .when(!self.settings.visible, |frame| {
+                frame.child(sidebar_toggle(width))
+            })
             .child(overlay(self.toasts.clone().into(), true))
             .child(overlay(self.center.clone().into(), true))
             .children(context)
