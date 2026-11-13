@@ -995,7 +995,8 @@ fn fixture_chat(
             };
             let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
             let last = json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
-            let sse = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
+            let usage = json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7}});
+            let sse = format!("data: {first}\n\ndata: {last}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
         }
     })
@@ -2037,6 +2038,21 @@ fn a_following_client_does_not_replace_a_lost_server() {
     }
 }
 
+/// What `ev ask --json` wrote to stdout: one object and its newline, no more.
+#[track_caller]
+fn json_result(stdout: &[u8]) -> Value {
+    let text = std::str::from_utf8(stdout).unwrap();
+    let object = text
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("no final newline: {text:?}"));
+    assert!(!object.contains('\n'), "more than one line: {text:?}");
+    let result: Value = serde_json::from_str(object).unwrap_or_else(|error| {
+        panic!("not JSON: {error}: {text:?}");
+    });
+    assert!(result.is_object(), "{text:?}");
+    result
+}
+
 /// The ends of the turns in the journal of `session`, in order.
 fn turn_ends(root: &Path, session: &str) -> Vec<Value> {
     journal(root, session)
@@ -2045,6 +2061,252 @@ fn turn_ends(root: &Path, session: &str) -> Vec<Value> {
         .filter(|event| event["type"] == "turn.end")
         .map(|event| event["turn_end"].clone())
         .collect()
+}
+
+/// The usage of `ends` together, as the protocol serializes it.
+fn usage_of(ends: &[Value]) -> Value {
+    let mut total = ev_protocol::Usage::default();
+    for end in ends {
+        total.add(serde_json::from_value(end["usage"].clone()).unwrap());
+    }
+    serde_json::to_value(total).unwrap()
+}
+
+#[test]
+fn ask_json_prints_one_object_for_a_finished_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "fixture answer", 1);
+    let server = guard(root);
+    let output = checked(run(root, &["ask", "--json", "test prompt"]));
+    provider.join().unwrap();
+    let id = server.0.list().unwrap().remove(0).id;
+    let ends = turn_ends(root, &id);
+    assert_eq!(ends.len(), 1);
+    let result = json_result(&output.stdout);
+    assert_eq!(
+        result,
+        json!({
+            "session": id,
+            "turn": ends[0]["id"],
+            "status": "done",
+            "answer": "fixture answer",
+            "usage": usage_of(&ends),
+        })
+    );
+    // the fixture's counts, under the protocol's names.
+    assert_eq!(result["usage"]["input_tokens"], 11);
+    assert_eq!(result["usage"]["output_tokens"], 7);
+    // the session line stays where scripts already read it.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("ev: session {id}\n")
+    );
+}
+
+#[test]
+fn ask_json_names_a_failed_turn_and_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 1, |_| json!({"error":{"message":"fixture refused"}}));
+    let server = guard(root);
+    let output = run(root, &["ask", "--json", "test prompt"]);
+    provider.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let id = server.0.list().unwrap().remove(0).id;
+    let ends = turn_ends(root, &id);
+    let result = json_result(&output.stdout);
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("fixture refused"), "{error}");
+    // the turn ended, so its answer is known: it said nothing.
+    assert_eq!(
+        result,
+        json!({
+            "session": id,
+            "turn": ends[0]["id"],
+            "status": "error",
+            "answer": "",
+            "usage": usage_of(&ends),
+            "error": error,
+        })
+    );
+    // the failure is still said where a person reads it.
+    assert_eq!(stderr, format!("ev: session {id}\nev: {error}\n"));
+}
+
+/// A subagent's result starts another turn of the same ask, so its answer
+/// is more than one message.
+#[test]
+fn ask_json_joins_the_final_messages_plain_ask_prints() {
+    let mut plain = String::new();
+    for json in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        // the child ends only once the parent's first turn has: a result that
+        // reached a working parent would arrive inside that turn.
+        let released = root.join("released");
+        let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", released.display());
+        fixture_chat(root, 5, move |body| {
+            let messages = body["messages"].as_array().unwrap();
+            let said = |role: &str, text: &str| {
+                messages.iter().any(|message| {
+                    message["role"] == role
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|content| content.contains(text))
+                })
+            };
+            let answered = last_message(body)["role"] == "tool";
+            let content = if said("user", "CHILD") {
+                if !answered {
+                    return tool_call("shell", &json!({"command": wait}));
+                }
+                "child answer"
+            } else if !answered && !said("assistant", "first answer") {
+                return tool_call("subagent", &json!({"task":"CHILD task"}));
+            } else if answered {
+                "first answer"
+            } else {
+                "second answer"
+            };
+            json!({"role":"assistant","content":content})
+        });
+        let flags: &[&str] = if json { &["--json"] } else { &[] };
+        let mut ask = RunningAsk::spawn(
+            root,
+            &[flags, &["--permissions", "full-access", "delegate"]].concat(),
+        );
+        wait_until("the parent turn to end with its child running", || {
+            let sessions = ask.server.0.list().unwrap();
+            sessions.len() == 2
+                && sessions
+                    .iter()
+                    .all(|listed| (listed.id == ask.session) == listed.turn.is_empty())
+        });
+        fs::write(&released, "").unwrap();
+        let (status, stderr) = ask.finish();
+        assert!(status.success(), "{stderr}");
+        let mut stdout = String::new();
+        ask.child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        if !json {
+            assert_eq!(stdout, "first answer\nsecond answer\n");
+            plain = stdout;
+            continue;
+        }
+        let ends = turn_ends(root, &ask.session);
+        assert_eq!(ends.len(), 2);
+        let result = json_result(stdout.as_bytes());
+        assert_eq!(
+            result,
+            json!({
+                "session": ask.session,
+                "turn": ends[1]["id"],
+                "status": "done",
+                "answer": plain.strip_suffix('\n').unwrap(),
+                "usage": usage_of(&ends),
+            })
+        );
+        // three model calls over the two turns.
+        assert_eq!(result["usage"]["input_tokens"], 33);
+    }
+}
+
+#[test]
+fn ask_json_with_an_id_reports_the_turn_it_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut answers = ["first answer", "second answer"].into_iter();
+    let provider = fixture_chat(
+        root,
+        2,
+        move |_| json!({"role":"assistant","content":answers.next().unwrap()}),
+    );
+    let _server = guard(root);
+    let first = json_result(&checked(run(root, &["ask", "--json", "first"])).stdout);
+    let id = first["session"].as_str().unwrap();
+    let second = checked(run(root, &["ask", "--id", &id[..8], "--json", "second"]));
+    provider.join().unwrap();
+    let ends = turn_ends(root, id);
+    assert_eq!(ends.len(), 2);
+    // the whole id, whatever prefix was given, and none of the earlier turn.
+    assert_eq!(
+        json_result(&second.stdout),
+        json!({
+            "session": id,
+            "turn": ends[1]["id"],
+            "status": "done",
+            "answer": "second answer",
+            "usage": usage_of(&ends[1..]),
+        })
+    );
+}
+
+/// The session exists, so the refusal is an object a script can act on.
+#[test]
+fn ask_json_names_a_session_that_is_not_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    submit(&client, &id, "first");
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    let refused = run(root, &["ask", "--json", "--id", &id, "second"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    let error = format!(
+        "the session's status is running; ev ask --id needs it idle; ev resume {id} shows it"
+    );
+    assert_eq!(
+        json_result(&refused.stdout),
+        json!({"session": id, "status": "busy", "error": error})
+    );
+    assert_eq!(stderr, format!("ev: {error}\n"));
+    assert_eq!(listed(&client, &id).controller, "human");
+}
+
+/// With no session there is nothing for an object to name.
+#[test]
+fn ask_json_fails_plainly_before_a_session_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _server = guard(root);
+    for (args, code, said) in [
+        (&["ask", "--json"][..], 2, "ask requires a prompt"),
+        (
+            &["ask", "--json=maybe", "hi"],
+            2,
+            "--json requires true or false",
+        ),
+        (
+            &["ask", "--json", "--id", "0000", "hi"],
+            1,
+            "no session \"0000\"",
+        ),
+        (
+            &["ask", "--json", "--cwd", "missing", "hi"],
+            1,
+            "--cwd missing",
+        ),
+    ] {
+        let output = run(root, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{args:?}");
+    }
 }
 
 /// What scripts already parse: the answer alone on stdout, and the session
@@ -2099,6 +2361,57 @@ fn ask_without_json_writes_what_it_always_did() {
             end["error"].as_str().unwrap()
         )
     );
+}
+
+/// The server that comes back ends the turn it lost, and the object says so.
+#[test]
+fn ask_json_reports_a_turn_cut_by_a_lost_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let mut server = command(root)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let inspector = human(root);
+    wait_until("the server to start", || inspector.info().is_ok());
+    let mut ask = RunningAsk::spawn(root, &["--json", "test prompt"]);
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process(Pid::from_child(&server), Signal::KILL).unwrap();
+    exit_of_signalled(&mut server);
+    // the ask starts no server; this does, and its recovery ends the turn.
+    checked(command(root).arg("sessions").output().unwrap());
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let ends = turn_ends(root, &ask.session);
+    // the outage is why the message names the way back.
+    let error = format!(
+        "turn interrupted: {}; ev resume {} continues the session",
+        ends[0]["error"].as_str().unwrap(),
+        ask.session
+    );
+    assert_eq!(
+        json_result(&stdout),
+        json!({
+            "session": ask.session,
+            "turn": ends[0]["id"],
+            "status": "interrupted",
+            "answer": "",
+            "usage": usage_of(&ends),
+            "error": error,
+        })
+    );
+    assert!(stderr.ends_with(&format!("ev: {error}\n")), "{stderr}");
 }
 
 /// A forwarder from `listener` to `target` that, once `cut` is set, closes

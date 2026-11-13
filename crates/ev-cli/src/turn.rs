@@ -1,0 +1,203 @@
+//! What an unattended turn came to, for a script: the object
+//! `ev ask --json` prints, folded from the turn's events.
+
+use std::borrow::Cow;
+
+use ev_protocol::{Event, TURN_DONE, Usage};
+use serde::Serialize;
+
+/// The text of a message that answers, as `ev ask` prints it: an
+/// assistant's that calls no tool, without its marks and outer space.
+pub fn final_text(event: &Event) -> Option<Cow<'_, str>> {
+    let message = event.message.as_ref()?;
+    if message.role != "assistant" || !message.tool_calls.is_empty() || message.text.is_empty() {
+        return None;
+    }
+    Some(
+        match crate::terminal::unmark(&message.text, &message.marks) {
+            Cow::Borrowed(text) => Cow::Borrowed(text.trim()),
+            Cow::Owned(text) => Cow::Owned(text.trim().to_owned()),
+        },
+    )
+}
+
+/// One input's result. A field ev does not know is left out, not empty.
+#[derive(Debug, Serialize)]
+pub struct Outcome {
+    session: String,
+    /// The last turn that ended; a subagent's result starts another.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    turn: String,
+    /// How that turn ended, or the word for what kept ev from its end.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    status: String,
+    /// What plain `ev ask` prints, less its last newline. Known once a
+    /// turn ended, even if empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
+    /// Of the turns that ended, together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<Usage>,
+    /// What plain `ev ask` says of a failure, less its `ev: `.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    error: String,
+    /// Whether the answer holds a message, which may be an empty line.
+    #[serde(skip)]
+    said: bool,
+}
+
+impl Outcome {
+    pub fn new(session: &str) -> Self {
+        Self {
+            session: session.to_owned(),
+            turn: String::new(),
+            status: String::new(),
+            answer: None,
+            usage: None,
+            error: String::new(),
+            said: false,
+        }
+    }
+
+    /// Folds in the next event of the input's turns; the others say
+    /// nothing of its result.
+    pub fn record(&mut self, event: &Event) {
+        if let Some(text) = final_text(event) {
+            let answer = self.answer.get_or_insert_default();
+            if self.said {
+                answer.push('\n');
+            }
+            answer.push_str(&text);
+            self.said = true;
+        }
+        if let Some(end) = event.turn_end.as_ref() {
+            end.id.clone_into(&mut self.turn);
+            end.status.clone_into(&mut self.status);
+            self.error = if end.status == TURN_DONE {
+                String::new()
+            } else {
+                crate::terminal::turn_outcome(end)
+            };
+            self.usage.get_or_insert_default().add(end.usage);
+            self.answer.get_or_insert_default();
+        }
+    }
+
+    /// Names what ended the wait when a finished turn did not; what is
+    /// known of the turns stays.
+    pub fn fail(&mut self, status: &str, error: String) {
+        status.clone_into(&mut self.status);
+        self.error = error;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn event(kind: &str, field: &str, body: &Value) -> Event {
+        serde_json::from_value(json!({
+            "time": "2026-11-13T00:00:00Z", "type": kind, field: body,
+        }))
+        .unwrap()
+    }
+
+    fn message(body: &Value) -> Event {
+        event("message", "message", body)
+    }
+
+    fn end(body: &Value) -> Event {
+        event("turn.end", "turn_end", body)
+    }
+
+    fn outcome(events: &[Event]) -> Value {
+        let mut outcome = Outcome::new("abc");
+        for event in events {
+            outcome.record(event);
+        }
+        serde_json::to_value(outcome).unwrap()
+    }
+
+    #[test]
+    fn a_finished_turn_gives_its_answer_and_usage() {
+        let call = json!({"id": "c", "name": "shell", "arguments": {}});
+        let result = outcome(&[
+            message(&json!({"role": "user", "input": "i", "text": "ignored"})),
+            message(&json!({"role": "assistant", "text": "working", "tool_calls": [call]})),
+            message(&json!({"role": "tool", "tool_call_id": "c", "text": "ignored"})),
+            message(&json!({"role": "assistant", "text": "  the answer\n"})),
+            end(&json!({"id": "t1", "status": "done",
+                "usage": {"input_tokens": 5, "output_tokens": 3, "cost_usd": 0.5}})),
+        ]);
+        assert_eq!(
+            result,
+            json!({
+                "session": "abc", "turn": "t1", "status": "done", "answer": "the answer",
+                "usage": {"input_tokens": 5, "output_tokens": 3, "cached_input_tokens": 0,
+                    "reasoning_tokens": 0, "cost_usd": 0.5},
+            })
+        );
+    }
+
+    #[test]
+    fn an_ended_turn_that_said_nothing_has_an_empty_answer() {
+        let result = outcome(&[end(&json!({"id": "t1", "status": "done"}))]);
+        assert_eq!(result["answer"], "");
+        // with no end the answer is not known to be empty.
+        assert_eq!(outcome(&[]), json!({"session": "abc"}));
+    }
+
+    #[test]
+    fn the_answer_is_each_final_message_on_its_own_line() {
+        let said = |text: &str| message(&json!({"role": "assistant", "text": text}));
+        let done = |id: &str| {
+            end(&json!({"id": id, "status": "done",
+                "usage": {"input_tokens": 2, "output_tokens": 1}}))
+        };
+        let result = outcome(&[said("first"), done("t1"), said("second\n"), done("t2")]);
+        assert_eq!(result["answer"], "first\nsecond");
+        // the last turn names the result; the usage is of both.
+        assert_eq!(result["turn"], "t2");
+        assert_eq!(result["usage"]["input_tokens"], 4);
+        assert_eq!(result["usage"]["output_tokens"], 2);
+        // plain ask prints a message of blanks as an empty line.
+        let result = outcome(&[said(" "), said("second"), said(" ")]);
+        assert_eq!(result["answer"], "\nsecond\n");
+    }
+
+    #[test]
+    fn the_answer_has_no_marks() {
+        let result = outcome(&[message(&json!({
+            "role": "assistant", "text": "It [failed](ev:ref/sh1).",
+            "marks": [{"kind": "ref", "src": [3, 23], "text": [4, 10]}],
+        }))]);
+        assert_eq!(result["answer"], "It failed.");
+    }
+
+    #[test]
+    fn a_turn_that_did_not_finish_says_why() {
+        let failed = end(&json!({"id": "t1", "status": "error", "error": "provider said no"}));
+        assert_eq!(
+            outcome(std::slice::from_ref(&failed)),
+            json!({
+                "session": "abc", "turn": "t1", "status": "error", "answer": "",
+                "usage": {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0,
+                    "reasoning_tokens": 0, "cost_usd": 0.0},
+                "error": "turn error: provider said no",
+            })
+        );
+        // a failure with no end keeps what the turns before it left.
+        let mut outcome = Outcome::new("abc");
+        outcome.record(&message(&json!({"role": "assistant", "text": "partial"})));
+        outcome.fail("lost", "the server stayed unreachable".into());
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            json!({
+                "session": "abc", "status": "lost", "answer": "partial",
+                "error": "the server stayed unreachable",
+            })
+        );
+    }
+}
