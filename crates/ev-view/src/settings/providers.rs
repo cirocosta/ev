@@ -450,7 +450,7 @@ impl Providers {
                     cx.notify();
                 }
             }))
-            .child(label)
+            .when(!label.is_empty(), |s| s.child(label))
     }
     fn field(&self, index: usize, label: &str) -> ev_gui::Div {
         div()
@@ -461,7 +461,9 @@ impl Providers {
             .child(
                 div()
                     .p_2()
-                    .bg(theme::panel())
+                    .bg(theme::ground())
+                    .border_1()
+                    .border_color(theme::border())
                     .rounded_md()
                     .child(self.fields[index].clone()),
             )
@@ -474,7 +476,15 @@ impl Providers {
             .children(self.machines.iter().enumerate().map(|(i, s)| {
                 Self::button(
                     ("provider-machine", i),
-                    format!("{}{}", s.machine, if s.local { " (local)" } else { "" }),
+                    format!(
+                        "{}{}",
+                        s.machine,
+                        if s.local && s.machine != "local" {
+                            " · local"
+                        } else {
+                            ""
+                        }
+                    ),
                     !self.busy,
                     move |this, cx| {
                         this.select_machine(i, cx);
@@ -486,6 +496,7 @@ impl Providers {
     }
     fn connections(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut body = div().flex().flex_col().gap_3();
+        let mut connections = div().flex().flex_col().gap_2();
         if !self.manage() {
             body=body.child("Connections and login are read-only remotely. Manage them on this machine; Defaults remain editable.");
         }
@@ -494,51 +505,100 @@ impl Providers {
                 .snapshot
                 .as_ref()
                 .and_then(|s| s.providers.iter().find(|p| p.id == c.id));
-            let detail = meta
-                .map(|p| {
-                    format!(
-                        "{} | {} | {}{}",
-                        p.capabilities.join(", "),
-                        p.auth_source,
-                        if p.auth_configured {
-                            "configured"
-                        } else {
-                            "not configured"
-                        },
-                        if p.problem.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" | {}", p.problem)
+            let detail = meta.map_or_else(
+                || c.adapter.clone(),
+                |p| format!("{} · {}", p.capabilities.join(", "), p.auth_source),
+            );
+            connections = connections.child(
+                Self::button(
+                    ("provider-connection", i),
+                    "",
+                    !self.busy,
+                    move |this, cx| {
+                        if this.pending_key(cx) {
+                            return;
                         }
-                    )
+                        this.sync(cx);
+                        this.connection = Some(i);
+                        this.key.update(cx, |e, cx| e.set_text("", cx));
+                        this.build_fields(cx);
+                    },
+                    cx,
+                )
+                .p_4()
+                .bg(theme::raised())
+                .border_1()
+                .border_color(theme::border())
+                .when(self.connection == Some(i), |s| {
+                    s.border_color(theme::accent())
                 })
-                .unwrap_or_default();
-            body = body.child(Self::button(
-                ("provider-connection", i),
-                format!("{} ({})\n{}", c.name, c.adapter, detail),
-                !self.busy,
-                move |this, cx| {
-                    if this.pending_key(cx) {
-                        return;
-                    }
-                    this.sync(cx);
-                    this.connection = Some(i);
-                    this.key.update(cx, |e, cx| e.set_text("", cx));
-                    this.build_fields(cx);
-                },
-                cx,
-            ));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(ev_gui::FontWeight::SEMIBOLD)
+                                .child(c.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if meta.is_some_and(|p| p.auth_configured) {
+                                    theme::accent()
+                                } else {
+                                    theme::muted()
+                                })
+                                .child(if meta.is_some_and(|p| p.auth_configured) {
+                                    "Configured"
+                                } else {
+                                    "Not configured"
+                                }),
+                        )
+                        .child(crate::icons::icon(
+                            crate::icons::Icon::ChevronRight,
+                            14.,
+                            theme::muted(),
+                        )),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .child(detail),
+                )
+                .when_some(meta.filter(|p| !p.problem.is_empty()), |s, p| {
+                    s.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(12.))
+                            .text_color(theme::muted())
+                            .child(p.problem.clone()),
+                    )
+                }),
+            );
         }
-        body = body.child(self.connection_editor(cx));
+        body = body
+            .child(div().child(section_title("Connections")).child(connections))
+            .child(self.connection_editor(cx));
+        body.child(self.add_connections(cx))
+    }
+    fn add_connections(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        let mut body = div();
         if self.manage()
             && let Some(s) = &self.snapshot
         {
+            let mut add = div().flex().flex_wrap().gap_2();
             for (i, a) in s.adapters.iter().enumerate() {
                 let adapter = a.clone();
                 let enabled = !self.busy
                     && (!matches!(a.id.as_str(), "codex" | "claude")
                         || !self.draft.connections.iter().any(|c| c.adapter == a.id));
-                body = body.child(Self::button(
+                add = add.child(Self::button(
                     ("provider-add", i),
                     format!("Add {}", a.name),
                     enabled,
@@ -568,6 +628,12 @@ impl Providers {
                     cx,
                 ));
             }
+            body = body.child(
+                div()
+                    .mt_4()
+                    .child(section_title("Add a connection"))
+                    .child(add),
+            );
         }
         body
     }
@@ -575,6 +641,12 @@ impl Providers {
         let mut body = div().flex().flex_col().gap_3();
         if let Some(c) = self.connection.and_then(|i| self.draft.connections.get(i)) {
             body = body
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::raised())
+                .child(section_title("Connection details"))
                 .child(self.field(0, "Name"))
                 .child(self.field(3, "Connection ID (stable; changing it affects references)"));
             if c.adapter == "chat" {
@@ -600,6 +672,7 @@ impl Providers {
                 body = body.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(Self::button(
                             "provider-auto",
@@ -637,7 +710,7 @@ impl Providers {
         body
     }
     fn defaults_body(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let mut body = div().w_full().max_w(px(840.)).flex().flex_col().gap_4();
+        let mut body = div().w_full().flex().flex_col().gap_4();
         let editable = !self.busy && self.snapshot.as_ref().is_some_and(|s| s.can_set_defaults);
         for (i, (name, capability)) in ROLES.iter().enumerate() {
             body = body.child(self.role(i, name, capability, editable, cx));
@@ -788,9 +861,9 @@ impl Providers {
         let mut row = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded_md()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
             .bg(theme::raised())
             .border_1()
             .border_color(theme::border())
@@ -808,20 +881,14 @@ impl Providers {
                 connections = connections.child(
                     Self::button(
                         ("role-provider", i * 100 + j),
-                        format!(
-                            "{}{}",
-                            if a.connection == p.id {
-                                "Selected: "
-                            } else {
-                                ""
-                            },
-                            p.name
-                        ),
+                        p.name.clone(),
                         editable,
                         move |this, cx| this.choose_connection(i, &id, cx),
                         cx,
                     )
-                    .when(a.connection == p.id, |s| s.bg(theme::selected()))
+                    .when(a.connection == p.id, |s| {
+                        s.bg(theme::selected()).text_color(theme::accent())
+                    })
                     .debug_selector(move || selector.clone()),
                 );
             }
@@ -865,17 +932,97 @@ impl Providers {
 }
 impl Render for Providers {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&ev_gui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().flex().flex_col()
-            .child(div().id("provider-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
-                .child(self.machines(cx))
-                .child("Machine-owned settings apply to new work. Existing sessions retain their model; running tasks are unchanged.")
-                .when_some(self.snapshot.as_ref(),|s,snapshot|s.when(!snapshot.overrides.is_empty(),|s|s.child(format!("Environment overrides: {}. Saved defaults below may differ from effective settings.",snapshot.overrides.join(", ")))))
-                .when(self.snapshot.is_some(),|s|s.child(if self.defaults{self.defaults_body(cx)}else{self.connections(cx)})))
-            .child(div().px_8().py_3().border_t_1().border_color(theme::border()).flex().flex_wrap().items_center().gap_2()
-                .child(div().text_color(theme::muted()).child(if self.status.is_empty() && self.dirty(cx) { "Unsaved changes".to_string() } else { self.status.clone() }))
-                .child(Self::button("provider-save",if self.busy{"Working..."}else{"Save"},!self.busy&&self.dirty(cx),Providers::save,cx))
-                .child(Self::button("provider-discard","Discard edits",!self.busy,Providers::discard,cx))
-                .child(Self::button("provider-reload",if self.confirm_reload{"Confirm reload (discard edits)"}else{"Reload"},!self.busy,|this,cx|{if this.blocked(cx)&&!this.confirm_reload{this.confirm_reload=true;this.status="Reload will discard your edits. Click Confirm reload to continue.".into();}else{this.key.update(cx,|e,cx|e.set_text("",cx));this.load(cx);}},cx)))
+        let notice = "Changes apply to new work. Existing sessions keep their model.";
+        let body = content_column().pb_8().flex().flex_col().gap_4()
+            .child(div().flex().flex_wrap().items_center().gap_3()
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child("Machine"))
+                .child(self.machines(cx)))
+            .child(div().text_size(px(12.)).text_color(theme::muted()).child(notice))
+            .when_some(self.snapshot.as_ref(), |s, snapshot| s.when(!snapshot.overrides.is_empty(), |s| s.child(format!("Environment overrides: {}. Saved defaults below may differ from effective settings.", snapshot.overrides.join(", ")))))
+            .when(self.snapshot.is_some(), |s| s.child(if self.defaults { self.defaults_body(cx) } else { self.connections(cx) }));
+        let footer = content_column()
+            .py_3()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child(if self.status.is_empty() && self.dirty(cx) {
+                        "Unsaved changes".to_string()
+                    } else {
+                        self.status.clone()
+                    }),
+            )
+            .child(
+                Self::button(
+                    "provider-save",
+                    if self.busy { "Working..." } else { "Save" },
+                    !self.busy && self.dirty(cx),
+                    Providers::save,
+                    cx,
+                )
+                .bg(theme::selected()),
+            )
+            .child(Self::button(
+                "provider-discard",
+                "Discard edits",
+                !self.busy,
+                Providers::discard,
+                cx,
+            ))
+            .child(Self::button(
+                "provider-reload",
+                if self.confirm_reload {
+                    "Confirm reload (discard edits)"
+                } else {
+                    "Reload"
+                },
+                !self.busy,
+                |this, cx| {
+                    if this.blocked(cx) && !this.confirm_reload {
+                        this.confirm_reload = true;
+                        this.status =
+                            "Reload will discard your edits. Click Confirm reload to continue."
+                                .into();
+                    } else {
+                        this.key.update(cx, |e, cx| e.set_text("", cx));
+                        this.load(cx);
+                    }
+                },
+                cx,
+            ));
+        div()
+            .id("provider-settings")
+            .capture_key_down(cx.listener(|_, event: &ev_gui::KeyDownEvent, window, cx| {
+                ev_view_ui::controls::tab_navigation(event, window, cx);
+            }))
+            .debug_selector(|| "provider-settings".into())
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("provider-settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(footer),
+            )
     }
 }
 #[cfg(test)]
