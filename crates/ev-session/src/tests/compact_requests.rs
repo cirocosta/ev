@@ -217,3 +217,35 @@ fn a_claude_session_refuses_a_compaction_request() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_interrupted_compaction_request_lets_queued_input_run_next() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    converse(&session, 2);
+    let asked = script.requests().len();
+    script.release.store(false, Ordering::Release);
+    session.submit("client", compact_request()).unwrap();
+    wait(|| script.requests().len() > asked);
+    let mut after = input("after");
+    after.mode = "queue".into();
+    session.submit("client", after.clone()).unwrap();
+    session.interrupt("client", "").unwrap();
+    wait(|| count(&session, "turn.end") >= 3);
+    let events = session.events();
+    let end = events
+        .iter()
+        .filter(|e| text(e, "type") == "turn.end")
+        .nth(2)
+        .unwrap();
+    assert_eq!(end["turn_end"]["status"], "interrupted");
+    assert_eq!(end["turn_end"]["reason"], "");
+    script.release.store(true, Ordering::Release);
+    ended(&session, 4);
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    let last = script.requests().pop().unwrap();
+    assert_eq!(last.messages.last().unwrap().text, "after");
+    assert_eq!(count(&session, "compact"), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
