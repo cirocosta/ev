@@ -6,7 +6,8 @@ use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript, Turn,
+    COMPACT_LABEL, Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript,
+    Turn,
 };
 use serde::Serialize;
 
@@ -41,7 +42,7 @@ impl App {
         if args.flag("transcript") {
             history.print_turns(args.flag("json"))
         } else {
-            history.answer(args.flag("json"))
+            history.print_answer(args.flag("json"))
         }
     }
 }
@@ -67,11 +68,11 @@ struct Answer<'a> {
 /// A turn of `ev show --transcript --json`: the object `ev ask --json`
 /// gives for it, what it was asked, and the tools it called.
 #[derive(Serialize)]
-struct Shown<'a> {
+struct ShownTurn<'a> {
     #[serde(flatten)]
     outcome: &'a Outcome,
-    /// The inputs the turn took, each from its own line; a turn that a
-    /// subagent's result started took none.
+    /// The inputs the turn took, each from its own line, or the command
+    /// that started it; a turn that a subagent's result started has none.
     #[serde(skip_serializing_if = "String::is_empty")]
     input: String,
     tools: Vec<Tool<'a>>,
@@ -84,9 +85,13 @@ struct Tool<'a> {
     status: &'static str,
 }
 
-impl<'a> Shown<'a> {
+impl<'a> ShownTurn<'a> {
     fn new(turn: &'a Turn, outcome: &'a Outcome) -> Self {
         let mut input = String::new();
+        // the request is retired, never delivered as a message.
+        if turn.compact_requested() {
+            input.push_str(COMPACT_LABEL);
+        }
         let mut tools = Vec::new();
         for item in &turn.items {
             match item {
@@ -143,7 +148,8 @@ impl<'a> Shown<'a> {
             "turn running"
         };
         if !end.is_empty() {
-            text.push_str(end);
+            // a provider's error can hold more than one line.
+            text.push_str(&single_line(end));
             text.push('\n');
         }
     }
@@ -241,12 +247,23 @@ impl History {
         !state.closed && state.can_stop()
     }
 
+    /// What the last turn that ended came to. A reader's `/compact` is a
+    /// turn that sends the model nothing: the answer before it stands.
+    fn last_answer(&self) -> Option<&Outcome> {
+        self.transcript
+            .turns()
+            .zip(&self.outcomes)
+            .filter(|(turn, outcome)| outcome.ended() && !turn.compact_requested())
+            .last()
+            .map(|(_, outcome)| outcome)
+    }
+
     /// Prints the answer of the last turn that ended as `ev ask` printed
     /// it, or as `ev ask --json` would, and fails as ask does unless that
     /// turn ended done.
-    fn answer(&self, json: bool) -> Result<()> {
+    fn print_answer(&self, json: bool) -> Result<()> {
         let running = self.running();
-        let Some(outcome) = self.outcomes.iter().rev().find(|outcome| outcome.ended()) else {
+        let Some(outcome) = self.last_answer() else {
             let more = if running { "; one is running" } else { "" };
             return Err(Error::Message(format!(
                 "session {} has no turn that ended{more}",
@@ -274,12 +291,12 @@ impl History {
     }
 
     /// Every turn in order, the one that runs included.
-    fn turns(&self) -> impl Iterator<Item = Shown<'_>> {
+    fn turns(&self) -> impl Iterator<Item = ShownTurn<'_>> {
         // both grow by one at each turn's start.
         self.transcript
             .turns()
             .zip(&self.outcomes)
-            .map(|(turn, outcome)| Shown::new(turn, outcome))
+            .map(|(turn, outcome)| ShownTurn::new(turn, outcome))
     }
 
     /// The turns as plain text, an empty line between two.
@@ -419,19 +436,19 @@ mod tests {
             input("i2", "again"),
             start("t2"),
             user("i2", "again"),
-            end("t2", "error", "provider said no"),
+            end("t2", "error", "provider said no\nand why"),
         ]);
         assert!(!history.running());
         assert_eq!(
             history.text(),
             "> go\ntool read: failed\ntool shell: interrupted\ntool edit: skipped\n\
              tool shell: interrupted\nturn interrupted\n\n\
-             > again\nturn error: provider said no\n"
+             > again\nturn error: provider said no and why\n"
         );
         let turns = turns(&history);
         assert_eq!(turns[0]["status"], "interrupted");
         assert_eq!(turns[0]["error"], "turn interrupted");
-        assert_eq!(turns[1]["error"], "turn error: provider said no");
+        assert_eq!(turns[1]["error"], "turn error: provider said no\nand why");
         assert_eq!(turns[1]["tools"], json!([]));
     }
 
@@ -456,6 +473,29 @@ mod tests {
         assert_eq!(turns[0]["input"], "first\nsecond");
         assert_eq!(turns[1].get("input"), None);
         assert_eq!(history.text(), "> first\n> second\nanswer\n\nmore\n");
+    }
+
+    /// A reader's `/compact` is a turn of its own that says nothing.
+    #[test]
+    fn a_compaction_is_a_turn_but_has_no_answer() {
+        let request = json!({"type": "input",
+            "input": {"id": "i2", "mode": "queue", "compact": true}});
+        let history = history(&[
+            input("i1", "first"),
+            start("t1"),
+            user("i1", "first"),
+            says("first answer"),
+            end("t1", "done", ""),
+            request,
+            start("t2"),
+            json!({"type": "discard",
+                "discard": {"input": "i2", "reason": ev_protocol::COMPACT_REQUESTED}}),
+            json!({"type": "compact", "compact": {"summary": "so far", "start": 1}}),
+            end("t2", "done", ""),
+        ]);
+        assert_eq!(history.text(), "> first\nfirst answer\n\n> /compact\n");
+        let answer = history.last_answer().unwrap();
+        assert_eq!(answer.printed(), Some("first answer"));
     }
 
     #[test]
