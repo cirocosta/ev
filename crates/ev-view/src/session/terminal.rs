@@ -25,6 +25,12 @@ impl Surfaces {
         self.shapes.borrow_mut().retain(|key, _| keep(key));
     }
 
+    pub(super) fn showcase_refresh(&self, cx: &mut Context<SessionView>) {
+        for terminal in self.views.borrow().values() {
+            terminal.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(super) fn showcase_expand(&self, expanded: bool, cx: &mut Context<SessionView>) {
         for terminal in self.views.borrow().values() {
             terminal.update(cx, |terminal, cx| {
@@ -193,7 +199,6 @@ impl SessionView {
             .and_then(|t| t.tool(key.entry, key.item))
             .and_then(|tool| process_timing(process, tool.result.as_ref()));
         terminal.update(cx, |terminal, cx| {
-            terminal.set_semantic_colors(self.showcase.semantic(), cx);
             terminal.sync(process, cx);
             terminal.set_timing(timing, cx);
         });
