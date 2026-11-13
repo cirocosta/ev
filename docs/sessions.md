@@ -273,6 +273,13 @@ then cover every turn, and `turn` names the last.
 `turn.end` event; a newer server may send others. The rest are ev's
 words for a command that did not see its turn end.
 
+After a signal, `error` holds every line that standard error shows, the
+later ones with their `ev: `, and `turn`, `answer`, and `usage` hold
+only what `ev ask` had read by then. ev ends within about 3 seconds of
+the signal even if nothing reads standard output, so a reader that
+stalls can find the object cut short. A signal before the line
+`ev: session ID` ends ev at once, with no object.
+
 Before a session exists there is nothing for an object to name. A wrong
 command line, a server that cannot be reached, and a session that cannot
 be created or found leave standard output empty: the error is on
