@@ -289,7 +289,7 @@ fn painted_color(cx: &mut ev_gui::VisualTestContext, cell: Div) -> ev_gui::Hsla 
 }
 
 #[ev_gui::test]
-fn row_actions_recede_without_dimming_targets_or_outcomes(cx: &mut TestAppContext) {
+fn row_verbs_are_darker_than_targets_without_changing_outcomes(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| EditLabel(600., "file.rs".into(), "read_file"));
     let was_dark = theme::is_dark();
     for dark in [false, true] {
@@ -297,7 +297,7 @@ fn row_actions_recede_without_dimming_targets_or_outcomes(cx: &mut TestAppContex
         for neutral in [theme::text(), theme::faint(), theme::muted()] {
             assert_eq!(
                 painted_color(cx, verb_cell("Ran", neutral, "test-action")),
-                theme::faint().into(),
+                if dark { theme::faint() } else { theme::text() }.into(),
                 "neutral verb in dark={dark}"
             );
         }
