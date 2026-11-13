@@ -1204,3 +1204,24 @@ fn a_compaction_request_shows_its_compaction_not_a_discard() {
     );
     assert_eq!(t.state.queue(), []);
 }
+
+#[test]
+fn a_compaction_request_that_never_ran_is_a_discard() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-18T12:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T12:00:00Z","type":"input","input":{"id":"c","mode":"queue","compact":true}}"#,
+        r#"{"seq":3,"time":"2026-10-18T12:00:00Z","type":"discard","discard":{"input":"c","reason":"the server restarted before this input ran"}}"#,
+    ]));
+    let notes: Vec<_> = t
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Note(note) => Some(note),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(notes[..], [Note::Discard { text, .. }] if text == "/compact"),
+        "{notes:?}"
+    );
+}

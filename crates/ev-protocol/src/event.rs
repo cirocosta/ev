@@ -2433,6 +2433,11 @@ pub const MAX_PLAN_BYTES: usize = 256 * 1024;
 /// The most text an input may carry, which a client can refuse before sending.
 pub const MAX_INPUT_TEXT: usize = 1 << 20;
 pub const IMPLEMENT_PLAN_TEXT: &str = "Implement the saved plan.";
+/// The reason of the `discard` with which a turn retires the compaction
+/// request it carries out. Any other discard of one means it never ran.
+pub const COMPACT_REQUESTED: &str = "compaction requested";
+/// How a compaction request reads where it has no text of its own.
+pub const COMPACT_LABEL: &str = "/compact";
 
 impl Input {
     /// A compaction request is queued and carries nothing else: its turn
