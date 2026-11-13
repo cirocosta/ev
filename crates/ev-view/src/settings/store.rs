@@ -72,6 +72,19 @@ pub fn load(path: PathBuf) -> Result<Snapshot> {
     let bytes = read(&path)?;
     decode(path, bytes)
 }
+
+/// Read only the local preview policy, independently of server-owned settings.
+pub fn preview_limits(path: &Path) -> Result<crate::file_preview::Limits> {
+    let bytes = read(path)?;
+    let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
+    root.get("preview").map_or_else(
+        || Ok(crate::file_preview::Limits::default()),
+        |raw| {
+            object(raw.get().as_bytes()).map_err(|e| format!("Invalid preview settings: {e}"))?;
+            serde_json::from_str(raw.get()).map_err(|e| format!("Invalid preview settings: {e}"))
+        },
+    )
+}
 fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
     let routines = nested(&root)?;
@@ -396,6 +409,48 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir.join("settings.json")
+    }
+    #[test]
+    fn preview_settings_reload_independently_and_preserve_partial_defaults() {
+        let path = fixture();
+        let defaults = crate::file_preview::Limits::default();
+        assert_eq!(preview_limits(&path).unwrap(), defaults);
+        fs::write(
+            &path,
+            br#"{"model":false,"preview":{"max_mermaid_diagrams":3}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preview_limits(&path).unwrap(),
+            crate::file_preview::Limits {
+                max_mermaid_diagrams: 3,
+                ..defaults
+            }
+        );
+        fs::write(
+            &path,
+            br#"{"preview":{"max_mermaid_bytes":32768,"max_mermaid_marks":1000}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preview_limits(&path).unwrap(),
+            crate::file_preview::Limits {
+                max_mermaid_bytes: 32768,
+                max_mermaid_marks: 1000,
+                ..defaults
+            }
+        );
+        for invalid in [
+            "null",
+            "[]",
+            r#"{"max_mermaid_diagrams":-1}"#,
+            r#"{"max_mermaid_bytes":1.5}"#,
+            r#"{"max_mermaid_marks":"100"}"#,
+        ] {
+            fs::write(&path, format!("{{\"preview\":{invalid}}}")).unwrap();
+            assert!(preview_limits(&path).is_err(), "{invalid}");
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
     fn ssh_roundtrip_preserves_unknown_keys_and_detects_conflicts() {

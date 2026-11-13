@@ -197,23 +197,133 @@ fn previews_fifty_mermaid_diagrams() {
     assert!(prepare(&diagram.repeat(50)).is_ok());
     assert_eq!(
         prepare(&diagram.repeat(51)).err(),
-        Some("more than 50 Mermaid diagrams")
+        Some("more than 50 Mermaid diagrams".into())
     );
 }
 
 #[test]
-fn bounds_mermaid_before_shared_parser() {
-    let diagram = "```mermaid\nflowchart LR\nA --> B\n```\n\n";
+fn oversized_mermaid_keeps_the_rest_of_the_document() {
+    let source = format!(
+        "```mermaid\n{}\n```\n\nAfter the large diagram.\n\n```mermaid\nflowchart LR\nA --> B\n```",
+        "é".repeat(9000)
+    );
+    let rendered = blocks(&source);
     assert!(
-        prepare(&format!(
-            "```mermaid\nflowchart LR\n{}\n```",
-            "A --> B;".repeat(100)
-        ))
+        matches!(&rendered[0], Block::Diagram { problem: Some(why), .. } if why.contains("bytes"))
+    );
+    assert!(
+        matches!(&rendered[1], Block::Paragraph(text) if text.text.contains("After the large diagram"))
+    );
+    assert!(matches!(&rendered[2], Block::Diagram { problem: None, .. }));
+}
+
+#[test]
+fn configured_mermaid_limits_apply_before_parsing() {
+    let diagram = "```mermaid\nflowchart LR\nA --> B\n```\n\n";
+    let limits = Limits {
+        max_mermaid_diagrams: 1,
+        ..Limits::default()
+    };
+    assert_eq!(
+        prepare_with_limits(&diagram.repeat(2), limits).err(),
+        Some("more than 1 Mermaid diagrams".into())
+    );
+    assert!(prepare_with_limits(diagram, limits).is_ok());
+    for limits in [
+        Limits {
+            max_mermaid_bytes: 0,
+            ..limits
+        },
+        Limits {
+            max_mermaid_marks: 0,
+            ..limits
+        },
+    ] {
+        let parsed = markdown::parse_document_with_limits(diagram, limits);
+        assert!(
+            matches!(&parsed[0], Block::Diagram { problem: Some(why), .. } if why.contains("showing source"))
+        );
+    }
+    assert!(
+        prepare_with_limits(
+            diagram,
+            Limits {
+                max_mermaid_diagrams: 0,
+                ..limits
+            }
+        )
         .is_err()
     );
-    assert!(prepare(&format!("```mermaid\n{}\n```", "x".repeat(2049))).is_err());
+    // old byte and mark limits no longer reject ordinary design documents.
+    let larger = format!(
+        "```mermaid\nflowchart LR\n{}\n```",
+        "A --> B;\n".repeat(100)
+    );
     assert!(matches!(
-        &blocks(diagram)[0],
+        &blocks(&larger)[0],
+        Block::Diagram { problem: None, .. }
+    ));
+}
+
+#[test]
+fn diagram_source_excerpt_preserves_unicode_and_bounds_rows() {
+    let source = format!("{}é suffix", "x".repeat(8191));
+    assert_eq!(
+        markdown::document::diagram_source(&source),
+        "x".repeat(8191)
+    );
+    let source = "line\n".repeat(200);
+    assert_eq!(
+        markdown::document::diagram_source(&source).lines().count(),
+        128
+    );
+}
+
+#[ev_gui::test]
+fn preview_owns_loading_configured_limits(cx: &mut TestAppContext) {
+    let source = "```mermaid\nflowchart LR\nA --> B\n```\n\n".repeat(2);
+    let preview = cx.new(|cx| {
+        FilePreview::with_origin(
+            source,
+            None,
+            || {
+                Ok(Limits {
+                    max_mermaid_diagrams: 1,
+                    ..Limits::default()
+                })
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(
+            preview.status.as_deref(),
+            Some("Preview unavailable: more than 1 Mermaid diagrams. Use Edit.")
+        );
+        assert_eq!(preview.blocks, []);
+    });
+}
+
+#[test]
+fn configured_large_diagram_has_its_own_budget() {
+    let source = format!(
+        "flowchart LR\nA --> B\n{}",
+        format!("%% {}\n", "comment ".repeat(9)).repeat(300)
+    );
+    assert!(source.len() > 16 * 1024);
+    let limits = Limits {
+        max_mermaid_bytes: 32 * 1024,
+        ..Limits::default()
+    };
+    let prepared = prepare_with_limits(&format!("```mermaid\n{source}```"), limits).unwrap();
+    let mut highlights = syntax::Highlights::new();
+    assert!(matches!(
+        prepared
+            .into_iter()
+            .next()
+            .unwrap()
+            .restore(&mut highlights),
         Block::Diagram { problem: None, .. }
     ));
 }

@@ -146,7 +146,15 @@ pub fn parse(source: &str) -> Vec<Block> {
 
 /// Parses a Markdown document for its preview, where images are blocks
 /// of their own; in messages an image stays its alt text, in its line.
+#[cfg(test)]
 pub(crate) fn parse_document(source: &str) -> Vec<Block> {
+    parse_document_with_limits(source, crate::file_preview::Limits::default())
+}
+
+pub(crate) fn parse_document_with_limits(
+    source: &str,
+    limits: crate::file_preview::Limits,
+) -> Vec<Block> {
     let (metadata, body) = frontmatter::split(source).map_or((None, source), |(yaml, body)| {
         (Some(frontmatter::parse(yaml)), body)
     });
@@ -154,6 +162,7 @@ pub(crate) fn parse_document(source: &str) -> Vec<Block> {
         body,
         Builder {
             images: true,
+            diagram_limits: Some(limits),
             ..Builder::default()
         },
     );
@@ -430,6 +439,7 @@ fn take_inline(draft: &mut Option<Draft>, spare: &mut String) -> Option<Inline> 
 
 #[derive(Default)]
 struct Builder {
+    diagram_limits: Option<crate::file_preview::Limits>,
     frames: Vec<Frame>,
     inline: Option<Draft>,
     /// The text buffer of the last finished draft, which the next reuses.
@@ -615,7 +625,10 @@ impl Builder {
                     }
                     if language.eq_ignore_ascii_case("mermaid") && self.fence_closed {
                         let hash = diagram::hash(&text);
-                        let problem = diagram::check(&text, hash).err();
+                        let problem = self
+                            .diagram_limits
+                            .and_then(|limits| limits.diagram_problem(&text))
+                            .or_else(|| diagram::check(&text, hash).err());
                         self.push(Block::Diagram {
                             source: text,
                             hash,
@@ -1108,8 +1121,14 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .flex_col()
             .gap_1()
             .child(div().flex().child(diagram_source(diagrams, |diagrams| {
-                code_block(&SharedString::new(source.as_str()), diagrams, None).into_any_element()
+                code_block(
+                    &SharedString::new(shown_diagram_source(source, diagrams)),
+                    diagrams,
+                    None,
+                )
+                .into_any_element()
             })))
+            .children(source_notice(source, diagrams))
             .child(
                 div()
                     .text_xs()
@@ -1222,6 +1241,23 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
     .into_any_element()
 }
 
+fn shown_diagram_source<'a>(source: &'a str, diagrams: &Diagrams) -> &'a str {
+    if diagrams.document {
+        document::diagram_source(source)
+    } else {
+        source.trim_end()
+    }
+}
+
+fn source_notice(source: &str, diagrams: &Diagrams) -> Option<ev_gui::Div> {
+    (shown_diagram_source(source, diagrams).len() < source.trim_end().len()).then(|| {
+        div()
+            .text_xs()
+            .text_color(theme::faint())
+            .child(document::SOURCE_NOTICE)
+    })
+}
+
 fn visual_panel(
     source: &str,
     hash: u64,
@@ -1261,8 +1297,18 @@ fn visual_panel(
             .line_height(ev_gui::relative(1.5))
             .text_color(theme::code())
             .child(diagram_source(diagrams, |diagrams| {
-                selectable_text(source.trim_end(), diagrams, None)
+                let shown = if label == "mermaid" {
+                    shown_diagram_source(source, diagrams)
+                } else {
+                    source.trim_end()
+                };
+                selectable_text(shown, diagrams, None)
             }))
+            .children(
+                (label == "mermaid")
+                    .then(|| source_notice(source, diagrams))
+                    .flatten(),
+            )
             .into_any_element()
     } else {
         visual()

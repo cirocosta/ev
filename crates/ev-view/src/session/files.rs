@@ -684,7 +684,17 @@ impl SessionView {
                     skill: target.skill.clone(),
                     path: target.path.clone(),
                 });
-            self.files.rendered = Some(cx.new(|cx| FilePreview::with_origin(text, origin, cx)));
+            self.files.rendered = Some(cx.new(|cx| {
+                FilePreview::with_origin(
+                    text,
+                    origin,
+                    || {
+                        let path = crate::settings::store::path()?;
+                        crate::settings::store::preview_limits(&path)
+                    },
+                    cx,
+                )
+            }));
         }
     }
 

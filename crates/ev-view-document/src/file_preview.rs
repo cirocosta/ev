@@ -14,6 +14,7 @@ use crate::{
 
 mod anchors;
 mod find;
+mod limits;
 mod modal;
 #[cfg(feature = "perf")]
 pub mod perf;
@@ -21,6 +22,7 @@ mod prepared;
 mod resources;
 mod syntax;
 mod web;
+pub use limits::Limits;
 pub use resources::Origin;
 #[cfg(test)]
 mod tests;
@@ -55,14 +57,19 @@ pub struct FilePreview {
 impl FilePreview {
     #[cfg(any(test, feature = "perf"))]
     pub fn new(content: String, cx: &mut Context<Self>) -> Self {
-        Self::with_origin(content, None, cx)
+        Self::with_origin(content, None, || Ok(Limits::default()), cx)
     }
 
-    pub fn with_origin(content: String, origin: Option<Origin>, cx: &mut Context<Self>) -> Self {
+    pub fn with_origin(
+        content: String,
+        origin: Option<Origin>,
+        load_limits: impl FnOnce() -> Result<Limits, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let parsing = cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
-                .spawn(async move { prepare(&content) })
+                .spawn(async move { prepare_with_limits(&content, load_limits()?) })
                 .await;
             let _ = this.update(cx, |preview, cx| {
                 match parsed {
@@ -382,9 +389,14 @@ const MAX_BYTES: usize = 256 * 1024;
 const MAX_LINES: usize = 4000;
 const MAX_DEPTH: usize = 32;
 
-fn prepare(source: &str) -> Result<Vec<prepared::Prepared>, &'static str> {
-    preflight(source)?;
-    let blocks = markdown::parse_document(source);
+#[cfg(any(test, feature = "perf"))]
+fn prepare(source: &str) -> Result<Vec<prepared::Prepared>, String> {
+    prepare_with_limits(source, Limits::default())
+}
+
+fn prepare_with_limits(source: &str, limits: Limits) -> Result<Vec<prepared::Prepared>, String> {
+    preflight(source, limits)?;
+    let blocks = markdown::parse_document_with_limits(source, limits);
     blocks
         .iter()
         .try_for_each(|block| complexity(block, 0).map(|_| ()))?;
@@ -392,12 +404,12 @@ fn prepare(source: &str) -> Result<Vec<prepared::Prepared>, &'static str> {
 }
 
 /// Reject pathological indentation and quote chains before invoking the parser.
-fn preflight(source: &str) -> Result<(), &'static str> {
+fn preflight(source: &str, limits: Limits) -> Result<(), String> {
     if source.len() > MAX_BYTES {
-        return Err("document exceeds 256 KiB");
+        return Err("document exceeds 256 KiB".into());
     }
     if source.lines().count() > MAX_LINES {
-        return Err("document exceeds 4000 lines");
+        return Err("document exceeds 4000 lines".into());
     }
     let body = markdown::frontmatter::split(source).map_or(source, |(_, body)| body);
     for line in body.lines() {
@@ -412,19 +424,16 @@ fn preflight(source: &str) -> Result<(), &'static str> {
             }
         }
         if quotes > MAX_DEPTH || indent > MAX_DEPTH * 2 {
-            return Err("nesting exceeds preview limits");
+            return Err("nesting exceeds preview limits".into());
         }
     }
-    event_limits(body)
+    event_limits(body, limits)
 }
 
 /// Count parser events before the shared builder can parse a Mermaid fence.
-fn event_limits(source: &str) -> Result<(), &'static str> {
+fn event_limits(source: &str, limits: Limits) -> Result<(), String> {
     let mut depth = 0;
     let mut diagrams = 0;
-    let mut mermaid = false;
-    let mut diagram_bytes = 0;
-    let mut diagram_marks = 0;
     for event in Parser::new_ext(
         source,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
@@ -433,36 +442,26 @@ fn event_limits(source: &str) -> Result<(), &'static str> {
             Event::Start(tag) => {
                 depth += 1;
                 if depth > MAX_DEPTH {
-                    return Err("nesting exceeds 32 levels");
+                    return Err("nesting exceeds 32 levels".into());
                 }
                 if let Tag::CodeBlock(CodeBlockKind::Fenced(info)) = tag {
-                    mermaid = info
+                    let mermaid = info
                         .split_whitespace()
                         .next()
                         .is_some_and(|s| s.eq_ignore_ascii_case("mermaid"));
                     if mermaid {
                         diagrams += 1;
-                        diagram_bytes = 0;
-                        diagram_marks = 0;
-                        if diagrams > 50 {
-                            return Err("more than 50 Mermaid diagrams");
+                        if diagrams > limits.max_mermaid_diagrams {
+                            return Err(format!(
+                                "more than {} Mermaid diagrams",
+                                limits.max_mermaid_diagrams
+                            ));
                         }
                     }
                 }
             }
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
-                mermaid = false;
-            }
-            Event::Text(text) if mermaid => {
-                diagram_bytes += text.len();
-                diagram_marks += text
-                    .chars()
-                    .filter(|c| matches!(c, '\n' | ';' | '-' | '[' | '(' | '{'))
-                    .count();
-                if diagram_bytes > 2048 || diagram_marks > 96 {
-                    return Err("Mermaid diagram exceeds preview complexity limits");
-                }
             }
             _ => {}
         }
@@ -476,8 +475,8 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         return Err("nesting exceeds 32 levels");
     }
     let size = match block {
-        // YAML and its source excerpt have independent parser and row budgets.
-        Block::Frontmatter(_) => 0,
+        // these have independent parser budgets and bounded source excerpts.
+        Block::Frontmatter(_) | Block::Diagram { .. } => 0,
         Block::List { items, .. } => {
             if items.len() > 128 {
                 return Err("list exceeds 128 items");
@@ -500,7 +499,6 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         }
         Block::Paragraph(text) | Block::Heading(_, text) => text.text.len() + text.spans.len() * 16,
         Block::Code { text, .. } => text.len(),
-        Block::Diagram { source, .. } => source.len(),
         Block::Svg { source, .. } => source.len(),
         Block::Image { source, alt, .. } => source.len() + alt.len(),
         Block::Rule => 1,

@@ -13,6 +13,18 @@ pub const TOP: f32 = 24.;
 pub const BOTTOM: f32 = 40.;
 const SERIF: &str = "IBM Plex Serif";
 
+/// Source views stay cheap even when the reader allows larger diagrams.
+pub fn diagram_source(source: &str) -> &str {
+    let source = &source[..source.floor_char_boundary(8 * 1024)];
+    let end = source
+        .match_indices('\n')
+        .nth(127)
+        .map_or(source.len(), |(at, _)| at);
+    source[..end].trim_end()
+}
+
+pub const SOURCE_NOTICE: &str = "Source excerpt. Use Edit for the complete diagram.";
+
 pub fn measure(block: &Block) -> f32 {
     match block {
         Block::Table { .. } | Block::Diagram { .. } | Block::Svg { .. } => TECHNICAL_MEASURE,
