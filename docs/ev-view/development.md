@@ -80,6 +80,29 @@ Environment variables the viewer reads:
 | `EV_VIEW_DICTATION=0` | Keeps the computer-wide key tap off, for a build you run under a debugger |
 | `EV_VIEW_TRACE` | Turns render tracing on; see [Trace frames](#trace-frames) |
 
+### Read a panic
+
+A panic on any thread appends one record to `$EV_STATE/logs/view.log`
+before the process unwinds or aborts
+([panic_log.rs](../../crates/ev-view/src/panic_log.rs)):
+
+```text
+2026-11-13T21:26:58.853Z thread 'main' panicked at crates/ev-view/src/feed.rs:120:9: the message
+```
+
+The record has the UTC time, the thread's name, the source location, and
+the message. Start the viewer with `RUST_BACKTRACE=1` and the backtrace
+follows the record. A panic inside a window callback leaves two records:
+its own, then `panic in a function that cannot unwind`, which is the
+abort. The first one names the line.
+
+A viewer that `ev view` starts for a window also appends its stderr to
+this file. A viewer started any other way keeps the stderr it was given,
+which is `/dev/null` under Finder; the record is then all there is.
+
+When the viewer starts and finds the log larger than 1 MiB, it renames it
+to `view.log.1`, replacing the one before. It checks at no other time.
+
 ## Tests
 
 ```sh
