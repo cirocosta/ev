@@ -1385,7 +1385,8 @@ fn misspelled(words: &[String]) -> Option<String> {
         [word] => near_command(word),
         // the usual form of the commands that take a session.
         [word, id] if id == "last" || id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            near_command(word).filter(|command| matches!(*command, "close" | "resume" | "pod"))
+            near_command(word)
+                .filter(|command| matches!(*command, "close" | "resume" | "pod" | "show"))
         }
         _ => None,
     }?;
@@ -1451,6 +1452,7 @@ mod prompt_tests {
             ("clsoe", "close"),
             ("resmue", "resume"),
             ("mpc", "mcp"),
+            ("shwo", "show"),
             ("volumes", "volumes"),
         ] {
             assert_eq!(near_command(word), Some(command), "{word}");
@@ -1492,6 +1494,10 @@ mod prompt_tests {
             "versión",
             "stöp",
             "post",
+            "how",
+            "shows",
+            "shown",
+            "shadow",
         ] {
             assert_eq!(near_command(word), None, "{word}");
         }

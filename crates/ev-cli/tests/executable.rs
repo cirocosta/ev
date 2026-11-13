@@ -288,6 +288,7 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         (&["--model", "m", "session"], "did you mean ev sessions?"),
         (&["clsoe", "abc123"], "did you mean ev close?"),
         (&["resmue", "last"], "did you mean ev resume?"),
+        (&["shwo", "abc123"], "did you mean ev show?"),
         // run reads the command from the first argument only.
         (&["--cwd", "/tmp", "sessions"], "flags go after the command"),
         (
