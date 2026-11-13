@@ -441,6 +441,85 @@ fn a_wait_left_open_by_a_restart_says_how_to_wait_again() {
 }
 
 #[test]
+fn children_of_a_read_only_session_are_read_only_here_and_on_another_machine() {
+    let directory = std::env::temp_dir().join(format!("ev-read-only-children-{}", new_id()));
+    fs::create_dir(&directory).unwrap();
+    let router = Arc::new(Router::default());
+    let machines = Arc::new(Machines::default());
+    let open = |name: &'static str| {
+        let root = directory.join(name);
+        fs::create_dir(&root).unwrap();
+        let mut config = config(&root, router.clone());
+        config.machine = Some(Arc::new(move || name.into()));
+        config.remote_children = Some(machines.clone());
+        let manager = Manager::open(config).unwrap();
+        lock(&machines.0).insert(name.into(), manager.clone());
+        manager
+    };
+    let near = open("near");
+    let far = open("far");
+    let script = |model: &str| lock(&router.0).entry(model.into()).or_default().clone();
+    let parent = near
+        .create(
+            &new_id(),
+            directory.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "reviewer".into(),
+                permissions: "read-only".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    // a task cannot ask for more: the tool takes no permissions.
+    let start = |model: &str, machine: &str| ToolCall {
+        id: model.into(),
+        name: "subagent".into(),
+        arguments: json!({"task":"write the file","cwd":directory,"provider":"test","model":model,"machine":machine,"permissions":"full-access"}),
+    };
+    script("reviewer").reply(Message {
+        role: "assistant".into(),
+        tool_calls: vec![start("remote", "far"), start("local", "")],
+        ..Message::default()
+    });
+    for model in ["remote", "local"] {
+        script(model).reply(call(
+            "write",
+            "write_file",
+            json!({"path":format!("written-by-{model}"),"content":"x"}),
+        ));
+    }
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| {
+        let owner = lock(&parent.inner);
+        let delegations = &owner.state.view.delegations;
+        delegations.len() == 2 && delegations.iter().all(|d| d.delivered)
+    });
+    for delegation in &lock(&parent.inner).state.view.delegations {
+        assert_eq!(delegation.permissions, "read-only");
+    }
+    for (model, manager) in [("remote", &far), ("local", &near)] {
+        let child = manager.get(&child_of(&parent, model)).unwrap();
+        let events = child.events();
+        assert_eq!(
+            events[0]["session"]["settings"]["permissions"], "read-only",
+            "{model}"
+        );
+        let refused = result_of(&child, "write");
+        assert_eq!(refused["failed"], true, "{model}: {refused}");
+        assert!(text(&refused, "text").contains("read-only"), "{refused}");
+        assert!(!events.iter().any(|e| text(e, "type") == "approval"));
+        assert!(!directory.join(format!("written-by-{model}")).exists());
+    }
+    lock(&machines.0).clear();
+    far.shutdown().unwrap();
+    near.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn a_wait_names_a_remote_child_that_finishes_first() {
     let directory = std::env::temp_dir().join(format!("ev-remote-wait-{}", new_id()));
     fs::create_dir(&directory).unwrap();
