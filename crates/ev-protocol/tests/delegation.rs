@@ -246,6 +246,23 @@ fn result_text_matches_go_delegation_text() {
         )
     );
     assert!(d.is_result_text(&d.result_text()));
+    // a failed turn's error ends the report, so its delivery keeps the
+    // end too: here 7169 bytes, then the last 1023, cut between characters.
+    d.status = "error".into();
+    d.text = format!("a{}\n\nprovider disconnected", "é".repeat(5000));
+    assert_eq!(
+        d.result_text(),
+        format!(
+            "Subagent c1 on xps (error):\na{}\n[1832 bytes omitted]\n{}\n\nprovider disconnected\n\n[report clipped: 8192 of 10024 bytes delivered; the full report is the final answer of session c1: read it with the session tools]",
+            "é".repeat(3584),
+            "é".repeat(500)
+        )
+    );
+    assert!(d.is_result_text(&d.result_text()));
+    // the same report of a child that ended `done` is not that delivery.
+    let failed = d.result_text().replace("(error)", "(done)");
+    d.status = "done".into();
+    assert!(!d.is_result_text(&failed));
 }
 
 /// A delivery of `child`'s result with `report` for its body.

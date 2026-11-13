@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 /// A point in time as the server writes it: RFC 3339 with an offset.
@@ -1699,6 +1700,9 @@ const DELEGATION_HERE: &str = "this machine";
 /// its outcome, and bounds ten results at 80 KiB of the parent's context
 /// where the stored cap of 64 KiB each allows 640 KiB.
 pub const DELEGATION_REPORT_BOUND: usize = 8 << 10;
+/// How much of that bound holds the end of a report whose child did not
+/// end `done`: the error that ended its turn is the last thing in it.
+const DELEGATION_REPORT_TAIL: usize = 1 << 10;
 /// What follows the status of a paused delegation in its call's result.
 const DELEGATION_PAUSED: &str = " (paused)";
 
@@ -1718,30 +1722,49 @@ impl DelegationState {
         }
     }
 
-    /// The part of the report a delivery carries, and the line that says
-    /// what it left out: empty for a report within the bound.
+    /// The start of the report that a delivery carries, and what follows
+    /// it: nothing for a report within the bound, else the line that says
+    /// what was left out, after the end of the report of a child that did
+    /// not end `done`.
     fn delivered_report(&self) -> (&str, String) {
-        if self.text.len() <= DELEGATION_REPORT_BOUND {
-            return (&self.text, String::new());
+        let report = self.text.as_str();
+        if report.len() <= DELEGATION_REPORT_BOUND {
+            return (report, String::new());
         }
-        let head = &self.text[..self.text.floor_char_boundary(DELEGATION_REPORT_BOUND)];
+        let tail = if self.status == TURN_DONE {
+            report.len()
+        } else {
+            report.ceil_char_boundary(report.len() - DELEGATION_REPORT_TAIL)
+        };
+        let kept = DELEGATION_REPORT_BOUND - (report.len() - tail);
+        let head = &report[..report.floor_char_boundary(kept)];
+        let mut rest = String::new();
+        if tail < report.len() {
+            let _ = write!(
+                rest,
+                "\n[{} bytes omitted]\n{}",
+                tail - head.len(),
+                &report[tail..]
+            );
+        }
         // the child's journal keeps the report, so its id is the handle.
-        let notice = format!(
+        let _ = write!(
+            rest,
             "\n\n[report clipped: {} of {} bytes delivered; the full report is the final answer of session {}: read it with the session tools]",
-            head.len(),
-            self.text.len(),
+            head.len() + report.len() - tail,
+            report.len(),
             self.child
         );
-        (head, notice)
+        (head, rest)
     }
 
     /// The result the server delivers to the model: who ran the child and
     /// how it ended, then its report, clipped to
     /// [`DELEGATION_REPORT_BOUND`].
     pub fn result_text(&self) -> String {
-        let (report, notice) = self.delivered_report();
+        let (report, rest) = self.delivered_report();
         format!(
-            "Subagent {} on {} ({}):\n{report}{notice}",
+            "Subagent {} on {} ({}):\n{report}{rest}",
             self.child,
             self.machine_name(),
             self.status
@@ -1767,8 +1790,8 @@ impl DelegationState {
         if rest == self.text {
             return true;
         }
-        let (report, notice) = self.delivered_report();
-        !notice.is_empty() && rest.strip_prefix(report) == Some(notice.as_str())
+        let (report, clipped) = self.delivered_report();
+        !clipped.is_empty() && rest.strip_prefix(report) == Some(clipped.as_str())
     }
 
     /// The result its spawning call shows: the status, marked when the

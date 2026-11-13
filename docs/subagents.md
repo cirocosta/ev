@@ -64,12 +64,16 @@ cut ends with one line:
 [report clipped: 8192 of 44167 bytes delivered; the full report is the final answer of session ID: read it with the session tools]
 ```
 
+The report of a child that did not end `done` closes with the error
+that ended its turn. Its message keeps the last 1 KiB of the report as
+well, after a line `[N bytes omitted]`, within the same 8 KiB.
+
 The child's ID is the handle: the child's journal keeps its whole
-answer, and no other copy is stored. The parent can read that session
-with `session_read`, which returns at most 4 KiB of one record: the
-start and the end of a longer answer. A child is told to lead its report
-with the outcome, decisions, blockers, and verification. A report of
-8 KiB or less arrives whole.
+answer, and the cut adds no other store. The parent can read that
+session with `session_read`, which returns at most 4 KiB of one record:
+the start and the end of a longer answer. A child is told to lead its
+report with the outcome, decisions, blockers, and verification. A report
+of 8 KiB or less arrives whole.
 
 | Status | Meaning |
 | --- | --- |
