@@ -433,6 +433,37 @@ fn recall_includes_changed_and_forgotten_facts_beyond_budget() {
     assert_eq!(recalled.forgotten, vec![b.id]);
 }
 #[test]
+fn a_query_with_no_searchable_word_is_refused_and_an_empty_one_lists() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    for text in [
+        "CI runs the workspace tests on every push",
+        "Provider replay is scoped to model identity",
+    ] {
+        store
+            .add(draft("machine", text), FactSource::default(), false)
+            .unwrap();
+    }
+    // short and common words are not indexed, so these match nothing; an
+    // answer of the newest facts would read as matches.
+    for query in ["CI", " go ", "the and for", "?!"] {
+        let Err(Error::Invalid(message)) = store.search("machine", "", query, 20) else {
+            panic!("query {query:?} was not refused");
+        };
+        assert!(
+            message.contains(&format!("{:?}", query.trim())),
+            "{message}"
+        );
+        assert!(message.contains("leave query empty to list"), "{message}");
+    }
+    for query in ["", "  "] {
+        assert_eq!(store.search("machine", "", query, 20).unwrap().len(), 2);
+    }
+    let found = store.search("machine", "", "CI replay", 20).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].text.starts_with("Provider replay"));
+}
+#[test]
 fn writer_lock_and_symlinked_log_are_rejected() {
     use std::os::unix::fs::symlink;
     let directory = private_temp().unwrap();

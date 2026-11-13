@@ -382,11 +382,14 @@ impl Session {
         source: FactSource,
     ) -> Result<Value> {
         match action {
-            "search" => Ok(json!(memory::search(
-                &self.memory_facts(false),
-                text(&call.arguments, "query"),
-                21
-            ))),
+            "search" => Ok(json!(
+                memory::search(
+                    &self.memory_facts(false),
+                    text(&call.arguments, "query"),
+                    21
+                )
+                .map_err(dirty_as_invalid)?
+            )),
             "add" => {
                 let draft = Draft {
                     level: "session".into(),
