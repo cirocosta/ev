@@ -71,6 +71,16 @@ enum Tab {
     Defaults,
     Shortcuts,
 }
+impl Tab {
+    fn control(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Providers => 1,
+            Self::Defaults => 2,
+            Self::Shortcuts => 3,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CloseIntent {
     Settings,
@@ -231,7 +241,7 @@ impl Settings {
         if self.tab == Tab::Shortcuts {
             self.shortcuts.update(cx, |p, cx| p.focus(window, cx));
         } else {
-            window.focus(&self.controls[0]);
+            window.focus(&self.controls[self.tab.control()]);
         }
     }
     pub fn deactivate(&mut self, cx: &mut Context<Self>) {
@@ -251,7 +261,7 @@ impl Settings {
         }
         self.tab = tab;
         self.sync_workers(cx);
-        window.focus(&self.controls[0]);
+        window.focus(&self.controls[self.tab.control()]);
         cx.notify();
     }
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -453,8 +463,8 @@ impl Settings {
     }
     fn traverse(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == Tab::General && !self.confirming {
-            let mut handles: Vec<_> = self.controls[..8].to_vec();
-            handles.insert(6, self.controls[10].clone());
+            let mut handles: Vec<_> = self.controls[..6].to_vec();
+            handles.push(self.controls[10].clone());
             if !self.busy && self.snapshot.is_some() {
                 handles.push(self.workers_toggle.clone());
                 if self.workers_open {
@@ -465,6 +475,7 @@ impl Settings {
                     handles.push(self.worker_add.clone());
                 }
             }
+            handles.extend([self.controls[7].clone(), self.controls[6].clone()]);
             let at = handles
                 .iter()
                 .position(|h| h.is_focused(window))
@@ -503,7 +514,7 @@ impl Settings {
         let ids: Vec<usize> = if self.confirming {
             vec![8, 9]
         } else if self.tab == Tab::General {
-            vec![0, 1, 2, 3, 4, 5, 10, 6, 7]
+            vec![0, 1, 2, 3, 4, 5, 10, 7, 6]
         } else {
             vec![0, 1, 2, 3, 4]
         };
@@ -546,15 +557,15 @@ impl Settings {
                     this.activate(id, window, cx);
                 }
             }))
-            .child(label.to_string())
+            .when(!label.is_empty(), |s| s.child(label.to_string()))
     }
 }
 // one width and gutter keep every section aligned, including its fixed footer.
-fn content_column() -> ev_gui::Div {
+pub(crate) fn content_column() -> ev_gui::Div {
     div().w_full().max_w(px(928.)).mx_auto().px_6()
 }
 
-fn section_title(title: &str) -> ev_gui::Div {
+pub(crate) fn section_title(title: &str) -> ev_gui::Div {
     div()
         .text_size(px(14.))
         .font_weight(ev_gui::FontWeight::SEMIBOLD)
@@ -592,17 +603,35 @@ impl Settings {
                     ),
             )
             .child(
-                self.button(id, if on { "On" } else { "Off" }, self.editable(), cx)
+                self.button(id, "", self.editable(), cx)
                     .flex_shrink_0()
-                    .min_w(px(64.))
-                    .text_center()
-                    .bg(if on {
-                        theme::selected()
-                    } else {
-                        theme::ground()
-                    })
-                    .text_color(if on { theme::accent() } else { theme::muted() })
-                    .border_color(theme::border()),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::muted())
+                            .child(if on { "On" } else { "Off" }),
+                    )
+                    .child(
+                        div()
+                            .w(px(34.))
+                            .h(px(20.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .bg(if on {
+                                theme::accent()
+                            } else {
+                                theme::selected()
+                            })
+                            .when(on, ev_gui::Styled::justify_end)
+                            .child(div().size(px(14.)).rounded_full().bg(theme::ground())),
+                    ),
             )
     }
 
@@ -629,29 +658,10 @@ impl Settings {
     }
 }
 
-impl Render for Settings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Settings {
+    fn navigation(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         use crate::icons::{Icon, icon};
-        theme::set_appearance(window.appearance());
-        let (title, description) = match self.tab {
-            Tab::General => (
-                "General",
-                "Make ev feel at home. These preferences belong to this viewer.",
-            ),
-            Tab::Providers => (
-                "Providers",
-                "Manage model connections and authentication on each machine.",
-            ),
-            Tab::Defaults => (
-                "Defaults",
-                "Choose the models and behavior used for new work.",
-            ),
-            Tab::Shortcuts => (
-                "Keyboard shortcuts",
-                "Make common actions your own. Shortcuts apply to this viewer.",
-            ),
-        };
-        let rail = div()
+        div()
             .w(px(200.))
             .h_full()
             .flex_shrink_0()
@@ -677,7 +687,7 @@ impl Render for Settings {
                     (0, "General", Tab::General, Icon::ListChecks),
                     (1, "Providers", Tab::Providers, Icon::Plug),
                     (2, "Defaults", Tab::Defaults, Icon::CircleDot),
-                    (3, "Shortcuts", Tab::Shortcuts, Icon::Square),
+                    (3, "Shortcuts", Tab::Shortcuts, Icon::Keyboard),
                 ]
                 .into_iter()
                 .map(|(id, label, tab, glyph)| {
@@ -718,10 +728,34 @@ impl Render for Settings {
                 .text_color(theme::muted())
                 .mb_3(),
             )
-            .pb_4();
+            .pb_4()
+    }
+}
+
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::set_appearance(window.appearance());
+        let (title, description) = match self.tab {
+            Tab::General => (
+                "General",
+                "Notifications, dictation, and remote workers for this viewer.",
+            ),
+            Tab::Providers => (
+                "Providers",
+                "Manage model connections and authentication on each machine.",
+            ),
+            Tab::Defaults => (
+                "Defaults",
+                "Choose the models and behavior used for new work.",
+            ),
+            Tab::Shortcuts => (
+                "Keyboard shortcuts",
+                "Customize the keys for common actions in this viewer.",
+            ),
+        };
         div().size_full().flex().font_family(theme::SANS).text_size(px(13.))
             .bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
-            .child(rail)
+            .child(self.navigation(cx))
             .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                 .child(content_column().pt_8().pb_8().flex_shrink_0()
                     .child(div().text_size(px(24.)).font_weight(ev_gui::FontWeight::SEMIBOLD).child(title))
@@ -740,6 +774,23 @@ impl Render for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[ev_gui::test]
+    fn general_tab_order_follows_preferences_workers_and_footer(cx: &mut ev_gui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(Settings::embedded);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&view.read(cx).controls[5]));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[10].is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).workers_toggle.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[7].is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[6].is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[7].is_focused(window)));
+    }
+
     #[ev_gui::test]
     fn notification_edits_survive_tabs_and_guard_quit(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);

@@ -99,6 +99,7 @@ icons! {
     AudioLines => "audio-lines",
     Trash => "trash-2",
     Plug => "plug",
+    Keyboard => "keyboard",
 }
 
 impl Icon {
