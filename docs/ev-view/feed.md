@@ -57,6 +57,11 @@ and images.
 
 ## Tool calls
 
+Neutral verbs are darker than their targets in both appearances. Light
+mode uses the text color for verbs; dark mode uses faint ink. Commands,
+paths, and other targets use muted ink. Outcome colors, links, and diff
+colors remain distinct.
+
 A tool call is one line: a chevron, an icon, a verb, and a hint such as
 the command or file path. The verb follows the outcome. For `edit_file`
 it reads **Editing** while the call runs, **Edited** when it succeeds,

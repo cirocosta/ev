@@ -76,8 +76,10 @@ failing test results that a real session opens by default. The row at the
 top of the view stays in place across the switch. You can still open or
 close any single row by clicking it.
 
-Feed rows use muted ink for targets, faint ink for neutral verbs, path
-directories and chrome, and outcome colors for failures, links and diffs.
+Feed rows keep neutral verbs darker than their muted targets in both
+appearances: text ink in light mode, faint ink in dark mode. Path
+directories and chrome use faint ink; failures, links and diffs retain
+their outcome colors.
 A failed row keeps its target muted.
 
 Selecting a scenario builds a new view, so the scroll position and any

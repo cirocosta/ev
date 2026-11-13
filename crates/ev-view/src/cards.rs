@@ -524,10 +524,14 @@ fn verb(tool: &ToolCallItem) -> SharedString {
     tools::call_verb(&tool.call, tool.result.as_ref()).into()
 }
 
-/// Neutral actions recede behind their targets; outcomes retain their color.
+/// Neutral verbs stay darker than their targets in both palettes.
 pub(crate) fn action_color(color: ev_gui::Rgba) -> ev_gui::Rgba {
-    if color == theme::text() || color == theme::muted() {
-        theme::faint()
+    if color == theme::text() || color == theme::muted() || color == theme::faint() {
+        if theme::is_dark() {
+            theme::faint()
+        } else {
+            theme::text()
+        }
     } else {
         color
     }
