@@ -6,8 +6,8 @@ use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    COMPACT_LABEL, Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript,
-    Turn,
+    COMPACT_LABEL, Entry, Event, Item, Note, State, TYPE_LIVE, TYPE_TURN_START, ToolCallItem,
+    Transcript, Turn,
 };
 use serde::Serialize;
 
@@ -86,7 +86,7 @@ struct Tool<'a> {
 }
 
 impl<'a> ShownTurn<'a> {
-    fn new(turn: &'a Turn, outcome: &'a Outcome) -> Self {
+    fn new(turn: &'a Turn, outcome: &'a Outcome, state: &State) -> Self {
         let mut input = String::new();
         // the request is retired, never delivered as a message.
         if turn.compact_requested() {
@@ -106,7 +106,7 @@ impl<'a> ShownTurn<'a> {
                 }
                 Item::Tool(tool) => tools.push(Tool {
                     name: &tool.call.name,
-                    status: tool_status(tool, turn.end.is_some()),
+                    status: tool_status(tool, turn.end.is_some(), state),
                 }),
                 _ => {}
             }
@@ -156,7 +156,17 @@ impl<'a> ShownTurn<'a> {
 }
 
 /// How a tool call came out, in a word.
-fn tool_status(tool: &ToolCallItem, ended: bool) -> &'static str {
+fn tool_status(tool: &ToolCallItem, ended: bool, state: &State) -> &'static str {
+    // a subagent's call returns once its child starts; what came of it is
+    // what came of the child, as the transcript's result for it says.
+    let child_runs = tool.child.is_some()
+        && state
+            .delegations
+            .iter()
+            .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
+    if child_runs {
+        return "running";
+    }
     match &tool.result {
         Some(result) if result.skipped => "skipped",
         Some(result) if result.interrupted => "interrupted",
@@ -296,7 +306,7 @@ impl History {
         self.transcript
             .turns()
             .zip(&self.outcomes)
-            .map(|(turn, outcome)| ShownTurn::new(turn, outcome))
+            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state))
     }
 
     /// The turns as plain text, an empty line between two.
