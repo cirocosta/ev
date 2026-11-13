@@ -174,7 +174,15 @@ fn malformed_compaction_requests_are_invalid() {
     steer.mode = "steer".into();
     let mut text = compact_request();
     text.text = "and say hi".into();
-    for request in [steer, text] {
+    let mut implementation = compact_request();
+    implementation.mode = "steer".into();
+    implementation.text = ev_protocol::IMPLEMENT_PLAN_TEXT.into();
+    implementation.implementation = Some(ev_protocol::PlanImplementation {
+        goal: false,
+        version: "v1".into(),
+        content: "# Plan".into(),
+    });
+    for request in [steer, text, implementation] {
         assert_eq!(
             session.submit("client", request).unwrap_err().code,
             ErrorCode::Invalid

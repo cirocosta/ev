@@ -33,9 +33,6 @@ pub(crate) fn refusal(cancel: &AtomicBool) -> &'static str {
     }
 }
 
-/// The reason recorded when a turn retires the compaction request it runs.
-pub(crate) const COMPACT_REQUESTED: &str = "compaction requested";
-
 /// Why a Claude session refuses a compaction request.
 const CLAUDE_COMPACTS: &str =
     "Claude manages its own context, so this session cannot compact on request";
@@ -74,7 +71,7 @@ impl Session {
             opening.push((
                 "discard",
                 "discard",
-                json!({"input":input.id,"reason":COMPACT_REQUESTED}),
+                json!({"input":input.id,"reason":ev_protocol::COMPACT_REQUESTED}),
             ));
             owner.compact_turn = true;
             return self.open_turn(&mut owner, id, opening);
@@ -612,6 +609,9 @@ impl Session {
         let tools = self.toolset();
         tools.begin_turn();
         let _resources = ToolTurn(tools.clone());
+        if compact {
+            return self.compact_on_request(provider.as_ref(), settings, &tools, cancel);
+        }
         let factory = &self.config.provider;
         let adapter = factory
             .store()
@@ -634,9 +634,6 @@ impl Session {
         } else {
             window.saturating_sub(8192.min(window / 4)) * 80 / 100
         };
-        if compact {
-            return self.compact_on_request(provider.as_ref(), settings, &tools, cancel);
-        }
         let mut usage = Usage::default();
         let mut empty = 0;
         let mut commentary = 0;
@@ -806,13 +803,8 @@ impl Session {
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
-        if let Err(error) = self.prepare_context(cancel) {
-            return (usage, Some(error.to_string()));
-        }
-        let query = self.recall_query();
-        if let Err(error) = self.recall(&query, false) {
-            return (usage, Some(error.to_string()));
-        }
+        // no request follows, so skill, plan, and memory context is added
+        // only after the compaction, which would otherwise fold it away.
         let (request, record_end) = self.request_snapshot(settings, Some(tools), None);
         if request.messages.len() < 4 {
             return (
@@ -833,7 +825,7 @@ impl Session {
         if let Err(error) = self.prepare_context(cancel) {
             return (usage, Some(error.to_string()));
         }
-        if let Err(error) = self.recall(&query, true) {
+        if let Err(error) = self.recall(&self.recall_query(), true) {
             return (usage, Some(error.to_string()));
         }
         (usage, None)

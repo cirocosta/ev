@@ -1670,6 +1670,7 @@ impl Session {
         input
             .check_implementation()
             .map_err(SessionError::invalid)?;
+        input.check_compact().map_err(SessionError::invalid)?;
         if input.implementation.is_some() {
             return self.implement_plan(client, &input);
         }
@@ -1691,7 +1692,6 @@ impl Session {
         if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
             return Err(SessionError::invalid("rendered input must fit within 1 MB"));
         }
-        input.check_compact().map_err(SessionError::invalid)?;
         if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
         }
