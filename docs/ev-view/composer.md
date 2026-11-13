@@ -191,16 +191,23 @@ the affected field; Esc closes setup and retains its typed values.
 | Group | Mention | What it adds |
 | --- | --- | --- |
 | **Projects** | `@project:NAME` | The project that organizes the session. It implies no repository. |
-| **Repositories (copies)** | `@repo:NAME` | A copy of a Git repository. |
+| **Repositories (copies)** | `@repo:OWNER/NAME#BRANCH` | A copy of a Git repository. |
 | **Folders (copies)** | `@folder:NAME` | A copy of a folder. |
 | **Directory (in place)** | `@dir:PATH` | An existing directory on the selected machine; the session works in it directly. |
-| **Previous work (closed sessions only)** | `@output:NAME` | The work of a closed session. |
 
 Three buttons under the list add an entry that is not listed yet:
 **Choose folder...** (offered only for the local server),
 **Use existing directory...**, and **Copy Git repository...**, which
 asks for an endpoint, a branch, and optionally a full 40-character
 commit. You can also type a path directly, as in `@dir:~/src/app`.
+
+Repositories used on the selected machine appear in the picker and as
+suggestions in the Repository field. The suggestions use recent session
+inputs, with frequently used repositories first. Selecting one prefills
+its endpoint and last-used branch for confirmation. It never reuses a
+previous session's pinned commit. SSH and HTTPS endpoints remain separate.
+Previous sessions are not searched here; use the session's fork action or
+an archive's **Start from context** for conversation context.
 
 The viewer refuses combinations that cannot work, and keeps your prompt:
 
