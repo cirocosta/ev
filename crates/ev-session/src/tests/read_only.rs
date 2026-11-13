@@ -195,8 +195,17 @@ fn the_tool_gate_refuses_effects_unasked_and_keeps_reads() {
     assert_eq!(read["failed"], false, "{read}");
     assert!(text(&read, "text").contains("before"), "{read}");
     assert_eq!(fixture.result("list")["failed"], false);
-    // the model reads the refusals and the reads in its next request.
-    assert_eq!(script.requests().len(), 2);
+    // the model reads the refusals and the reads in its next request, and
+    // was told the mode before it tried anything.
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0]
+            .instructions
+            .matches("Read-only session:")
+            .count(),
+        1
+    );
     fixture.end();
 }
 
