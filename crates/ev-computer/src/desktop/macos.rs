@@ -156,6 +156,8 @@ impl Mac {
             }
             events
         };
+        // validation admits the field on physical_drag alone.
+        let unverified_drop = request.fields.get("unverified_drop") == Some(&Value::Bool(true));
         let mut button_down = false;
         let mut result = super::sequence::deliver(events, cx, |input, cleanup, cx| {
             self.call(
@@ -164,7 +166,7 @@ impl Mac {
                 } else {
                     "input_event"
                 },
-                payload(input, target, cleanup, button_down),
+                payload(input, target, cleanup, button_down, unverified_drop),
                 cx,
                 true,
             )?;
@@ -180,6 +182,10 @@ impl Mac {
             || action == "physical_scroll"
             || action == "physical_drag")
             .into();
+        if unverified_drop {
+            // nothing checked that the release belonged to the window.
+            result["unverified_drop"] = true.into();
+        }
         Ok(result)
     }
     fn node(value: Value) -> Result<Node> {
@@ -188,11 +194,25 @@ impl Mac {
 }
 /// one helper event. the helper verifies the receiver and the window geometry
 /// only for an event that carries the target id.
-fn payload(input: &crate::Input, target: Option<&Node>, cleanup: bool, held: bool) -> Value {
+fn payload(
+    input: &crate::Input,
+    target: Option<&Node>,
+    cleanup: bool,
+    held: bool,
+    unverified_drop: bool,
+) -> Value {
     // mid-gesture waypoints stay id-less so only the guarded down and the
-    // final up pay for receiver/geometry verification.
-    let waypoint = held && matches!(input.kind.as_str(), "move" | "drag");
-    json!({"id":if cleanup || waypoint {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)})
+    // final up pay for receiver/geometry verification. unverified_drop is
+    // consent to release outside the verified window, so that up goes
+    // id-less too; the down keeps its guard.
+    let unguarded = cleanup
+        || held
+            && match input.kind.as_str() {
+                "move" | "drag" => true,
+                "up" => unverified_drop,
+                _ => false,
+            };
+    json!({"id":if unguarded {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)})
 }
 impl Backend for Mac {
     fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value> {
@@ -292,7 +312,7 @@ mod tests {
     use super::*;
 
     /// the id that each event of a two-waypoint drag carries to the helper.
-    fn ids() -> Vec<Value> {
+    fn ids(unverified_drop: bool) -> Vec<Value> {
         let window = Node {
             id: "w".into(),
             ..Default::default()
@@ -310,7 +330,7 @@ mod tests {
                 kind: kind.into(),
                 ..Default::default()
             };
-            payload(&input, Some(&window), false, held)["id"].clone()
+            payload(&input, Some(&window), false, held, unverified_drop)["id"].clone()
         })
         .collect()
     }
@@ -319,8 +339,18 @@ mod tests {
     fn a_drag_guards_its_down_and_its_drop_but_not_its_waypoints() {
         let id = Value::from("w");
         assert_eq!(
-            ids(),
+            ids(false),
             [id.clone(), id.clone(), Value::Null, Value::Null, id]
+        );
+    }
+
+    #[test]
+    fn unverified_drop_releases_without_the_window_guard() {
+        let id = Value::from("w");
+        // consent covers the release alone: the drag still starts guarded.
+        assert_eq!(
+            ids(true),
+            [id.clone(), id, Value::Null, Value::Null, Value::Null]
         );
     }
 }

@@ -145,6 +145,7 @@ A successful action returns `delivery` and `retry_safe`, described in
 | `cleanup` | Physical actions: `complete` when every button and key that the action pressed was released. |
 | `pointer_moved` | `true` for `physical_click`, `physical_drag`, and `physical_scroll`; `false` for `press` and `physical_type`. |
 | `skipped_waypoints` | `physical_drag`: waypoints that were not delivered while the drag continued. Absent when there are none. |
+| `unverified_drop` | `physical_drag` with `unverified_drop: true`: `true`, because ev released the button without checking that the drop point belongs to the window. Absent otherwise. |
 | `already_satisfied`, `at_boundary` | The action dispatched nothing because the control was already in the requested state. |
 | `released`, `unreleased`, `already_released` | `release_input`: the inputs it released, the held keys it reports but does not release, or a clean probe. |
 
