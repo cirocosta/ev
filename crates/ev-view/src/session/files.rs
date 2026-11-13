@@ -1894,7 +1894,9 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut ev_gui::TestAppContext) {
+    fn inspector_plan_draft_opens_editor_after_planning_ends_with_a_goal(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         let path = ".ev.local/plans/session.md";
         let file = FileContent {
             git_head: None,
@@ -1917,14 +1919,18 @@ mod tests {
                 crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(serde_json::from_value(value).unwrap())))
             }).collect();
             view.apply(events, cx);
+            assert!(view.transcript.state.plan.is_none());
+            view.transcript.state.goal = Some(ev_protocol::Goal::set(&ev_protocol::GoalChange {
+                objective: "Implement the draft".into(), ..Default::default()
+            }, 10));
             view
         });
         cx.simulate_resize(ev_gui::size(ev_gui::px(900.), ev_gui::px(800.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         let link = cx
-            .debug_bounds("planning-document")
-            .expect("Plan mode exposes its known path");
+            .debug_bounds("inspector-plan-draft")
+            .expect("the inspector exposes its known draft without progress steps");
         cx.simulate_click(link.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(worker.join().unwrap().starts_with(

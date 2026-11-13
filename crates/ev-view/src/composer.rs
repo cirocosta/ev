@@ -13,6 +13,42 @@ use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
 use crate::theme;
+use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    Working,
+    Auditing,
+    Verified,
+    Paused,
+    Cleared,
+}
+
+impl Stand {
+    pub fn of(goal: &Goal, running: bool) -> Self {
+        match goal.status.as_str() {
+            GOAL_WORKING | GOAL_AUDITING if !running => Stand::Auditing,
+            GOAL_WORKING | GOAL_AUDITING => Stand::Working,
+            GOAL_VERIFIED => Stand::Verified,
+            GOAL_PAUSED => Stand::Paused,
+            _ => Stand::Cleared,
+        }
+    }
+
+    pub fn active(self) -> bool {
+        matches!(self, Stand::Working | Stand::Auditing)
+    }
+
+    pub(crate) fn look(self) -> (&'static str, ev_gui::Rgba) {
+        match self {
+            Stand::Auditing => ("Jev is checking", theme::faint()),
+            Stand::Working => ("Working", theme::accent()),
+            Stand::Verified => ("Verified", theme::added()),
+            Stand::Paused => ("Paused", theme::attention()),
+            Stand::Cleared => ("Cleared", theme::faint()),
+        }
+    }
+}
 
 /// Presentation derived from the draft and session, never a second mode state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +64,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn of(text: &str, planning: bool, goal: Option<crate::goal::Stand>) -> Self {
+    pub fn of(text: &str, planning: bool, goal: Option<Stand>) -> Self {
         match text.split_whitespace().next() {
             Some("/search") if text == "/search" => Self::Search,
             Some("/fork") if text.starts_with("/fork") => Self::Fork,
             _ if planning => Self::Plan,
-            _ if goal.is_some_and(crate::goal::Stand::active) => Self::Goal,
-            _ if goal == Some(crate::goal::Stand::Paused) => Self::GoalPaused,
+            _ if goal.is_some_and(Stand::active) => Self::Goal,
+            _ if goal == Some(Stand::Paused) => Self::GoalPaused,
             Some("/goal") if text.starts_with("/goal") => Self::Goal,
             Some("/plan")
                 if !text.contains('\n') && (text == "/plan" || text.starts_with("/plan ")) =>
@@ -264,8 +300,6 @@ pub struct Composer<'a> {
     /// A recorded conversation attached to this session's input.
     pub context: Option<AnyElement>,
     pub surface_height: f32,
-    /// Space left for the editor after pinned goal controls and a readable feed.
-    pub input_height: Option<f32>,
     pub closed: bool,
     pub send_disabled: bool,
     /// Opens an empty canvas to draw on, from the pencil in the footer.
@@ -317,15 +351,7 @@ impl Composer<'_> {
         } else {
             pickers(&self.choice, self.initial)
         };
-        // the pinned header already identifies the goal; avoid a duplicate label
-        // wrapping the controls onto another row in a short goal surface.
-        let indicator = destination.or_else(|| {
-            if self.input_height.is_some() && self.surface_height < 600. {
-                None
-            } else {
-                mode.footer_indicator()
-            }
-        });
+        let indicator = destination.or_else(|| mode.footer_indicator());
         metadata(&self.control, settings, hint, draw, actions, indicator)
     }
 
@@ -381,11 +407,11 @@ impl Composer<'_> {
         let field = input_row(
             self.editor,
             mode,
-            self.input_height.unwrap_or(if docked {
+            if docked {
                 (self.surface_height * 0.22).clamp(66., 160.)
             } else {
                 220.
-            }),
+            },
             cx,
         );
         let column = column.children(waiting);
@@ -1114,39 +1140,30 @@ mod tests {
         ] {
             assert_eq!(Mode::of(text, false, None), Mode::Compose, "{text:?}");
             assert_eq!(
-                Mode::of(text, false, Some(crate::goal::Stand::Working)),
+                Mode::of(text, false, Some(Stand::Working)),
                 Mode::Goal,
                 "{text:?}"
             );
             assert_eq!(
-                Mode::of(text, true, Some(crate::goal::Stand::Working)),
+                Mode::of(text, true, Some(Stand::Working)),
                 Mode::Plan,
                 "{text:?}"
             );
         }
         for text in ["/goal", "/goal objective", "/goal\nmultiline objective"] {
-            assert_eq!(
-                Mode::of(text, true, Some(crate::goal::Stand::Working)),
-                Mode::Plan
-            );
+            assert_eq!(Mode::of(text, true, Some(Stand::Working)), Mode::Plan);
         }
         for text in ["/fork", "/fork prompt", "/fork\nprompt", "/fork\tprompt"] {
-            assert_eq!(
-                Mode::of(text, true, Some(crate::goal::Stand::Working)),
-                Mode::Fork
-            );
+            assert_eq!(Mode::of(text, true, Some(Stand::Working)), Mode::Fork);
         }
         for text in ["/plan", "/plan on", "/plan off", "/plan invalid"] {
-            assert_eq!(
-                Mode::of(text, false, Some(crate::goal::Stand::Working)),
-                Mode::Goal
-            );
+            assert_eq!(Mode::of(text, false, Some(Stand::Working)), Mode::Goal);
         }
     }
 
     #[test]
     fn actual_goal_stand_wins_over_command_previews() {
-        use crate::goal::Stand;
+        use Stand;
         for (stand, expected) in [
             (Stand::Working, Mode::Goal),
             (Stand::Auditing, Mode::Goal),
@@ -1209,14 +1226,8 @@ mod tests {
             assert_eq!(parsed, expected, "command classification for {text:?}");
             assert_eq!(Mode::of(text, false, None), parsed, "mode for {text:?}");
             if expected == Mode::Compose {
-                assert_eq!(
-                    Mode::of(text, false, Some(crate::goal::Stand::Working)),
-                    Mode::Goal
-                );
-                assert_eq!(
-                    Mode::of(text, true, Some(crate::goal::Stand::Working)),
-                    Mode::Plan
-                );
+                assert_eq!(Mode::of(text, false, Some(Stand::Working)), Mode::Goal);
+                assert_eq!(Mode::of(text, true, Some(Stand::Working)), Mode::Plan);
             }
         }
     }

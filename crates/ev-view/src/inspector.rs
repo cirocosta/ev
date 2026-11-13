@@ -13,11 +13,12 @@ use ev_protocol::Transcript;
 
 use crate::attention::{self, Status};
 use crate::cards::{self, clickable, row_button};
+use crate::composer::Stand;
 use crate::icons::{self, Icon};
 use crate::session::labelling::SUMMARY;
 use crate::session::{Described, Field, Naming, OpenSession, SessionView, Surface, short};
 use crate::summary::{Activity, Bar, Summary};
-use crate::theme;
+use crate::{markdown, theme};
 
 /// The sections that start folded. The rest read top down: what the
 /// session is for, where it stands and runs, then its plan.
@@ -173,6 +174,8 @@ fn note(text: impl Into<SharedString>) -> AnyElement {
 
 /// What the inspector shows of one session.
 pub struct Details<'a> {
+    pub goal_blocks: &'a [markdown::Block],
+    pub plan_draft: Option<AnyElement>,
     pub transcript: &'a Transcript,
     pub summary: &'a Summary,
     /// The state, first of the session's facts.
@@ -206,24 +209,130 @@ pub(crate) fn goal_objective(transcript: &Transcript) -> Option<&str> {
         .map(|goal| goal.objective.as_str())
 }
 
-/// A formal objective wins over editable purpose metadata.
-fn goal(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
-    if let Some(objective) = goal_objective(d.transcript) {
-        vec![
-            div()
-                .debug_selector(|| "inspector-description".into())
-                .text_color(theme::text())
-                .child(objective.to_string())
-                .into_any_element(),
-        ]
-    } else {
-        metadata(Field::Description, d.description.as_ref(), d.naming, view)
+/// parsed scope follows the goal's identity and content, not its turn status.
+#[derive(Default)]
+pub(crate) struct GoalMarkdown {
+    key: Option<(String, u64, String)>,
+    blocks: Vec<markdown::Block>,
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl GoalMarkdown {
+    pub(crate) fn blocks(&mut self, goal: Option<&ev_protocol::Goal>) -> &[markdown::Block] {
+        let goal = goal.filter(|g| g.status != ev_protocol::GOAL_CLEARED);
+        if let Some(goal) = goal {
+            if !self.key.as_ref().is_some_and(|(id, since, content)| {
+                id == &goal.id && *since == goal.since && content == &goal.objective
+            }) {
+                self.blocks = markdown::parse(&goal.objective);
+                self.key = Some((goal.id.clone(), goal.since, goal.objective.clone()));
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+            }
+        } else {
+            self.key = None;
+            self.blocks.clear();
+        }
+        &self.blocks
     }
+}
+
+/// a formal objective wins over editable purpose metadata.
+fn goal(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
+    let Some(goal) = d
+        .transcript
+        .state
+        .goal
+        .as_ref()
+        .filter(|_| goal_objective(d.transcript).is_some())
+    else {
+        return metadata(Field::Description, d.description.as_ref(), d.naming, view);
+    };
+    let stand = Stand::of(goal, d.transcript.state.turn.is_some());
+    let (word, color) = stand.look();
+    let controls = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .when(stand.active() || stand == Stand::Paused, |row| {
+            let (action, label) = if stand == Stand::Paused {
+                ("resume", "Resume")
+            } else {
+                ("pause", "Pause")
+            };
+            row.child(action_button(action, label, view))
+                .child(action_button("edit", "Edit", view))
+        })
+        .child(action_button("clear", "Clear", view));
+    vec![
+        div()
+            .debug_selector(|| "inspector-goal-status".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .text_color(color)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(word),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("Turn {} of {}", goal.used, goal.budget)),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "inspector-goal-objective".into())
+            .min_w_0()
+            .text_color(theme::text())
+            .child(markdown::render(
+                d.goal_blocks,
+                &markdown::Diagrams::default(),
+            ))
+            .into_any_element(),
+        controls.into_any_element(),
+    ]
+}
+
+pub(crate) fn action_button(
+    action: &'static str,
+    label: &'static str,
+    view: &Entity<SessionView>,
+) -> ev_gui::Stateful<Div> {
+    let view = view.clone();
+    clickable(ElementId::Name(format!("goal/{action}").into()))
+        .debug_selector(move || format!("goal-{action}"))
+        .focusable()
+        .tab_index(0)
+        .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
+        .on_key_down(ev_view_ui::controls::plain_tab_navigation)
+        .h(px(22.))
+        .px_2()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .text_color(theme::muted())
+        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+        .on_click(move |_, window, cx| {
+            view.update(cx, |view, cx| view.goal_action(action, window, cx));
+        })
+        .child(label)
 }
 
 /// The scrollable Details body; the session owns the tab bar and resize edge.
 pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let voice = d.voice.take();
+    let plan_draft = d.plan_draft.take();
     let d = &d;
     let section = Section {
         closed: d.closed,
@@ -270,11 +379,8 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
             )
         }))
         .children(
-            d.transcript
-                .state
-                .plan
-                .as_ref()
-                .map(|plan| section.make("Plan", None, || plan_rows(plan))),
+            (d.transcript.state.plan.is_some() || d.transcript.state.planning.is_some())
+                .then(|| section.make("Plan", None, || planning_rows(d, plan_draft))),
         )
         .child(section.make(
             "Instructions",
@@ -349,6 +455,18 @@ impl Render for Resizing {
     ) -> impl IntoElement {
         ev_gui::Empty
     }
+}
+
+fn planning_rows(d: &Details, draft: Option<AnyElement>) -> Vec<AnyElement> {
+    let mut rows = d
+        .transcript
+        .state
+        .plan
+        .as_ref()
+        .map(plan_rows)
+        .unwrap_or_default();
+    rows.extend(draft);
+    rows
 }
 
 /// The session's latest plan: its title, progress, goal, and steps.
@@ -1218,6 +1336,40 @@ mod tests {
                 assert!(title.unwrap().bottom() <= steps.unwrap().top());
             }
         }
+    }
+
+    #[test]
+    fn goal_markdown_parses_only_changed_scope_and_drops_cleared_goals() {
+        let mut parsed = GoalMarkdown::default();
+        let mut goal = ev_protocol::Goal::set(
+            &ev_protocol::GoalChange {
+                id: "g".into(),
+                objective: "# Scope\n\n- **Requirement**".into(),
+                ..Default::default()
+            },
+            1,
+        );
+        for _ in 0..30 {
+            assert_eq!(parsed.blocks(Some(&goal)).len(), 2);
+        }
+        assert_eq!(parsed.parses, 1);
+        goal.status = ev_protocol::GOAL_PAUSED.into();
+        parsed.blocks(Some(&goal));
+        assert_eq!(parsed.parses, 1, "status changes do not parse scope again");
+        goal.objective = "Revised scope".into();
+        parsed.blocks(Some(&goal));
+        assert_eq!(parsed.parses, 2);
+        goal.id = "replacement".into();
+        parsed.blocks(Some(&goal));
+        assert_eq!(parsed.parses, 3);
+        goal.status = ev_protocol::GOAL_CLEARED.into();
+        assert_eq!(parsed.blocks(Some(&goal)).len(), 0);
+        assert!(parsed.key.is_none());
+        goal.status = ev_protocol::GOAL_WORKING.into();
+        parsed.blocks(Some(&goal));
+        assert_eq!(parsed.parses, 4);
+        assert_eq!(parsed.blocks(None).len(), 0);
+        assert!(parsed.key.is_none());
     }
 
     #[test]

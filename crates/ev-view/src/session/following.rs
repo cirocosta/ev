@@ -548,6 +548,7 @@ impl SessionView {
         self.stream_anchor.set(None);
         self.replayed = false;
         self.markdown.borrow_mut().clear();
+        self.goal_markdown = crate::inspector::GoalMarkdown::default();
         self.answer_texts.borrow_mut().clear();
         self.refs.borrow_mut().clear();
         self.tool_views.clear();

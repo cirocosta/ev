@@ -75,7 +75,7 @@ impl Showcase {
             let mut session = SessionView::showcase(&events, cx);
             session.showcase_expand(self.expanded, cx);
             if index >= 7 {
-                session.workbench_mode(true, cx);
+                session.surface_mode(false, true, cx);
             }
             session
         });
@@ -154,7 +154,7 @@ impl Render for Showcase {
                     .child(div().mt_4().text_xs().text_color(theme::muted()).child("Muted actions and targets, faint directories and chrome. Status, links and diffs keep their colors."))
                     .child(div().mt_3().text_xs().text_color(theme::muted()).child("Coverage: curated feed families, not every protocol event. No media, child replay or live streaming. Goal scenarios include an offline composer.")))
                 .child(div().flex_1().min_w_0().min_h_0().flex().justify_center().px_2()
-                    .child(div().w(px(f32::from(self.width))).max_w_full().min_w_0().h_full().flex().flex_col()
+                    .child(div().w(px(f32::from(self.width) + if self.scenario >= 7 { crate::layout::Panes::inspector_width(cx) } else { 0. })).max_w_full().min_w_0().h_full().flex().flex_col()
                         .debug_selector(|| "showcase-feed".into())
                         .child(if self.scenario >= 7 {
                              self.session.read(cx).measured_surface(self.session.clone().into_any_element(), self.session.downgrade())
@@ -186,6 +186,19 @@ mod tests {
                 cx.update(|window, cx| window.draw(cx).clear());
                 cx.update(|window, cx| window.draw(cx).clear());
                 assert!(cx.debug_bounds("activity-title").is_some());
+                if scenario >= 7 {
+                    let inspector = cx
+                        .debug_bounds("inspector-details")
+                        .expect("goal showcase exposes its inspector");
+                    let feed = cx.debug_bounds("showcase-feed").unwrap();
+                    let composer = cx.debug_bounds("session-composer").unwrap();
+                    assert!(inspector.right() <= feed.right(), "{inspector:?} {feed:?}");
+                    assert!(
+                        composer.right() <= inspector.left(),
+                        "{composer:?} {inspector:?}"
+                    );
+                    assert!(cx.debug_bounds("inspector-goal-status").is_some());
+                }
                 assert!(cx.debug_bounds("showcase-feed").unwrap().size.width > px(0.));
             }
         }
