@@ -1324,7 +1324,7 @@ impl Session {
             )),
         }
     }
-    pub(crate) fn progress(&self, progress: Progress) {
+    fn progress(&self, progress: Progress) {
         match progress {
             Progress::Retry {
                 attempt,

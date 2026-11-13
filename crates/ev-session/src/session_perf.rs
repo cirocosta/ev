@@ -323,13 +323,14 @@ fn bench_server_session_append() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// One reasoning segment as a provider streams it: small deltas back to
-/// back, then the end of the segment.
+/// One reasoning segment as a provider streams it: small deltas at 50 a
+/// second on a scripted clock, then the end of the segment.
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_session_thinking() {
     const DELTAS: u64 = 256;
     const DELTA: &str = "reasoning ab";
+    const EVERY: Duration = Duration::from_millis(20);
     let root = perf::scratch("session-thinking");
     let manager = Manager::open(config(&root)).unwrap();
     let session = create(&manager, &root, 3);
@@ -350,9 +351,11 @@ fn bench_server_session_thinking() {
             .unwrap();
         let before = owner.state.last_seq;
         drop(owner);
+        let mut now = std::time::Instant::now();
         let timer = Timer::start();
         for _ in 0..DELTAS {
-            session.progress(ev_provider::Progress::Reasoning(DELTA.into()));
+            now += EVERY;
+            session.reasoning(DELTA, now);
         }
         let mut owner = lock(&session.inner);
         session.finish_thinking_locked(&mut owner, false).unwrap();
@@ -368,8 +371,9 @@ fn bench_server_session_thinking() {
             .unwrap();
     }
     perf::header(&format!(
-        "Session::progress (a segment of {DELTAS} reasoning deltas of {} bytes, then its end): {records} records",
-        DELTA.len()
+        "Session::reasoning (a segment of {DELTAS} deltas of {} bytes, {} ms apart, then its end): {records} records",
+        DELTA.len(),
+        EVERY.as_millis()
     ));
     perf::report(
         "session.thinking",
