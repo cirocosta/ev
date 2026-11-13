@@ -25,7 +25,12 @@ fn ended(session: &Session, turns: usize) {
 
 /// Run `turns` ordinary turns, each a question and an answer.
 fn converse(session: &Arc<Session>, turns: usize) {
-    for turn in 1..=turns {
+    converse_from(session, 1, turns);
+}
+
+/// Run ordinary turns `first..=last` of the session.
+fn converse_from(session: &Arc<Session>, first: usize, last: usize) {
+    for turn in first..=last {
         session
             .submit("client", input(&format!("question {turn}")))
             .unwrap();
@@ -122,22 +127,67 @@ fn a_failed_compaction_request_is_the_turns_error_and_does_not_pause() {
 fn a_short_conversation_refuses_without_a_model_call() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
-    assert_eq!(
-        session
-            .submit("client", compact_request())
-            .unwrap_err()
-            .code,
-        ErrorCode::Conflict
-    );
-    assert_eq!(count(&session, "input"), 0);
+    let refused = |session: &Arc<Session>| {
+        let error = session.submit("client", compact_request()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.to_string().contains("too short"), "{error}");
+    };
+    refused(&session);
     converse(&session, 1);
+    refused(&session);
+    assert_eq!(count(&session, "input"), 1);
+    // a second compaction right after the first sees only the summary and
+    // the 2 messages kept, so the turn itself refuses.
+    converse_from(&session, 2, 2);
     session.submit("client", compact_request()).unwrap();
-    ended(&session, 2);
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let asked = script.requests().len();
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
     let end = last_turn_end(&session);
     assert_eq!(end["status"], "error");
     assert_eq!(end["error"], "the conversation is too short to compact");
-    assert_eq!(script.requests().len(), 1);
-    assert_eq!(count(&session, "compact.attempt"), 0);
+    assert_eq!(script.requests().len(), asked);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_second_queued_compaction_request_is_refused() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    converse(&session, 2);
+    script.release.store(false, Ordering::Release);
+    session.submit("client", input("hold the turn")).unwrap();
+    wait(|| text(&session.info(), "status") != "idle");
+    let first = compact_request();
+    session.submit("client", first.clone()).unwrap();
+    let error = session.submit("client", compact_request()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.to_string().contains("already queued"), "{error}");
+    // a retry of the queued one is the same request.
+    session.submit("client", first).unwrap();
+    script.release.store(true, Ordering::Release);
+    ended(&session, 4);
+    assert_eq!(count(&session, "compact"), 1);
+    // nor may another start while one runs.
+    converse_from(&session, 5, 6);
+    script.release.store(false, Ordering::Release);
+    let asked = script.requests().len();
+    session.submit("client", compact_request()).unwrap();
+    wait(|| script.requests().len() > asked);
+    let error = session.submit("client", compact_request()).unwrap_err();
+    assert!(error.to_string().contains("already running"), "{error}");
+    script.release.store(true, Ordering::Release);
+    ended(&session, 7);
+    assert_eq!(count(&session, "compact"), 2);
+    // and the next may once it is done.
+    assert!(!lock(&session.inner).compact_turn);
+    converse_from(&session, 8, 9);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 10);
+    assert_eq!(count(&session, "compact"), 3);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

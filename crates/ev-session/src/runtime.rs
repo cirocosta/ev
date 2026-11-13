@@ -559,7 +559,7 @@ impl Session {
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
-        let compact = std::mem::take(&mut lock(&self.inner).compact_turn);
+        let compact = lock(&self.inner).compact_turn;
         if let Err(error) = self.verify_workspace() {
             return (Usage::default(), Some(error.to_string()));
         }
@@ -1484,7 +1484,8 @@ impl Session {
         let Some(id) = owner.state.turn.clone() else {
             return Ok(());
         };
-        // a turn ended before its worker ran leaves no request for the next.
+        // the request ends with its turn, even one ended before its worker
+        // ran; it must not carry over to the next.
         owner.compact_turn = false;
         self.finish_thinking_locked(owner, interrupted || error.is_some())?;
         // a nested call closes before the code-mode call that made it.
