@@ -61,4 +61,6 @@ workspace = true
 # the computer-wide hotkey, typing and the native capsule, hosted here.
 ev-dictation = { path = "../ev-dictation" }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSApplication", "NSEvent", "NSResponder", "NSWindow"] }
+# the text of the alert that follows a panic under a window callback.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }

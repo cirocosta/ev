@@ -40,6 +40,7 @@ mod memory;
 mod new_session;
 mod notify;
 mod page;
+mod panic_exit;
 mod panic_log;
 mod placement;
 mod processes;
@@ -87,7 +88,15 @@ fn main() {
     perf::started();
     // before any work, so that every later panic leaves a record.
     if let Some(log) = record::path("logs/view.log") {
-        panic_log::install(log);
+        panic_log::install(log.clone());
+        // nobody is at the bench to dismiss an alert: there a panic under
+        // a window callback aborts, as it did.
+        if std::env::args_os()
+            .nth(1)
+            .is_none_or(|command| command != "perf")
+        {
+            panic_exit::install(log);
+        }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args

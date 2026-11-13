@@ -92,9 +92,24 @@ before the process unwinds or aborts
 
 The record has the UTC time, the thread's name, the source location, and
 the message. Start the viewer with `RUST_BACKTRACE=1` and the backtrace
-follows the record. A panic inside a window callback leaves two records:
-its own, then `panic in a function that cannot unwind`, which is the
-abort. The first one names the line.
+follows the record.
+
+A panic under a window callback, such as one in a mouse-down listener,
+cannot unwind out of the callback. ev-gui catches it there
+([A panic under a callback](../ev-gui/rendering.md#a-panic-under-a-callback))
+and the viewer ends
+([panic_exit.rs](../../crates/ev-view/src/panic_exit.rs)): after the
+record is written, an alert says `ev stopped after an internal error`
+and names the log, and the process exits with status 70
+(`panic_exit::STATUS`, the `EX_SOFTWARE` of `sysexits`). The window is
+not kept alive, because the panic may have left its state half changed.
+A panic in a task on a thread other than the main one exits with the
+same status and no alert.
+
+A panic under a callback that ev-gui does not guard still aborts with
+`SIGABRT` and leaves a second record, `panic in a function that cannot
+unwind`; the first one names the line. So does every such panic in
+`ev-view perf`, which sets no alert, as nobody is there to dismiss it.
 
 A viewer that `ev view` starts for a window also appends its stderr to
 this file. A viewer started any other way keeps the stderr it was given,
