@@ -418,7 +418,7 @@ impl App {
         let mut out = std::io::stdout();
         writeln!(
             out,
-            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE"
+            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
         )?;
         for (server, sessions) in crate::selection::lists(&servers) {
             let mut sessions = match sessions {
@@ -441,9 +441,16 @@ impl App {
                     || server.machine.clone(),
                     |pod| format!("{}/{}", server.machine, pod.context),
                 );
+                // the last column, so the ones scripts read keep their place;
+                // an older server reports no mode.
+                let permissions = if session.permissions.is_empty() {
+                    "-"
+                } else {
+                    &session.permissions
+                };
                 writeln!(
                     out,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     session.id,
                     single_line(&machine),
                     session
@@ -453,7 +460,8 @@ impl App {
                     single_line(&session.status),
                     crate::time::session(&session.updated),
                     single_line(&session.cwd),
-                    single_line(session.display_title())
+                    single_line(session.display_title()),
+                    single_line(permissions)
                 )?;
             }
         }

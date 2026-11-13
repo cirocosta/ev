@@ -1801,6 +1801,81 @@ fn ask_says_what_it_refused_with_no_one_attending() {
     assert!(!stderr.contains("model-"), "{stderr}");
 }
 
+/// A read-only ask refuses effects itself: nothing waits for a person, so
+/// nothing is reported as unattended, and no later ask widens the mode.
+#[test]
+fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut replies = [
+        tool_call("shell", &json!({"command":"touch model-ran-this"})),
+        tool_call(
+            "write_file",
+            &json!({"path":"model-wrote-this","content":"x"}),
+        ),
+        json!({"role":"assistant","content":"answer"}),
+        json!({"role":"assistant","content":"again"}),
+    ]
+    .into_iter();
+    let (results, read) = mpsc::channel();
+    let provider = fixture_chat(root, 4, move |body| {
+        let last = last_message(body);
+        if last["role"] == "tool" {
+            results.send(last["content"].to_string()).unwrap();
+        }
+        replies.next().unwrap()
+    });
+    let _guard = guard(root);
+    let output = checked(run(root, &["ask", "--permissions", "read-only", "go"]));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("refused"), "{stderr}");
+    assert!(!stderr.contains("no one attends"), "{stderr}");
+    for path in ["model-ran-this", "model-wrote-this"] {
+        assert!(!root.join(path).exists(), "{path}");
+    }
+    // the model read why, for each call.
+    for _ in 0..2 {
+        let result = read.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(result.contains("read-only"), "{result}");
+    }
+    let id = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("ev: session "))
+        .unwrap()
+        .to_owned();
+    let recorded = journal(root, &id);
+    assert!(!recorded.contains(r#""type":"approval""#), "{recorded}");
+
+    let listing = checked(run(root, &["sessions"]));
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    let mut lines = listing.lines();
+    assert!(
+        lines.next().unwrap().ends_with("\tPERMISSIONS"),
+        "{listing}"
+    );
+    let row = lines.find(|line| line.starts_with(&id)).unwrap();
+    assert!(row.ends_with("\tread-only"), "{row}");
+
+    let widened = run(
+        root,
+        &["ask", "--id", &id, "--permissions", "full-access", "more"],
+    );
+    assert_eq!(widened.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&widened.stderr)
+            .contains("--permissions applies when a session starts")
+    );
+    let again = checked(run(root, &["ask", "--id", &id, "more"]));
+    assert_eq!(String::from_utf8_lossy(&again.stdout).trim(), "again");
+    provider.join().unwrap();
+    let recorded = journal(root, &id);
+    assert!(recorded.contains(r#""permissions":"read-only""#));
+    assert!(!recorded.contains(r#""permissions":"full-access""#));
+    assert_eq!(listed(&guard(root).0, &id).permissions, "read-only");
+}
+
 /// Queued behind a turn, it would take the control that turn's own approval
 /// needs, and both would wait for good.
 #[test]
