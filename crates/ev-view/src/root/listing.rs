@@ -126,14 +126,15 @@ pub(super) fn is_child((_, child): Entry, (_, parent): Entry) -> bool {
         .is_some_and(|link| link.session == parent.id)
 }
 
-/// One page grouped by explicit project association.
+/// One page grouped by its association in the complete listing.
 pub fn machine_projects<'a>(
     machine: &'a str,
     page: &[&'a SessionInfo],
     projects: &[ev_client::WorkProject],
+    resolved: Option<&super::ProjectAssociations>,
 ) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let page: Vec<Entry> = page.iter().map(|&s| (machine, s)).collect();
-    by_project(&page)
+    by_project(&page, resolved)
         .into_iter()
         .map(|(key, members)| {
             (
@@ -153,7 +154,10 @@ pub(crate) fn archived(s: &SessionInfo) -> bool {
 }
 
 /// Sessions grouped by project, in the order given.
-pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'a>>)> {
+pub(super) fn by_project<'a>(
+    sessions: &[Entry<'a>],
+    resolved: Option<&super::ProjectAssociations>,
+) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
     // one lookup per session on every sidebar frame: SipHash cost more
     // than the rest of the grouping, and a formatted key per session
@@ -161,11 +165,18 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'
     // `project_key`; only a group's first session formats it.
     let mut index: rustc_hash::FxHashMap<Option<&str>, usize> = rustc_hash::FxHashMap::default();
     for &entry in sessions {
-        let project = project_id(entry.1);
+        let project = match resolved.and_then(|resolved| resolved.key(entry)) {
+            Some(key) => key.strip_prefix(PROJECT_PREFIX),
+            None => project_id(entry.1),
+        };
         if let Some(&i) = index.get(&project) {
             groups[i].1.push(entry);
         } else {
-            groups.push((project_key(entry.1).into_owned(), vec![entry]));
+            let key = project.map_or_else(
+                || GENERAL_KEY.to_string(),
+                |id| format!("{PROJECT_PREFIX}{id}"),
+            );
+            groups.push((key, vec![entry]));
             index.insert(project, groups.len() - 1);
         }
     }
@@ -380,7 +391,7 @@ mod tests {
             ("xps", &plain),
             ("xps", &blank),
         ];
-        let groups = by_project(&all);
+        let groups = by_project(&all, None);
         let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
         // literal keys: placement preferences persist them.
         assert_eq!(names, [("\0general", 3), ("\0project:stable-id", 1)]);

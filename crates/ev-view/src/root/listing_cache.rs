@@ -39,9 +39,67 @@ pub(super) struct ListedAt {
     built: Option<u64>,
     at: rustc_hash::FxHashMap<u64, sidebar::At>,
     pub(super) orders: Orders,
+    projects_built: Option<ProjectRevision>,
+    duplicate_projects: bool,
+    projects: Rc<ProjectAssociations>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProjectRevision {
+    listing: u64,
+    ordering: Option<ProjectOrder>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProjectOrder {
+    seen: u64,
+    activity: (bool, u64),
 }
 
 impl ListedAt {
+    pub(super) fn projects(
+        &mut self,
+        changes: u64,
+        machines: &[MachineSessions],
+        activity: &super::activity::Activity,
+        seen: &crate::attention::Seen,
+    ) -> Rc<ProjectAssociations> {
+        let ordering = || ProjectOrder {
+            seen: seen.generation(),
+            activity: activity.generation(),
+        };
+        let listing = ProjectRevision {
+            listing: listing_hash(changes, machines),
+            ordering: self.duplicate_projects.then(ordering),
+        };
+        if self.projects_built != Some(listing) {
+            let entries = self.orders.of(changes, machines, true);
+            let mut unique = rustc_hash::FxHashSet::default();
+            self.duplicate_projects = entries
+                .iter()
+                .any(|(m, s)| !unique.insert((*m, s.id.as_str())));
+            self.projects = Rc::new(if self.duplicate_projects {
+                // only conflicting copies make project ownership depend
+                // on attention or the reader's held activity order.
+                unique.clear();
+                let canonical: Vec<_> = activity
+                    .ordering(&entries, Some(seen))
+                    .into_iter()
+                    .filter(|(m, s)| unique.insert((*m, s.id.as_str())))
+                    .collect();
+                let ownership = super::session_list::ownership_entries(&entries, &canonical);
+                ProjectAssociations::new(&ownership)
+            } else {
+                ProjectAssociations::new(&entries)
+            });
+            self.projects_built = Some(ProjectRevision {
+                ordering: self.duplicate_projects.then(ordering),
+                ..listing
+            });
+        }
+        self.projects.clone()
+    }
+
     /// Where the session `key` may be: `None` when it is not listed.
     pub(super) fn of(
         &mut self,
@@ -63,6 +121,36 @@ impl ListedAt {
             self.built = Some(listing);
         }
         self.at.get(&key_hash(&key.0, &key.1)).copied()
+    }
+}
+
+/// Project keys derived from the full listing, shared with the machine
+/// page. Only distinct associations allocate a formatted key.
+#[derive(Default)]
+pub(crate) struct ProjectAssociations {
+    by_session: rustc_hash::FxHashMap<u64, Rc<str>>,
+}
+
+impl ProjectAssociations {
+    fn new(entries: &[Entry]) -> Self {
+        let roots = super::ancestry::Shape::roots_of(entries);
+        let mut projects = rustc_hash::FxHashMap::default();
+        let by_session = entries
+            .iter()
+            .zip(roots)
+            .map(|(&(machine, s), root)| {
+                let root = entries[root].1;
+                let key = projects
+                    .entry(listing::project_id(root))
+                    .or_insert_with(|| Rc::<str>::from(listing::project_key(root).as_ref()));
+                (key_hash(machine, &s.id), Rc::clone(key))
+            })
+            .collect();
+        Self { by_session }
+    }
+
+    pub(crate) fn key(&self, (machine, s): Entry) -> Option<&Rc<str>> {
+        self.by_session.get(&key_hash(machine, &s.id))
     }
 }
 
@@ -182,4 +270,204 @@ pub(super) fn key_hash(machine: &str, id: &str) -> u64 {
 pub(super) struct Titles {
     pub(super) hash: u64,
     pub(super) by_id: Option<Rc<HashMap<String, String>>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attention::Seen;
+    use crate::root::{ancestry::Forest, fixture};
+
+    fn session(id: &str, project: &str, parent: Option<&str>) -> ev_client::SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "cwd":"/work", "project_id": project, "status": "idle", "updated": fixture::at(1),
+            "parent": parent.map(|id| serde_json::json!({"session":id,"machine":"legacy","call":"c"})),
+        })).unwrap()
+    }
+
+    #[test]
+    fn project_roots_keep_forest_rules_for_missing_ambiguous_and_cyclic_parents() {
+        let sessions = vec![
+            session("a", "root", None),
+            session("b", "", Some("a")),
+            session("c", "ignored", Some("b")),
+            session("orphan", "own", Some("missing")),
+            session("same", "local", None),
+            session("same", "remote", None),
+            session("local-child", "", Some("same")),
+            session("ambiguous", "own", Some("same")),
+            session("cycle-a", "cycle-root", Some("cycle-b")),
+            session("cycle-b", "ignored", Some("cycle-a")),
+        ]
+        .into_boxed_slice();
+        let machines = [
+            "mac", "mac", "xps", "xps", "mac", "xps", "mac", "third", "mac", "xps",
+        ];
+        let entries: Vec<_> = machines.into_iter().zip(sessions.iter()).collect();
+        for entries in [entries.clone(), entries.into_iter().rev().collect()] {
+            let resolved = ProjectAssociations::new(&entries);
+            let forest = Forest::new(&entries, &Seen::new(fixture::at(10))).unwrap();
+            for &entry in &entries {
+                let (root, _) = forest.top(forest.find(entry).unwrap());
+                assert_eq!(
+                    resolved.key(entry).unwrap().as_ref(),
+                    listing::project_key(root.1)
+                );
+            }
+            let key = |id| {
+                let &entry = entries.iter().find(|(_, s)| s.id == id).unwrap();
+                resolved.key(entry).unwrap().to_string()
+            };
+            assert_eq!(key("c"), "\0project:root");
+            assert_eq!(key("orphan"), "\0project:own");
+            assert_eq!(key("local-child"), "\0project:local");
+            assert_eq!(key("ambiguous"), "\0project:own");
+            assert_eq!(key("cycle-b"), "\0project:cycle-root");
+        }
+    }
+
+    #[test]
+    fn project_cache_refreshes_moves_and_reallocations_and_keeps_old_snapshots() {
+        let mut machines = fixture::listing(
+            [
+                session("root", "first", None),
+                session("child", "", Some("root")),
+            ]
+            .into_iter(),
+        );
+        let mut cache = ListedAt::default();
+        let activity = super::super::activity::Activity::default();
+        let seen = Seen::new(fixture::at(10));
+        let first = cache.projects(0, &machines, &activity, &seen);
+        assert!(Rc::ptr_eq(
+            &first,
+            &cache.projects(0, &machines, &activity, &seen)
+        ));
+        let entries = listing::entries(&machines);
+        assert!(Rc::ptr_eq(
+            first.key(entries[0]).unwrap(),
+            first.key(entries[1]).unwrap()
+        ));
+        machines[0].sessions_mut().unwrap()[0].project_id = Some("moved".into());
+        let moved = cache.projects(1, &machines, &activity, &seen);
+        let entry = listing::all(&machines)
+            .find(|(_, s)| s.id == "child")
+            .unwrap();
+        assert_eq!(first.key(entry).unwrap().as_ref(), "\0project:first");
+        assert_eq!(moved.key(entry).unwrap().as_ref(), "\0project:moved");
+        machines[0].sessions = Ok(machines[0]
+            .sessions
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .clone()
+            .into());
+        let copied = cache.projects(1, &machines, &activity, &seen);
+        assert!(!Rc::ptr_eq(&moved, &copied));
+        let entry = listing::all(&machines)
+            .find(|(_, s)| s.id == "child")
+            .unwrap();
+        assert_eq!(copied.key(entry).unwrap().as_ref(), "\0project:moved");
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use crate::{
+        attention::Seen,
+        root::{activity::Activity, fixture},
+    };
+
+    #[test]
+    fn project_cache_uses_activity_canonical_records_after_seen_held_and_running_changes() {
+        let mut root = fixture::session(5);
+        root.id = "same".into();
+        root.project_id = Some("first".into());
+        let mut other = fixture::session(7);
+        other.id = "same".into();
+        other.created = Some(fixture::at(1));
+        other.parent = Some(ev_protocol::Parent {
+            session: "parent".into(),
+            call: "c".into(),
+            machine: String::new(),
+        });
+        let mut parent = fixture::session(8);
+        parent.id = "parent".into();
+        parent.project_id = Some("second".into());
+        parent.ended = None;
+        let mut leaf = fixture::session(10);
+        leaf.id = "leaf".into();
+        leaf.parent = Some(ev_protocol::Parent {
+            session: "same".into(),
+            call: "d".into(),
+            machine: String::new(),
+        });
+        let mut machines = fixture::listing([root.clone(), other, parent, leaf].into_iter());
+        let mut activity = Activity::default();
+        let mut seen = Seen::new(fixture::at(150));
+        let mut cache = ListedAt::default();
+        let assert_project = |cache: &mut ListedAt,
+                              revision,
+                              machines: &[MachineSessions],
+                              activity: &Activity,
+                              seen: &Seen,
+                              expected: &str| {
+            let projects = cache.projects(revision, machines, activity, seen);
+            let entries = listing::entries(machines);
+            let leaf = entries
+                .iter()
+                .copied()
+                .find(|(_, s)| s.id == "leaf")
+                .unwrap();
+            assert_eq!(projects.key(leaf).unwrap().as_ref(), expected);
+        };
+        assert_project(
+            &mut cache,
+            0,
+            &machines,
+            &activity,
+            &seen,
+            "\0project:first",
+        );
+        let entries = cache.orders.of(0, &machines, true);
+        activity.ordered(&entries, Some(&seen));
+        activity.held = true;
+        assert_project(
+            &mut cache,
+            0,
+            &machines,
+            &activity,
+            &seen,
+            "\0project:second",
+        );
+        activity.held = false;
+        assert!(seen.mark("mac", &root));
+        assert_project(
+            &mut cache,
+            0,
+            &machines,
+            &activity,
+            &seen,
+            "\0project:second",
+        );
+        seen = Seen::new(fixture::at(150));
+        assert_project(
+            &mut cache,
+            0,
+            &machines,
+            &activity,
+            &seen,
+            "\0project:first",
+        );
+        machines[0].sessions_mut().unwrap()[1].status = "running".into();
+        assert_project(
+            &mut cache,
+            1,
+            &machines,
+            &activity,
+            &seen,
+            "\0project:second",
+        );
+    }
 }

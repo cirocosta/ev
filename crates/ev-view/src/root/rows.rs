@@ -241,7 +241,7 @@ impl Root {
         let stale = self.stale(&machine);
         let detail = format!(
             "{} · {}",
-            self.project_label(&super::listing::project_key(s)),
+            self.project_label(&self.session_project_key(entry)),
             machine
         );
         let shown = attention::shown(mark, hidden);

@@ -90,6 +90,7 @@ impl Root {
         let mut projects = BTreeMap::new();
         let mut associations = FxHashSet::default();
         let mut machines = Vec::new();
+        let resolved = self.project_associations();
         if let Ok(listing) = &self.machines {
             for machine in listing {
                 let name = machine.server.machine.clone();
@@ -111,11 +112,13 @@ impl Root {
                     );
                 }
                 for session in machine.sessions.as_deref().into_iter().flatten() {
-                    let association = listing::project_id(session);
+                    let key = resolved
+                        .key((&machine.server.machine, session))
+                        .expect("listed project");
+                    let association = key.as_ref();
                     if associations.insert(association) {
-                        let key = listing::project_key(session).into_owned();
-                        let label = self.project_label(&key);
-                        projects.entry(key).or_insert(label);
+                        let label = self.project_label(key);
+                        projects.entry(key.to_string()).or_insert(label);
                     }
                 }
             }
@@ -172,12 +175,13 @@ impl Root {
             },
         ));
         let mut labels = BTreeMap::new();
+        let resolved = self.project_associations();
         if !self.activity.query.trim().is_empty() {
-            for (_, session) in &all {
-                let association = listing::project_id(session);
+            for &entry in &all {
+                let association = resolved.key(entry).expect("listed project").as_ref();
                 labels
                     .entry(association)
-                    .or_insert_with(|| self.project_label(&listing::project_key(session)));
+                    .or_insert_with(|| self.project_label(association));
             }
         }
         let activity = &mut self.activity;
@@ -200,9 +204,13 @@ impl Root {
                     .as_ref()
                     .and_then(|f| f.find(entry).map(|i| f.gone(i)))
                     .unwrap_or_else(|| archived(entry.1));
-                let association = listing::project_id(entry.1);
+                let association = resolved.key(entry).expect("listed project").as_ref();
                 !gone
-                    && activity.matches(entry, labels.get(&association).map_or("", String::as_str))
+                    && activity.matches(
+                        entry,
+                        association,
+                        labels.get(association).map_or("", String::as_str),
+                    )
             })
             .collect();
         let mut forest = self.forests.forest(
@@ -226,8 +234,11 @@ impl Root {
         self.session_list_messages(machines, &mut rows);
         let found = match place {
             Some(Reveal::Project(key)) => rows.iter().position(|row| match *row {
-                Side::Session { at, .. } => listing::entry_at(machines, at)
-                    .is_some_and(|(_, s)| listing::project_key(s) == key.as_str()),
+                Side::Session { at, .. } => listing::entry_at(machines, at).is_some_and(|entry| {
+                    resolved
+                        .key(entry)
+                        .is_some_and(|resolved| resolved.as_ref() == key)
+                }),
                 _ => false,
             }),
             Some(Reveal::Cluster) => Some(0),
@@ -403,7 +414,7 @@ impl Root {
 }
 
 // ownership ignores activity order but must use the same canonical records.
-fn ownership_entries<'a>(all: &[Entry<'a>], canonical: &[Entry<'a>]) -> Vec<Entry<'a>> {
+pub(super) fn ownership_entries<'a>(all: &[Entry<'a>], canonical: &[Entry<'a>]) -> Vec<Entry<'a>> {
     let mut chosen: FxHashSet<_> = canonical
         .iter()
         .map(|&(machine, session)| (machine, std::ptr::from_ref(session)))

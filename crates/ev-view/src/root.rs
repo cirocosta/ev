@@ -71,6 +71,7 @@ use listing::trail;
 pub(crate) use listing::{
     Entry, GENERAL_KEY, PROJECT_PREFIX, archived, machine_projects, project_name,
 };
+pub(crate) use listing_cache::ProjectAssociations;
 use listing_cache::{ListedAt, Titles, relisted};
 pub use open::OpenTarget;
 use open::{Page, Wanted};
@@ -954,6 +955,22 @@ impl Root {
             .borrow_mut()
             .orders
             .of(self.listing_changes, machines, false)
+    }
+
+    fn project_associations(&self) -> Rc<ProjectAssociations> {
+        self.listed_at.borrow_mut().projects(
+            self.listing_changes,
+            self.machines.as_deref().unwrap_or_default(),
+            &self.activity,
+            &self.seen,
+        )
+    }
+
+    fn session_project_key(&self, entry: Entry) -> Rc<str> {
+        self.project_associations()
+            .key(entry)
+            .cloned()
+            .unwrap_or_else(|| Rc::from(listing::project_key(entry.1).as_ref()))
     }
 
     /// The listed session `key` names.

@@ -801,3 +801,59 @@ fn restrictive_query_extensions_agree_with_full_scans(cx: &mut ev_gui::TestAppCo
         assert_eq!(labels(palette), ["missing destination"]);
     });
 }
+
+#[ev_gui::test]
+fn worker_palette_context_follows_local_and_remote_root_projects(cx: &mut ev_gui::TestAppContext) {
+    use super::super::fixture;
+    let root = cx.new(|cx| fixture::root(crate::attention::Seen::new(fixture::at(150)), cx));
+    root.update(cx, |root, cx| {
+        let mut parent = fixture::session(5);
+        parent.project_id = Some("alpha".into());
+        let mut worker = fixture::session(7);
+        worker.project_id = None;
+        worker.parent = Some(ev_protocol::Parent {
+            session: parent.id.clone(),
+            machine: "mac".into(),
+            call: "c".into(),
+        });
+        let mut nested = fixture::session(8);
+        nested.project_id = None;
+        nested.parent = Some(ev_protocol::Parent {
+            session: worker.id.clone(),
+            machine: String::new(),
+            call: "d".into(),
+        });
+        let mut machines = fixture::listing([parent, worker].into_iter());
+        machines[0].work_projects = Ok([("alpha", "Research"), ("beta", "Delivery")]
+            .map(|(id, name)| ev_client::WorkProject {
+                id: id.into(),
+                name: name.into(),
+                archived: false,
+                description: None,
+            })
+            .into());
+        let mut remote = machines[0].clone();
+        remote.server.machine = "remote".into();
+        remote.work_projects = Ok(Vec::new());
+        remote.sessions = Ok(vec![nested].into());
+        machines.push(remote);
+        root.replace_listing(Ok(machines));
+        for (project, name) in [("alpha", "Research"), ("beta", "Delivery")] {
+            root.listed_mut(&("mac".into(), format!("{:032x}", 5)))
+                .unwrap()
+                .project_id = Some(project.into());
+            let items = root.palette_items(cx);
+            for (machine, id) in [("mac", 7), ("remote", 8)] {
+                let item = items
+                    .iter()
+                    .find(|item| {
+                        item.target == Target::Session((machine.into(), format!("{id:032x}")))
+                    })
+                    .unwrap();
+                assert_eq!(item.detail.as_ref(), format!("{name} · {machine}"));
+                assert!(item.key.contains(&name.to_lowercase()));
+                assert!(item.context.contains(name));
+            }
+        }
+    });
+}

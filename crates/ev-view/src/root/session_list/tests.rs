@@ -45,6 +45,35 @@ fn ids(root: &mut Root) -> Vec<String> {
     keys(root).into_iter().map(|(_, id)| id).collect()
 }
 
+#[ev_gui::test]
+fn children_follow_the_root_project_in_filters_search_and_reveal(cx: &mut TestAppContext) {
+    let root = root(
+        cx,
+        vec![
+            session("parent", "alpha", 1),
+            child("worker", "", 2, "parent"),
+        ],
+    );
+    root.update(cx, |root, cx| {
+        root.machines.as_mut().unwrap()[0].work_projects = Ok(vec![ev_client::WorkProject {
+            id: "alpha".into(),
+            name: "Research".into(),
+            description: None,
+            archived: false,
+        }]);
+        root.session_filter_event(&Event::Project(Some("\0project:alpha".into())), cx);
+        assert_eq!(ids(root), ["parent", "worker"]);
+        root.session_filter_event(&Event::Query("research".into()), cx);
+        assert_eq!(ids(root), ["parent", "worker"]);
+        root.reveal("mac", "worker");
+        assert_eq!(root.activity.project.as_deref(), Some("\0project:alpha"));
+        assert_eq!(root.activity.query, "research");
+        root.session_filter_event(&Event::Query(String::new()), cx);
+        root.session_filter_event(&Event::Project(Some(listing::GENERAL_KEY.into())), cx);
+        assert_eq!(ids(root), [] as [String; 0]);
+    });
+}
+
 #[test]
 fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child() {
     let mut cx = TestAppContext::single();
@@ -474,9 +503,12 @@ fn matching_child_is_reachable_when_its_parent_does_not_match() {
     let root = root(&mut cx, vec![session("parent", "alpha", 90), child]);
     root.update(&mut cx, |root, _| {
         root.activity.project = Some("\0project:beta".into());
+        assert!(ids(root).is_empty(), "a child follows the root project");
+        root.activity.project = None;
+        root.activity.query = "child".into();
         assert_eq!(ids(root), ["child"]);
         root.reveal("mac", "parent");
-        assert!(root.activity.project.is_none());
+        assert_eq!(root.activity.query, "");
         assert_eq!(ids(root), ["parent"]);
     });
 }
@@ -625,5 +657,108 @@ fn anchor_follows_identity_when_another_session_is_promoted() {
         let top = root.sidebar_list.logical_scroll_top();
         assert_eq!(ids(root)[top.item_ix], "b");
         assert_eq!(top.offset_in_item, px(7.));
+    });
+}
+
+#[ev_gui::test]
+fn remote_descendants_and_machine_pages_follow_parent_moves(cx: &mut TestAppContext) {
+    let root = root(
+        cx,
+        vec![
+            session("parent", "alpha", 1),
+            child("worker", "ignored", 2, "parent"),
+        ],
+    );
+    root.update(cx, |root, cx| {
+        let mut machines = root.machines.clone().unwrap();
+        machines[0].work_projects = Ok([("alpha", "Research"), ("beta", "Delivery")]
+            .map(|(id, name)| ev_client::WorkProject {
+                id: id.into(),
+                name: name.into(),
+                archived: false,
+                description: None,
+            })
+            .into());
+        let mut remote = machines[0].clone();
+        remote.server.machine = "remote".into();
+        remote.work_projects = Ok(Vec::new());
+        remote.sessions = Ok(vec![
+            child("remote-worker", "", 3, "worker"),
+            child("nested-worker", "", 4, "remote-worker"),
+        ]
+        .into());
+        machines.push(remote);
+        root.take_listing(Ok(machines), cx);
+        root.show_machine("remote", cx);
+        let super::super::Page::Machine(page) = root.page.as_ref().unwrap() else {
+            panic!("machine page")
+        };
+        let page = page.clone();
+        for (id, label) in [("alpha", "Research"), ("beta", "Delivery")] {
+            if id == "beta" {
+                root.listed_mut(&("mac".into(), "parent".into()))
+                    .unwrap()
+                    .project_id = Some(id.into());
+                root.refresh_machine_page(cx);
+            }
+            root.sync_session_filters(cx);
+            assert!(
+                !root
+                    .session_filters
+                    .read(cx)
+                    .projects
+                    .iter()
+                    .any(|(key, _)| key == "\0project:ignored")
+            );
+            root.activity.project = Some(format!("\0project:{id}"));
+            root.activity.query = label.into();
+            assert_eq!(
+                ids(root),
+                ["parent", "worker", "remote-worker", "nested-worker"]
+            );
+            root.activity.machine = Some("remote".into());
+            assert_eq!(ids(root), ["remote-worker", "nested-worker"]);
+            let reveal = Reveal::Project(format!("\0project:{id}"));
+            assert_eq!(root.session_list_rows(Some(&reveal)).1, Some(0));
+            root.activity.machine = None;
+            let nested = root
+                .listed(&("remote".into(), "nested-worker".into()))
+                .unwrap();
+            // the visible page excludes both its immediate and outermost parent.
+            let groups = page.read(cx).session_groups(&[nested]);
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].0, label);
+            assert_eq!(groups[0].1[0].id, "nested-worker");
+        }
+        let mut machines = root.machines.clone().unwrap();
+        machines[0]
+            .sessions_mut()
+            .unwrap()
+            .retain(|s| s.id != "parent");
+        machines[0]
+            .work_projects
+            .as_mut()
+            .unwrap()
+            .push(ev_client::WorkProject {
+                id: "ignored".into(),
+                name: "Remaining parent".into(),
+                archived: false,
+                description: None,
+            });
+        root.take_listing(Ok(machines), cx);
+        let nested = root
+            .listed(&("remote".into(), "nested-worker".into()))
+            .unwrap();
+        assert_eq!(
+            page.read(cx).session_groups(&[nested])[0].0,
+            "Remaining parent"
+        );
+        let mut machines = root.machines.clone().unwrap();
+        machines[0].sessions_mut().unwrap().clear();
+        root.take_listing(Ok(machines), cx);
+        let nested = root
+            .listed(&("remote".into(), "nested-worker".into()))
+            .unwrap();
+        assert_eq!(page.read(cx).session_groups(&[nested])[0].0, "Unassigned");
     });
 }

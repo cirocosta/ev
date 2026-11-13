@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use ev_client::SessionInfo;
 
 use super::Key;
-use super::listing::{self, Entry};
+use super::listing::Entry;
 use crate::attention::{self, Mark, Seen};
 
 #[derive(Default)]
@@ -15,11 +15,40 @@ pub(super) struct Activity {
     pub project: Option<String>,
     pub held: bool,
     order: Vec<Key>,
+    generation: u64,
 }
 
 impl Activity {
     /// Returns current references, keeping identities still while the reader interacts.
     pub fn ordered<'a>(&mut self, entries: &[Entry<'a>], seen: Option<&Seen>) -> Vec<Entry<'a>> {
+        let desired = self.ordering(entries, seen);
+        if self.order.len() != desired.len()
+            || self
+                .order
+                .iter()
+                .zip(&desired)
+                .any(|((machine, id), (m, s))| machine != m || *id != s.id)
+        {
+            self.generation += 1;
+        }
+        // remapping must finish before these previous identities change.
+        self.order.resize_with(desired.len(), Key::default);
+        for ((machine, id), &(current, session)) in self.order.iter_mut().zip(&desired) {
+            current.clone_into(machine);
+            id.clone_from(&session.id);
+        }
+        desired
+    }
+
+    pub(super) fn generation(&self) -> (bool, u64) {
+        (self.held, self.generation)
+    }
+
+    pub(super) fn ordering<'a>(
+        &self,
+        entries: &[Entry<'a>],
+        seen: Option<&Seen>,
+    ) -> Vec<Entry<'a>> {
         let mut desired = entries.to_vec();
         desired.sort_by_cached_key(|&(machine, s)| {
             (
@@ -47,12 +76,6 @@ impl Activity {
             );
             desired = held;
         }
-        // remapping above must finish before these previous identities change.
-        self.order.resize_with(desired.len(), Key::default);
-        for ((machine, id), &(current, session)) in self.order.iter_mut().zip(&desired) {
-            current.clone_into(machine);
-            id.clone_from(&session.id);
-        }
         desired
     }
 
@@ -62,12 +85,12 @@ impl Activity {
     }
 
     /// The caller resolves the project label from its catalog, not from execution paths.
-    pub fn matches(&self, (machine, s): Entry<'_>, project_label: &str) -> bool {
+    pub fn matches(&self, (machine, s): Entry<'_>, project_key: &str, project_label: &str) -> bool {
         if self.machine.as_deref().is_some_and(|key| key != machine)
             || self
                 .project
                 .as_deref()
-                .is_some_and(|key| key != listing::project_key(s))
+                .is_some_and(|key| key != project_key)
         {
             return false;
         }
@@ -101,6 +124,7 @@ fn recency(s: &SessionInfo) -> Option<ev_protocol::Time> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::listing;
     use super::*;
 
     fn at(seconds: i64) -> ev_protocol::Time {
@@ -346,15 +370,31 @@ mod tests {
             query: "  VISIBLE\nmac   SIDEBAR ".into(),
             ..Activity::default()
         };
-        assert!(model.matches(("MacBook", &s), "Sidebar project"));
+        assert!(model.matches(
+            ("MacBook", &s),
+            &listing::project_key(&s),
+            "Sidebar project"
+        ));
         model.query.push_str(" missing");
-        assert!(!model.matches(("MacBook", &s), "Sidebar project"));
+        assert!(!model.matches(
+            ("MacBook", &s),
+            &listing::project_key(&s),
+            "Sidebar project"
+        ));
         for query in ["raw", "not-a-project-label", "hidden/provenance"] {
             model.query = query.into();
-            assert!(!model.matches(("MacBook", &s), "Sidebar project"));
+            assert!(!model.matches(
+                ("MacBook", &s),
+                &listing::project_key(&s),
+                "Sidebar project"
+            ));
         }
         model.query = " \t\n ".into();
-        assert!(model.matches(("MacBook", &s), "Sidebar project"));
+        assert!(model.matches(
+            ("MacBook", &s),
+            &listing::project_key(&s),
+            "Sidebar project"
+        ));
     }
 
     #[test]
@@ -367,17 +407,17 @@ mod tests {
             project: Some(format!("{}p", listing::PROJECT_PREFIX)),
             ..Activity::default()
         };
-        assert!(model.matches(("mac", &s), "Project"));
-        assert!(!model.matches(("MAC", &s), "Project"));
+        assert!(model.matches(("mac", &s), &listing::project_key(&s), "Project"));
+        assert!(!model.matches(("MAC", &s), &listing::project_key(&s), "Project"));
         model.project = Some("p".into());
-        assert!(!model.matches(("mac", &s), "Project"));
+        assert!(!model.matches(("mac", &s), &listing::project_key(&s), "Project"));
         model.project = Some(listing::GENERAL_KEY.into());
-        assert!(!model.matches(("mac", &s), "Unassigned"));
+        assert!(!model.matches(("mac", &s), &listing::project_key(&s), "Unassigned"));
         s.project_id = None;
-        assert!(model.matches(("mac", &s), "Unassigned"));
+        assert!(model.matches(("mac", &s), &listing::project_key(&s), "Unassigned"));
         s.project_id = Some(String::new());
-        assert!(model.matches(("mac", &s), "Unassigned"));
+        assert!(model.matches(("mac", &s), &listing::project_key(&s), "Unassigned"));
         model.query = "missing".into();
-        assert!(!model.matches(("mac", &s), "Unassigned"));
+        assert!(!model.matches(("mac", &s), &listing::project_key(&s), "Unassigned"));
     }
 }

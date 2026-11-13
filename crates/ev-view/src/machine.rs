@@ -91,6 +91,7 @@ pub struct MachineView {
     pub(crate) commands: processes::Expanded,
     sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
     work_projects: Vec<ev_client::WorkProject>,
+    project_associations: Option<std::rc::Rc<crate::root::ProjectAssociations>>,
     session_page: usize,
     scroll: ev_gui::ScrollHandle,
     sessions_anchor: ev_gui::ScrollAnchor,
@@ -167,6 +168,7 @@ impl MachineView {
             commands: processes::Expanded::default(),
             sessions,
             work_projects: Vec::new(),
+            project_associations: None,
             session_page: 0,
             activity: None,
             report: None,
@@ -305,6 +307,25 @@ impl MachineView {
 
     pub fn set_work_projects(&mut self, projects: Vec<ev_client::WorkProject>) {
         self.work_projects = projects;
+    }
+
+    pub(crate) fn set_project_associations(
+        &mut self,
+        projects: std::rc::Rc<crate::root::ProjectAssociations>,
+    ) {
+        self.project_associations = Some(projects);
+    }
+
+    pub(crate) fn session_groups<'a>(
+        &'a self,
+        page: &[&'a SessionInfo],
+    ) -> Vec<(String, Vec<&'a SessionInfo>)> {
+        machine_projects(
+            &self.machine,
+            page,
+            &self.work_projects,
+            self.project_associations.as_deref(),
+        )
     }
 
     fn build_label(&self) -> String {
@@ -547,7 +568,7 @@ impl MachineView {
         let now = chrono::Utc::now().fixed_offset();
         let page = session_page(sessions, self.session_page);
         let mut list = list.children(self.session_pager(sessions.len(), "top", cx));
-        for (name, members) in machine_projects(&self.machine, &page, &self.work_projects) {
+        for (name, members) in self.session_groups(&page) {
             list = list.child(
                 div()
                     .mt_2()
@@ -1324,7 +1345,7 @@ mod tests {
             session.general = true;
         }
         let page = session_page(&sessions, 0);
-        let groups = machine_projects("local", &page, &projects);
+        let groups = machine_projects("local", &page, &projects, None);
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|(name, _)| name == "Research"));
         assert!(groups.iter().any(|(name, _)| name == "Planning"));
@@ -1339,7 +1360,7 @@ mod tests {
         // another page's remote once named this page's project.
         sessions[25].repo = "github.com/owner/repository".into();
         let page = session_page(&sessions, 0);
-        let groups = machine_projects("local", &page, &[]);
+        let groups = machine_projects("local", &page, &[], None);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "Unassigned");
         assert_eq!(groups[0].1.len(), 25);
@@ -1356,7 +1377,7 @@ mod tests {
         assert_eq!(page[0].id, "025");
         assert_eq!(page.len(), 25);
         assert!(!page.iter().any(|s| s.id == "024"));
-        let groups = machine_projects("local", &page, &[]);
+        let groups = machine_projects("local", &page, &[], None);
         assert_eq!(groups.len(), 3);
         assert_eq!(
             groups

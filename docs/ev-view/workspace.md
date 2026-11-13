@@ -67,6 +67,11 @@ rows; a **View more (N)** row expands the rest. A fork is an independent
 conversation and gets a row of its own. See [Subagents](../subagents.md)
 and [Forks](forks.md).
 
+Subagents file under their outermost listed parent's project, including
+parents on another machine. They follow a parent's move to another project
+in rows, filters, search, the command palette, and machine pages. If a
+parent is unavailable, the outermost listed session's own association applies.
+
 Closed sessions are archived and leave the sidebar. Open **More >
 Archives...** to browse them. **More** also has **Settings...**.
 
@@ -124,8 +129,9 @@ Details when recorded in its transcript.
 ## Projects
 
 A project is a name and a description that groups sessions. It does not
-imply a repository or a directory. A session belongs to a project only
-through an explicit association; sessions without one appear under
+imply a repository or a directory. A root session belongs to a project
+through an explicit association. Its subagents inherit that grouping;
+sessions without an effective association appear under
 **Unassigned** in the project filter.
 
 - **More > Manage projects...** opens the project catalog.

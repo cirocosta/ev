@@ -512,6 +512,7 @@ impl Root {
             .collect();
         let mut sessions = Vec::with_capacity(entries.len());
         let mut project_labels = std::collections::HashMap::new();
+        let resolved = self.project_associations();
         for (position, (machine, s)) in entries.into_iter().enumerate() {
             let title = s.display_title();
             let title = if title.trim().is_empty() {
@@ -522,8 +523,8 @@ impl Root {
             // keyed by the borrowed id: a formatted key per session
             // allocated more than the label lookups it saves.
             let project = project_labels
-                .entry(super::listing::project_id(s))
-                .or_insert_with(|| self.project_label(&super::listing::project_key(s)));
+                .entry(resolved.key((machine, s)).expect("listed project").as_ref())
+                .or_insert_with_key(|key| self.project_label(key));
             let mut detail = String::with_capacity(project.len() + machine.len() + 4);
             detail.push_str(project);
             detail.push_str(" · ");
