@@ -2458,6 +2458,89 @@ fn a_signalled_ask_json_still_prints_its_object() {
     assert_eq!(stderr, format!("ev: {error}\n"));
 }
 
+/// A server on the socket of the state under `root` that lists `session`
+/// as idle and never answers a command; it reports each one it holds.
+fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
+    fs::create_dir(root.join("state")).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(root.join("state/ev.sock")).unwrap();
+    // its own build, or ev would replace the server with one of its own.
+    let version = checked(run(root, &["version"])).stdout;
+    let build = String::from_utf8(version).unwrap();
+    let build = build.trim().strip_prefix("ev ").unwrap();
+    let info = json!({"api": ev_protocol::API, "build": build}).to_string();
+    let sessions = json!([{
+        "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
+    }])
+    .to_string();
+    let (held, commands) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let body = if request.starts_with("GET /v1/info ") {
+                &info
+            } else if request.starts_with("GET /v1/sessions ") {
+                &sessions
+            } else {
+                kept.push(socket);
+                let _ = held.send(());
+                continue;
+            };
+            let mut header = String::new();
+            while header != "\r\n" {
+                header.clear();
+                reader.read_line(&mut header).unwrap();
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    commands
+}
+
+/// The session is known, so a signal while its settings change is still
+/// on its way must leave the object, not an empty stdout. Plain ask owes
+/// nothing there, and ends as the signal ends any process.
+#[test]
+fn a_signal_before_the_turn_leaves_ask_json_its_object() {
+    for json in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let id = "0123456789abcdef0123456789abcdef";
+        let commands = holding_server(root, id);
+        let flags: &[&str] = if json { &["--json"] } else { &[] };
+        let mut ask = command(root)
+            .arg("ask")
+            .args(flags)
+            .args(["--id", id, "--effort", "high", "hi"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        commands.recv_timeout(Duration::from_secs(15)).unwrap();
+        rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+        let status = exit_of_signalled(&mut ask);
+        let output = ask.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{stderr}");
+        if !json {
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+            assert_eq!(stderr, "");
+            continue;
+        }
+        let error = format!("no turn is running; ev resume {id} continues the session");
+        assert_eq!(
+            json_result(&output.stdout),
+            json!({"session": id, "status": "signal", "error": error})
+        );
+        assert_eq!(stderr, format!("ev: {error}\n"));
+    }
+}
+
 /// The object goes out first, so a stderr that takes nothing more does
 /// not cost a script its result.
 #[test]
