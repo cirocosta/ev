@@ -438,7 +438,7 @@ impl Session {
                         .ok_or_else(|| missing_fact(call, &scope))?
                         .clone(),
                 )?;
-                let edit = requested_edit(action, &call.arguments);
+                let edit = requested_edit(action, &call.arguments)?;
                 let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
                     .map_err(dirty_as_invalid)?;
                 validate_session_fact(&owner, &version.fact)?;
@@ -495,7 +495,7 @@ impl Session {
                         "fact does not belong to requested level {level}; update/forget must match the fact's level and scope; search that level first"
                     )));
                 }
-                let edit = requested_edit(action, &call.arguments);
+                let edit = requested_edit(action, &call.arguments)?;
                 Ok(json!(
                     store
                         .change(id, edit, source)
@@ -524,13 +524,32 @@ fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionErro
         ),
     )
 }
-/// The change an update or forget tool call asks of a fact.
-fn requested_edit(action: &str, arguments: &Value) -> Edit {
-    Edit {
-        text: (action == "update").then(|| text(arguments, "text").into()),
-        forgotten: (action == "forget").then_some(true),
+/// The change an update or forget tool call asks of a fact. An update
+/// changes what the call names and keeps the rest.
+fn requested_edit(action: &str, arguments: &Value) -> Result<Edit> {
+    let mut edit = Edit {
+        reason: text(arguments, "reason").into(),
         ..Default::default()
+    };
+    if action == "forget" {
+        edit.forgotten = Some(true);
+        return Ok(edit);
     }
+    let named = |key| arguments.get(key).filter(|value| !value.is_null());
+    // an empty text is named, and stays the error it was.
+    edit.text = named("text").map(|_| text(arguments, "text").into());
+    edit.tags = named("tags")
+        .map(Vec::deserialize)
+        .transpose()
+        .map_err(|_| SessionError::invalid("tags must be a list of words"))?;
+    // an edit that changes nothing would still write a version, and a
+    // project's versions sync to every machine.
+    if edit.text.is_none() && edit.tags.is_none() && edit.reason.trim().is_empty() {
+        return Err(SessionError::invalid(
+            "update needs text, tags, or a reason: pass what should change; what you omit stays as it is",
+        ));
+    }
+    Ok(edit)
 }
 
 fn project_key(session: &Value) -> String {
@@ -678,6 +697,95 @@ mod tests {
             assert_eq!(
                 memory(json!({"action":"search","level":level,"query":"deploy"})),
                 every[index..=index]
+            );
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_update_changes_only_what_it_names_and_a_bare_one_writes_nothing() {
+        let root = std::env::temp_dir().join(format!("ev-memory-update-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let store = Arc::new(ev_store::memory::Store::open(root.join("memory"), "here").unwrap());
+        let mut config = Config::new(root.join("sessions"));
+        config.memory = Some(store.clone());
+        let manager = Manager::open(config).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+        let memory = |arguments: Value| {
+            session.memory_tool(&ev_protocol::model::ToolCall {
+                id: "memory-call".into(),
+                name: "memory".into(),
+                arguments,
+            })
+        };
+        // a session fact is journaled; a machine fact goes through the store.
+        for level in ["session", "machine"] {
+            let history = |id: &str| {
+                if level == "session" {
+                    session.memory_history(id)
+                } else {
+                    store.history(id).unwrap()
+                }
+            };
+            let changed = |mut arguments: Value| {
+                arguments["level"] = json!(level);
+                let result = memory(arguments);
+                assert!(!result.failed, "{level}: {}", result.text);
+                let value: Value = serde_json::from_str(&result.text).unwrap();
+                Fact::deserialize(&value["facts"][0]).unwrap()
+            };
+            let refused = |mut arguments: Value| {
+                arguments["level"] = json!(level);
+                let result = memory(arguments);
+                assert!(result.failed, "{level}: {}", result.text);
+                result.text
+            };
+            let text = format!("The {level} build needs the nightly toolchain");
+            let id = changed(json!({"action":"add","text":text,"tags":["build"]})).id;
+
+            let fact = changed(json!({"action":"update","id":id,"tags":["Rust","toolchain"]}));
+            assert_eq!(fact.text, text, "{level}");
+            assert_eq!(fact.tags, ["rust", "toolchain"], "{level}");
+
+            let next = format!("The {level} build needs the stable toolchain");
+            let fact = changed(
+                json!({"action":"update","id":id,"text":next,"reason":"nightly was dropped"}),
+            );
+            assert_eq!(fact.text, next, "{level}");
+            assert_eq!(fact.tags, ["rust", "toolchain"], "{level}");
+            assert_eq!(
+                history(&id).last().unwrap().reason,
+                "nightly was dropped",
+                "{level}"
+            );
+
+            let versions = history(&id).len();
+            for bare in [
+                json!({"action":"update","id":id}),
+                json!({"action":"update","id":id,"text":null,"tags":null,"reason":" "}),
+            ] {
+                let error = refused(bare);
+                assert!(
+                    error.contains("update needs text, tags, or a reason"),
+                    "{level}: {error}"
+                );
+            }
+            let error = refused(json!({"action":"update","id":id,"text":""}));
+            assert!(
+                error.contains("the fact's text is empty"),
+                "{level}: {error}"
+            );
+            let error = refused(json!({"action":"update","id":id,"tags":"rust"}));
+            assert!(error.contains("tags must be a list"), "{level}: {error}");
+            assert_eq!(history(&id).len(), versions, "{level}: a refusal wrote");
+
+            let fact = changed(json!({"action":"forget","id":id,"reason":"the build moved"}));
+            assert!(fact.forgotten, "{level}");
+            assert_eq!(
+                history(&id).last().unwrap().reason,
+                "the build moved",
+                "{level}"
             );
         }
         manager.shutdown().unwrap();
