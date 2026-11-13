@@ -822,9 +822,19 @@ impl<'a> Ui<'a> {
         }
         self.streamed.apply(event);
         match (&event.discard, discarded) {
-            // its turn retires a compaction request as it starts compacting.
-            (Some(_), Some((_, true))) => {
+            // its turn retires a compaction request as it starts compacting;
+            // any other reason means it never ran.
+            (Some(discard), Some((_, true)))
+                if discard.reason == ev_protocol::COMPACT_REQUESTED =>
+            {
                 self.emit(feed::block(" ", "ev: compacting earlier messages"))?;
+            }
+            (Some(discard), Some((_, true))) => {
+                let text = ev_protocol::COMPACT_LABEL;
+                self.emit(feed::block(
+                    " ",
+                    &format!("ev: discarded {text:?}: {}", discard.reason),
+                ))?;
             }
             (Some(discard), Some((text, false))) => self.input_discarded(&text, &discard.reason)?,
             _ => {}

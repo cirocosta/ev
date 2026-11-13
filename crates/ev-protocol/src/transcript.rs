@@ -538,12 +538,13 @@ impl Transcript {
     }
 
     /// The text of the input `e` discards, read before the fold forgets
-    /// it; `None` when no note is due. A compaction request has none: its
-    /// turn retires it as it compacts, and the compaction's notes say so.
+    /// it; `None` when no note is due. A compaction request its turn
+    /// retires has none: the compaction's own notes say what happened.
     fn discarded_text(&self, e: &Event) -> Option<String> {
         let d = e.discard.as_ref()?;
         match self.state.queue().iter().find(|i| i.id == d.input) {
-            Some(input) if input.compact => None,
+            Some(input) if input.compact && d.reason == crate::COMPACT_REQUESTED => None,
+            Some(input) if input.compact => Some(crate::COMPACT_LABEL.into()),
             Some(input) => Some(input.text.clone()),
             None => Some(String::new()),
         }

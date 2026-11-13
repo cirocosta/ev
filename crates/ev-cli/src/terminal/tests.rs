@@ -1784,3 +1784,23 @@ fn a_compaction_request_is_shown_as_compaction_not_a_discard() {
     );
     assert!(!shown.contains("discarded"), "{shown}");
 }
+
+#[test]
+fn a_compaction_request_that_never_ran_is_said_as_a_discard() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let first: Event = serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
+    ui.apply_history(&first).unwrap();
+    for event in [
+        serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","compact":true}}),
+        serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"discarded by user"}}),
+    ] {
+        ui.event(serde_json::from_value(event).unwrap()).unwrap();
+    }
+    let shown = ui.replay.take_text("abc").join("\n");
+    assert!(
+        shown.contains("ev: discarded \"/compact\": discarded by user"),
+        "{shown}"
+    );
+    assert!(!shown.contains("compacting"), "{shown}");
+}
