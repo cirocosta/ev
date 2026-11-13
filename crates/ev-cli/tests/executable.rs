@@ -2466,9 +2466,13 @@ fn a_signalled_ask_json_still_prints_its_object() {
     assert_eq!(stderr, format!("ev: {error}\n"));
 }
 
-/// A server on the socket of the state under `root` that lists `session`
-/// as idle and never answers a command; it reports each one it holds.
-fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
+/// The socket of the state under `root` for a server that is not ev's, and
+/// what it answers the info and sessions routes with: the build of this
+/// ev, and `session` idle.
+fn fixture_server(
+    root: &Path,
+    session: &str,
+) -> (std::os::unix::net::UnixListener, String, String) {
     fs::create_dir(root.join("state")).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(root.join("state/ev.sock")).unwrap();
     // its own build, or ev would replace the server with one of its own.
@@ -2480,6 +2484,13 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
     }])
     .to_string();
+    (listener, info, sessions)
+}
+
+/// A server on the socket of the state under `root` that lists `session`
+/// as idle and never answers a command; it reports each one it holds.
+fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
+    let (listener, info, sessions) = fixture_server(root, session);
     let (held, commands) = mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -2961,4 +2972,234 @@ fn show_fails_without_a_turn_that_ended() {
     submit(&client, &id, "test prompt");
     requests.recv_timeout(Duration::from_secs(15)).unwrap();
     none("; one is running");
+}
+
+/// A closed session takes no more input; its answer is still to be read.
+#[test]
+fn show_reads_a_closed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "fixture answer", 1);
+    let server = guard(root);
+    let asked = checked(run(root, &["ask", "test prompt"]));
+    provider.join().unwrap();
+    let id = server.0.list().unwrap().remove(0).id;
+    checked(run(root, &["close", &id]));
+    assert_eq!(listed(&server.0, &id).status, "closed");
+    let before = journal(root, &id);
+
+    let shown = checked(show(root, &[&id]));
+    assert_eq!(shown.stdout, asked.stdout);
+    assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
+    let ends = turn_ends(root, &id);
+    assert_eq!(
+        json_result(&checked(show(root, &["--json", &id])).stdout),
+        json!({
+            "session": id,
+            "turn": ends[0]["id"],
+            "status": "done",
+            "answer": "fixture answer",
+            "usage": usage_of(&ends),
+        })
+    );
+    assert_eq!(
+        journal(root, &id),
+        before,
+        "reading the session wrote to it"
+    );
+}
+
+/// While a later turn runs, the answer is the last ended turn's, and the
+/// session stays as it was: the person's to control, with no input added.
+#[test]
+fn show_leaves_a_running_session_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let (reach, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut first = true;
+    let provider = fixture_chat(root, 2, move |_| {
+        if std::mem::take(&mut first) {
+            return json!({"role":"assistant","content":"first answer"});
+        }
+        reach.send(()).unwrap();
+        released.recv().unwrap();
+        json!({"role":"assistant","content":"second answer"})
+    });
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    submit(&client, &id, "first");
+    wait_until("the first turn to end", || turn_ends(root, &id).len() == 1);
+    submit(&client, &id, "second");
+    reached.recv_timeout(Duration::from_secs(15)).unwrap();
+    let inputs = |journal: &str| journal.matches(r#""type":"input""#).count();
+    assert_eq!(inputs(&journal(root, &id)), 2);
+
+    let shown = checked(show(root, &[&id]));
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "first answer\n");
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stderr),
+        "ev: the session is still working; this is the answer of its last turn that ended\n"
+    );
+    let ends = turn_ends(root, &id);
+    assert_eq!(
+        json_result(&checked(show(root, &["--json", &id])).stdout),
+        json!({
+            "session": id,
+            "turn": ends[0]["id"],
+            "status": "done",
+            "answer": "first answer",
+            "usage": usage_of(&ends),
+            "running": true,
+        })
+    );
+    let session = listed(&client, &id);
+    assert_eq!(session.controller, "human");
+    assert_eq!(session.status, "running");
+    assert_eq!(inputs(&journal(root, &id)), 2);
+
+    release.send(()).unwrap();
+    provider.join().unwrap();
+    wait_until("the second turn to end", || turn_ends(root, &id).len() == 2);
+    let result = json_result(&checked(show(root, &["--json", &id])).stdout);
+    assert_eq!(result["answer"], "second answer");
+    assert_eq!(result.get("running"), None);
+}
+
+/// The id and the journal of a session whose one turn said "fixture answer".
+fn finished_journal() -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "fixture answer", 1);
+    let server = guard(root);
+    checked(run(root, &["ask", "test prompt"]));
+    provider.join().unwrap();
+    let id = server.0.list().unwrap().remove(0).id;
+    let journal = journal(root, &id);
+    (id, journal)
+}
+
+/// The frame a server ends the replay of a session's events with.
+const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
+
+/// A server on the socket of the state under `root` that lists `session`
+/// as idle and answers for its events with `status` and `events`; it
+/// keeps the request line of all it is asked.
+fn replaying_server(
+    root: &Path,
+    session: &str,
+    status: &'static str,
+    events: String,
+) -> Arc<Mutex<Vec<String>>> {
+    let (listener, info, sessions) = fixture_server(root, session);
+    let route = format!("GET /v1/sessions/{session}/events?");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let requests = asked.clone();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let request = request.trim_end().trim_end_matches(" HTTP/1.1");
+            let (status, body) = match request {
+                "GET /v1/info" => ("200 OK", info.as_str()),
+                "GET /v1/sessions" => ("200 OK", sessions.as_str()),
+                request if request.starts_with(&route) => (status, events.as_str()),
+                _ => (
+                    "404 Not Found",
+                    r#"{"error":"the fixture has no such route"}"#,
+                ),
+            };
+            requests.lock().unwrap().push(request.to_owned());
+            let mut header = String::new();
+            while header != "\r\n" {
+                header.clear();
+                reader.read_line(&mut header).unwrap();
+            }
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    asked
+}
+
+/// Showing a session asks the server for its events and nothing more: no
+/// command claims the session or sends it input.
+#[test]
+fn show_only_reads_the_events() {
+    let (id, journal) = finished_journal();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let asked = replaying_server(root, &id, "200 OK", format!("{journal}{LIVE}\n"));
+    let shown = checked(show(root, &[&id]));
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info".to_owned(),
+            "GET /v1/sessions".to_owned(),
+            format!("GET /v1/sessions/{id}/events?after=0"),
+        ]
+    );
+}
+
+/// A follow retries a lost stream for good. A command that runs once
+/// fails at the first loss, and prints no answer it has not read whole.
+#[test]
+fn show_fails_when_the_events_do_not_come_whole() {
+    let (id, journal) = finished_journal();
+    let next = journal.lines().count() + 1;
+    let after = |event: Value| format!("{journal}{event}\n{LIVE}\n");
+    for (status, events, expected) in [
+        // the stream ends before the server said the replay is whole.
+        (
+            "200 OK",
+            journal.clone(),
+            "lost the session's events".to_owned(),
+        ),
+        // half an event, as a cut connection leaves.
+        (
+            "200 OK",
+            journal[..journal.len() / 2].to_owned(),
+            "lost the session's events".to_owned(),
+        ),
+        (
+            "409 Conflict",
+            r#"{"code":"cursor","error":"the log is shorter"}"#.to_owned(),
+            "the session's history was reset".to_owned(),
+        ),
+        // an event of a shape this ev does not read.
+        (
+            "200 OK",
+            after(json!({"seq": next, "type": 7})),
+            format!("cannot read event {next}"),
+        ),
+        // an event the fold refuses: the end of a turn that never began.
+        (
+            "200 OK",
+            after(json!({
+                "seq": next, "time": "2026-11-13T00:00:00Z", "type": "turn.end",
+                "turn_end": {"id": "none", "status": "done"},
+            })),
+            format!("cannot fold session history: event {next}"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        local_home(root);
+        let asked = replaying_server(root, &id, status, events);
+        let shown = show(root, &[&id]);
+        let stderr = String::from_utf8_lossy(&shown.stderr);
+        assert_eq!(shown.status.code(), Some(1), "{expected}: {stderr}");
+        assert!(stderr.starts_with(&format!("ev: {expected}")), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&shown.stdout), "", "{expected}");
+        let asked = asked.lock().unwrap();
+        let streams = asked.iter().filter(|asked| asked.contains("/events?"));
+        assert_eq!(streams.count(), 1, "{expected}: {asked:?}");
+    }
 }
