@@ -230,6 +230,10 @@ including the line `ev: session ID`, to standard error. It reads the
 prompt from standard input when you give none as arguments; the limit
 there is 2 MiB. Put `--` before prompt text that starts with `-`.
 
+With `--json`, standard output is instead one JSON object with the
+session, the turn, its status, the answer, and the token usage; see
+[Read the result as JSON](sessions.md#read-the-result-as-json).
+
 No person attends an `ev ask` session, so it cannot approve anything.
 With `--permissions ask`, each call that needs approval is refused and
 reported on standard error, and a question from the model is left blank:

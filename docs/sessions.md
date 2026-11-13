@@ -222,6 +222,62 @@ means the latest session of the current directory. Without `--id`,
 `ev ask` always creates a new session, and prints its ID on standard
 error as `ev: session ID`.
 
+## Read the result as JSON
+
+`ev ask --json` writes one JSON object and a newline to standard output
+when it ends, and nothing else there. Progress, refusals, and the line
+`ev: session ID` stay on standard error. The exit status keeps its
+meaning: 0 only when `status` is `done`.
+
+```sh
+ev ask --json "summarize the open TODOs in src/" > result.json
+jq -r .answer result.json
+ev ask --json --id "$(jq -r .session result.json)" "now write them to TODO.md"
+```
+
+```json
+{"session":"ID","turn":"ID","status":"done","answer":"TEXT","usage":{"input_tokens":2093,"output_tokens":51,"cached_input_tokens":0,"reasoning_tokens":0,"cost_usd":0.0}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `session` | The session's whole ID, to resume or continue it. Always present. |
+| `turn` | The ID of the last turn that ended. |
+| `status` | How the command ended; see the next table. Always present. |
+| `answer` | The text that `ev ask` prints without `--json`, less its last newline: each final assistant message, joined by a newline. |
+| `usage` | The [token usage and cost](context.md#token-usage-and-cost) of the turns that ended, added up, under the journal's field names. |
+| `error` | Unless `status` is `done`, the message that standard error shows after `ev: `. |
+
+A field that ev does not know is absent, not empty. A turn that ended
+has an `answer`, which is `""` if the model said nothing. When no turn
+ended, as when the server is lost first, `turn` and `usage` are absent,
+and `answer` is present only if a message had arrived. A subagent's
+result starts another turn of the same command; `answer` and `usage`
+then cover every turn, and `turn` names the last.
+
+| `status` | Meaning |
+| --- | --- |
+| `done` | The turn, and any subagents it started, finished. |
+| `error` | The turn failed. |
+| `interrupted` | Something stopped the turn: `ev close`, another client, or a server restart. |
+| `signal` | A signal stopped `ev ask`; it still ends as that signal ends a process. |
+| `lost` | The server stayed unreachable. The turn may still be running. |
+| `busy` | The session was not idle, so the prompt was not sent. |
+| `superseded` | Another client's input reached the session, and what follows is its answer. |
+| `discarded` | The server dropped the prompt before it ran. |
+| `reset` | The session's history was reset during the turn. |
+| `closed` | The session closed before the prompt completed. |
+| `failed` | Any other failure after the session was found or created. |
+
+`done`, `error`, and `interrupted` are the turn's own status from its
+`turn.end` event; a newer server may send others. The rest are ev's
+words for a command that did not see its turn end.
+
+Before a session exists there is nothing for an object to name. A wrong
+command line, a server that cannot be reached, and a session that cannot
+be created or found leave standard output empty: the error is on
+standard error, and the exit status is 2 or 1.
+
 ## Close a session
 
 **Closing stops the session's running turn and ends the shells it
