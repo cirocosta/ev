@@ -442,3 +442,23 @@ fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
         "one revision, one copy"
     );
 }
+
+#[ev_gui::test]
+fn removing_one_mention_preserves_unicode_and_other_identities(cx: &mut ev_gui::TestAppContext) {
+    let editor = cx.new(|cx| Editor::new("", cx));
+    editor.update(cx, |e, cx| {
+        e.set_text("雪 @ and @", cx);
+        e.insert_mention(4..6, "project:ev", "project".into(), cx);
+        let end = e.text().len();
+        e.insert_mention(end - 1..end, "repo:owner/app#main", "repo".into(), cx);
+        assert!(e.remove_mention("project", cx));
+        assert_eq!(e.text(), "雪 and @repo:owner/app#main ");
+        assert_eq!(e.mentions().len(), 1);
+        assert_eq!(e.mentions()[0].key, "repo");
+        let mention = &e.mentions()[0];
+        assert_eq!(&e.text()[mention.range.clone()], "@repo:owner/app#main");
+        e.set_enabled(false, cx);
+        assert!(!e.remove_mention("repo", cx));
+        assert_eq!(e.mentions().len(), 1);
+    });
+}
