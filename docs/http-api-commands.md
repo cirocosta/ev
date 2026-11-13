@@ -123,7 +123,8 @@ A `compact` input waits in the queue like any other. Its turn records a
 `discard` of it with the reason `compaction requested`, compacts once,
 and ends without a model request; see [Compact on
 demand](context.md#compact-on-demand). It answers `409` when the session
-has no messages, or when it uses the `claude` adapter. As with any input,
+has fewer than 4 messages, when a compaction request is already queued
+or running, or when the session uses the `claude` adapter. As with any input,
 the response's `seq` proves only that the input is recorded: the
 compaction's records come later.
 

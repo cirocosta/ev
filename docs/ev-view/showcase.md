@@ -96,7 +96,7 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 | **Conversation & plan** | Markdown with a list, code block, and table; completed, interrupted and truncated thinking; a `plan` call; a long assistant reply |
 | **Approvals** | Approved, denied, and pending approvals; a pending question |
 | **Coordination** | A `subagent` task with a session link; successful, failed, group and rejected `session_send` calls; a loaded skill; waiting/delivered peer notes |
-| **Tests & compaction** | Failed and successful `cargo test` runs/files, with passing, failing, and skipped cases; a compaction note |
+| **Tests & compaction** | Failed and successful `cargo test` runs/files, with passing, failing, and skipped cases; a compaction note; a turn that `/compact` started, and one that failed |
 | **Large goal** | A long accepted plan running as a goal |
 | **Paused goal** | The same goal after four audits, paused with long reasons |
 | **Mode transitions** | Plan mode turned on, a plan accepted as a goal, and that goal paused, resumed, and verified, with the separator each draws |
