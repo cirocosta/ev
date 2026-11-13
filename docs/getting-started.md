@@ -232,7 +232,9 @@ there is 2 MiB. Put `--` before prompt text that starts with `-`.
 
 With `--json`, standard output is instead one JSON object with the
 session, the turn, its status, the answer, and the token usage; see
-[Read the result as JSON](sessions.md#read-the-result-as-json).
+[Read the result as JSON](sessions.md#read-the-result-as-json). If the
+output was lost, `ev show ID` prints the answer again; see
+[Read a session's answer again](sessions.md#read-a-sessions-answer-again).
 
 No person attends an `ev ask` session, so it cannot approve anything.
 With `--permissions ask`, each call that needs approval is refused and
@@ -266,7 +268,7 @@ exit status a script can test, see [ev decide](decide.md).
 
 | Command | Guide |
 | --- | --- |
-| `ev`, `ev ask`, `ev resume`, `ev sessions`, `ev close` | [Sessions](sessions.md) |
+| `ev`, `ev ask`, `ev resume`, `ev sessions`, `ev show`, `ev close` | [Sessions](sessions.md) |
 | `ev serve`, `ev stop`, `ev restart` | [The ev server](#the-ev-server) |
 | `ev decide` | [ev decide](decide.md) |
 | `ev view` | [Viewer overview](ev-view/README.md) |
