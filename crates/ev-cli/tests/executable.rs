@@ -3337,3 +3337,45 @@ fn show_reads_a_session_on_a_remote() {
     server.0.shutdown().unwrap();
     serve.wait().unwrap();
 }
+
+/// A turn that failed is shown as its ask reported it: the same object,
+/// the same line on stderr, the same exit status.
+#[test]
+fn show_fails_as_the_ask_of_a_failed_turn_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 1, |_| json!({"error":{"message":"fixture refused"}}));
+    let server = guard(root);
+    let asked = run(root, &["ask", "--json", "test prompt"]);
+    provider.join().unwrap();
+    assert_eq!(asked.status.code(), Some(1));
+    let id = server.0.list().unwrap().remove(0).id;
+    let error = json_result(&asked.stdout)["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(error.contains("fixture refused"), "{error}");
+
+    let shown = show(root, &["--json", &id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(shown.stdout, asked.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stderr),
+        format!("ev: {error}\n")
+    );
+    // the turn said nothing, and its failure is no answer.
+    let shown = show(root, &[&id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stderr),
+        format!("ev: {error}\n")
+    );
+    // the transcript records the turn, whatever came of it.
+    let shown = checked(show(root, &["--transcript", &id]));
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        format!("> test prompt\n{error}\n")
+    );
+}
