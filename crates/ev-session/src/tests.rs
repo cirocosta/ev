@@ -1,5 +1,6 @@
 mod attach;
 mod codemode;
+mod compact_requests;
 mod followers;
 mod groups;
 mod input_retries;

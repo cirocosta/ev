@@ -1301,6 +1301,9 @@ struct Inner {
     thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
     compaction_failed: bool,
+    /// The opening turn retires a compaction request, so its worker
+    /// compacts once and asks the model nothing; the worker takes it.
+    compact_turn: bool,
     activity: String,
     decision: Option<bool>,
     answer: Option<Value>,
@@ -1459,6 +1462,7 @@ impl Session {
                 thinking: None,
                 recovery_usage: ev_protocol::model::Usage::default(),
                 compaction_failed: false,
+                compact_turn: false,
                 activity: String::new(),
                 decision: None,
                 answer: None,
@@ -1687,13 +1691,17 @@ impl Session {
         if input.text.len() > ev_protocol::MAX_INPUT_TEXT {
             return Err(SessionError::invalid("rendered input must fit within 1 MB"));
         }
-        if input.text.trim().is_empty() && input.attachments.is_empty() {
+        input.check_compact().map_err(SessionError::invalid)?;
+        if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
         }
         self.resolve_attachments(&mut input)?;
         let mut owner = lock(&self.inner);
         if let Some(seq) = owner.state.view.input_source(&input.id) {
             return resubmitted(&owner, seq, &input);
+        }
+        if input.compact {
+            self.check_compactable(&owner)?;
         }
         self.action(&owner, client)?;
         if owner.broken.is_some() {
