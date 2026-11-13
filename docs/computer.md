@@ -10,8 +10,8 @@ ev --permissions ask "open the Format menu in TextEdit and list its items"
 ```
 
 Two smaller tools sit beside it. `view_artifact` shows the model an image
-file from the session's working directory, and `record` saves a short
-video of a screen region (macOS only). Both are described at the end of
+from the workspace or this session's attachments, and `record` saves a
+short video of a screen region (macOS only). Both are described at the end of
 this page. Result fields, limits, error codes, and platform setup are in
 the [computer control reference](computer-reference.md).
 
@@ -236,20 +236,34 @@ and posts nothing.
 
 ## Viewing an image file
 
-`view_artifact` attaches an image from the session's working directory so
-that the model can see it, for example a plot or a screenshot that a
-command wrote. It changes nothing and needs no approval.
+`view_artifact` attaches an image from the working directory or this
+session's own attachments so that the model can see it, for example a
+plot, a pasted image, or a browser or computer screenshot. It changes
+nothing and needs no approval. Supply exactly one of `path` or `ref`.
 
 ```json
 {"path": "out/plot.png", "downsample": {"width": 1024, "height": 1024}}
 ```
 
-`path` must resolve, after following symlinks, to a regular file inside
-the working directory. The file must be a PNG, JPEG, or GIF by content;
-an animated GIF contributes its first frame. `crop` selects a rectangle
+To crop an attachment, use its `ref` without copying it into the workspace:
+
+```json
+{"ref": "0f0e1091c7b7949b5e2d5b47cb89ee6dfce75982959adcbf55d1147975dc49ae", "crop": {"x": 0, "y": 0, "width": 640, "height": 400}}
+```
+
+`ref` must be a lowercase SHA-256 hash stored in this session. A ref from
+another session, including a previous session, is not readable unless
+this session also owns the same bytes. ev checks the stored bytes against
+the hash before viewing them. `path` must resolve, after following
+symlinks, to a regular file inside the working directory. Both inputs
+must be a PNG, JPEG, or GIF by content; an animated GIF contributes its
+first frame. `crop` selects a rectangle
 in source pixels before `downsample` fits the result inside a box.
 `downsample` keeps the aspect ratio and never enlarges. The model
 receives a re-encoded PNG without metadata, never the original bytes.
+The result identifies the input with `data.path` or `data.ref`, plus the
+output width and height. The returned attachment has its own ref, which
+can differ from the input ref after re-encoding, cropping, or downsampling.
 
 ## Recording a screen region
 

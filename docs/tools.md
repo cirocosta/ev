@@ -42,7 +42,7 @@ accept absolute paths and `..`, and can reach any file that account can.
 | `browser` | Drives a private headless Chrome; see [Browser](#browser) | Not in a pod |
 | `computer` | Controls native desktop windows | Not in a pod |
 | `record` | Records a region of the main display to a video file (macOS only) | Not in a pod |
-| `view_artifact` | Shows the model a PNG, JPEG, or GIF from the session directory | Not in a pod |
+| `view_artifact` | Shows the model a PNG, JPEG, or GIF from the workspace or this session's attachments | Not in a pod |
 | `mcp_search`, `mcp_select_tool` | Find and enable tools from external servers | Not in a pod |
 | `decide`, `verify_claim`, `rank_evidence` | Ask the Decisions model for a typed second opinion; see [ev decide](decide.md) | Not in a pod, and only when a Decisions provider with a key is configured |
 | `report_bug` | Queues an investigation of a suspected ev defect | Not in a pod |
@@ -217,7 +217,7 @@ the journal records what the model expected before it saw the output. Its
 | --- | --- |
 | `plan` | A title, an optional goal, and 1 to 30 steps, each at most 500 characters. A step is `pending`, `in_progress`, or `done`, and at most one is `in_progress`. Each call replaces the whole plan. |
 | `ask` | 1 to 4 questions, each with 2 to 5 suggested options. You can always type your own answer. The turn waits for it. `ev ask` leaves the question blank and prints `ev: left a question blank: no one attends this session to answer it`. |
-| `view_artifact` | A PNG, JPEG, or GIF file of at most 16 MiB, recognized by content. The model receives a re-encoded PNG, optionally cropped and downsampled. The path must stay inside the working directory after symbolic links are followed; otherwise the call fails with "is outside the session workspace; the viewer reads workspace files only". |
+| `view_artifact` | A PNG, JPEG, or GIF of at most 16 MiB, recognized by content. Supply exactly one workspace `path` or own-session attachment `ref` (a lowercase SHA-256 hash). A ref cannot read another session's attachments. Paths must stay inside the working directory after symbolic links are followed. The model receives a re-encoded PNG, optionally cropped and downsampled. |
 
 The `plan` tool is a progress checklist. It is not the plan document of
 [Plan mode](ev-view/planning.md).

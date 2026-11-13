@@ -160,6 +160,113 @@ pub(crate) fn done(session: &Session) {
     });
 }
 #[test]
+fn artifact_viewer_reads_only_valid_own_session_attachments() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let stored = session.put_blob(gif).unwrap();
+    let reference = stored["ref"].as_str().unwrap();
+    let tools = session.toolset();
+    let view = |reference: &str| {
+        tools.execute(
+            &ToolCall {
+                id: "view".into(),
+                name: "view_artifact".into(),
+                arguments: json!({"ref":reference}),
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    let result = view(reference);
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.attachments.len(), 1);
+    let envelope: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(envelope["data"]["ref"], reference);
+    assert!(envelope["data"].get("path").is_none());
+    assert_eq!(envelope["data"]["width"], 1);
+    assert_eq!(envelope["data"]["height"], 1);
+    assert!(session.blob(&result.attachments[0].r#ref).is_ok());
+    for reference in ["../other", "", &"A".repeat(64), &"0".repeat(63)] {
+        let result = view(reference);
+        assert!(
+            result.failed && result.text.contains("SHA-256"),
+            "{}",
+            result.text
+        );
+        assert_eq!(
+            result.attachments,
+            [] as [ev_protocol::model::Attachment; 0]
+        );
+    }
+    fs::write(session.blob_directory().join(reference), b"corrupt").unwrap();
+    let result = view(reference);
+    assert!(
+        result.failed && result.text.contains("does not match"),
+        "{}",
+        result.text
+    );
+    assert_eq!(
+        result.attachments,
+        [] as [ev_protocol::model::Attachment; 0]
+    );
+
+    let foreign = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let mut foreign_gif = gif.to_vec();
+    foreign_gif[13] = 1;
+    let foreign_blob = foreign.put_blob(&foreign_gif).unwrap();
+    let foreign_ref = foreign_blob["ref"].as_str().unwrap();
+    assert!(foreign.blob(foreign_ref).is_ok());
+    let result = view(foreign_ref);
+    assert!(
+        result.failed && result.text.contains("no such attachment"),
+        "{}",
+        result.text
+    );
+    assert_eq!(
+        result.attachments,
+        [] as [ev_protocol::model::Attachment; 0]
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn artifact_viewer_does_not_keep_its_session_alive() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let tools = session.toolset();
+    let weak = Arc::downgrade(&session);
+    drop(session);
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1);
+    assert!(weak.upgrade().is_none());
+    let result = tools.execute(
+        &ToolCall {
+            id: "view".into(),
+            name: "view_artifact".into(),
+            arguments: json!({"ref":"a".repeat(64)}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(
+        result.failed && result.text.contains("session closed"),
+        "{}",
+        result.text
+    );
+    assert_eq!(
+        result.attachments,
+        [] as [ev_protocol::model::Attachment; 0]
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_corrupt_stored_attachment_is_repaired_by_the_next_upload() {
     let (_root, _manager, session) = fixture(&Script::new(Vec::new()));
     // a 1x1 GIF.
