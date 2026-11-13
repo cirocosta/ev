@@ -1344,12 +1344,7 @@ impl Session {
                 self.changed.notify_all();
             }
             Progress::Thinking => self.activity("thinking"),
-            Progress::Reasoning(delta) => {
-                let mut owner = lock(&self.inner);
-                if let Err(error) = self.capture_thinking(&mut owner, &delta) {
-                    self.latch_thinking_error(&mut owner, error);
-                }
-            }
+            Progress::Reasoning(delta) => self.reasoning(&delta, Instant::now()),
             Progress::Text(delta) => {
                 let mut owner = lock(&self.inner);
                 if let Err(error) = self.finish_thinking_locked(&mut owner, false) {
@@ -1376,7 +1371,14 @@ impl Session {
         }
         self.changed.notify_all();
     }
-    fn capture_thinking(&self, owner: &mut Inner, delta: &str) -> Result<()> {
+    /// Capture a reasoning delta that arrived at `now`.
+    fn reasoning(&self, delta: &str, now: Instant) {
+        let mut owner = lock(&self.inner);
+        if let Err(error) = self.capture_thinking(&mut owner, delta, now) {
+            self.latch_thinking_error(&mut owner, error);
+        }
+    }
+    fn capture_thinking(&self, owner: &mut Inner, delta: &str, now: Instant) -> Result<()> {
         Self::admit_append(owner)?;
         if delta.is_empty() || owner.state.turn.is_none() {
             return Ok(());
@@ -1387,7 +1389,7 @@ impl Session {
         let turn = owner.state.turn.clone().unwrap();
         let open = owner.thinking.get_or_insert_with(|| OpenThinking {
             segment: new_id(),
-            started: Instant::now(),
+            started: now,
             truncated: false,
         });
         let segment = open.segment.clone();
