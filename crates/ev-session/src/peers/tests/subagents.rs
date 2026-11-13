@@ -43,13 +43,42 @@ fn answered(call: &'static str) -> impl Fn(&Value) -> bool {
     move |e| text(&e["message"], "tool_call_id") == call
 }
 
-/// A report of about 45 KiB whose every line differs, so a recovered
-/// middle is known from a repeated start.
-fn long_report() -> String {
-    (0..3000).fold(String::new(), |mut report, n| {
+/// A report of `lines` lines, about 17 bytes each, that all differ, so a
+/// recovered middle is known from a repeated start.
+fn report_of(lines: usize) -> String {
+    (0..lines).fold(String::new(), |mut report, n| {
         let _ = writeln!(report, "finding {n}: é");
         report
     })
+}
+/// About 49 KiB: over the bound the model reads, within the stored cap.
+fn long_report() -> String {
+    report_of(3000)
+}
+/// A parent that started one child, `model`, which answered `report`, and
+/// that was delivered the result.
+fn delivered_parent(fixture: &Fixture, model: &str, report: &str) -> (Arc<Session>, String) {
+    let parent = fixture.session("reader", &new_id(), None);
+    let child = child_of(&parent, model);
+    fixture.script(model).reply(Message {
+        role: "assistant".into(),
+        text: report.into(),
+        ..Message::default()
+    });
+    fixture
+        .script("reader")
+        .reply(spawn(&fixture.root, &[(model, "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| {
+        text(&parent.info(), "status") == "idle"
+            && lock(&parent.inner)
+                .state
+                .view
+                .delegations
+                .first()
+                .is_some_and(|d| d.delivered)
+    });
+    (parent, child)
 }
 /// The report of `child` put together again from what the parent's model
 /// read of it and from the pages the handle in that message names.
@@ -490,27 +519,8 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
 #[test]
 fn the_handle_of_a_clipped_report_reads_the_rest_in_bounded_pages() {
     let fixture = Fixture::new();
-    let parent = fixture.session("reader", &new_id(), None);
-    let child = child_of(&parent, "long");
     let report = long_report();
-    fixture.script("long").reply(Message {
-        role: "assistant".into(),
-        text: report.clone(),
-        ..Message::default()
-    });
-    fixture
-        .script("reader")
-        .reply(spawn(&fixture.root, &[("long", "")]));
-    parent.submit("client", input("delegate")).unwrap();
-    wait(|| {
-        text(&parent.info(), "status") == "idle"
-            && lock(&parent.inner)
-                .state
-                .view
-                .delegations
-                .first()
-                .is_some_and(|d| d.delivered)
-    });
+    let (parent, child) = delivered_parent(&fixture, "long", &report);
     assert_eq!(recovered(&parent, &child), report);
     let read = |arguments: Value| native(&parent, "session_read", arguments);
     // a page starts and ends between characters, and is bounded: byte 12
@@ -519,8 +529,8 @@ fn the_handle_of_a_clipped_report_reads_the_rest_in_bounded_pages() {
         serde_json::from_str(&read(json!({"session":child,"report":true,"after":12})).text)
             .unwrap();
     assert_eq!(page["offset"], 11);
-    assert_eq!(text(&page, "text"), &report[11..16395]);
-    assert_eq!(page["next_after"], 16395);
+    assert_eq!(text(&page, "text"), &report[11..15425]);
+    assert_eq!(page["next_after"], 15425);
     // past the end there is nothing more.
     let page: Value = serde_json::from_str(
         &read(json!({"session":child,"report":true,"after":report.len() + 9})).text,
@@ -532,6 +542,43 @@ fn the_handle_of_a_clipped_report_reads_the_rest_in_bounded_pages() {
     let stranger = read(json!({"session":id_of(&parent),"report":true}));
     assert!(stranger.failed);
     assert!(stranger.text.contains("session is not an owned delegation"));
+}
+
+#[test]
+fn a_page_of_a_report_is_bounded_as_the_tool_returns_it() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("idle", &new_id(), None);
+    let child = id_of(&fixture.child(&parent, "child", "child"));
+    // an escape character is six bytes of JSON; a quote and a line end two.
+    let report = "\u{1b}".repeat(20_000) + &"\"\n".repeat(10_000) + "é";
+    parent
+        .append(
+            &mut lock(&parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":report}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let mut read = String::new();
+    loop {
+        let page = native(
+            &parent,
+            "session_read",
+            json!({"session":child,"report":true,"after":read.len()}),
+        );
+        assert!(!page.failed, "{}", page.text);
+        // the bound holds for the page as the model receives it.
+        assert!(page.text.len() <= 20 << 10, "{}", page.text.len());
+        let page: Value = serde_json::from_str(&page.text).unwrap();
+        assert_eq!(page["offset"], read.len());
+        read.push_str(text(&page, "text"));
+        assert_eq!(page["next_after"], read.len());
+        if page["has_more"] != true {
+            break;
+        }
+    }
+    assert_eq!(read, report);
 }
 
 #[test]

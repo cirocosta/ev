@@ -78,8 +78,9 @@ reads on with `session_read`, giving the child's ID, `report: true`, and
 {"session": "ID", "report": true, "after": 8192}
 ```
 
-Each call returns up to 16 KiB of the report as `text`, with
-`next_after`, `has_more`, and `total_bytes`. The read uses the parent's
+Each call returns the next part of the report as `text`, as much as
+fits 16 KiB once JSON escapes it, with `next_after`, `has_more`, and
+`total_bytes`. The read uses the parent's
 own record, so it works alike for a child on this machine, on another,
 or since deleted, and only the session that started the child can make
 it. A report of more than 64 KiB was stored with its middle left out,
