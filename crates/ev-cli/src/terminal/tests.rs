@@ -1696,3 +1696,91 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
         );
     }
 }
+
+/// A server that answers one command with `status` and `body`, and
+/// returns the command it received.
+fn one_command(
+    status: &'static str,
+    body: &'static str,
+) -> (Client, std::thread::JoinHandle<serde_json::Value>) {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test-client",
+    );
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+        }
+        let mut command = vec![0; length];
+        reader.read_exact(&mut command).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        serde_json::from_slice(&command).unwrap()
+    });
+    (client, worker)
+}
+
+#[test]
+fn compact_sends_a_compaction_request_and_prints_a_refusal() {
+    let app = test_app();
+    let (client, worker) = one_command(
+        "409 Conflict",
+        r#"{"code":"conflict","error":"there is nothing to compact yet"}"#,
+    );
+    let (sender, updates) = mpsc::sync_channel(64);
+    let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
+    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    ui.live = true;
+    ui.controller = "test-client".into();
+    ui.draft.set("/compact");
+    ui.send_line("/compact".into(), "steer").unwrap();
+    assert_eq!(&*ui.draft, "");
+    let command = worker.join().unwrap();
+    assert_eq!(command["type"], "input.submit");
+    assert_eq!(command["compact"], true);
+    assert_eq!(command["mode"], "queue");
+    assert!(command.get("text").is_none_or(|text| text == ""));
+    ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    // a refusal is said; nothing waits to be retried.
+    assert!(ui.retry_input.is_none());
+}
+
+#[test]
+fn a_compaction_request_is_shown_as_compaction_not_a_discard() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let first: Event = serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
+    ui.apply_history(&first).unwrap();
+    for event in [
+        serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","compact":true}}),
+        serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"t"}}),
+        serde_json::json!({"seq":4,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"compaction requested"}}),
+        serde_json::json!({"seq":5,"time":"2026-10-23T00:00:00Z","type":"compact","compact":{"start":0,"summary":"earlier"}}),
+    ] {
+        ui.event(serde_json::from_value(event).unwrap()).unwrap();
+    }
+    let shown = ui.replay.take_text("abc").join("\n");
+    assert!(shown.contains("ev: compacting earlier messages"), "{shown}");
+    assert!(
+        shown.contains("ev: earlier messages compacted for the model"),
+        "{shown}"
+    );
+    assert!(!shown.contains("discarded"), "{shown}");
+}
