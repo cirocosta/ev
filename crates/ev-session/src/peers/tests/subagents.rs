@@ -134,20 +134,17 @@ fn session_and_sessions_name_the_awaited_children_together() {
     settle(&fixture, &parent);
 }
 
-/// The wait ended with no child finished, and the turn went on.
+const YIELDED: &str = "no awaited subagent has finished; still running: 2";
+
+/// The call was answered while no child had finished. An input that
+/// lands before the call runs is answered by the turn, not by the wait,
+/// so only the mail test, which has no such path, reads the answer.
 fn assert_yielded(parent: &Session, fast: &str, slow: &str) {
     wait(|| recorded(parent, answered("wait")).is_some());
     let returned = recorded(parent, answered("wait")).unwrap();
     for child in [fast, slow] {
         assert!(recorded(parent, finished(child)).is_none_or(|at| at > returned));
     }
-    let result = result_of(parent, "wait");
-    assert_eq!(
-        text(&result, "text"),
-        "no awaited subagent has finished; still running: 2"
-    );
-    assert_eq!(result["failed"], false, "{result}");
-    assert_eq!(result["facts"], Value::Null, "{result}");
 }
 
 #[test]
@@ -171,8 +168,49 @@ fn mail_ends_a_wait_on_every_owned_child() {
         .receive_mail(&mail(&new_id(), "k", &id_of(&parent), "news"))
         .unwrap();
     assert_yielded(&parent, &fast, &slow);
+    let result = result_of(&parent, "wait");
+    assert_eq!(text(&result, "text"), YIELDED);
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(result["facts"], Value::Null, "{result}");
     settle(&fixture, &parent);
     assert_eq!(lock(&parent.inner).state.pending_mail().count(), 0);
+}
+
+#[test]
+fn a_wait_yields_to_a_cancel_and_to_queued_steering() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("idle", &new_id(), None);
+    let one = id_of(&fixture.child(&parent, "one", "one"));
+    let two = id_of(&fixture.child(&parent, "two", "two"));
+    let wait_on_both = ToolCall {
+        id: "wait".into(),
+        name: "subagent".into(),
+        arguments: json!({"sessions":[one, two]}),
+    };
+    // whichever comes first, the wait or what ends it, the answer is one.
+    let cancel = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        let waiter = scope.spawn(|| parent.subagent(&wait_on_both, &cancel));
+        cancel.store(true, Ordering::Release);
+        waiter.join().unwrap()
+    });
+    assert_eq!(result.text, YIELDED);
+    let result = thread::scope(|scope| {
+        let waiter = scope.spawn(|| parent.subagent(&wait_on_both, &AtomicBool::new(false)));
+        // queued with no turn to take it, as it is while a turn's tool runs.
+        parent
+            .append(
+                &mut lock(&parent.inner),
+                "input",
+                "input",
+                json!(steer("look at this first")),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        waiter.join().unwrap()
+    });
+    assert_eq!(result.text, YIELDED);
+    assert!(!result.failed);
 }
 
 #[test]
@@ -261,6 +299,22 @@ fn a_child_that_finished_before_the_wait_returns_at_once() {
         assert!(result.failed, "{arguments}");
         assert!(result.text.contains(error), "{arguments}: {}", result.text);
     }
+}
+
+#[test]
+fn the_tool_schema_adds_sessions_and_keeps_session_optional() {
+    let parameters = crate::delegation::subagent_spec().parameters;
+    assert_eq!(
+        parameters["properties"]["session"],
+        json!({"type":"string"})
+    );
+    assert_eq!(parameters["properties"]["sessions"]["type"], "array");
+    assert_eq!(
+        parameters["properties"]["sessions"]["items"],
+        json!({"type":"string"})
+    );
+    // an older prompt that sends only `session` stays valid.
+    assert_eq!(parameters["required"], Value::Null);
 }
 
 #[test]
