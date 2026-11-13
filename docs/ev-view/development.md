@@ -100,8 +100,10 @@ A viewer that `ev view` starts for a window also appends its stderr to
 this file. A viewer started any other way keeps the stderr it was given,
 which is `/dev/null` under Finder; the record is then all there is.
 
-When the viewer starts and finds the log larger than 1 MiB, it renames it
-to `view.log.1`, replacing the one before. It checks at no other time.
+When the viewer starts and finds the log larger than 1 MiB, it copies it
+to `view.log.1`, replacing the one before, and empties the log in place,
+so that a running viewer's stderr stays in `view.log`. It checks at no
+other time.
 
 ## Tests
 
