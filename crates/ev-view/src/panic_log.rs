@@ -2,7 +2,7 @@
 //! viewer with stderr on `/dev/null`, so the default hook's message is
 //! lost with the process; the file is what names the line afterwards.
 
-use std::backtrace::{Backtrace, BacktraceStatus};
+use std::backtrace::Backtrace;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::panic::PanicHookInfo;
@@ -13,28 +13,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ROTATE_ABOVE: u64 = 1 << 20;
 
 /// Appends a record of each panic, on any thread, to `path`, then runs
-/// the hook that was there before, so stderr reads as it did. A log
-/// larger than `ROTATE_ABOVE` first becomes `<path>.1`, replacing the
-/// one before it; nothing else touches the file until a panic.
+/// the hook that was there before, so stderr reads as it did. A backtrace
+/// follows the record when `RUST_BACKTRACE` asks the default hook for
+/// one. A log larger than `ROTATE_ABOVE` first becomes `<path>.1`,
+/// replacing the one before it; nothing else touches the file until a
+/// panic.
 pub fn install(path: PathBuf) {
     if std::fs::metadata(&path).is_ok_and(|log| log.len() > ROTATE_ABOVE) {
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
         let _ = std::fs::rename(&path, aside);
     }
+    // read here, not in the hook, which must not wait on the environment's
+    // lock. the default hook's rule: set, and not to 0.
+    let backtrace = std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0");
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        append(&path, info);
+        append(&path, info, backtrace);
         previous(info);
     }));
 }
 
 /// Writes one record: the time, thread, location and message on a line,
-/// then the backtrace when `RUST_BACKTRACE` asks for one. This runs in
+/// then the backtrace when `backtrace` asks for one. This runs in
 /// the panic hook, where a panic aborts with no message and a lock may
 /// belong to the panicking thread: it takes no lock of the viewer's,
 /// ignores every error, and hands the file one whole record in one write.
-fn append(path: &Path, info: &PanicHookInfo<'_>) {
+fn append(path: &Path, info: &PanicHookInfo<'_>, backtrace: bool) {
     // not `Utc::now`, which panics on a clock before 1970.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,9 +58,9 @@ fn append(path: &Path, info: &PanicHookInfo<'_>) {
     };
     let message = info.payload_as_str().unwrap_or("<not a string>");
     let _ = writeln!(record, ": {message}");
-    let backtrace = Backtrace::capture();
-    if backtrace.status() == BacktraceStatus::Captured {
-        let _ = write!(record, "{backtrace}");
+    if backtrace {
+        // not `capture`, which lets `RUST_LIB_BACKTRACE` overrule.
+        let _ = write!(record, "{}", Backtrace::force_capture());
     }
     if let Some(directory) = path.parent() {
         let _ = std::fs::create_dir_all(directory);
@@ -103,18 +108,22 @@ mod tests {
         std::panic::resume_unwind(worker.join().unwrap_err());
     }
 
-    /// Runs `child` in a process of its own and returns how it ended.
-    fn panic_with(log: &Path, backtrace: bool) -> Output {
+    /// `child` in a process of its own, with only `backtrace` set of the
+    /// variables that ask for one.
+    fn child_process(log: &Path, backtrace: &[(&str, &str)]) -> Command {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
             .args(["--exact", "panic_log::tests::child", "--nocapture"])
             .env(LOG, log)
             .env_remove("RUST_LIB_BACKTRACE")
-            .env_remove("RUST_BACKTRACE");
-        if backtrace {
-            child.env("RUST_BACKTRACE", "1");
-        }
-        let output = child.output().unwrap();
+            .env_remove("RUST_BACKTRACE")
+            .envs(backtrace.iter().copied());
+        child
+    }
+
+    /// Runs `child` and returns how it ended.
+    fn panic_with(log: &Path, backtrace: &[(&str, &str)]) -> Output {
+        let output = child_process(log, backtrace).output().unwrap();
         // the panic's outcome: the child fails, and stderr still has the
         // message of the hook that was installed first.
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -144,7 +153,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // the hook makes the directory: nothing creates it at startup.
         let log = dir.path().join("logs/view.log");
-        panic_with(&log, false);
+        panic_with(&log, &[]);
         let text = fs::read_to_string(&log).unwrap();
         let record = text.strip_suffix('\n').unwrap();
         assert!(!record.contains('\n'), "{text}");
@@ -155,7 +164,7 @@ mod tests {
     fn a_backtrace_follows_the_record_when_asked() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("view.log");
-        panic_with(&log, true);
+        panic_with(&log, &[("RUST_BACKTRACE", "1")]);
         let text = fs::read_to_string(&log).unwrap();
         let (record, backtrace) = text.split_once('\n').unwrap();
         assert_record(record);
@@ -164,12 +173,38 @@ mod tests {
     }
 
     #[test]
+    fn only_rust_backtrace_decides_the_backtrace() {
+        // the default hook reads `RUST_BACKTRACE` alone, and the log must
+        // hold what stderr would: `RUST_LIB_BACKTRACE` changes neither.
+        for (backtrace, wanted) in [
+            (
+                &[("RUST_BACKTRACE", "1"), ("RUST_LIB_BACKTRACE", "0")][..],
+                true,
+            ),
+            (
+                &[("RUST_BACKTRACE", "0"), ("RUST_LIB_BACKTRACE", "1")][..],
+                false,
+            ),
+            (&[("RUST_LIB_BACKTRACE", "1")][..], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("view.log");
+            let output = panic_with(&log, backtrace);
+            let text = fs::read_to_string(&log).unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let frame = "panic_log::tests::fail";
+            assert_eq!(text.contains(frame), wanted, "{backtrace:?}: {text}");
+            assert_eq!(stderr.contains(frame), wanted, "{backtrace:?}: {stderr}");
+        }
+    }
+
+    #[test]
     fn a_second_panic_appends() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("view.log");
         fs::write(&log, "earlier\n").unwrap();
-        panic_with(&log, false);
-        panic_with(&log, false);
+        panic_with(&log, &[]);
+        panic_with(&log, &[]);
         let text = fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
@@ -190,12 +225,12 @@ mod tests {
             .unwrap();
 
         // at the limit the log stays, and the record takes it past it.
-        panic_with(&log, false);
+        panic_with(&log, &[]);
         assert_eq!(fs::read_to_string(&aside).unwrap(), "oldest\n");
         let grown = fs::metadata(&log).unwrap().len();
         assert!(grown > ROTATE_ABOVE);
 
-        panic_with(&log, false);
+        panic_with(&log, &[]);
         assert_eq!(fs::metadata(&aside).unwrap().len(), grown);
         let text = fs::read_to_string(&log).unwrap();
         assert_record(text.strip_suffix('\n').unwrap());
@@ -207,7 +242,7 @@ mod tests {
         // a file where the log's directory would be: nothing can open.
         let blocker = dir.path().join("logs");
         fs::write(&blocker, "in the way").unwrap();
-        panic_with(&blocker.join("view.log"), false);
+        panic_with(&blocker.join("view.log"), &[]);
         assert_eq!(fs::read_to_string(&blocker).unwrap(), "in the way");
     }
 }
