@@ -30,16 +30,14 @@ impl Render for Root {
         self.sync_session_focus(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(window, cx);
-        let width = if self.settings.visible {
+        let dedicated_navigation =
+            self.settings.visible || matches!(self.page, Some(super::Page::Archive(_)));
+        let width = if dedicated_navigation {
             0.
         } else {
             crate::layout::Panes::sidebar_width(cx)
         };
-        let mut style = StyleRefinement::default();
-        style.size.width = Some(px(width).into());
-        style.size.height = Some(ev_gui::relative(1.).into());
-        style.flex_shrink = Some(0.);
-        let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
+        let sidebar = sidebar_pane(self.sidebar_view.clone().into(), width);
         let menu = self.menu(cx);
         let file_path_menu = self.file_path_menu(window, cx);
         let deletion = self.delete_dialog(cx);
@@ -82,7 +80,7 @@ impl Render for Root {
             .when(crate::perf::tracing(), |root| root.child(phase_mark(true)))
             .when(width > 0., |frame| frame.child(sidebar))
             .child(main)
-            .when(!self.settings.visible, |frame| {
+            .when(!dedicated_navigation, |frame| {
                 frame.child(crate::cards::resize_edge(
                     "sidebar-edge",
                     width - 3.,
@@ -102,7 +100,7 @@ impl Render for Root {
                         .child(overlay(self.bell.clone().into(), false)),
                 )
             })
-            .when(!self.settings.visible, |frame| {
+            .when(!dedicated_navigation, |frame| {
                 frame.child(sidebar_toggle(width))
             })
             .child(overlay(self.toasts.clone().into(), true))
@@ -406,6 +404,14 @@ fn cached(view: AnyView) -> AnyElement {
     let mut style = StyleRefinement::default();
     style.size.width = Some(ev_gui::relative(1.).into());
     style.size.height = Some(ev_gui::relative(1.).into());
+    view.cached(style).into_any_element()
+}
+
+fn sidebar_pane(view: AnyView, width: f32) -> AnyElement {
+    let mut style = StyleRefinement::default();
+    style.size.width = Some(px(width).into());
+    style.size.height = Some(ev_gui::relative(1.).into());
+    style.flex_shrink = Some(0.);
     view.cached(style).into_any_element()
 }
 

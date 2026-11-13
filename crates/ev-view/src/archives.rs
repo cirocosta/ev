@@ -14,6 +14,7 @@ use ev_gui::{
 use crate::SessionKey;
 use crate::cards::{button, clickable, window_bar};
 use crate::editor::Editor;
+use crate::icons::{Icon, icon};
 use crate::{forms, theme};
 
 const LIST: usize = 0;
@@ -21,7 +22,9 @@ const RECORD: usize = 1;
 const TIMELINE: usize = 2;
 const CONTEXT: usize = 3;
 const REVIEW: usize = 4;
-const CONTROL_COUNT: usize = 5;
+const DETAILS: usize = 5;
+const BACK: usize = 6;
+const CONTROL_COUNT: usize = 7;
 
 #[derive(Clone)]
 pub(crate) struct Record {
@@ -82,6 +85,7 @@ impl Record {
 }
 
 pub(crate) enum Action {
+    Close,
     Open {
         machine: String,
         id: String,
@@ -144,6 +148,8 @@ pub(crate) struct Library {
     search: Entity<Editor>,
     query: String,
     selected: Option<SessionKey>,
+    detail_scroll: ev_gui::ScrollHandle,
+    details_open: bool,
     checked: Checked,
     /// where a shift-click range starts.
     anchor: Option<SessionKey>,
@@ -185,6 +191,8 @@ impl Library {
             search,
             query: String::new(),
             selected,
+            detail_scroll: ev_gui::ScrollHandle::new(),
+            details_open: false,
             checked: Checked::default(),
             anchor: None,
             list: ListState::new(0, ListAlignment::Top, px(240.)),
@@ -228,8 +236,16 @@ impl Library {
 
     pub(crate) fn select(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         self.search.update(cx, |e, cx| e.set_text("", cx));
-        self.selected = Some(key);
+        self.choose(Some(key));
         self.filter(true, cx);
+    }
+
+    fn choose(&mut self, selected: Option<SessionKey>) {
+        if self.selected != selected {
+            self.selected = selected;
+            self.detail_scroll.set_offset(ev_gui::Point::default());
+            self.details_open = false;
+        }
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
@@ -274,7 +290,7 @@ impl Library {
             .iter()
             .any(|i| self.is_selected(&self.records[*i]))
         {
-            self.selected = self.visible.first().map(|i| self.records[*i].key());
+            self.choose(self.visible.first().map(|i| self.records[*i].key()));
         }
         cx.notify();
     }
@@ -309,7 +325,7 @@ impl Library {
     }
 
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
-        let mut handles = vec![self.search.focus_handle(cx)];
+        let mut handles = vec![self.controls[BACK].clone(), self.search.focus_handle(cx)];
         handles.push(self.controls[LIST].clone());
         if let Some(record) = self.records.iter().find(|r| self.is_selected(r)) {
             handles.extend(self.controls[RECORD..=TIMELINE].iter().cloned());
@@ -319,6 +335,7 @@ impl Library {
             if reviewable(&record.session) {
                 handles.push(self.controls[REVIEW].clone());
             }
+            handles.push(self.controls[DETAILS].clone());
         }
         let current = handles.iter().position(|h| h.is_focused(window));
         let next = current.map_or(0, |i| {
@@ -333,10 +350,19 @@ impl Library {
 
     fn activate(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
+            if index == BACK {
+                cx.emit(Action::Close);
+                return;
+            }
             let Some(record) = self.records.iter().find(|r| self.is_selected(r)) else {
                 return;
             };
             match index {
+                DETAILS => {
+                    self.details_open = !self.details_open;
+                    cx.notify();
+                    return;
+                }
                 CONTEXT if record.session.review.is_some() => {
                     cx.emit(Action::Context(record.context()));
                     return;
@@ -396,7 +422,7 @@ impl Library {
         } else {
             current.saturating_sub(1)
         };
-        self.selected = Some(self.records[self.visible[next]].key());
+        self.choose(Some(self.records[self.visible[next]].key()));
         self.list.scroll_to_reveal_item(next);
         cx.notify();
     }
@@ -445,7 +471,6 @@ impl Library {
         let key = record.key();
         let selected = self.selected.as_ref() == Some(&key);
         let checked = self.checked.contains(&key);
-        let toggle = key.clone();
         let session = &record.session;
         clickable(ev_gui::ElementId::Name(
             format!("archive/{}/{}", key.0, key.1).into(),
@@ -453,10 +478,10 @@ impl Library {
         .debug_selector(|| format!("archive-record/{}", session.id))
         .w_full()
         .px_4()
-        .py_1()
+        .py_2()
         .flex()
         .items_center()
-        .gap_2()
+        .gap_3()
         .border_b_1()
         .border_color(theme::border())
         .when(selected, |row| row.bg(theme::selected()))
@@ -470,56 +495,92 @@ impl Library {
                 } else if modifiers.platform {
                     this.toggle(key.clone());
                 } else {
-                    this.selected = Some(key.clone());
+                    this.choose(Some(key.clone()));
                     this.anchor = Some(key.clone());
                 }
                 cx.notify();
             }),
         )
-        .child(
-            clickable(ev_gui::ElementId::Name(
-                format!("archive-check/{}/{}", toggle.0, toggle.1).into(),
-            ))
-            .debug_selector(move || format!("archive-check/{}/{checked}", session.id))
-            .flex_none()
-            .size(px(14.))
-            .rounded(px(3.))
-            .border_1()
-            // the border colour is the selected row's own background.
-            .border_color(if checked {
-                theme::text()
-            } else if selected {
-                theme::faint()
-            } else {
-                theme::border()
-            })
-            .when(checked, |d| d.bg(theme::text()))
-            .on_click(cx.listener(move |this, event: &ev_gui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if event.modifiers().shift {
-                    this.check_range(&toggle);
-                } else {
-                    this.toggle(toggle.clone());
-                }
-                cx.notify();
-            })),
-        )
+        .child(Self::checkbox(record, checked, selected, cx))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_sm()
-                .child(title(session)),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme::faint())
-                .child(row_meta(record, self.machines)),
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .when(selected, |d| d.font_weight(ev_gui::FontWeight::MEDIUM))
+                        .child(title(session)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(11.))
+                        .text_color(theme::muted())
+                        .child(theme::local(session.updated, "%b %-d"))
+                        .child("·")
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if cleanup_pending(session) {
+                                    theme::accent()
+                                } else {
+                                    theme::muted()
+                                })
+                                .child(row_meta(record, self.machines)),
+                        ),
+                ),
         )
         .into_any_element()
+    }
+
+    fn checkbox(
+        record: &Record,
+        checked: bool,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Stateful<ev_gui::Div> {
+        let toggle = record.key();
+        let session = &record.session;
+        clickable(ev_gui::ElementId::Name(
+            format!("archive-check/{}/{}", toggle.0, toggle.1).into(),
+        ))
+        .debug_selector(move || format!("archive-check/{}/{checked}", session.id))
+        .flex_none()
+        .size(px(14.))
+        .rounded(px(3.))
+        .border_1()
+        // the border colour is the selected row's own background.
+        .border_color(if checked {
+            theme::text()
+        } else if selected {
+            theme::faint()
+        } else {
+            theme::border()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| {
+            d.bg(theme::text())
+                .child(icon(Icon::Check, 11., theme::ground()))
+        })
+        .on_click(cx.listener(move |this, event: &ev_gui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if event.modifiers().shift {
+                this.check_range(&toggle);
+            } else {
+                this.toggle(toggle.clone());
+            }
+            cx.notify();
+        }))
     }
 
     fn filters(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
@@ -529,6 +590,12 @@ impl Library {
             .flex()
             .flex_col()
             .gap_3()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(ev_gui::FontWeight::SEMIBOLD)
+                    .child("Archived sessions"),
+            )
             .child(forms::input(&self.search, 32.).border_color(
                 if self.search.focus_handle(cx).is_focused(window) {
                     theme::attention()
@@ -590,90 +657,150 @@ impl Library {
         })
     }
 
-    fn detail(&self, cx: &mut Context<Self>) -> ev_gui::AnyElement {
-        let record = self.records.iter().find(|r| self.is_selected(r));
-        let Some(record) = record else {
-            return div().flex_1().p_8().flex().flex_col().gap_3()
-                .child(div().text_lg().child(if self.records.is_empty() { "A place for work worth revisiting" } else { "No matching sessions" }))
-                .child(note(if self.records.is_empty() { "Archive a session to retain its record. Review its summary and labels to make it useful later." } else { "Try fewer search terms or a different label." })).into_any_element();
-        };
-        let session = &record.session;
-        let open = record.key();
-        let timeline = open.clone();
-        let review = open.clone();
-        let seed = record.context();
-        let approved = session.review.is_some();
-        let header = detail_header(record);
-        let tabs = div()
+    fn record_actions(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        div()
             .flex()
-            .items_center()
             .flex_wrap()
             .gap_2()
-            .child(div().text_sm().text_color(theme::muted()).child("Summary"))
             .child(
                 self.control(RECORD, "archive-full-record", false, cx)
+                    .child(icon(Icon::FileText, 14., theme::muted()))
                     .child("Full record")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(Action::Open {
-                            machine: open.0.clone(),
-                            id: open.1.clone(),
-                            timeline: false,
-                        });
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
             )
             .child(
                 self.control(TIMELINE, "archive-timeline", false, cx)
+                    .child(icon(Icon::ChartGantt, 14., theme::muted()))
                     .child("Execution timeline")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(Action::Open {
-                            machine: timeline.0.clone(),
-                            id: timeline.1.clone(),
-                            timeline: true,
-                        });
-                    })),
-            );
-        let actions = div()
+                    .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
+            )
+    }
+
+    fn summary_actions(&self, session: &SessionInfo, cx: &mut Context<Self>) -> ev_gui::Div {
+        div()
             .debug_selector(|| "archive-detail-actions".into())
             .flex()
             .flex_wrap()
             .gap_2()
-            .when(approved, |d| {
+            .when(session.review.is_some(), |d| {
                 d.child(
                     self.control(CONTEXT, "archive-context", true, cx)
                         .child("Start from context")
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(Action::Context(seed.clone()))),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
                 )
             })
             .when(reviewable(session), |d| {
                 d.child(
                     self.control(REVIEW, "archive-review", false, cx)
-                        .child(if approved {
+                        .child(if session.review.is_some() {
                             "Finish archive cleanup"
                         } else {
                             "Review this archive"
                         })
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(Action::Review {
-                                machine: review.0.clone(),
-                                id: review.1.clone(),
-                            });
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
                 )
-            });
-        div().id("archive-detail").flex_1().min_w_0().flex().flex_col().overflow_y_scroll().px_8().py_6()
-            .child(div().flex_none().w_full().max_w(px(theme::MEASURE)).flex().flex_col().gap_6()
-                .child(header)
-                .when(workspace_removed(session), |d| d.child(note("Workspace removed · Full session record retained")))
-                .child(tabs)
-                .child(div().debug_selector(|| "archive-detail-summary".into()).flex_none().w_full().text_sm().line_height(px(23.)).child(record.summary().to_string()))
-                .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }).debug_selector(|| "archive-detail-notice".into()))
-                .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before removing its workspace.")))
-                .when(retained_legacy(session), |d| d.child(note("This legacy archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.")))
-                .when(record.offline, |d| d.child(note("This machine is offline. The listing may be out of date; opening the full record requires a connection.")))
-                .child(actions)
-                .child(note("The session record is retained independently of its workspace. Permanently deleting its history also removes this library entry."))).into_any_element()
+            })
+    }
+
+    fn summary_card(&self, record: &Record, cx: &mut Context<Self>) -> ev_gui::Div {
+        let approved = record.session.review.is_some();
+        div().flex_none().p_6().rounded_lg().border_1().border_color(theme::border()).bg(theme::raised()).flex().flex_col().gap_4()
+            .child(div().text_size(px(14.)).font_weight(ev_gui::FontWeight::SEMIBOLD).child(if approved { "Approved summary" } else { "No summary yet" }))
+            .child(note(if approved { "Approved by you. Background refreshes do not change this summary." } else { "This session’s full conversation is preserved. Review it to keep a useful summary and labels for next time." })
+                .debug_selector(|| "archive-detail-notice".into()))
+            .child(self.summary_actions(&record.session, cx))
+            .when(approved, |d| d.child(div().debug_selector(|| "archive-detail-summary".into()).flex_none().w_full().text_sm().line_height(px(23.)).child(record.summary().to_string())))
+    }
+
+    fn record_details(&self, record: &Record, cx: &mut Context<Self>) -> ev_gui::Div {
+        div().flex_none().flex().flex_col().gap_3()
+            .child(self.control(DETAILS, "archive-record-details", false, cx).bg(ev_gui::transparent_black()).border_color(ev_gui::transparent_black())
+                .child(icon(Icon::chevron(self.details_open), 14., theme::muted())).child("Record details")
+                .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))))
+            .when(self.details_open, |d| d.child(div().debug_selector(|| "archive-details-body".into()).p_4().rounded_lg().border_1().border_color(theme::border()).flex().flex_col().gap_3()
+                .when(!record.session.repo.is_empty(), |d| d.child(note(&record.session.repo)))
+                .child(note(&format!("Session {} on {}", record.session.id, record.machine)))
+                .when(workspace_removed(&record.session), |d| d.child(note("Workspace removed · Full session record retained")))
+                .child(note("The record is kept independently of its workspace. Permanently deleting its history also removes this library entry."))))
+    }
+
+    fn detail(&self, cx: &mut Context<Self>) -> ev_gui::AnyElement {
+        let Some(record) = self.records.iter().find(|r| self.is_selected(r)) else {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .p_8()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .gap_3()
+                .child(icon(Icon::Archive, 28., theme::muted()))
+                .child(div().text_lg().child(if self.records.is_empty() {
+                    "A place for work worth revisiting"
+                } else {
+                    "No matching sessions"
+                }))
+                .child(note(if self.records.is_empty() {
+                    "Archived sessions appear here with their conversation and approved summary."
+                } else {
+                    "Try fewer search terms, a label, or a repository name."
+                }))
+                .into_any_element();
+        };
+        let session = &record.session;
+        div().id("archive-detail").debug_selector(|| "archive-detail".into()).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.detail_scroll)
+            .child(div().w_full().max_w(px(theme::MEASURE + 64.)).mx_auto().p_8().flex().flex_col().gap_6()
+                .child(detail_header(record))
+                .child(self.record_actions(cx))
+                .when(cleanup_pending(session), |d| d.child(archive_notice("Workspace cleanup is incomplete. Finish cleanup before removing its workspace.", Icon::CircleAlert)))
+                .when(retained_legacy(session), |d| d.child(archive_notice("This older archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.", Icon::Info)))
+                .when(record.offline, |d| d.child(archive_notice("This machine is offline. The listing may be out of date; opening the full record requires a connection.", Icon::WifiOff)))
+                .child(self.summary_card(record, cx))
+                .child(self.record_details(record, cx))).into_any_element()
+    }
+}
+
+impl Library {
+    fn library_pane(
+        &self,
+        rows: impl IntoElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> ev_gui::Div {
+        let available = f32::from(window.viewport_size().width);
+        div()
+            .w(px((available * 0.30).clamp(220., 340.)))
+            .min_w_0()
+            .bg(theme::panel())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(theme::border())
+            .child(self.filters(window, cx))
+            .child(
+                div()
+                    .id("archive-list")
+                    .track_focus(&self.controls[LIST])
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .border_1()
+                    .border_color(theme::border())
+                    .focus(|d| d.border_color(theme::attention()))
+                    .child(rows),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .text_size(px(11.))
+                    .text_color(theme::faint())
+                    .child("Up / Down to browse · Enter to open"),
+            )
     }
 }
 
@@ -726,9 +853,16 @@ impl Render for Library {
             .text_color(theme::text())
             .child(
                 window_bar("archive-library-bar", cx)
+                    .pl(px(24. + theme::CHROME))
                     .text_sm()
                     .text_color(theme::muted())
-                    .child("Archive"),
+                    .child("Archives")
+                    .child(div().flex_1())
+                    .child(
+                        self.control(BACK, "archive-back", false, cx)
+                            .child("Back to app")
+                            .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
+                    ),
             )
             .child(
                 div()
@@ -737,58 +871,74 @@ impl Render for Library {
                     .flex()
                     .border_t_1()
                     .border_color(theme::border())
-                    .child(
-                        div()
-                            .w(px(310.))
-                            .min_w(px(250.))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .border_r_1()
-                            .border_color(theme::border())
-                            .child(self.filters(window, cx))
-                            .child(
-                                div()
-                                    .id("archive-list")
-                                    .track_focus(&self.controls[LIST])
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .border_1()
-                                    .border_color(theme::border())
-                                    .focus(|d| d.border_color(theme::attention()))
-                                    .child(rows),
-                            ),
-                    )
+                    .child(self.library_pane(rows, window, cx))
                     .child(self.detail(cx)),
             )
     }
 }
 
-fn detail_header(record: &Record) -> ev_gui::Div {
+fn archive_notice(text: &str, glyph: Icon) -> ev_gui::Div {
     div()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::border())
+        .flex()
+        .gap_2()
+        .child(icon(glyph, 14., theme::accent()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(text.to_string()),
+        )
+}
+
+fn detail_header(record: &Record) -> ev_gui::Div {
+    let session = &record.session;
+    div()
+        .flex_none()
         .flex()
         .flex_col()
         .gap_3()
         .child(
             div()
-                .text_xs()
-                .text_color(theme::faint())
-                .child(state(record)),
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(icon(
+                    if session.review.is_some() {
+                        Icon::CircleCheck
+                    } else {
+                        Icon::Archive
+                    },
+                    14.,
+                    theme::muted(),
+                ))
+                .child(state(record).trim_start_matches("Archived · ")),
         )
         .child(
             div()
-                .text_size(px(23.))
-                .font_weight(ev_gui::FontWeight::MEDIUM)
-                .child(title(&record.session)),
+                .text_size(px(24.))
+                .font_weight(ev_gui::FontWeight::SEMIBOLD)
+                .child(title(session)),
         )
         .child(note(&format!(
             "{} · {}",
             record.machine,
-            theme::local(record.session.updated, "%b %-d, %Y")
+            theme::local(session.updated, "%b %-d, %Y")
         )))
-        .child(labels(&record.session))
+        .when(
+            session
+                .review
+                .as_ref()
+                .is_some_and(|r| !r.labels.is_empty()),
+            |d| d.child(labels(session)),
+        )
 }
 
 fn title(session: &SessionInfo) -> String {
@@ -914,8 +1064,8 @@ mod tests {
             let summary = cx.debug_bounds("archive-detail-summary").unwrap();
             let notice = cx.debug_bounds("archive-detail-notice").unwrap();
             let actions = cx.debug_bounds("archive-detail-actions").unwrap();
-            assert!(notice.top() >= summary.bottom());
-            assert!(actions.top() >= notice.bottom());
+            assert!(summary.top() >= notice.bottom());
+            assert!(summary.top() >= actions.bottom());
             assert!(summary.size.width <= px(theme::MEASURE));
             assert!(
                 summary.size.height >= px(20. * 23.),
@@ -935,8 +1085,8 @@ mod tests {
         let notice = cx.debug_bounds("archive-detail-notice").unwrap();
         let actions = cx.debug_bounds("archive-detail-actions").unwrap();
         assert!(summary.size.height > previous_height.unwrap());
-        assert!(notice.top() >= summary.bottom());
-        assert!(actions.top() >= notice.bottom());
+        assert!(summary.top() >= notice.bottom());
+        assert!(summary.top() >= actions.bottom());
     }
 
     #[ev_gui::test]
@@ -946,8 +1096,8 @@ mod tests {
         let row = cx
             .debug_bounds("archive-record/source")
             .expect("the list must lay out its records");
-        // one compact line, about a third of the former three-line row.
-        assert!(row.size.height > px(20.) && row.size.height <= px(32.));
+        // the title and metadata fit two bounded lines, independent of title length.
+        assert!(row.size.height >= px(48.) && row.size.height <= px(72.));
     }
 
     fn named(id: &str) -> Record {
@@ -1038,6 +1188,7 @@ mod tests {
                     Action::Context(_) => "context",
                     Action::Review { .. } => "review",
                     Action::Delete(_) => "delete",
+                    Action::Close => "close",
                 });
             })
         });
@@ -1223,5 +1374,76 @@ mod tests {
             );
             assert_eq!(top.offset_in_item, px(7.));
         });
+    }
+    #[ev_gui::test]
+    fn record_details_disclose_with_keyboard_and_reset_only_on_selection(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (library, cx) =
+            cx.add_window_view(|_, cx| Library::new(vec![named("a"), named("b")], None, cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&library.read(cx).controls[DETAILS]);
+        });
+        assert!(cx.debug_bounds("archive-details-body").is_none());
+        cx.simulate_keystrokes("space");
+        library.read_with(cx, |library, _| assert!(library.details_open));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("archive-details-body").is_some());
+        library.update(cx, |library, cx| {
+            library
+                .detail_scroll
+                .set_offset(ev_gui::point(px(0.), px(-80.)));
+            library.refresh(vec![named("a"), named("b")], cx);
+            assert!(library.details_open);
+            assert_eq!(library.detail_scroll.offset().y, px(-80.));
+            library.choose(Some(key("b")));
+            assert!(!library.details_open);
+            assert_eq!(library.detail_scroll.offset().y, px(0.));
+        });
+    }
+
+    #[ev_gui::test]
+    fn large_archive_only_lays_out_records_near_the_viewport(cx: &mut ev_gui::TestAppContext) {
+        let records = (0..10_000).map(|i| named(&format!("record-{i}"))).collect();
+        let (library, cx) = cx.add_window_view(|_, cx| Library::new(records, None, cx));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("archive-record/record-0").is_some());
+        assert!(cx.debug_bounds("archive-record/record-9999").is_none());
+        library.update(cx, |library, cx| {
+            assert_eq!(library.list.item_count(), 10_000);
+            library.list.scroll_to(ev_gui::ListOffset {
+                item_ix: 9500,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("archive-record/record-9500").is_some());
+        assert!(cx.debug_bounds("archive-record/record-0").is_none());
+    }
+
+    #[ev_gui::test]
+    fn archive_back_is_reachable_after_detail_disclosure(cx: &mut ev_gui::TestAppContext) {
+        let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let result = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&library, move |_, action, _| {
+                if matches!(action, Action::Close) {
+                    result.set(true);
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&library.read(cx).controls[DETAILS]));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(library.read(cx).controls[BACK].is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        assert!(closed.get());
     }
 }
