@@ -2229,7 +2229,7 @@ pub fn peer_sent(
                 .ml_3()
                 .flex_none()
                 .text_sm()
-                .text_color(theme::muted())
+                .text_color(theme::faint())
                 .child(compact_status),
         );
     let mut card = div().id(hashed("peer-note", key)).child(line);
