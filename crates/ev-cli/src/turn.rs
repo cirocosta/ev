@@ -1,5 +1,6 @@
 //! What an unattended turn came to, for a script: the object
-//! `ev ask --json` prints, folded from the turn's events.
+//! `ev ask --json` prints and `ev show` prints again, folded from the
+//! turn's events.
 
 use std::borrow::Cow;
 
