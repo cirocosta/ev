@@ -14,8 +14,9 @@ use std::sync::atomic::Ordering;
 
 /// Bytes of an instructions page.
 const INSTRUCTION_PAGE: usize = 16 << 10;
-/// Bytes of a page of a child's stored report: a 64 KiB report clipped
-/// to 8 KiB for the model is read back in four.
+/// Bytes of a page of a child's report as JSON encodes it, so that a page
+/// of escapes stays within the tool's output: a 64 KiB report of plain
+/// text, clipped to 8 KiB for the model, is read back in four.
 const REPORT_PAGE: usize = 16 << 10;
 /// Bytes of one item in a context page.
 const CONTEXT_ITEM: usize = 4 << 10;
@@ -365,12 +366,11 @@ impl Session {
             .iter()
             .find(|d| d.child == child)
             .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
-        let report = delegation.text.as_str();
-        let start = report.floor_char_boundary(usize::try_from(after).unwrap_or(usize::MAX));
-        let end = report.floor_char_boundary(start.saturating_add(REPORT_PAGE));
-        Ok(
-            json!({"session":child,"machine":delegation.machine,"status":delegation.status,"offset":start,"text":&report[start..end],"next_after":end,"has_more":end < report.len(),"total_bytes":report.len()}),
-        )
+        let mut page = report_page(&delegation.text, after);
+        page["session"] = json!(child);
+        page["machine"] = json!(delegation.machine);
+        page["status"] = json!(delegation.status);
+        Ok(page)
     }
 
     fn send_peers(
@@ -842,6 +842,33 @@ fn send_effect(
     effect
 }
 
+/// The page of `report` from byte `after`: as many whole characters as
+/// encode to `REPORT_PAGE` bytes of JSON, and where the next page starts.
+fn report_page(report: &str, after: u64) -> Value {
+    let start = report.floor_char_boundary(usize::try_from(after).unwrap_or(usize::MAX));
+    let end = start + json_prefix(&report[start..], REPORT_PAGE);
+    json!({"offset":start,"text":&report[start..end],"next_after":end,"has_more":end < report.len(),"total_bytes":report.len()})
+}
+
+/// The length of the longest prefix of `text` that a JSON string encodes
+/// in at most `room` bytes, as `serde_json` escapes it: two bytes for a
+/// quote, a backslash and the short escapes, six for another control
+/// character.
+fn json_prefix(text: &str, room: usize) -> usize {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c < ' ' => 6,
+            c => c.len_utf8(),
+        };
+        if used > room {
+            return at;
+        }
+    }
+    text.len()
+}
+
 fn bounded(text: String, failed: bool) -> ToolResult {
     if text.len() > ev_tools::MAX_OUTPUT {
         return ToolResult::failure(
@@ -862,6 +889,19 @@ fn tool_error(error: ev_tools::ToolError) -> SessionError {
 #[cfg(test)]
 mod effect_tests {
     use super::*;
+
+    #[test]
+    fn a_json_prefix_is_the_longest_that_encodes_within_its_room() {
+        let text = "a\u{1b}\"\\\n\r\t\u{8}\u{c}\u{1}é😀\u{7f}".repeat(3);
+        let encoded = |end: usize| serde_json::to_string(&text[..end]).unwrap().len() - 2;
+        for room in 0..120 {
+            let end = json_prefix(&text, room);
+            assert!(encoded(end) <= room, "{room}");
+            if let Some(next) = text[end..].chars().next() {
+                assert!(encoded(end + next.len_utf8()) > room, "{room}");
+            }
+        }
+    }
 
     #[test]
     fn approval_shows_the_whole_text_and_excerpts_that_will_be_sent() {
