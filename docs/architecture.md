@@ -259,6 +259,11 @@ sequenceDiagram
    compaction is paused, or nothing is queued to run. Otherwise it
    appends `turn.start` and the queued input as a user `message` in one
    write, starts a worker thread for the turn, and releases the mutex.
+   A fork or changed settings adds exact harness notice text to `turn.start`.
+   The authority projects that explicit text before the turn's messages;
+   legacy starts add nothing, preserving recorded compaction offsets.
+   Settings captured here apply for the whole turn. Mid-turn changes wait
+   for the next turn. Compacted notices remain as historical instructions.
    The handler then reads the session's last `seq` and answers
    `{"seq": N}`. N is at least the `seq` of the input's record, and may
    include records that the turn thread or other clients appended since.

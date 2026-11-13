@@ -187,6 +187,13 @@ turn. `--permissions`, `--input`, `--id`, and the pod flags are refused:
 an existing session keeps its permission mode and its directory. A closed
 session cannot be resumed.
 
+When a fork begins its own work or provider, model, or effort settings change,
+the next turn receives a harness boundary notice before its input. The notice
+names the fork's source session and title, or the old and new settings, and
+states which configured settings apply to that turn. Changes made during a
+running turn apply to the next turn. The notice remains available after
+conversation compaction; it does not resolve provider-selected `auto` effort.
+
 Resuming does not stop a running turn. Press Esc in the client to
 interrupt it.
 

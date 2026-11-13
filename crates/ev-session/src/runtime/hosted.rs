@@ -91,9 +91,7 @@ impl Session {
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let mut request = self.request_for(settings, None, None);
-            let session = lock(&self.inner).state.session.clone();
-            request.instructions = crate::prompts::compose_claude(&session);
+            let request = self.request_for(settings, None, None);
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
@@ -133,6 +131,49 @@ impl Session {
 mod tests {
     use super::*;
     use ev_provider::claude::Host;
+    #[test]
+    fn hosted_requests_retain_compacted_turn_notices() {
+        let root = std::env::temp_dir().join(format!("ev-notice-claude-{}", crate::new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t","notice":"historical harness notice"}),
+                    crate::journal::AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .append(
+                    &mut owner,
+                    "compact",
+                    "compact",
+                    json!({"start":1,"summary":"summary"}),
+                    crate::journal::AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .append(
+                    &mut owner,
+                    "turn.end",
+                    "turn_end",
+                    json!({"id":"t","status":"done"}),
+                    crate::journal::AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        let request = session.request_for(&Settings::default(), None, None);
+        assert!(request.instructions.contains("historical harness notice"));
+        assert!(request.instructions.contains("Claude Code provides"));
+        assert_eq!(request.messages.len(), 1);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn full_access_claude_approval_is_fenced_after_thinking_write_failure() {
         let root = std::env::temp_dir().join(format!("ev-thinking-claude-{}", crate::new_id()));

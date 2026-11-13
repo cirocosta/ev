@@ -36,8 +36,8 @@ pub struct State {
     pub meta: crate::event::Meta,
     pub fork_created: HashMap<String, crate::ForkCreated>,
     pub fork_origin: Option<crate::ForkOrigin>,
-    /// How many messages the log holds; the transcript keeps the
-    /// messages themselves.
+    /// How many messages the log holds, including explicit turn notices.
+    /// The transcript keeps the visible messages themselves.
     pub messages: usize,
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
@@ -586,6 +586,7 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         self.check_turn_start_event(e)?;
         let start = e.turn_start.as_ref().expect("validated turn start");
+        self.messages += usize::from(!start.notice.is_empty());
         self.planning_calls.clear();
         self.thinking = None;
         self.thinking_closed.clear();

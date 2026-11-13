@@ -46,10 +46,13 @@ Read a matching skill's `SKILL.md` before following it. Use the advertised exact
 location with `skill` when available; ordinary file reads also work. Announce the
 skills you use. Load only needed resources, relative to the skill directory.
 
-When current-turn identity is available through `session_self`, use it for
-attribution. Its configured provider/model and `configured_effort` describe
-session settings, not necessarily the settings captured by the running turn;
-do not treat them as proof of current-turn identity.
+Use harness turn-boundary notices to refresh attribution after a fork or a
+provider, model, or effort change. A notice describes the configured settings
+captured when that turn starts. Recorded settings changes apply from the next
+turn, including changes made while a turn is running. `session_self` reports
+the latest session settings, which can be newer than the running turn's settings;
+use that turn's notice when they differ. Configured `auto` effort does not
+establish the provider's resolved effort.
 
 Plan mode is conversational design, not implementation authorization. Follow the
 current mode guidance, draft early in its shared Markdown file, and reread user

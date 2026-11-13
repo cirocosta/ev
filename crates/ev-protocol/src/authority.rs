@@ -8,6 +8,7 @@ mod shape;
 #[cfg(test)]
 mod tests;
 mod text;
+mod turn_notice;
 mod voice_handoff;
 mod wire;
 
@@ -67,6 +68,9 @@ pub struct AuthoritativeState {
     pub outbox: Vec<peer::MailSent>,
     voice_lines: Vec<String>,
     turn_messages: usize,
+    turn_settings: crate::Settings,
+    pending_fork: Option<crate::ForkOrigin>,
+    latest_turn_notice: Option<(usize, String)>,
     /// Indices of the latest record with user input and the latest with
     /// planning guidance, and of every record carrying memory facts or
     /// forgotten ids, in order: derived from `message_records` as they
@@ -1096,6 +1100,7 @@ impl AuthoritativeState {
         match e.kind.as_str() {
             "session" => {
                 self.session = raw["session"].clone();
+                self.turn_settings = self.view.session.settings.clone();
                 self.created = Some(e.time);
                 if present(&self.session, "workspace") || present(&self.session, "volume") {
                     self.workspace = Some(json!({"ready":false}));
@@ -1141,7 +1146,11 @@ impl AuthoritativeState {
                 self.workspace.as_mut().expect("validated managed intent")["error"] =
                     raw["workspace_error"].clone();
             }
-            "turn.start" => self.start_turn(),
+            "fork.origin" => self.pending_fork = e.fork_origin.as_deref().cloned(),
+            "turn.start" => {
+                self.start_turn();
+                self.retain_turn_notice(e.turn_start.as_ref().expect("validated turn start"));
+            }
             "message" => {
                 // null for a message folded from its line, which holds no
                 // mail or memory facts: only those are read from it.

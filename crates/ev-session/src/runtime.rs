@@ -54,7 +54,12 @@ impl Session {
         // the opening records share one write. A turn start changes none of
         // what the others carry: the voice context, the next queued input,
         // and finished delegations.
-        let mut opening = vec![("turn.start", "turn_start", json!({"id":id}))];
+        let notice = owner.state.turn_notice();
+        let mut start = json!({"id":id});
+        if !notice.is_empty() {
+            start["notice"] = json!(notice);
+        }
+        let mut opening = vec![("turn.start", "turn_start", start)];
         let voice_context = owner.state.voice_context();
         if !voice_context.is_empty() {
             opening.push((
@@ -450,7 +455,7 @@ impl Session {
         tools: Option<&ev_tools::ToolSet>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, usize) {
-        let (session, conversation, record_end) = {
+        let (session, conversation, record_end, notice) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
@@ -458,6 +463,10 @@ impl Session {
                     .state
                     .conversation_records(&settings.provider, &settings.model),
                 owner.state.message_records.len(),
+                owner
+                    .state
+                    .compacted_turn_notice(&settings.provider, &settings.model)
+                    .map(str::to_owned),
             )
         };
         // the records decode outside the session's lock.
@@ -465,7 +474,15 @@ impl Session {
             Some(decoded) => conversation.decode_reusing(decoded),
             None => conversation.decode(),
         };
-        let instructions = crate::prompts::compose(&session);
+        let mut instructions = if tools.is_some() {
+            crate::prompts::compose(&session)
+        } else {
+            crate::prompts::compose_claude(&session)
+        };
+        if let Some(notice) = notice {
+            instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
+            instructions.push_str(&notice);
+        }
         let specs = tools.map_or_else(Vec::new, |tools| self.tool_specs(&session, tools));
         let weak = Arc::downgrade(self);
         (

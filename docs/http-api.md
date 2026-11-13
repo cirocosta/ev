@@ -332,7 +332,7 @@ they usually appear:
 | `type` | Payload fields | Meaning |
 | --- | --- | --- |
 | `input` | `id`, `text`, `mode`, optional `attachments` | An input the server accepted. `id` is the one the client chose. |
-| `turn.start` | `id` | A turn began. `id` names the turn. |
+| `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
 | `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
 | `message`, `role` `assistant` | `text`, `tool_calls` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). |
 | `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
