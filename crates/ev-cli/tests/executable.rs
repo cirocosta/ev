@@ -341,6 +341,14 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["volumes", "bogus", "--remote", "nope"],
             "volumes accepts no arguments",
         ),
+        (&["show"], "show requires one session ID or unique prefix"),
+        (&["show", ""], "session ID is empty"),
+        // a prompt that begins with the word must not pass for an ID.
+        (
+            &["show", "me", "the", "code"],
+            "ev -- show me the code sends it as a prompt",
+        ),
+        (&["show", "x", "--cwd", "/tmp"], "unknown option --cwd"),
     ] {
         let output = command(dir.path()).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2866,4 +2874,91 @@ fn sessions_delete_needs_a_closed_session_and_consent() {
     let last = run(root, &["sessions", "delete", "last", "--yes"]);
     assert!(!last.status.success());
     assert!(stderr(&last).contains("not last"), "{}", stderr(&last));
+}
+
+/// `ev show ARGS` with no stdin, which must end in time.
+fn show(root: &Path, args: &[&str]) -> Output {
+    run(root, &[&["show"], args].concat())
+}
+
+/// A session's answer is read back as the ask that ran it wrote it: the
+/// text on stdout, and with `--json` the object, byte for byte.
+#[test]
+fn show_prints_what_ask_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut answers = ["  first answer\n", "second answer"].into_iter();
+    let provider = fixture_chat(
+        root,
+        2,
+        move |_| json!({"role":"assistant","content":answers.next().unwrap()}),
+    );
+    let server = guard(root);
+    let asked = checked(run(root, &["ask", "first"]));
+    assert_eq!(String::from_utf8_lossy(&asked.stdout), "first answer\n");
+    let id = server.0.list().unwrap().remove(0).id;
+    let before = journal(root, &id);
+    // the whole id, a prefix of it, and the default spelled out.
+    for args in [&[id.as_str()][..], &[&id[..8]], &["--answer", &id]] {
+        let shown = checked(show(root, args));
+        assert_eq!(shown.stdout, asked.stdout, "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&shown.stderr), "", "{args:?}");
+    }
+    assert_eq!(
+        journal(root, &id),
+        before,
+        "reading the session wrote to it"
+    );
+
+    let asked = checked(run(root, &["ask", "--json", "--id", &id, "second"]));
+    provider.join().unwrap();
+    let shown = checked(show(root, &["--json", &id]));
+    assert_eq!(shown.stdout, asked.stdout);
+    assert_eq!(json_result(&shown.stdout)["answer"], "second answer");
+    // the answer is the last turn's, not the session's.
+    let shown = checked(show(root, &[&id]));
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "second answer\n");
+}
+
+#[test]
+fn show_names_a_session_it_cannot_find() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _server = guard(root);
+    let missing = show(root, &["0000"]);
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert_eq!(missing.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr, "ev: no session \"0000\"\n");
+    assert_eq!(String::from_utf8_lossy(&missing.stdout), "");
+}
+
+/// With no turn that ended there is no answer: stdout stays empty, so a
+/// script cannot take a failure's text for one.
+#[test]
+fn show_fails_without_a_turn_that_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let id = human_session(root);
+    let client = human(root);
+    let _guard = ServerGuard(client.clone());
+    let none = |running: &str| {
+        for flags in [&[][..], &["--json"]] {
+            let shown = show(root, &[flags, &[&id]].concat());
+            let stderr = String::from_utf8_lossy(&shown.stderr);
+            assert_eq!(shown.status.code(), Some(1), "{flags:?}: {stderr}");
+            assert_eq!(
+                stderr,
+                format!("ev: session {id} has no turn that ended{running}\n"),
+                "{flags:?}"
+            );
+            assert_eq!(String::from_utf8_lossy(&shown.stdout), "", "{flags:?}");
+        }
+    };
+    none("");
+    submit(&client, &id, "test prompt");
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    none("; one is running");
 }
