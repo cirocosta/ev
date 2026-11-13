@@ -1277,6 +1277,11 @@ struct OpenThinking {
     segment: String,
     started: std::time::Instant,
     truncated: bool,
+    /// Text captured since the segment's last delta record; the next
+    /// record, or the segment's end, journals it.
+    pending: String,
+    /// When the segment's last delta record was appended, if one was.
+    flushed: Option<std::time::Instant>,
 }
 
 #[expect(
