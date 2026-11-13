@@ -289,12 +289,13 @@ standard error, and the exit status is 2 or 1.
 `ev show ID|PREFIX` prints the answer of the last turn that ended in a
 session, as `ev ask` printed it. Use it when the output of a scripted
 `ev ask` was lost: a killed pipe, a closed terminal, a background job.
-It reads the session's events and changes nothing: it claims no control,
-sends no input, and works on a closed session.
+It reads the session's events and leaves the session as it is: it
+claims no control, sends no input, and works on a closed session. The ID
+is the one `ev ask` printed as `ev: session ID`, or one `ev sessions`
+lists.
 
 ```sh
-ev ask "summarize the open TODOs in src/" 2> session.log > /dev/null
-ev show "$(sed -n 's/^ev: session //p' session.log)"
+ev show ID
 ev show --json ID | jq -r .answer
 ev show --transcript ID
 ```
@@ -314,9 +315,11 @@ fails:
 ev: session ID has no turn that ended
 ```
 
-The answer is of one turn. An `ev ask` that waited for subagents printed
-the final messages of every turn of its prompt; `ev show` prints those
-of the last turn, and `--transcript` has them all.
+The answer and its `usage` are of one turn. An `ev ask` that waited for
+subagents printed the final messages of every turn of its prompt, and
+added up their usage; `ev show` gives the last turn's, and
+`--transcript` has them all. A turn that `/compact` started sends the
+model nothing, so the answer is that of the turn before it.
 
 `ev show --transcript` prints every turn in order, the one that runs
 included, with an empty line between two turns:
@@ -331,17 +334,18 @@ There are three open TODOs.
 
 | Lines | Meaning |
 | --- | --- |
-| `> TEXT` | The turn's input, each of its lines after `>`. A turn that a subagent's result started has none. |
-| `tool NAME: STATUS` | One line for each tool call, in the order the model made them. `STATUS` is `done`, `failed`, `interrupted`, `skipped`, or `running`. |
+| `> TEXT` | The turn's input, each of its lines after `>`, or `> /compact`. A turn that a subagent's result started has none. |
+| `tool NAME: STATUS` | One line for each tool call, in the order the calls were made. `STATUS` is `done`, `failed`, `interrupted`, `skipped`, or `running`. A `subagent` call has the status of its subagent, so it is `running` until the subagent's work ends. |
 | The answer | The turn's final assistant messages, as `ev ask` printed them. |
-| `turn ...` | How the turn ended, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
+| `turn ...` | How the turn ended, on one line, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
 
 The parts of a turn always come in this order. The output has no colors
 and does not change with the terminal.
 
 `ev show --transcript --json` prints one array on one line, with an
 object for each turn: the fields of `ev ask --json`, and these two. A
-turn that still runs has no `turn`, `status`, or `usage`.
+turn that still runs has no `turn`, `status`, or `usage`, and no
+`answer` before its first final message.
 
 | Field | Meaning |
 | --- | --- |
