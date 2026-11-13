@@ -306,6 +306,11 @@ impl App {
         *owed() = Some(Outcome::new(&session.id));
         let result = self.ask_session(&client, &args, &session, &prompt);
         let reported = report(&result);
+        // a signal since the turn's wait may have printed the object as
+        // its own: its watcher owns the exit then too.
+        if STOPPING.load(Ordering::Acquire) {
+            std::thread::sleep(2 * STOP_WAIT);
+        }
         result.and(reported)
     }
 
@@ -1041,11 +1046,11 @@ fn stop_on_signal(
                 die_of(signal);
             });
             let _ = tokio::time::timeout(STOP_WAIT, next()).await;
-            // the line first: the thread above may hold the object, blocked.
-            std::thread::spawn(move || {
-                say!("{fallback}");
-                report_signal(&fallback);
-            });
+            // a thread each: either stream may be blocked, and the thread
+            // above may hold the object while its stdout is.
+            let line = fallback.clone();
+            std::thread::spawn(move || report_signal(&line));
+            std::thread::spawn(move || say!("{fallback}"));
             // long enough for a stderr that is not full.
             std::thread::sleep(Duration::from_millis(100));
             die_of(signal);

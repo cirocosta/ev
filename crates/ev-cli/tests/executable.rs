@@ -2391,13 +2391,37 @@ fn a_signalled_ask_json_still_prints_its_object() {
         "{error}"
     );
     assert_eq!(stderr, format!("ev: {error}\n"));
-    // the interrupted turn's end may or may not have arrived first.
-    for key in result.as_object().unwrap().keys() {
-        assert!(
-            ["session", "turn", "status", "answer", "usage", "error"].contains(&key.as_str()),
-            "{result}"
-        );
-    }
+}
+
+/// The object goes out first, so a stderr that takes nothing more does
+/// not cost a script its result.
+#[test]
+fn a_signalled_ask_json_prints_its_object_past_a_full_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let requests = silent_provider(root);
+    let _guard = guard(root);
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut ask = command(root)
+        .args(["ask", "--json", "test prompt"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(writer.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    // ends with the reader, once the write blocked for good.
+    std::thread::spawn(move || while writer.write_all(&[0; 4096]).is_ok() {});
+    std::thread::sleep(Duration::from_millis(200));
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::TERM).unwrap();
+    assert_eq!(
+        exit_of_signalled(&mut ask).signal(),
+        Some(Signal::TERM.as_raw())
+    );
+    let mut stdout = Vec::new();
+    ask.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
+    assert_eq!(json_result(&stdout)["status"], "signal");
+    drop(reader);
 }
 
 /// What the turns before the signal left is the watcher's to print too.
