@@ -74,6 +74,7 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         "remote" => app.remote(rest),
         "view" => app.view(rest),
+        crate::login_path::REFRESH => Ok(crate::login_path::refresh(&app.paths.state)?),
         "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
         // its exit status 1 means no, so failures take another, and only
@@ -684,7 +685,7 @@ impl App {
         let launch = crate::view::directory(input)?;
         if replace {
             // before the server and the viewer start: both get it.
-            self.paths.path = crate::login_path::launch();
+            self.paths.path = crate::login_path::launch(&self.paths.state);
         }
         let mut forwarded = input.to_vec();
         if crate::view::needs_server(input) {

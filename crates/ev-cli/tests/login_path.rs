@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// What the launcher leaves in `PATH` before it runs `ev view --exec`.
 const BARE: &str = "/usr/bin:/bin";
@@ -66,6 +67,21 @@ impl Fixture {
             .map_or(0, |runs| runs.lines().count())
     }
 
+    fn cache(&self) -> PathBuf {
+        self.root.path().join("state/login-path")
+    }
+
+    /// Waits for the refresh that a launch left behind. It is no child of
+    /// this test, so only the cache shows that it is done.
+    #[track_caller]
+    fn cached(&self, login: &str) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while fs::read_to_string(self.cache()).ok().as_deref() != Some(login) {
+            assert!(Instant::now() < until, "the cache never held {login}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// The `PATH` the viewer of one launch got.
     fn launch(&self, login_path: Option<&str>) -> String {
         let root = self.root.path();
@@ -98,6 +114,23 @@ fn an_app_launch_gives_the_viewer_the_login_path() {
         fixture.launch(Some("1")),
         "/login/bin:/usr/bin:/login/tools:/bin"
     );
+    // the launch asked, and so did the refresh it left behind.
+    fixture.cached("/login/bin:/usr/bin:/login/tools");
+    assert_eq!(fixture.runs(), 2);
+}
+
+#[test]
+fn a_profile_change_reaches_the_launch_after_the_next() {
+    let fixture = Fixture::new("/changed/bin");
+    fs::create_dir(fixture.root.path().join("state")).unwrap();
+    fs::write(fixture.cache(), "/cached/bin").unwrap();
+    // the cached answer serves the launch; only the refresh asks the shell.
+    assert_eq!(fixture.launch(Some("1")), "/cached/bin:/usr/bin:/bin");
+    fixture.cached("/changed/bin");
+    assert_eq!(fixture.runs(), 1);
+    fixture.report("/changed/again");
+    assert_eq!(fixture.launch(Some("1")), "/changed/bin:/usr/bin:/bin");
+    fixture.cached("/changed/again");
 }
 
 #[test]
