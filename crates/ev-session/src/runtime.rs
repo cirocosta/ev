@@ -121,14 +121,9 @@ impl Session {
         }
         self.run_turn(owner, id);
     }
-    /// Refuse a compaction request that no turn could carry out.
-    pub(crate) fn check_compactable(&self, owner: &Inner) -> Result<()> {
-        if owner.state.view.messages == 0 {
-            return Err(SessionError::conflict("there is nothing to compact yet"));
-        }
-        if self.config.runtime.is_none()
-            && self.uses_claude(&owner.state.view.session.settings.provider)
-        {
+    /// Refuse a compaction request for a provider that cannot compact.
+    pub(crate) fn check_provider_compacts(&self, provider: &str) -> Result<()> {
+        if self.config.runtime.is_none() && self.uses_claude(provider) {
             return Err(SessionError::conflict(CLAUDE_COMPACTS));
         }
         Ok(())

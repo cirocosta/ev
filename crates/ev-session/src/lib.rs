@@ -1696,12 +1696,24 @@ impl Session {
             return Ok(());
         }
         self.resolve_attachments(&mut input)?;
+        if input.compact {
+            // the connection store reads files, so not under the lock; the
+            // turn checks the provider again.
+            let provider = lock(&self.inner)
+                .state
+                .view
+                .session
+                .settings
+                .provider
+                .clone();
+            self.check_provider_compacts(&provider)?;
+        }
         let mut owner = lock(&self.inner);
         if let Some(seq) = owner.state.view.input_source(&input.id) {
             return resubmitted(&owner, seq, &input);
         }
-        if input.compact {
-            self.check_compactable(&owner)?;
+        if input.compact && owner.state.view.messages == 0 {
+            return Err(SessionError::conflict("there is nothing to compact yet"));
         }
         self.action(&owner, client)?;
         if owner.broken.is_some() {
