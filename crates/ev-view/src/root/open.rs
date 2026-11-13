@@ -508,7 +508,8 @@ impl Root {
         let page =
             cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), self.refresh.clone(), cx));
         page.update(cx, |page, _| {
-            page.set_work_projects(m.work_projects.clone().unwrap_or_default());
+            page.set_work_projects(self.listed_work_projects());
+            page.set_project_associations(self.project_associations());
         });
         let events = vec![
             cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
@@ -618,12 +619,21 @@ impl Root {
             let sessions = m.sessions.clone();
             page.update(cx, |page, cx| {
                 page.set_sessions(sessions);
-                if let Ok(projects) = &m.work_projects {
-                    page.set_work_projects(projects.clone());
-                }
+                page.set_work_projects(self.listed_work_projects());
+                page.set_project_associations(self.project_associations());
                 cx.notify();
             });
         }
+    }
+
+    fn listed_work_projects(&self) -> Vec<ev_client::WorkProject> {
+        self.machines
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .flat_map(|m| m.work_projects.iter().flatten())
+            .cloned()
+            .collect()
     }
 }
 

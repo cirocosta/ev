@@ -7,7 +7,7 @@ use ev_gui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, 
 
 use super::Root;
 use super::ancestry::Forest;
-use super::listing::{Entry, entry_at, project_key};
+use super::listing::{Entry, entry_at};
 use crate::attention::Mark;
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -42,7 +42,8 @@ impl Root {
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
-        let label = self.project_label(&project_key(entry.1));
+        let project = self.session_project_key(entry);
+        let label = self.project_label(&project);
         let filters = &mut self.activity;
         if filters
             .machine
@@ -54,11 +55,11 @@ impl Root {
         if filters
             .project
             .as_deref()
-            .is_some_and(|selected| selected != project_key(entry.1))
+            .is_some_and(|selected| selected != project.as_ref())
         {
             filters.project = None;
         }
-        if !filters.matches(entry, &label) {
+        if !filters.matches(entry, &project, &label) {
             filters.query.clear();
         }
         if let Some(forest) = self

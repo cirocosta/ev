@@ -99,6 +99,8 @@ impl Root {
                             session.project_revision = ack.current_revision;
                         }
                         root.place_projects();
+                        root.refresh_machine_page(cx);
+                        root.refresh_palette(cx);
                     }
                     Err(error) => {
                         // definite refusals did not accept this request; transport errors retain its identity.

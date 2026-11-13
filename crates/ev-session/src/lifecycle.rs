@@ -232,8 +232,11 @@ impl Manager {
         // a fork writes to the source's volume; no copy of it may be running.
         let _hold = self.hold_volume(header)?;
         let (mut events, original) = fork_events(&source_events, target, seq)?;
-        if let Some(id) = original.view.effective_project_id() {
+        let project = self.fork_project(&original);
+        if let Some(id) = project {
             events[0]["session"]["project_id"] = json!(id);
+        } else if let Some(header) = events[0]["session"].as_object_mut() {
+            header.remove("project_id");
         }
         let origin_title = source_state
             .view
@@ -293,6 +296,37 @@ impl Manager {
         let fork = self.load_locked(target)?;
         self.record_fork_created(source, target, &fork)?;
         Ok(fork)
+    }
+
+    // roots retain their association at the selected message; a child's
+    // independent fork snapshots its current local root. summaries do
+    // not load or resume ancestors.
+    fn fork_project(&self, original: &AuthoritativeState) -> Option<String> {
+        let source = &original.session;
+        if !source["parent"].is_object() {
+            return original.view.effective_project_id().map(str::to_owned);
+        }
+        let mut parent = source["parent"].clone();
+        let mut seen = std::collections::HashSet::from([text(source, "id").to_owned()]);
+        loop {
+            let id = text(&parent, "session");
+            if !text(&parent, "machine").is_empty() || !valid_id(id) || !seen.insert(id.to_owned())
+            {
+                return None;
+            }
+            let ancestor = self.listed(id).ok()?;
+            if !text(&ancestor, "damaged").is_empty() {
+                return None;
+            }
+            if ancestor["parent"].is_object() {
+                parent = ancestor["parent"].clone();
+            } else {
+                return ancestor["project_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
+        }
     }
 
     fn record_fork_created(&self, source: &str, target: &str, fork: &Session) -> Result<()> {
@@ -1625,6 +1659,22 @@ mod tests {
                 )
                 .unwrap()
         }
+
+        fn child(&self, parent: &Session) -> Arc<Session> {
+            self.manager
+                .create(
+                    &new_id(),
+                    self.root.to_str().unwrap(),
+                    Vec::new(),
+                    settings(),
+                    Some(Parent {
+                        session: parent.id(),
+                        call: new_id(),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -2380,6 +2430,142 @@ mod tests {
         assert_eq!(retry.current_revision, 2);
         assert_eq!(retry.current_project_id, a.id);
         reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn child_fork_inherits_the_current_local_root_project() {
+        let fixture = Fixture::new();
+        let project = ev_protocol::WorkProject {
+            archived: false,
+            id: new_id(),
+            name: "work".into(),
+            description: None,
+        };
+        fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        let root = fixture
+            .manager
+            .create_general_in_project(&new_id(), Vec::new(), settings(), Some(&project.id))
+            .unwrap();
+        let child = fixture.child(&fixture.child(&root));
+        let boundary = transcript(&child);
+        let fork = fixture
+            .manager
+            .fork(&child.id(), &new_id(), boundary)
+            .unwrap();
+        assert_eq!(fork.info()["project_id"], project.id);
+        assert!(fork.info()["parent"].is_null());
+        assert!(child.info()["project_id"].is_null());
+        let moved = ev_protocol::WorkProject {
+            id: new_id(),
+            name: "moved".into(),
+            ..project.clone()
+        };
+        let catalog = fixture.manager.work_projects().unwrap();
+        catalog.put(moved.clone(), None).unwrap();
+        fixture
+            .manager
+            .associate_project(
+                &root.id(),
+                "owner",
+                ev_protocol::ProjectAssociation {
+                    request_id: new_id(),
+                    expected_revision: 0,
+                    project_id: moved.id.clone(),
+                },
+            )
+            .unwrap();
+        let fork = fixture
+            .manager
+            .fork(&child.id(), &new_id(), boundary)
+            .unwrap();
+        assert_eq!(fork.info()["project_id"], moved.id);
+        catalog.remove(&moved).unwrap();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        let reopened = Manager::open(config).unwrap();
+        let fork = reopened.fork(&child.id(), &new_id(), boundary).unwrap();
+        assert_eq!(fork.info()["project_id"], moved.id);
+        assert!(
+            reopened.loaded(&root.id()).is_none(),
+            "forking must not load the ancestor"
+        );
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn child_forks_with_remote_missing_or_cyclic_ancestry_are_unassigned() {
+        let fixture = Fixture::new();
+        let cycle = [new_id(), new_id()];
+        let missing = new_id();
+        let cases = [
+            (
+                new_id(),
+                Parent {
+                    session: missing.clone(),
+                    machine: "remote".into(),
+                    call: "c".into(),
+                },
+            ),
+            (
+                new_id(),
+                Parent {
+                    session: missing,
+                    call: "c".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                cycle[0].clone(),
+                Parent {
+                    session: cycle[1].clone(),
+                    call: "c".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                cycle[1].clone(),
+                Parent {
+                    session: cycle[0].clone(),
+                    call: "c".into(),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let mut sources = Vec::new();
+        for (id, parent) in cases {
+            // legacy journals can outlive a parent or contain cyclic links.
+            let child = fixture
+                .manager
+                .write_new(
+                    &id,
+                    json!({
+                        "id":id, "cwd":fixture.root, "settings":settings(), "parent":parent,
+                        "project_id":new_id(),
+                    }),
+                    Vec::new(),
+                )
+                .unwrap();
+            let boundary = transcript(&child);
+            fixture.manager.publish_loaded(&id, &child).unwrap();
+            sources.push((child, boundary));
+        }
+        let nested = fixture.child(&sources[0].0);
+        let boundary = transcript(&nested);
+        sources.push((nested, boundary));
+        for (child, boundary) in sources {
+            let fork = fixture
+                .manager
+                .fork(&child.id(), &new_id(), boundary)
+                .unwrap();
+            assert!(fork.info()["project_id"].is_null());
+            assert!(fork.info()["parent"].is_null());
+        }
     }
 
     #[test]

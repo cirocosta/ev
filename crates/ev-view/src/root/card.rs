@@ -603,7 +603,7 @@ impl Root {
     }
 
     fn card_location(&self, key: &Key, s: &SessionInfo) -> Div {
-        let project = self.project_label(&super::listing::project_key(s));
+        let project = self.project_label(&self.session_project_key((&key.0, s)));
         let stale = self.machine(&key.0).is_some_and(|m| !m.reachable());
         let location = if stale {
             format!("{project} · {} · offline", key.0)

@@ -244,6 +244,20 @@ fn traits(key: u64, s: &SessionInfo) -> u64 {
 }
 
 impl Shape {
+    /// The root of every conversation, using the same parent and cycle
+    /// rules as the sidebar, resolved once rather than per row.
+    pub(super) fn roots_of(entries: &[Entry]) -> Vec<usize> {
+        let mut roots: Vec<_> = (0..entries.len()).collect();
+        if let Some(shape) = Self::new(entries) {
+            for &i in &shape.order {
+                if let Some(parent) = shape.parent[i] {
+                    roots[i] = roots[parent];
+                }
+            }
+        }
+        roots
+    }
+
     /// The trees of `entries`, or `None` when none came from another.
     fn new(entries: &[Entry]) -> Option<Self> {
         if entries.iter().all(|(_, s)| origin(s).is_none()) {

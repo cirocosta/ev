@@ -38,6 +38,10 @@ chose.
 | Managed workspace, volume, and pod of the origin | Not inherited; the origin keeps them |
 | Parent session | None: a fork is a top-level session |
 
+A fork of a subagent takes the current project of its outermost local
+parent. If that ancestry is missing or reaches another server, the fork
+is unassigned. Later moves of the parent do not move the independent fork.
+
 A managed workspace is a Git checkout that the server created for one
 session; no current command creates one ([Sessions](../sessions.md)). A
 volume is a server-owned session directory ([Volumes](../volumes.md)),
