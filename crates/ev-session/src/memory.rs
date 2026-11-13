@@ -793,6 +793,62 @@ mod tests {
     }
 
     #[test]
+    fn a_quoting_edit_of_a_session_fact_is_checked_where_the_fact_is_written() {
+        let root = std::env::temp_dir().join(format!("ev-memory-quoted-{}", new_id()));
+        let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+        let add = |words: &str| {
+            let fact = json!({"level":"session","text":words,"force":true});
+            let fact = session.memory_add("editor", fact).unwrap();
+            text(&fact, "id").to_owned()
+        };
+        let edit =
+            |id: &str, edit: Value| session.memory_change("editor", id, json!({"edit":edit}));
+        // what accepting a forget proposal about `was` sends.
+        let forget = |id: &str, was: &str| edit(id, json!({"forgotten":true,"quoted":was}));
+        let refusal = |id: &str, was: &str| {
+            let error = forget(id, was).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{}", error.message);
+            error.message
+        };
+        let was = "Run journal benchmarks on persistent storage";
+        let id = add(was);
+
+        // the accept saw `was`; a person's edit lands before its change does.
+        let now = "Journal benchmarks need a tmpfs since the storage move";
+        edit(&id, json!({"text":now})).unwrap();
+        let versions = session.memory_history(&id).len();
+        assert!(refusal(&id, was).starts_with("the fact changed after this was proposed"));
+        // and so does a pin.
+        edit(&id, json!({"pinned":true})).unwrap();
+        assert!(refusal(&id, now).starts_with("the fact is pinned now"));
+        assert_eq!(session.memory_history(&id).len(), versions + 1);
+
+        // raced, a forget only ever removes the text it quotes.
+        for round in 0..24 {
+            let was = format!("alpha{round} bravo{round} charlie{round} delta{round}");
+            let now = format!("echo{round} foxtrot{round} golf{round} hotel{round}");
+            let id = add(&was);
+            let start = std::sync::Barrier::new(2);
+            let forgot = std::thread::scope(|scope| {
+                let racer = scope.spawn(|| {
+                    start.wait();
+                    forget(&id, &was)
+                });
+                start.wait();
+                edit(&id, json!({"text":now})).unwrap();
+                racer.join().unwrap()
+            });
+            match forgot {
+                Ok(fact) => assert_eq!(text(&fact, "text"), was, "round {round}"),
+                Err(error) => assert_eq!(error.code, ErrorCode::Conflict, "round {round}"),
+            }
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_fork_owns_the_session_facts_it_copies_and_recalls_none_again() {
         let root = std::env::temp_dir().join(format!("ev-memory-fork-{}", new_id()));
         fs::create_dir(&root).unwrap();

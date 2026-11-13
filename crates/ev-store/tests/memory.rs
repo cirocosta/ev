@@ -520,6 +520,84 @@ fn a_proposal_about_an_older_text_is_closed_without_a_decision() {
     assert_eq!(open[0].id, second.id);
 }
 #[test]
+fn an_edit_that_quotes_a_text_is_checked_where_the_fact_is_written() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let add = |text: &str| {
+        let fact = store.add(draft("machine", text), FactSource::default(), true);
+        fact.unwrap().fact
+    };
+    // what accepting a forget proposal about `was` sends.
+    let forget = |id: &str, was: &str| {
+        let edit: Edit =
+            serde_json::from_value(serde_json::json!({"forgotten":true,"quoted":was})).unwrap();
+        store.change(id, edit, FactSource::default())
+    };
+    let edit = |id: &str, edit: Edit| store.change(id, edit, FactSource::default());
+    let refusal = |id: &str, was: &str| match forget(id, was) {
+        Err(Error::Conflict(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    };
+    let was = "Run journal benchmarks on persistent storage";
+    let fact = add(was);
+
+    // the accept saw `was`; a person's edit lands before its change does.
+    let now = "Journal benchmarks need a tmpfs since the storage move";
+    edit(
+        &fact.id,
+        Edit {
+            text: Some(now.into()),
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    let versions = store.history(&fact.id).unwrap().len();
+    assert!(refusal(&fact.id, was).starts_with("the fact changed after this was proposed"));
+    // and so does a pin.
+    edit(
+        &fact.id,
+        Edit {
+            pinned: Some(true),
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert!(refusal(&fact.id, now).starts_with("the fact is pinned now"));
+    assert_eq!(store.history(&fact.id).unwrap().len(), versions + 1);
+    assert!(!store.get(&fact.id).unwrap().unwrap().forgotten);
+
+    // raced, a forget only ever removes the text it quotes.
+    for round in 0..24 {
+        let was = format!("alpha{round} bravo{round} charlie{round} delta{round}");
+        let now = format!("echo{round} foxtrot{round} golf{round} hotel{round}");
+        let fact = add(&was);
+        let start = std::sync::Barrier::new(2);
+        let forgot = std::thread::scope(|scope| {
+            let racer = scope.spawn(|| {
+                start.wait();
+                forget(&fact.id, &was)
+            });
+            start.wait();
+            let text = Some(now.clone());
+            edit(
+                &fact.id,
+                Edit {
+                    text,
+                    ..Edit::default()
+                },
+            )
+            .unwrap();
+            racer.join().unwrap()
+        });
+        let current = store.get(&fact.id).unwrap().unwrap();
+        match forgot {
+            Ok(versions) => assert_eq!(versions[0].fact.text, was, "round {round}"),
+            Err(Error::Conflict(_)) => assert!(!current.forgotten, "round {round}"),
+            Err(error) => panic!("round {round}: {error}"),
+        }
+    }
+}
+#[test]
 fn writer_lock_and_symlinked_log_are_rejected() {
     use std::os::unix::fs::symlink;
     let directory = private_temp().unwrap();
