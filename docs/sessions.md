@@ -4,7 +4,7 @@ A session is one unit of agent work: a conversation with the model, the
 tools it ran, and a working directory. The ev server owns it and records
 it in a journal, so a session outlives the client that started it. This
 guide covers the session's life from the command line: start, list,
-resume, continue from a script, close, and delete.
+resume, continue from a script, read its answer again, close, and delete.
 
 ```sh
 ev "fix the failing test"   # start a session in this directory
@@ -284,6 +284,76 @@ command line, a server that cannot be reached, and a session that cannot
 be created or found leave standard output empty: the error is on
 standard error, and the exit status is 2 or 1.
 
+## Read a session's answer again
+
+`ev show ID|PREFIX` prints the answer of the last turn that ended in a
+session, as `ev ask` printed it. Use it when the output of a scripted
+`ev ask` was lost: a killed pipe, a closed terminal, a background job.
+It reads the session's events and changes nothing: it claims no control,
+sends no input, and works on a closed session.
+
+```sh
+ev ask "summarize the open TODOs in src/" 2> session.log > /dev/null
+ev show "$(sed -n 's/^ev: session //p' session.log)"
+ev show --json ID | jq -r .answer
+ev show --transcript ID
+```
+
+`ev show --json` prints the object that `ev ask --json` prints for that
+turn, with the fields of [Read the result as JSON](#read-the-result-as-json).
+While the session still works, the object also has `"running": true`: a
+later turn runs, or a subagent's result is still to start one. Without
+`--json`, a line on standard error says so.
+
+The exit status is 0 only when that turn's `status` is `done`.
+Otherwise the turn's failure is on standard error, as with `ev ask`.
+When no turn has ended, standard output stays empty and the command
+fails:
+
+```text
+ev: session ID has no turn that ended
+```
+
+The answer is of one turn. An `ev ask` that waited for subagents printed
+the final messages of every turn of its prompt; `ev show` prints those
+of the last turn, and `--transcript` has them all.
+
+`ev show --transcript` prints every turn in order, the one that runs
+included, with an empty line between two turns:
+
+```text
+> summarize the open TODOs
+> in src/
+tool shell: done
+tool read: failed
+There are three open TODOs.
+```
+
+| Lines | Meaning |
+| --- | --- |
+| `> TEXT` | The turn's input, each of its lines after `>`. A turn that a subagent's result started has none. |
+| `tool NAME: STATUS` | One line for each tool call, in the order the model made them. `STATUS` is `done`, `failed`, `interrupted`, `skipped`, or `running`. |
+| The answer | The turn's final assistant messages, as `ev ask` printed them. |
+| `turn ...` | How the turn ended, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
+
+The parts of a turn always come in this order. The output has no colors
+and does not change with the terminal.
+
+`ev show --transcript --json` prints one array on one line, with an
+object for each turn: the fields of `ev ask --json`, and these two. A
+turn that still runs has no `turn`, `status`, or `usage`.
+
+| Field | Meaning |
+| --- | --- |
+| `input` | The turn's input. When the turn took more than one, each starts a new line. Absent when it took none. |
+| `tools` | The turn's tool calls in order, each `{"name":"NAME","status":"STATUS"}`. Always present. |
+
+`ev show` reads once. If the events stop before the server has sent
+them all, it fails and prints no answer; it does not wait for the server
+to come back. `--remote NAME` names the server, as for `ev resume`.
+Without it, an ID that the local server does not have is looked up on
+the other machines your server knows.
+
 ## Close a session
 
 **Closing stops the session's running turn and ends the shells it
@@ -371,6 +441,7 @@ machine that held the session.
 - [Session commands](http-api-commands.md): the same operations over the
   HTTP API.
 - Source: [app.rs](../crates/ev-cli/src/app.rs) implements the commands,
+  [show.rs](../crates/ev-cli/src/show.rs) implements `ev show`,
   [args.rs](../crates/ev-cli/src/args.rs) parses the flags,
   [selection.rs](../crates/ev-cli/src/selection.rs) resolves `last` and
   prefixes, and [volumes.rs](../crates/ev-session/src/volumes.rs) builds
