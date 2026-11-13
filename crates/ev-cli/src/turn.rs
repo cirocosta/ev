@@ -94,6 +94,23 @@ impl Outcome {
         status.clone_into(&mut self.status);
         self.error = error;
     }
+
+    /// Whether a turn ended.
+    pub fn ended(&self) -> bool {
+        self.usage.is_some()
+    }
+
+    /// What plain `ev ask` printed, less its last newline; `None` if no
+    /// message answered, when it printed nothing.
+    pub fn printed(&self) -> Option<&str> {
+        self.said
+            .then(|| self.answer.as_deref().unwrap_or_default())
+    }
+
+    /// What kept the result from a turn that ended done; empty if nothing.
+    pub fn error(&self) -> &str {
+        &self.error
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +187,42 @@ mod tests {
         // plain ask prints a message of blanks as an empty line.
         let result = outcome(&[said(" "), said("second"), said(" ")]);
         assert_eq!(result["answer"], "\nsecond\n");
+    }
+
+    /// `run_ask` writes each final message and a newline as it comes.
+    #[test]
+    fn the_printed_answer_is_what_plain_ask_wrote() {
+        let said = |text: &str| message(&json!({"role": "assistant", "text": text}));
+        let call = json!({"id": "c", "name": "shell", "arguments": {}});
+        let done = end(&json!({"id": "t1", "status": "done"}));
+        for events in [
+            vec![],
+            vec![done.clone()],
+            vec![said(" answer\n"), done.clone()],
+            vec![said("first"), said("second"), done.clone()],
+            // a message of blanks is an empty line, not nothing.
+            vec![said(" "), done.clone()],
+            vec![said(" "), said("second"), said("\n")],
+            vec![
+                message(&json!({"role": "assistant", "text": "working", "tool_calls": [call]})),
+                done.clone(),
+            ],
+        ] {
+            let mut wrote = String::new();
+            for text in events.iter().filter_map(final_text) {
+                wrote.push_str(&text);
+                wrote.push('\n');
+            }
+            let mut outcome = Outcome::new("abc");
+            for event in &events {
+                outcome.record(event);
+            }
+            let printed = outcome
+                .printed()
+                .map_or(String::new(), |text| format!("{text}\n"));
+            assert_eq!(printed, wrote, "{events:?}");
+            assert_eq!(outcome.ended(), events.contains(&done), "{events:?}");
+        }
     }
 
     #[test]

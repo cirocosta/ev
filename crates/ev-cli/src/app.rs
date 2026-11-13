@@ -20,7 +20,7 @@ use crate::{
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
     "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
-    "restart", "resume", "serve", "sessions", "stop", "version", "view", "vm", "volumes",
+    "restart", "resume", "serve", "sessions", "show", "stop", "version", "view", "vm", "volumes",
 ];
 
 pub fn run(input: &[String]) -> Result<()> {
@@ -84,6 +84,7 @@ pub fn run(input: &[String]) -> Result<()> {
             error => Error::Failed(error.to_string()),
         }),
         "sessions" => app.sessions(rest),
+        "show" => app.show(rest),
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "compute" => app.compute(rest),
