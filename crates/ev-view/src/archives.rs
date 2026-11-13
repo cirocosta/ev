@@ -54,6 +54,9 @@ impl Record {
     }
 
     fn matches(&self, query: &str) -> bool {
+        if query.trim().is_empty() {
+            return true;
+        }
         let labels = self
             .session
             .review
@@ -1371,6 +1374,9 @@ mod tests {
     #[test]
     fn search_matches_summary_labels_machine_and_all_terms() {
         let record = record();
+        for query in ["", " \t\n\u{2003}"] {
+            assert!(record.matches(query));
+        }
         assert!(record.matches("reliability concurrent remote"));
         assert!(!record.matches("reliability missing"));
     }
