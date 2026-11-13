@@ -115,6 +115,7 @@ Files in the state directory that you may need:
 | `ev.sock` | The Unix socket that local clients connect to. Only your account can use it. |
 | `server.lock` | The lock that marks the directory as owned by a running server. |
 | `server.log` | Output of a server that a command started in the background. Read it when the server does not start or stop in time. |
+| `logs/view.log` | Panics of the desktop viewer, and its stderr when `ev view` started it; see [Read a panic](ev-view/development.md#read-a-panic). |
 | `sessions/` | One journal per session, `ID.jsonl`. |
 | `volumes/` | Session directories that the server owns; see [Volumes](volumes.md). |
 
