@@ -116,12 +116,6 @@ session sees: its own facts, its project's, and the machine's. With
 `level`, it reads that level alone. Each returned fact carries its `level`.
 `update` and `forget` must name the level that holds the fact.
 
-`update` changes only what it names. With `tags` alone it keeps the text,
-and with `text` alone it keeps the tags. An `update` that names no `text`,
-`tags`, or `reason` would write a version that changes nothing, so the
-tool refuses it with `update needs text, tags, or a reason: pass what
-should change; what you omit stays as it is`.
-
 Search ignores words of fewer than 3 letters and common words such as
 `the`. An empty query lists the newest facts. A query that holds only
 ignored words is refused, so that a list of the newest facts does not pass
@@ -129,6 +123,12 @@ for matches. For `CI`, the refusal reads
 `query "CI" has no searchable word: words under 3 letters and common words
 are ignored; use a longer word, or leave query empty to list the newest
 facts`.
+
+`update` changes only what it names. With `tags` alone it keeps the text,
+and with `text` alone it keeps the tags. An `update` that names no `text`,
+`tags`, or `reason` would write a version that changes nothing, so the
+tool refuses it with `update needs text, tags, or a reason: pass what
+should change; what you omit stays as it is`.
 
 `add` refuses a fact that is close to an existing one in the same scope,
 so the model updates instead of piling up variants. Two texts are close
