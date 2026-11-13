@@ -495,6 +495,53 @@ fn a_failed_write_of_pending_text_repairs_once_in_order() {
 }
 
 #[test]
+fn a_long_tail_left_by_a_failed_write_is_journaled_whole() {
+    let f = Fixture::new();
+    f.reason(0, "a");
+    f.reason(1, "b");
+    lock(&f.session.inner).journal.fail_next_sync();
+    // three records are due; the first fails and the rest stays buffered.
+    f.reason(2, &"c".repeat(10_000));
+    assert_eq!(f.pending().len(), 10_001 - THINKING_DELTA_BYTES);
+    f.session
+        .repair_storage(&mut lock(&f.session.inner))
+        .unwrap();
+    let deltas = f.deltas();
+    let lengths: Vec<_> = deltas.iter().map(String::len).collect();
+    assert_eq!(
+        lengths,
+        [1, THINKING_DELTA_BYTES, THINKING_DELTA_BYTES, 1809]
+    );
+    assert_eq!(deltas.concat(), format!("ab{}", "c".repeat(10_000)));
+    assert_eq!(f.shape()[4], "end interrupted");
+    f.close();
+}
+
+#[test]
+fn a_long_tail_spends_the_byte_budget_record_by_record() {
+    let f = Fixture::new();
+    f.reason(0, &"x".repeat(THINKING_BYTES - 10_000));
+    f.reason(1, "b");
+    lock(&f.session.inner).journal.fail_next_sync();
+    f.reason(2, &"c".repeat(10_000));
+    f.session
+        .repair_storage(&mut lock(&f.session.inner))
+        .unwrap();
+    // one byte more than the segment may hold was buffered: the second
+    // record of the tail is cut where one record per delta was.
+    let deltas = f.deltas();
+    assert_eq!(
+        deltas.iter().map(String::len).sum::<usize>(),
+        THINKING_BYTES
+    );
+    assert_eq!(deltas.last().unwrap().len(), 1808);
+    let shape = f.shape();
+    let end = shape.iter().find(|record| record.starts_with("end"));
+    assert_eq!(end.unwrap(), "end interrupted truncated");
+    f.close();
+}
+
+#[test]
 fn text_buffered_before_a_refused_record_leaves_with_the_end() {
     let f = Fixture::new();
     f.reason(0, "a");
