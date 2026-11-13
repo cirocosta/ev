@@ -5,14 +5,17 @@ use ev_protocol::{ToolCall, ToolCallItem};
 struct Note {
     session: Entity<SessionView>,
     item: Item,
+    width: f32,
 }
 
 impl Render for Note {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.clone();
-        session.update(cx, |view, cx| {
-            view.item_card(0, Key::top(0, 0), Some(&self.item), &session, cx)
-        })
+        div()
+            .w(px(self.width))
+            .child(session.update(cx, |view, cx| {
+                view.item_card(0, Key::top(0, 0), Some(&self.item), &session, cx)
+            }))
     }
 }
 
@@ -23,6 +26,7 @@ fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppCo
     let session = cx.new(|cx| crate::session::closed_view("local", "owner", cx));
     let (_, cx) = cx.add_window_view(|_, _| Note {
         session: session.clone(),
+        width: 600.,
         item: Item::Tool(ToolCallItem {
             time: chrono::Utc::now().fixed_offset(),
             call: ToolCall {
@@ -97,6 +101,7 @@ fn a_received_note_renders_and_links_its_sender(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Note {
         session: session.clone(),
         item,
+        width: 360.,
     });
     cx.run_until_parked();
     assert!(
@@ -106,6 +111,19 @@ fn a_received_note_renders_and_links_its_sender(cx: &mut TestAppContext) {
     let link = cx
         .debug_bounds("activity-child-name")
         .expect("the sender is a session link");
+    let card = cx.debug_bounds("peer-mail-note").unwrap();
+    assert!(card.size.width <= px(324.), "the card fits its feed");
+    let status = cx.debug_bounds("peer-mail-status").unwrap();
+    for bounds in [link, status] {
+        assert!(
+            bounds.left() >= card.left() && bounds.right() <= card.right(),
+            "the header stays visible"
+        );
+        assert!(
+            bounds.top() >= card.top() && bounds.bottom() <= card.bottom(),
+            "the header fits vertically"
+        );
+    }
     let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let events = opened.clone();
     let _subscription = cx.update(|_, cx| {

@@ -93,7 +93,7 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 | **Structured tools** | Successful, failed and running code-mode programs; a browser snapshot; two `computer` calls; successful/failed Jira lookups and a generic result from Model Context Protocol (MCP) tools; `session_read`; `memory` |
 | **Conversation & plan** | Markdown with a list, code block, and table; completed, interrupted and truncated thinking; a `plan` call; a long assistant reply |
 | **Approvals** | Approved, denied, and pending approvals; a pending question |
-| **Coordination** | A `subagent` task with a session link, successful/failed/group `session_send` calls, a loaded skill |
+| **Coordination** | A `subagent` task with a session link; successful, failed, group and rejected `session_send` calls; a loaded skill; waiting/delivered peer notes |
 | **Tests & compaction** | Failed and successful `cargo test` runs/files, with passing, failing, and skipped cases; a compaction note |
 | **Large goal** | A long accepted plan running as a goal |
 | **Paused goal** | The same goal after four audits, paused with long reasons |
