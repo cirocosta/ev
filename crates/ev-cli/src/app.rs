@@ -749,7 +749,8 @@ fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str)
     })
 }
 
-/// The object `ev ask --json` owes stdout, until it is printed.
+/// The object `ev ask --json` owes stdout, until the ask's end or a
+/// signal's watcher takes it to print: the first does, and no other.
 static OWED: Mutex<Option<Outcome>> = Mutex::new(None);
 
 fn owed() -> MutexGuard<'static, Option<Outcome>> {
@@ -759,7 +760,10 @@ fn owed() -> MutexGuard<'static, Option<Outcome>> {
 
 /// Prints the owed object, if any, with how the ask ended.
 fn report(result: &Result<()>) -> Result<()> {
-    let Some(mut outcome) = owed().take() else {
+    // held through the write: whoever comes second, as a signal about to
+    // end ev may, then finds the object written and not only taken.
+    let mut owed = owed();
+    let Some(mut outcome) = owed.take() else {
         return Ok(());
     };
     match result {
@@ -770,6 +774,14 @@ fn report(result: &Result<()>) -> Result<()> {
     let mut object = serde_json::to_string(&outcome)?;
     object.push('\n');
     Ok(std::io::stdout().write_all(object.as_bytes())?)
+}
+
+/// Prints the owed object, if any, for an ask that `line` on stderr says
+/// a signal ended.
+fn report_signal(line: &str) {
+    let message = line.strip_prefix("ev: ").unwrap_or(line);
+    // a stdout that takes no object is past telling.
+    let _ = report(&Err(Error::Turn("signal".into(), message.to_owned())));
 }
 
 /// Runs `prompt` as one input with no person attending, showing
@@ -983,8 +995,8 @@ static UNDELIVERED: AtomicBool = AtomicBool::new(false);
 
 /// Stopping `ev ask` means stopping its work: a script's Ctrl-C or a supervisor's
 /// SIGTERM should not leave a turn spending tokens unseen. A second signal exits
-/// without waiting for the server. This thread never writes to stderr itself, so
-/// a blocked stderr cannot keep ev alive.
+/// without waiting for the server. This thread never writes to stderr or stdout
+/// itself, so neither can keep ev alive when blocked.
 fn stop_on_signal(
     client: Client,
     session: String,
@@ -1023,11 +1035,17 @@ fn stop_on_signal(
                 let line = stop_turn(&client, &session, &resume, &close).unwrap_or_else(|error| {
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
+                // the object first: a full stderr must not cost a script it.
+                report_signal(&line);
                 say!("{line}");
                 die_of(signal);
             });
             let _ = tokio::time::timeout(STOP_WAIT, next()).await;
-            std::thread::spawn(move || say!("{fallback}"));
+            // the line first: the thread above may hold the object, blocked.
+            std::thread::spawn(move || {
+                say!("{fallback}");
+                report_signal(&fallback);
+            });
             // long enough for a stderr that is not full.
             std::thread::sleep(Duration::from_millis(100));
             die_of(signal);

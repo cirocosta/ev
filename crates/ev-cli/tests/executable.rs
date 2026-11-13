@@ -1876,8 +1876,8 @@ fn a_closed_stderr_changes_no_outcome() {
     provider.join().unwrap();
 }
 
-/// `ev ask` waiting on a subagent with its own turn over.
-fn ask_waiting_on_a_subagent(root: &Path) -> RunningAsk {
+/// `ev ask FLAGS` waiting on a subagent with its own turn over.
+fn ask_waiting_on_a_subagent(root: &Path, flags: &[&str]) -> RunningAsk {
     local_home(root);
     fixture_chat(root, 4, |body| {
         let last = last_message(body);
@@ -1892,7 +1892,10 @@ fn ask_waiting_on_a_subagent(root: &Path) -> RunningAsk {
             tool_call("subagent", &json!({"task":"CHILD task"}))
         }
     });
-    let ask = RunningAsk::spawn(root, &["--permissions", "full-access", "delegate"]);
+    let ask = RunningAsk::spawn(
+        root,
+        &[flags, &["--permissions", "full-access", "delegate"]].concat(),
+    );
     wait_until("the parent turn to end with its child running", || {
         let sessions = ask.server.0.list().unwrap();
         sessions.len() == 2
@@ -1906,7 +1909,7 @@ fn ask_waiting_on_a_subagent(root: &Path) -> RunningAsk {
 #[test]
 fn a_signal_in_the_delegation_wait_says_what_keeps_running() {
     let dir = tempfile::tempdir().unwrap();
-    let mut ask = ask_waiting_on_a_subagent(dir.path());
+    let mut ask = ask_waiting_on_a_subagent(dir.path(), &[]);
     rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
     let (status, said) = ask.finish();
     assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
@@ -1952,7 +1955,7 @@ fn a_signal_says_how_to_close_the_session_where_it_is() {
 fn another_clients_input_ends_the_ask_it_interrupts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut ask = ask_waiting_on_a_subagent(root);
+    let mut ask = ask_waiting_on_a_subagent(root, &[]);
     let client = human(root);
     client.claim(&ask.session).unwrap();
     submit(&client, &ask.session, "from a person");
@@ -2360,6 +2363,75 @@ fn ask_without_json_writes_what_it_always_did() {
             "ev: session {id}\nev: turn error: {}\n",
             end["error"].as_str().unwrap()
         )
+    );
+}
+
+#[test]
+fn a_signalled_ask_json_still_prints_its_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = silent_provider(dir.path());
+    let mut ask = RunningAsk::spawn(dir.path(), &["--json", "test prompt"]);
+    requests.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let result = json_result(&stdout);
+    assert_eq!(result["session"], ask.session.as_str());
+    assert_eq!(result["status"], "signal");
+    let error = result["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("ev resume {}", ask.session)),
+        "{error}"
+    );
+    assert_eq!(stderr, format!("ev: {error}\n"));
+    // the interrupted turn's end may or may not have arrived first.
+    for key in result.as_object().unwrap().keys() {
+        assert!(
+            ["session", "turn", "status", "answer", "usage", "error"].contains(&key.as_str()),
+            "{result}"
+        );
+    }
+}
+
+/// What the turns before the signal left is the watcher's to print too.
+#[test]
+fn a_signal_in_the_delegation_wait_keeps_the_answer_in_the_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ask = ask_waiting_on_a_subagent(root, &["--json"]);
+    rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
+    let (status, stderr) = ask.finish();
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{stderr}");
+    let mut stdout = Vec::new();
+    ask.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let ends = turn_ends(root, &ask.session);
+    assert_eq!(ends.len(), 1);
+    // the signal's own lines follow the child's activity.
+    let said = stderr.find("ev: no turn is running").unwrap();
+    let error = stderr[said..].strip_prefix("ev: ").unwrap().trim_end();
+    assert!(error.contains("subagents still running: 1"), "{error}");
+    assert_eq!(
+        json_result(&stdout),
+        json!({
+            "session": ask.session,
+            "turn": ends[0]["id"],
+            "status": "signal",
+            "answer": "parent answer",
+            "usage": usage_of(&ends),
+            "error": error,
+        })
     );
 }
 
