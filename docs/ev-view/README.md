@@ -108,6 +108,46 @@ Only one viewer runs for a given combination of `EV_STATE`, settings file,
 open a session, open Settings) to the running viewer and exits. To reach
 servers on other machines, see [Remote work](../remote.md).
 
+### PATH in the app
+
+macOS starts an app that you open from Finder or the Dock with a short
+`PATH`. It has none of the directories that your shell profile adds, so
+a session could not find a tool such as `~/go/bin/agi`. The app's
+launcher therefore sets `EV_LOGIN_PATH=1`, and `ev view --exec`, which
+the launcher runs, takes `PATH` from your login shell:
+
+1. It runs `$SHELL -l -i -c` with a command that prints `PATH`: a login,
+   interactive shell with no terminal and no input, so your profile
+   runs. `$SHELL` must be an absolute path to `bash`, `dash`, `fish`,
+   `ksh`, `sh`, or `zsh`; otherwise nothing is asked.
+2. It accepts the answer only if every entry is an absolute path and the
+   whole value is at most 16 KiB. What the profile prints does not
+   matter.
+3. It puts the shell's entries first, in their order, then the entries
+   of the launcher's own `PATH` that the shell did not give.
+
+The server that this launch starts, the viewer, and the session that
+`ev view DIR` creates get the result. A server that was already running
+keeps the `PATH` it started with until you restart it with `ev restart`.
+
+A launch does not wait for your profile. It uses the answer in
+`$EV_STATE/login-path`, which the launch before it saved, and starts a
+refresh in the background. The refresh asks the shell again, for at most
+10 seconds, and replaces the file. A change to your profile therefore
+takes effect on the launch after the next: the first launch after the
+change saves the new answer, and the second one uses it. Only a launch
+that finds no saved answer, such as the first one, asks the shell itself
+and waits for at most 2 seconds; with no answer in that time, it keeps
+the launcher's `PATH`. To make the next launch ask again, delete the
+file.
+
+`ev view` in a terminal already has your `PATH`: the `ev-view` wrapper
+passes it to the app with `EV_LOGIN_PATH=0`, and the shell is not asked.
+To turn this off for the app as well, set `EV_LOGIN_PATH=0` in the
+environment of the launch, for example with
+`open --env EV_LOGIN_PATH=0 ~/Applications/ev.app`, or for every app you
+open later in this login with `launchctl setenv EV_LOGIN_PATH 0`.
+
 ## Tour of the window
 
 The window has three parts. The sidebar on the left lists sessions. The

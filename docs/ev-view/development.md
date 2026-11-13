@@ -282,7 +282,10 @@ local-app-install`
 ([install.sh](../../packaging/macos/install.sh)). That target:
 
 1. Assembles `ev.app` with the release `ev-view`, `Info.plist`, the icon,
-   and a launcher that runs the installed `ev view --exec`.
+   and a launcher that runs the installed `ev view --exec`. The launcher
+   adds four conventional tool directories to `PATH` and sets
+   `EV_LOGIN_PATH=1` unless the variable is already set; see
+   [PATH in the app](README.md#path-in-the-app).
 2. Signs `ev-view` with the bundle identifier `dev.ev.view`, then the
    bundle, and verifies the signature.
 3. Moves the app to `$APPDIR/ev.app` (default `~/Applications`), keeping
@@ -290,7 +293,8 @@ local-app-install`
 4. Writes an `ev-view` wrapper script to `$BINDIR`. The wrapper runs
    `sessions`, `dump`, and `perf` directly and opens the app through
    Launch Services for everything else, passing `HOME`, `EV_STATE`,
-   `EV_HOME`, `CODEX_HOME`, and `PATH`.
+   `EV_HOME`, `CODEX_HOME`, `PATH`, and `EV_LOGIN_PATH=0`, which keeps
+   that `PATH` as it is.
 
 **Signing decides whether macOS privacy grants survive a rebuild.** With
 no identity, the scripts sign ad hoc and warn that "Accessibility and
@@ -314,7 +318,10 @@ ad hoc without the lookup.
 and runs [bundle.sh](../../packaging/macos/bundle.sh). The script checks
 that each binary has only the native architecture, targets macOS 13.0 or
 earlier, and links only system libraries. It then writes `dist/ev.app`
-and `dist/ev-<version>-macos-<arch>.zip`. Set `MACOS_VERSION` (three
+and `dist/ev-<version>-macos-<arch>.zip`. The bundle's launcher,
+[ev-launch](../../packaging/macos/ev-launch), runs the `ev` inside the
+bundle and sets `EV_LOGIN_PATH=1` unless the variable is already set; it
+adds nothing to `PATH` itself. Set `MACOS_VERSION` (three
 numeric components, default `0.1.0`) and `MACOS_BUILD` (a positive
 integer, default `1`). The archive is signed but not notarized, so it is
 not ready for public distribution. `make macos-icon` regenerates

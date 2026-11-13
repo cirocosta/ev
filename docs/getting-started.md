@@ -116,6 +116,7 @@ Files in the state directory that you may need:
 | `server.lock` | The lock that marks the directory as owned by a running server. |
 | `server.log` | Output of a server that a command started in the background. Read it when the server does not start or stop in time. |
 | `logs/view.log` | Panics of the desktop viewer, and its stderr when `ev view` started it; see [Read a panic](ev-view/development.md#read-a-panic). |
+| `login-path` | The `PATH` of your login shell as the macOS app last read it; see [PATH in the app](ev-view/README.md#path-in-the-app). |
 | `sessions/` | One journal per session, `ID.jsonl`. |
 | `volumes/` | Session directories that the server owns; see [Volumes](volumes.md). |
 
