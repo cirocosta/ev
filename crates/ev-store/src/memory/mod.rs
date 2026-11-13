@@ -48,6 +48,10 @@ pub struct Edit {
     pub scope: String,
     pub verify: bool,
     pub reason: String,
+    /// The text a proposal was made about. The edit is refused when the
+    /// fact no longer reads so, or when it would forget a pinned fact: a
+    /// person's later edit or pin outranks the proposal.
+    pub quoted: Option<String>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -89,6 +93,20 @@ pub fn new_fact(draft: Draft, source: FactSource, now: Time) -> Result<Version> 
     })
 }
 pub fn apply(fact: &Fact, edit: Edit, by: FactSource, now: Time) -> Result<Version> {
+    // compared here, under the lock of the fact's owner, so that no edit
+    // or pin lands between the comparison and the change.
+    if let Some(quoted) = &edit.quoted {
+        if *quoted != fact.text {
+            return Err(Error::Conflict(
+                "the fact changed after this was proposed; the proposal no longer applies".into(),
+            ));
+        }
+        if edit.forgotten == Some(true) && fact.pinned {
+            return Err(Error::Conflict(
+                "the fact is pinned now; unpin it to forget it, or reject the proposal".into(),
+            ));
+        }
+    }
     let reason = edit.reason.trim().to_owned();
     if reason.chars().count() > 300 || secret(&reason).is_some() {
         return Err(invalid(

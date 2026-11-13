@@ -213,57 +213,33 @@ pub(crate) fn decide_proposal(call: &Call) -> Reply {
         ));
     }
     if request.accept {
+        // the proposal quotes the fact it was made about: the fact's owner
+        // refuses the edit when a person changed or pinned the fact since.
+        let quoted = Some(proposal.text.clone());
         let edit = match proposal.kind.as_str() {
             "forget" => Edit {
                 forgotten: Some(true),
                 reason: proposal.reason.clone(),
+                quoted,
                 ..Edit::default()
             },
             "promote" => Edit {
                 level: proposal.level.clone(),
                 scope: proposal.scope.clone(),
                 reason: proposal.reason.clone(),
+                quoted,
                 ..Edit::default()
             },
             _ => return Err(ServerError::invalid("unknown proposal kind")),
         };
-        let session = if proposal.session.is_empty() {
-            None
+        if proposal.session.is_empty() {
+            app.memory.change(&proposal.fact, edit, by(call))?;
         } else {
-            Some(app.sessions.get(&proposal.session)?)
-        };
-        let fact = match &session {
-            None => app.memory.get(&proposal.fact)?,
-            Some(session) => session
-                .memory_facts(true)
-                .into_iter()
-                .find(|fact| fact.id == proposal.fact),
-        };
-        // the proposal quotes the fact it was made about; a person's later
-        // edit or pin outranks it.
-        if let Some(fact) = fact {
-            if fact.text != proposal.text {
-                return Err(ServerError::conflict(
-                    "the fact changed after this was proposed; the proposal no longer applies",
-                ));
-            }
-            if proposal.kind == "forget" && fact.pinned {
-                return Err(ServerError::conflict(
-                    "the fact is pinned now; unpin it to forget it, or reject the proposal",
-                ));
-            }
-        }
-        match session {
-            None => {
-                app.memory.change(&proposal.fact, edit, by(call))?;
-            }
-            Some(session) => {
-                session.memory_change(
-                    &call.client,
-                    &proposal.fact,
-                    serde_json::to_value(edit).map_err(|e| ServerError::invalid(e.to_string()))?,
-                )?;
-            }
+            app.sessions.get(&proposal.session)?.memory_change(
+                &call.client,
+                &proposal.fact,
+                serde_json::to_value(edit).map_err(|e| ServerError::invalid(e.to_string()))?,
+            )?;
         }
     }
     Ok(json_response(app.memory.decide(
