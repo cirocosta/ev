@@ -827,7 +827,10 @@ impl<'a> Ui<'a> {
             (Some(discard), Some((_, true)))
                 if discard.reason == ev_protocol::COMPACT_REQUESTED =>
             {
-                self.emit(feed::block(" ", "ev: compacting earlier messages"))?;
+                self.emit(feed::block(
+                    " ",
+                    "ev: compacting earlier messages for the model",
+                ))?;
             }
             (Some(discard), Some((_, true))) => {
                 let text = ev_protocol::COMPACT_LABEL;
