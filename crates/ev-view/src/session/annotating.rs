@@ -25,6 +25,8 @@ pub(super) struct Markup {
     pub(super) applied: bool,
     pub(super) editor: Entity<Editor>,
     pub(super) toolbar: Entity<Toolbar>,
+    /// The right-click tool menu, drawn after the image so it can overhang it.
+    pub(super) menu: Entity<Toolbar>,
     _events: Subscription,
 }
 
@@ -87,6 +89,7 @@ impl SessionView {
         });
         self.attaching.refocus_preview = true;
         let toolbar = cx.new(|cx| Toolbar::new(editor.clone(), cx));
+        let menu = cx.new(|cx| Toolbar::menu(editor.clone(), cx));
         let canvas = target.is_some_and(|key| {
             self.attaching
                 .pending
@@ -95,6 +98,7 @@ impl SessionView {
         });
         self.attaching.markup = Some(Markup {
             toolbar,
+            menu,
             editor_id,
             saving: None,
             target,

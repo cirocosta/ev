@@ -30,12 +30,26 @@ fn points(editor: &Entity<Editor>, cx: &VisualTestContext) -> (Point<Pixels>, Po
     })
 }
 
+/// Clicks a control; the tools live in the menu a right-click opens.
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
+    if cx.debug_bounds(selector).is_none() {
+        right_click(cx, "annotation-sheet");
+    }
     let bounds = cx
         .debug_bounds(selector)
         .expect("visible annotation control");
     cx.simulate_click(bounds.center(), Modifiers::default());
+}
+
+fn right_click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .expect("right-click target")
+        .center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
 }
 
 fn arrow(start: (f32, f32), end: (f32, f32), color: Color) -> Shape {
@@ -1221,5 +1235,44 @@ fn label_layers_interleave_with_strokes_in_creation_order(cx: &mut TestAppContex
             strokes[0] < labels[0].0 && labels[0].0 < strokes[1],
             "stroke orders {strokes:?}, label layer {labels:?}"
         );
+    });
+}
+
+#[ev_gui::test]
+fn the_right_click_menu_picks_a_tool_and_its_closing_click_draws_nothing(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(
+        cx.debug_bounds("annotation-Arrow").is_none(),
+        "tools wait for a right-click"
+    );
+    let open = |cx: &mut VisualTestContext| {
+        let at = at(&editor, cx, 0.1, 0.1);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        cx.debug_bounds("annotation-menu")
+            .expect("menu at the pointer")
+    };
+    open(cx);
+    // undo has nothing to take back, so its row ignores the click.
+    click(cx, "annotation-Undo");
+    assert!(cx.debug_bounds("annotation-menu").is_some());
+    click(cx, "annotation-Rectangle");
+    assert!(cx.debug_bounds("annotation-menu").is_none());
+    editor.read_with(cx, |editor, _| assert_eq!(editor.tool, Tool::Rectangle));
+
+    let menu = open(cx);
+    let (start, end) = (at(&editor, cx, 0.7, 0.7), at(&editor, cx, 0.9, 0.9));
+    assert!(!menu.contains(&start));
+    drag_from(start, end, cx);
+    assert!(cx.debug_bounds("annotation-menu").is_none());
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.shapes.is_empty(), "the closing click drew nothing");
+    });
+    drag_from(start, end, cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.shapes.len(), 1);
+        assert!(matches!(editor.shapes[0].mark, Mark::Rectangle(_)));
     });
 }

@@ -38,8 +38,12 @@ of the space the preview leaves, between 640 and 2048 pixels on each side.
 ## Tools
 
 Opening an image preview starts the canvas with the Arrow tool, red ink,
-and the medium stroke. The toolbar has two rows: tools with undo and redo,
-then colors, stroke weights, **Cancel**, and **Apply**.
+and the medium stroke. The header holds only **Cancel** and **Apply**.
+Right-click the image to open the tool menu at the pointer: the tools,
+with a check on the current one and its key; a row of colors and a row of
+stroke weights; then **Undo** and **Redo**. Choosing an entry closes the
+menu, and so do Esc and a click elsewhere; a click on the image that
+closes the menu draws nothing. The keys below work without the menu.
 
 | Tool | Key | What a drag or click does |
 | --- | --- | --- |
@@ -120,8 +124,9 @@ flattened image.
 ## For contributors
 
 - [annotation.rs](../../crates/ev-view/src/annotation.rs): the `Editor`
-  entity and its `Toolbar`: tools, keys, drags, zoom, undo history, and
-  painting.
+  entity and its `Toolbar` views, the header and the right-click tool menu:
+  tools, keys, drags, zoom, undo history, and painting. A preview draws the
+  menu after its image, because the image clips what it contains.
 - [geometry.rs](../../crates/ev-view/src/annotation/geometry.rs): shapes,
   tools, colors, weights, the limits above, and `Source::export`, which
   rasterizes the marks onto the image.

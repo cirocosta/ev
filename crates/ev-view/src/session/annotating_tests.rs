@@ -166,26 +166,60 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
     })
     .await;
     cx.run_until_parked();
-    for selector in [
-        "annotation-Arrow",
-        "annotation-Rectangle",
-        "annotation-Red",
-        "annotation-Blue",
-        "annotation-Yellow",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_some(),
-            "missing direct preview tool {selector}"
-        );
+    // the header keeps the way out; the tools wait behind a right-click.
+    for selector in ["annotation-hint", "annotation-Cancel", "annotation-Apply"] {
+        assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
     }
+    assert!(cx.debug_bounds("annotation-menu").is_none());
     assert!(cx.debug_bounds("preview-annotate").is_none());
     let before = cx.debug_bounds("preview-image").unwrap();
     let panel = cx
         .debug_bounds("preview-panel")
         .expect("opaque modal panel");
     let caption = cx.debug_bounds("preview-caption").unwrap();
-    let tools = cx.debug_bounds("annotation-Arrow").unwrap();
-    assert!(tools.bottom() <= before.top(), "tools belong in the header");
+    let apply = cx.debug_bounds("annotation-Apply").unwrap();
+    assert!(
+        apply.bottom() <= before.top(),
+        "actions belong in the header"
+    );
+    let at = cx.debug_bounds("annotation-sheet").unwrap().center();
+    cx.simulate_mouse_down(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+    cx.run_until_parked();
+    let menu = cx
+        .debug_bounds("annotation-menu")
+        .expect("right-click menu");
+    assert_eq!(
+        (menu.left(), menu.top()),
+        (at.x, at.y),
+        "opens at the pointer"
+    );
+    assert!(
+        menu.right() > before.right() && menu.bottom() > before.bottom(),
+        "the menu overhangs the small image: {menu:?} over {before:?}"
+    );
+    // a row past the image's edge still takes the click, inside the preview.
+    let medium = cx.debug_bounds("annotation-Medium").unwrap();
+    assert!(medium.top() > before.bottom());
+    cx.simulate_click(medium.center(), ev_gui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("annotation-menu").is_none(),
+        "a choice closes it"
+    );
+    assert!(
+        cx.debug_bounds("preview").is_some(),
+        "the preview stays open"
+    );
+    cx.simulate_mouse_down(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("annotation-menu").is_none());
+    assert!(
+        cx.debug_bounds("preview").is_some(),
+        "escape closed only the menu"
+    );
     assert!(cx.debug_bounds("preview-Arrow").is_none());
     assert!(panel.left() <= before.left() && panel.right() >= before.right());
     assert!(panel.top() <= caption.top() && panel.bottom() >= before.bottom());
@@ -215,8 +249,17 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
     key
 }
 
+/// Clicks a control; the tools live in the menu a right-click opens.
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
+    if cx.debug_bounds(selector).is_none()
+        && let Some(sheet) = cx.debug_bounds("annotation-sheet")
+    {
+        let at = sheet.center();
+        cx.simulate_mouse_down(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+        cx.run_until_parked();
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
@@ -290,7 +333,7 @@ async fn annotation_tools_stay_in_preview_and_empty_apply_does_not_upload(cx: &m
             Upload::Ready(attachment("original"))
         );
     });
-    assert!(cx.debug_bounds("annotation-Rectangle").is_some());
+    assert!(cx.debug_bounds("annotation-sheet").is_some());
     click(cx, "annotation-Cancel");
     view.read_with(cx, |v, _| {
         assert!(v.attaching.preview.is_none());
@@ -887,7 +930,7 @@ async fn decoded_upload_becomes_editable_without_reopening(cx: &mut TestAppConte
             &source
         ));
     });
-    assert!(cx.debug_bounds("annotation-Arrow").is_some());
+    assert!(cx.debug_bounds("annotation-sheet").is_some());
     stroke(cx);
     click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.preview.is_none()).await;
@@ -916,7 +959,7 @@ async fn initial_annotation_apply_stays_local_and_submits_marked_bytes(cx: &mut 
         .await;
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("annotation-Arrow").is_some(),
+            cx.debug_bounds("annotation-sheet").is_some(),
             "local preview must have shared tools"
         );
         stroke(cx);

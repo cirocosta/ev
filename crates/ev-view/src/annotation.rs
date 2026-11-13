@@ -29,13 +29,32 @@ pub enum EditorEvent {
 }
 impl EventEmitter<EditorEvent> for Editor {}
 
+/// Part of the editor's controls, drawn by whoever hosts the editor.
 pub struct Toolbar {
     editor: ev_gui::Entity<Editor>,
+    part: Part,
     _changes: Subscription,
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    /// Cancel and Apply, beside the preview's caption.
+    Header,
+    /// The right-click tool menu. Its host draws it after the sheet, which
+    /// clips what it contains, so the menu can overhang the sheet's edge.
+    Menu,
 }
 
 impl Toolbar {
     pub fn new(editor: ev_gui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        Self::of(editor, Part::Header, cx)
+    }
+
+    pub fn menu(editor: ev_gui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        Self::of(editor, Part::Menu, cx)
+    }
+
+    fn of(editor: ev_gui::Entity<Editor>, part: Part, cx: &mut Context<Self>) -> Self {
         // the editor notifies on every pointer move of a stroke; the
         // toolbar draws again only when what it shows changes.
         let mut shown = editor.read(cx).shown();
@@ -48,6 +67,7 @@ impl Toolbar {
         });
         Self {
             editor,
+            part,
             _changes: changes,
         }
     }
@@ -55,7 +75,19 @@ impl Toolbar {
 
 impl Render for Toolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.editor.update(cx, |editor, cx| editor.toolbar(cx))
+        match self.part {
+            Part::Header => self
+                .editor
+                .update(cx, |editor, cx| editor.toolbar(cx))
+                .into_any_element(),
+            // out of flow, so a closed menu adds no gap to its host's column.
+            Part::Menu => div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .children(self.editor.update(cx, |editor, cx| editor.tool_menu(cx)))
+                .into_any_element(),
+        }
     }
 }
 
@@ -70,6 +102,8 @@ struct Shown {
     undo: bool,
     redo: bool,
     saving: bool,
+    /// Where the tool menu opened, in window coordinates.
+    menu: Option<Point<Pixels>>,
 }
 
 /// One change, small enough to revert exactly.
@@ -215,6 +249,8 @@ pub struct Editor {
     /// Whether the space bar is held, which makes a drag pan the sheet.
     pan_pending: bool,
     drag: Option<Drag>,
+    /// Where a right-click opened the tool menu, in window coordinates.
+    menu: Option<Point<Pixels>>,
     saving: bool,
     error: Option<String>,
     activation: Option<Subscription>,
@@ -244,6 +280,7 @@ impl Editor {
             editing: None,
             pan_pending: false,
             drag: None,
+            menu: None,
             saving: false,
             error: None,
             activation: None,
@@ -269,6 +306,7 @@ impl Editor {
     pub fn set_saving(&mut self, cx: &mut Context<Self>) {
         self.saving = true;
         self.live = None;
+        self.menu = None;
         cx.notify();
     }
 
@@ -458,6 +496,12 @@ impl Editor {
 
     fn begin(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window);
+        // the click that closes the menu draws nothing.
+        if self.menu.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.saving || !self.sheet().contains(&event.position) {
             return;
         }
@@ -761,7 +805,9 @@ impl Editor {
             self.pan_pending = true;
         }
         if event.keystroke.key == "escape" {
-            if self.live.is_some() || self.drag.is_some() {
+            if self.menu.take().is_some() {
+                // the menu closes before anything else does.
+            } else if self.live.is_some() || self.drag.is_some() {
                 self.cancel_stroke(cx);
             } else if self.selected.take().is_some() {
                 // the first escape drops the selection, the next the editor.
@@ -819,30 +865,185 @@ impl Editor {
         }
     }
 
+    /// The header keeps only the way out; the tools live in the right-click menu.
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
-        // two rows keep every control inside the preview's caption row.
-        let mut tools = Vec::new();
-        for tool in Tool::ALL {
-            tools.push(self.button(Control::Tool(tool), cx));
-        }
-        tools.push(self.button(Control::Undo, cx));
-        tools.push(self.button(Control::Redo, cx));
-        let mut styles = Vec::new();
-        for color in Color::ALL {
-            styles.push(self.button(Control::Color(color), cx));
-        }
-        for weight in Weight::ALL {
-            styles.push(self.button(Control::Weight(weight), cx));
-        }
-        styles.push(self.button(Control::Cancel, cx));
-        styles.push(self.button(Control::Done, cx));
         div()
             .flex()
             .flex_none()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "annotation-hint".into())
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("Right-click for tools"),
+            )
+            .child(self.button(Control::Cancel, cx))
+            .child(self.button(Control::Done, cx))
+    }
+
+    fn open_menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window);
+        cx.stop_propagation();
+        if self.saving {
+            return;
+        }
+        self.commit_text();
+        self.cancel_stroke(cx);
+        self.menu = Some(event.position);
+        cx.notify();
+    }
+
+    /// The tools, at the right-click: a checked list with their keys, the
+    /// inks and widths as rows of swatches, then undo and redo.
+    fn tool_menu(&self, cx: &mut Context<Self>) -> Option<ev_gui::AnyElement> {
+        let at = self.menu?;
+        let separator = || div().my_1().h(px(1.)).bg(theme::border());
+        let swatches = |controls: Vec<Control>, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .children(controls.into_iter().map(|control| self.swatch(control, cx)))
+        };
+        let menu = div()
+            .id("annotation-menu")
+            .debug_selector(|| "annotation-menu".into())
+            .occlude()
+            .min_w(px(176.))
+            .py_1()
+            .flex()
             .flex_col()
-            .gap_1()
-            .child(div().flex().items_center().gap_0p5().children(tools))
-            .child(div().flex().items_center().gap_0p5().children(styles))
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(13.))
+            .text_color(theme::text())
+            // a press on the sheet closes the menu in `begin`, without drawing.
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if !this.area.contains(&event.position) {
+                    this.menu = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // where the menu overhangs its host, a press must not reach what
+            // lies behind, such as a preview scrim that closes on a click.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(Tool::ALL.map(|tool| self.menu_item(Control::Tool(tool), cx)))
+            .child(separator())
+            .child(swatches(Color::ALL.map(Control::Color).to_vec(), cx))
+            .child(swatches(Weight::ALL.map(Control::Weight).to_vec(), cx))
+            .child(separator())
+            .child(self.menu_item(Control::Undo, cx))
+            .child(self.menu_item(Control::Redo, cx));
+        Some(
+            ev_gui::anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(menu)
+                .into_any_element(),
+        )
+    }
+
+    fn menu_item(&self, control: Control, cx: &mut Context<Self>) -> ev_gui::Stateful<Div> {
+        let label = control.label();
+        let enabled = self.enabled(control);
+        div()
+            .id(label)
+            .debug_selector(move || format!("annotation-{label}"))
+            .h(px(26.))
+            .mx_1()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(5.))
+            .when(!enabled, |row| row.text_color(theme::faint()))
+            .child(control.icon().map_or_else(
+                || div().size(px(13.)).into_any_element(),
+                |icon| {
+                    let ink = if enabled {
+                        theme::muted()
+                    } else {
+                        theme::faint()
+                    };
+                    icons::icon(icon, 13., ink).into_any_element()
+                },
+            ))
+            .child(div().flex_1().child(control.menu_label()))
+            .when(self.selected(control), |row| {
+                row.child(icons::icon(Icon::Check, 13., theme::text()))
+            })
+            .children(control.shortcut().map(|keys| {
+                div()
+                    .min_w(px(20.))
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(theme::faint())
+                    .child(keys)
+            }))
+            .when(enabled, |row| {
+                row.cursor_pointer()
+                    .hover(|row| row.bg(theme::hover()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        this.focus(window);
+                        this.control(control, cx);
+                    }))
+            })
+    }
+
+    /// An ink or a width, as a small square the menu lays out in a row.
+    fn swatch(&self, control: Control, cx: &mut Context<Self>) -> ev_gui::Stateful<Div> {
+        let label = control.label();
+        let swatch = div()
+            .id(label)
+            .debug_selector(move || format!("annotation-{label}"))
+            .when_some(control.tip(), |swatch, tip| {
+                swatch.tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(tip)).into())
+            })
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(if self.selected(control) {
+                theme::text().into()
+            } else {
+                ev_gui::transparent_black()
+            })
+            .cursor_pointer()
+            .hover(|swatch| swatch.bg(theme::hover()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                this.focus(window);
+                this.control(control, cx);
+            }));
+        match control {
+            Control::Color(ink) => swatch.child(
+                div()
+                    .size(px(12.))
+                    .rounded_full()
+                    .bg(rgb(ink.rgb()))
+                    .border_1()
+                    .border_color(theme::border()),
+            ),
+            Control::Weight(weight) => swatch.child(
+                div()
+                    .w(px(12.))
+                    .h(px(weight.width().max(2.)))
+                    .rounded_full()
+                    .bg(theme::text()),
+            ),
+            _ => swatch,
+        }
     }
 
     /// What the toolbar shows of the editor.
@@ -855,6 +1056,7 @@ impl Editor {
             undo: self.enabled(Control::Undo),
             redo: !self.undone.is_empty(),
             saving: self.saving,
+            menu: self.menu,
         }
     }
 
@@ -923,29 +1125,10 @@ impl Editor {
                 } else {
                     theme::hover()
                 })
-            })
-            .when(self.selected(control), |b| b.bg(theme::selected()));
+            });
         button = match control {
-            Control::Color(swatch) => button.child(
-                div()
-                    .size(px(12.))
-                    .rounded_full()
-                    .bg(rgb(swatch.rgb()))
-                    .border_1()
-                    .border_color(theme::border()),
-            ),
-            Control::Weight(weight) => button.child(
-                div()
-                    .w(px(12.))
-                    .h(px(weight.width().max(2.)))
-                    .rounded_full()
-                    .bg(color),
-            ),
             Control::Done if self.saving => button.child("Saving…"),
-            _ => match control.icon() {
-                Some(icon) => button.child(icons::icon(icon, 14., color)),
-                None => button.child(label),
-            },
+            _ => button.child(label),
         };
         if enabled {
             button = button
@@ -1124,6 +1307,7 @@ impl Editor {
                 // a key-up that never arrives must not leave the sheet
                 // waiting for a pan.
                 this.pan_pending = false;
+                this.menu = None;
                 this.cancel_stroke(cx);
             }
         }));
@@ -1188,6 +1372,24 @@ impl Control {
             Self::Undo => "Undo (Cmd/Ctrl Z)",
             Self::Redo => "Redo (Cmd/Ctrl Shift Z)",
             Self::Cancel => "Cancel (Esc)",
+        })
+    }
+
+    /// The row's words in the tool menu, where Freehand reads as an action.
+    fn menu_label(self) -> &'static str {
+        match self {
+            Self::Tool(Tool::Freehand) => "Draw",
+            other => other.label(),
+        }
+    }
+
+    /// The keys the menu shows at the end of a row.
+    fn shortcut(self) -> Option<String> {
+        Some(match self {
+            Self::Tool(tool) => tool.key().to_ascii_uppercase().to_string(),
+            Self::Undo => "\u{2318}Z".into(),
+            Self::Redo => "\u{21e7}\u{2318}Z".into(),
+            _ => return None,
         })
     }
 
@@ -1285,6 +1487,8 @@ impl Render for Editor {
             .on_key_up(cx.listener(Self::key_up))
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
             .child(self.drawing(cx, selection))
+            // an inline editor's host draws the menu, outside its clip.
+            .when(!self.inline, |this| this.children(self.tool_menu(cx)))
     }
 }
 
@@ -1300,6 +1504,7 @@ impl Editor {
         let (width, height) = (self.width, self.height);
         div()
             .id("annotation-image")
+            .debug_selector(|| "annotation-sheet".into())
             .cursor(self.cursor())
             .relative()
             .overflow_hidden()
@@ -1307,6 +1512,7 @@ impl Editor {
             .min_h_0()
             .w_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::begin))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::finish))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish))

@@ -1129,6 +1129,12 @@ impl SessionView {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.preview_caption(preview, view))
             .child(picture)
+            .children(
+                self.attaching
+                    .markup
+                    .as_ref()
+                    .map(|markup| markup.menu.clone()),
+            )
             .children(preview.error.clone().map(|error| {
                 div()
                     .w_full()
