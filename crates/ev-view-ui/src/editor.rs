@@ -309,7 +309,28 @@ impl Editor {
                 "The composer changed. Copy your edits before closing; its newer draft was not replaced.",
             );
         }
+        let mut mentions = std::mem::take(&mut self.mentions);
+        if self.text != text {
+            mentions.retain_mut(|mention| {
+                let token = &self.text[mention.range.clone()];
+                // an old plain-text duplicate must not inherit the accepted identity.
+                if self.text.match_indices(token).take(2).count() != 1 {
+                    return false;
+                }
+                let mut matches = text.match_indices(token);
+                let Some((start, _)) = matches.next() else {
+                    return false;
+                };
+                if matches.next().is_some() {
+                    return false;
+                }
+                mention.range = start..start + token.len();
+                true
+            });
+            mentions.sort_by_key(|mention| mention.range.start);
+        }
         self.set_text(text, cx);
+        self.mentions = mentions;
         Ok(self.revision)
     }
 

@@ -382,6 +382,99 @@ fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut ev_gui::TestAp
 }
 
 #[ev_gui::test]
+fn draft_save_keeps_unchanged_mentions_and_remaps_edited_unicode(cx: &mut ev_gui::TestAppContext) {
+    cx.new(|cx| {
+        let mut editor = Editor::new("", cx).composer();
+        editor.set_text("雪 @", cx);
+        editor.insert_mention(4..5, "dir:~/語", "directory".into(), cx);
+        let original = editor.mentions().to_vec();
+        let (revision, text) = editor.draft_snapshot().unwrap();
+        let revision = editor.apply_draft(revision, &text, cx).unwrap();
+        assert_eq!(editor.mentions(), original);
+        let edited = format!("前置き\n{text}後ろ @repo:unaccepted");
+        let revision = editor.apply_draft(revision, &edited, cx).unwrap();
+        assert_eq!(editor.mentions().len(), 1);
+        let mention = &editor.mentions()[0];
+        assert_eq!(mention.key, "directory");
+        assert_eq!(mention.range.start, "前置き\n雪 ".len());
+        assert_eq!(&editor.text()[mention.range.clone()], "@dir:~/語");
+        let mentions = editor.mentions().to_vec();
+        assert!(editor.apply_draft(revision - 1, "stale", cx).is_err());
+        assert_eq!(editor.text(), edited);
+        assert_eq!(editor.mentions(), mentions);
+        editor
+    });
+}
+
+#[ev_gui::test]
+fn draft_save_reorders_surviving_mentions_without_creating_typed_identities(
+    cx: &mut ev_gui::TestAppContext,
+) {
+    cx.new(|cx| {
+        let mut editor = Editor::new("", cx).composer();
+        editor.set_text("@ @ @", cx);
+        editor.insert_mention(4..5, "folder:雪", "folder".into(), cx);
+        editor.insert_mention(2..3, "repo:old", "repository".into(), cx);
+        editor.insert_mention(0..1, "project:Research", "project".into(), cx);
+        let (revision, _) = editor.draft_snapshot().unwrap();
+        editor
+            .apply_draft(revision, "@folder:雪\n@project:Research @repo:typed", cx)
+            .unwrap();
+        assert_eq!(
+            editor.mentions(),
+            [
+                Mention {
+                    range: 0.."@folder:雪".len(),
+                    key: "folder".into()
+                },
+                Mention {
+                    range: "@folder:雪\n".len().."@folder:雪\n@project:Research".len(),
+                    key: "project".into(),
+                },
+            ],
+        );
+        editor
+    });
+}
+
+#[ev_gui::test]
+fn draft_save_drops_removed_changed_and_ambiguous_mentions(cx: &mut ev_gui::TestAppContext) {
+    cx.new(|cx| {
+        let mut editor = Editor::new("", cx).composer();
+        for (original, edited) in [
+            ("@", "removed"),
+            ("@", "@repo:changed"),
+            ("@", "@repo:accepted @repo:accepted"),
+            ("@ @repo:accepted", "@repo:accepted"),
+            ("@ @repo:accepted", "prefix @repo:accepted @repo:accepted"),
+        ] {
+            editor.set_text(original, cx);
+            editor.insert_mention(0..1, "repo:accepted", "opaque-id".into(), cx);
+            let (revision, _) = editor.draft_snapshot().unwrap();
+            let revision = editor.apply_draft(revision, edited, cx).unwrap();
+            assert!(editor.mentions().is_empty(), "{original:?} -> {edited:?}");
+            editor.apply_draft(revision, "@repo:accepted", cx).unwrap();
+            assert!(
+                editor.mentions().is_empty(),
+                "saving cannot restore a lost identity"
+            );
+        }
+        editor.set_text("@ @", cx);
+        editor.insert_mention(2..3, "same", "second".into(), cx);
+        editor.insert_mention(0..1, "same", "first".into(), cx);
+        let original = editor.mentions().to_vec();
+        let (revision, text) = editor.draft_snapshot().unwrap();
+        editor.apply_draft(revision, &text, cx).unwrap();
+        assert_eq!(
+            editor.mentions(),
+            original,
+            "an unchanged draft is unambiguous"
+        );
+        editor
+    });
+}
+
+#[ev_gui::test]
 fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
     cx: &mut ev_gui::TestAppContext,
 ) {
