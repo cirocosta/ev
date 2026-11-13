@@ -289,6 +289,7 @@ fn goal(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
                     .child(format!("Turn {} of {}", goal.used, goal.budget)),
             )
             .into_any_element(),
+        controls.into_any_element(),
         div()
             .debug_selector(|| "inspector-goal-objective".into())
             .min_w_0()
@@ -298,7 +299,6 @@ fn goal(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
                 &markdown::Diagrams::default(),
             ))
             .into_any_element(),
-        controls.into_any_element(),
     ]
 }
 
