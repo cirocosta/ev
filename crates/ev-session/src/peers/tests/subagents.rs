@@ -43,6 +43,56 @@ fn answered(call: &'static str) -> impl Fn(&Value) -> bool {
     move |e| text(&e["message"], "tool_call_id") == call
 }
 
+/// A report of about 45 KiB whose every line differs, so a recovered
+/// middle is known from a repeated start.
+fn long_report() -> String {
+    (0..3000).fold(String::new(), |mut report, n| {
+        let _ = writeln!(report, "finding {n}: é");
+        report
+    })
+}
+/// The report of `child` put together again from what the parent's model
+/// read of it and from the pages the handle in that message names.
+fn recovered(parent: &Arc<Session>, child: &str) -> String {
+    let read = lock(&parent.inner).state.messages();
+    let delivery = read
+        .iter()
+        .find(|m| m.text.starts_with(&format!("Subagent {child} ")))
+        .unwrap();
+    let (kept, notice) = delivery.text.rsplit_once("\n\n[report clipped: ").unwrap();
+    let mut report = kept.split_once("):\n").unwrap().1.to_owned();
+    assert!(report.len() <= ev_protocol::DELEGATION_REPORT_BOUND);
+    assert!(
+        notice.contains(&format!(
+            "session {child}: read the rest with session_read, report true, after {}]",
+            report.len()
+        )),
+        "{notice}"
+    );
+    let mut pages = 0;
+    loop {
+        let after = report.len();
+        let page = native(
+            parent,
+            "session_read",
+            json!({"session":child,"report":true,"after":after}),
+        );
+        assert!(!page.failed, "{}", page.text);
+        let page: Value = serde_json::from_str(&page.text).unwrap();
+        assert_eq!(page["offset"], after);
+        assert_eq!(page["status"], "done");
+        report.push_str(text(&page, "text"));
+        assert_eq!(page["next_after"], report.len());
+        pages += 1;
+        if page["has_more"] != true {
+            assert_eq!(page["total_bytes"], report.len());
+            // the middle took more than one bounded page.
+            assert!(pages > 1);
+            return report;
+        }
+    }
+}
+
 /// A parent whose turn started the children `fast` and `slow`, both held
 /// before their answer, and now waits on what `arguments` names of them.
 fn waiting_parent(
@@ -393,9 +443,10 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
     let (remote, local) = (child_of(&parent, "remote"), child_of(&parent, "local"));
     hold(&script("remote"));
     hold(&script("local"));
+    let report = long_report();
     script("remote").reply(Message {
         role: "assistant".into(),
-        text: "built on far".into(),
+        text: report.clone(),
         ..Message::default()
     });
     script("waiter").reply(spawn(&directory, &[("remote", "far"), ("local", "")]));
@@ -415,8 +466,11 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
     let delivery = recorded(&parent, |e| e["message"]["delegation"] == remote).unwrap();
     assert_eq!(
         text(&parent.events()[delivery]["message"], "text"),
-        format!("Subagent {remote} on far (done):\nbuilt on far")
+        format!("Subagent {remote} on far (done):\n{report}")
     );
+    // the parent holds the report of a remote child as it does a local
+    // one's, so the handle reads the rest without reaching the machine.
+    assert_eq!(recovered(&parent, &remote), report);
     release(&script("local"));
     wait(|| {
         text(&parent.info(), "status") == "idle"
@@ -431,6 +485,53 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
     far.shutdown().unwrap();
     near.shutdown().unwrap();
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_handle_of_a_clipped_report_reads_the_rest_in_bounded_pages() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("reader", &new_id(), None);
+    let child = child_of(&parent, "long");
+    let report = long_report();
+    fixture.script("long").reply(Message {
+        role: "assistant".into(),
+        text: report.clone(),
+        ..Message::default()
+    });
+    fixture
+        .script("reader")
+        .reply(spawn(&fixture.root, &[("long", "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| {
+        text(&parent.info(), "status") == "idle"
+            && lock(&parent.inner)
+                .state
+                .view
+                .delegations
+                .first()
+                .is_some_and(|d| d.delivered)
+    });
+    assert_eq!(recovered(&parent, &child), report);
+    let read = |arguments: Value| native(&parent, "session_read", arguments);
+    // a page starts and ends between characters, and is bounded: byte 12
+    // is inside the first two-byte character.
+    let page: Value =
+        serde_json::from_str(&read(json!({"session":child,"report":true,"after":12})).text)
+            .unwrap();
+    assert_eq!(page["offset"], 11);
+    assert_eq!(text(&page, "text"), &report[11..16395]);
+    assert_eq!(page["next_after"], 16395);
+    // past the end there is nothing more.
+    let page: Value = serde_json::from_str(
+        &read(json!({"session":child,"report":true,"after":report.len() + 9})).text,
+    )
+    .unwrap();
+    assert_eq!(page["text"], "");
+    assert_eq!(page["has_more"], false);
+    // only the session that started a child holds its report.
+    let stranger = read(json!({"session":id_of(&parent),"report":true}));
+    assert!(stranger.failed);
+    assert!(stranger.text.contains("session is not an owned delegation"));
 }
 
 #[test]
@@ -462,7 +563,7 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
         text(&parent.events()[at]["message"], "text").to_owned()
     };
     let clipped = format!(
-        "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read it with the session tools]",
+        "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read the rest with session_read, report true, after 8191]",
         "é".repeat(4095)
     );
     // the journal delivers the whole report: a client built before the

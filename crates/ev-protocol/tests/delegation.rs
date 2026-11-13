@@ -248,7 +248,7 @@ fn the_model_reads_a_report_clipped_to_the_bound() {
     assert_eq!(
         d.clipped_result_text().unwrap(),
         format!(
-            "Subagent c1 on xps (done):\n{}\n\n[report clipped: 8192 of 8193 bytes delivered; the full report is the final answer of session c1: read it with the session tools]",
+            "Subagent c1 on xps (done):\n{}\n\n[report clipped: 8192 of 8193 bytes delivered; the full report is the final answer of session c1: read the rest with session_read, report true, after 8192]",
             "x".repeat(8192)
         )
     );
@@ -257,7 +257,7 @@ fn the_model_reads_a_report_clipped_to_the_bound() {
     assert_eq!(
         d.clipped_result_text().unwrap(),
         format!(
-            "Subagent c1 on xps (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session c1: read it with the session tools]",
+            "Subagent c1 on xps (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session c1: read the rest with session_read, report true, after 8191]",
             "é".repeat(4095)
         )
     );
@@ -268,7 +268,7 @@ fn the_model_reads_a_report_clipped_to_the_bound() {
     assert_eq!(
         d.clipped_result_text().unwrap(),
         format!(
-            "Subagent c1 on xps (error):\na{}\n[1832 bytes omitted]\n{}\n\nprovider disconnected\n\n[report clipped: 8192 of 10024 bytes delivered; the full report is the final answer of session c1: read it with the session tools]",
+            "Subagent c1 on xps (error):\na{}\n[1832 bytes omitted]\n{}\n\nprovider disconnected\n\n[report clipped: 8192 of 10024 bytes delivered; the full report is the final answer of session c1: read the rest with session_read, report true, after 7169]",
             "é".repeat(3584),
             "é".repeat(500)
         )
