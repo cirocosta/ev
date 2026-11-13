@@ -588,6 +588,53 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
 }
 
 #[test]
+fn a_fork_of_a_read_only_session_is_read_only() {
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            text: "reviewed".into(),
+            ..Default::default()
+        },
+        calls(&[(
+            "write",
+            "write_file",
+            json!({"path":"written","content":"x"}),
+        )]),
+    ]);
+    let fixture = Fixture::new(&script);
+    fixture.turn();
+    let boundary = fixture
+        .session
+        .events()
+        .iter()
+        .find(|e| e["message"]["text"] == "reviewed")
+        .unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    let fork = fixture
+        .manager
+        .fork(&fixture.session.id(), &new_id(), boundary)
+        .unwrap();
+    assert_eq!(
+        fork.events()[0]["session"]["settings"]["permissions"],
+        "read-only"
+    );
+    // and the mode is enforced there, not only recorded.
+    fork.submit("client", input("now write")).unwrap();
+    done(&fork);
+    let refused = fork
+        .events()
+        .iter()
+        .find(|e| text(&e["message"], "tool_call_id") == "write")
+        .unwrap()["message"]
+        .clone();
+    assert_eq!(refused["failed"], true, "{refused}");
+    assert!(text(&refused, "text").contains("read-only"), "{refused}");
+    assert!(!fixture.root.join("written").exists());
+    fixture.end();
+}
+
+#[test]
 fn a_session_starts_in_each_permission_mode_and_no_other() {
     let (root, manager, _) = fixture(&Script::new(vec![]));
     for (mode, admitted) in [
