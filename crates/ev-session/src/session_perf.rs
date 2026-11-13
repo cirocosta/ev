@@ -323,6 +323,67 @@ fn bench_server_session_append() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// One reasoning segment as a provider streams it: small deltas back to
+/// back, then the end of the segment.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_session_thinking() {
+    const DELTAS: u64 = 256;
+    const DELTA: &str = "reasoning ab";
+    let root = perf::scratch("session-thinking");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 3);
+    let mut samples = Vec::new();
+    let mut records = 0;
+    // the turn's thinking budgets would cut a longer run short: a turn each.
+    for turn in 0..40 {
+        let mut owner = lock(&session.inner);
+        let start = json!({"id":format!("t{turn}")});
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                start,
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let before = owner.state.last_seq;
+        drop(owner);
+        let timer = Timer::start();
+        for _ in 0..DELTAS {
+            session.progress(ev_provider::Progress::Reasoning(DELTA.into()));
+        }
+        let mut owner = lock(&session.inner);
+        session.finish_thinking_locked(&mut owner, false).unwrap();
+        samples.push(timer.stop());
+        records = owner.state.last_seq - before;
+        session
+            .end_turn(
+                &mut owner,
+                ev_protocol::model::Usage::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    perf::header(&format!(
+        "Session::progress (a segment of {DELTAS} reasoning deltas of {} bytes, then its end): {records} records",
+        DELTA.len()
+    ));
+    perf::report(
+        "session.thinking",
+        "one segment, file + journal sync",
+        DELTAS,
+        DELTAS * DELTA.len() as u64,
+        &samples[8..],
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_live_fanout() {
