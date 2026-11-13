@@ -56,6 +56,13 @@ search). ev records the conversation and decides each tool permission,
 but the ev tools are not available in such a session: no `memory`,
 `subagent`, or `decide` tool, no skills tool, and no MCP servers.
 
+Claude Code rejects some tool calls itself before ev decides them, such
+as an Edit whose text to replace is missing. ev records that error as
+the call's failed result, starting `ev never authorized this call`, and
+the turn continues so the model can correct the call. A successful
+result for a call that ev did not approve ends the turn with `Claude
+returned an unapproved tool result`.
+
 ### Built-in connections
 
 Until you save settings, the server uses these connections. A `codex` or
