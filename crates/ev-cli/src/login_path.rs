@@ -104,9 +104,13 @@ fn finished(mut done: PipeReader, wait: Duration) {
 
 /// Asks the shell again and caches its answer for the next launch.
 pub fn refresh(state: &Path) -> io::Result<()> {
-    // a session of its own: with the terminal of a launch from one, an
-    // interactive shell in a background group would stop until killed.
-    let _ = rustix::process::setsid();
+    // a session of its own, or no shell at all. the session holds whatever
+    // the shell starts, so that all of it can be found and killed, and it
+    // has no terminal, where an interactive shell in a background group
+    // would stop.
+    if rustix::process::setsid().is_err() {
+        return Ok(());
+    }
     let Some(shell) = std::env::var_os("SHELL") else {
         return Ok(());
     };
@@ -153,21 +157,14 @@ fn known(shell: &OsStr) -> Option<&Path> {
 }
 
 /// Asks `shell`, run as a login and interactive shell, for its `PATH`.
-/// Neither the shell nor a descendant of it outlives the call.
+/// When this process leads its session, as the refresh does, nothing that
+/// the shell started in that session outlives the call.
 fn capture(shell: &Path, deadline: Duration) -> Option<String> {
     // new for each run, so nothing a profile prints passes for one.
     let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
-    let own = match shell.file_name() {
-        Some(name) if name == "fish" => "%self",
-        _ => "$$",
-    };
     let mut child = Command::new(shell)
         .args(["-l", "-i", "-c"])
-        // the shell stops itself after its answer: one that exited would
-        // no longer be the parent that leads to the jobs it left.
-        .arg(format!(
-            "printf '%s%s%s' {marker} \"$PATH\" {marker}; kill -STOP {own}"
-        ))
+        .arg(format!("printf '%s%s%s' {marker} \"$PATH\" {marker}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -176,7 +173,7 @@ fn capture(shell: &Path, deadline: Duration) -> Option<String> {
         .ok()?;
     let printed = child.stdout.take();
     let (sender, receiver) = mpsc::channel();
-    // a process that left the group can hold the pipe open past the
+    // a process that left the session can hold the pipe open past the
     // deadline, so the wait is for the reader, not in the read.
     std::thread::spawn(move || {
         let _ = sender.send(printed.and_then(|printed| read(printed, marker.as_bytes())));
@@ -188,61 +185,48 @@ fn capture(shell: &Path, deadline: Duration) -> Option<String> {
     path.filter(|path| valid(path))
 }
 
-/// Kills `shell` and its descendants. A signal to the shell's process
-/// group alone misses the jobs of a shell with job control, which gives
-/// each one a group of its own.
+/// Kills `shell` and what it left in the session of this process. A shell
+/// with job control gives each job a process group of its own, and a shell
+/// that exited is no longer the parent of its jobs: only the session still
+/// holds them all.
 fn end(shell: Pid) {
-    // stopped first, so that it starts nothing while its jobs are listed.
+    // stopped first, so that it starts nothing while the session is listed.
     let _ = kill_process_group(shell, Signal::STOP);
-    let listed = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let listed = listed.map_or_else(
-        |_| String::new(),
-        |ps| String::from_utf8_lossy(&ps.stdout).into_owned(),
-    );
-    let own = rustix::process::getpgrp();
-    for group in groups(&listed, shell.as_raw_pid()) {
-        // a descendant that joined the group of this process is left alone.
-        if let Some(group) = Pid::from_raw(group).filter(|group| *group != own) {
-            let _ = kill_process_group(group, Signal::KILL);
+    let own = rustix::process::getpid();
+    // only a session that this process leads is its own to clear.
+    if rustix::process::getsid(None) == Ok(own) {
+        let listed = Command::new("ps")
+            .args(["-A", "-o", "pid=", "-o", "pgid="])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let listed = listed.map_or_else(
+            |_| String::new(),
+            |ps| String::from_utf8_lossy(&ps.stdout).into_owned(),
+        );
+        let mut killed = Vec::new();
+        for (pid, group) in processes(&listed) {
+            // the group of the leader is this process alone.
+            if group != own
+                && !killed.contains(&group)
+                && rustix::process::getsid(Some(pid)) == Ok(own)
+            {
+                let _ = kill_process_group(group, Signal::KILL);
+                killed.push(group);
+            }
         }
     }
     let _ = kill_process_group(shell, Signal::KILL);
 }
 
-/// The process groups of the descendants of `ancestor` in `listed`, which
-/// has the pid, the parent and the group of one process on each line.
-fn groups(listed: &str, ancestor: i32) -> Vec<i32> {
-    let processes: Vec<[i32; 3]> = listed
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace().map(str::parse);
-            Some([
-                fields.next()?.ok()?,
-                fields.next()?.ok()?,
-                fields.next()?.ok()?,
-            ])
-        })
-        .collect();
-    let mut family = vec![ancestor];
-    let mut groups = Vec::new();
-    let mut next = 0;
-    while let Some(&parent) = family.get(next) {
-        next += 1;
-        for &[pid, ppid, group] in &processes {
-            if ppid == parent && !family.contains(&pid) {
-                family.push(pid);
-                // 0 and 1 are not groups a signal may go to.
-                if group > 1 && !groups.contains(&group) {
-                    groups.push(group);
-                }
-            }
-        }
-    }
-    groups
+/// The pid and the process group that each line of `listed` gives.
+fn processes(listed: &str) -> impl Iterator<Item = (Pid, Pid)> {
+    listed.lines().filter_map(|line| {
+        let mut fields = line
+            .split_whitespace()
+            .map(|field| Pid::from_raw(field.parse::<u32>().ok()?.try_into().ok()?));
+        Some((fields.next()??, fields.next()??))
+    })
 }
 
 /// Reads what the shell prints until the answer is complete.
@@ -328,6 +312,39 @@ mod tests {
         shell
     }
 
+    /// What `capture` answers in a process that leads a session of its own,
+    /// as the refresh does: `session_leader`, run by this test binary.
+    fn in_session(shell: &Path, deadline: Duration) -> Option<String> {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "login_path::tests::session_leader"])
+            .args(["--ignored", "--nocapture"])
+            .env("EV_LOGIN_PATH_TEST_SHELL", shell)
+            .env(
+                "EV_LOGIN_PATH_TEST_DEADLINE",
+                deadline.as_millis().to_string(),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = String::from_utf8(output.stdout).unwrap();
+        let answer = output.lines().find_map(|line| line.strip_prefix("answer="));
+        Some(answer.unwrap().to_owned()).filter(|path| !path.is_empty())
+    }
+
+    #[test]
+    #[ignore = "child process fixture invoked by in_session"]
+    fn session_leader() {
+        let Some(shell) = std::env::var_os("EV_LOGIN_PATH_TEST_SHELL") else {
+            return;
+        };
+        let deadline = std::env::var("EV_LOGIN_PATH_TEST_DEADLINE").unwrap();
+        let deadline = Duration::from_millis(deadline.parse().unwrap());
+        rustix::process::setsid().unwrap();
+        let path = capture(Path::new(&shell), deadline);
+        println!("answer={}", path.unwrap_or_default());
+    }
+
     /// A pipe in `dir` that a fake shell holds open, and the text written
     /// to it, which arrives once no process holds it any more.
     fn held(dir: &Path) -> (PathBuf, mpsc::Receiver<String>) {
@@ -356,17 +373,14 @@ mod tests {
     }
 
     #[test]
-    fn the_groups_of_all_descendants_are_found() {
-        // 10 is the shell; 11 shares its group; 12 is a job with a child, 13,
-        // and a grandchild, 14, that made a group; 20 and 21 are strangers.
-        let listed = "    1     0     1\n   10     5    10\n   11    10    10\n   12    10    12\n\
-                         13    12    12\n   14    13    14\n   20     1    20\n   21    20    20\n\
-                         not a line\n   30    10\n   31    10     1\n";
-        assert_eq!(groups(listed, 10), [10, 12, 14]);
-        assert_eq!(groups(listed, 14), [0i32; 0]);
-        assert_eq!(groups("", 10), [0i32; 0]);
-        // a process listed as its own parent ends the walk.
-        assert_eq!(groups("0 0 0\n7 7 7\n", 7), [0i32; 0]);
+    fn each_line_of_the_listing_is_a_process_and_its_group() {
+        let listed =
+            "    1     1\n   10    10\n 4012   10\nnot a line\n   30\n    0     0\n   -5    7\n";
+        let pid = |raw| Pid::from_raw(raw).unwrap();
+        assert_eq!(
+            processes(listed).collect::<Vec<_>>(),
+            [(pid(1), pid(1)), (pid(10), pid(10)), (pid(4012), pid(10))]
+        );
     }
 
     #[test]
@@ -466,8 +480,8 @@ mod tests {
     #[test]
     fn a_job_in_a_group_of_its_own_dies_with_the_shell() {
         // job control, which bash takes from set -m, gives each background
-        // job a process group. the first shell then hangs; the second
-        // answers and has nothing more to do.
+        // job a process group. the first shell then hangs, the second
+        // answers, and the third exits before it is asked anything.
         let cases = [
             ("wait", Duration::from_secs(1), None),
             (
@@ -475,19 +489,23 @@ mod tests {
                 Duration::from_secs(30),
                 Some("/go/bin"),
             ),
+            ("exit 1", Duration::from_secs(30), None),
         ];
         for (rest, deadline, path) in cases {
             let dir = tempfile::tempdir().unwrap();
             let (pipe, gone) = held(dir.path());
+            // the job keeps the pipe of this test, not the one the shell
+            // answers on.
             let body = format!(
-                "exec 3>'{}'\necho started >&3\nexec bash -c 'set -m; sleep 60 & {rest}' bash \"$4\"\n",
+                "exec 3>'{}'\necho started >&3\nexec bash -c 'set -m; sleep 60 >/dev/null & {rest}' bash \"$4\"\n",
                 pipe.display()
             );
             let shell = shell(dir.path(), &body);
-            assert_eq!(capture(&shell, deadline).as_deref(), path);
+            assert_eq!(in_session(&shell, deadline).as_deref(), path, "{rest}");
             assert_eq!(
                 gone.recv_timeout(Duration::from_secs(10)).unwrap(),
-                "started\n"
+                "started\n",
+                "{rest}"
             );
         }
     }
