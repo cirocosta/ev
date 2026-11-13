@@ -55,10 +55,11 @@ sequenceDiagram
 A result is labeled as data from a child. The model is told that it is
 not a request from you and grants no new authorization.
 
-The parent's journal records up to 64 KiB of a report. The message the
-model reads carries at most the first 8 KiB, cut between characters, so
-that many children do not fill the parent's context. A report that was
-cut ends with one line:
+The parent's journal records up to 64 KiB of a report, and the message
+in the journal carries all of it, so a client of any version reads the
+same record. The model reads at most the first 8 KiB of that message,
+cut between characters, so that many children do not fill the parent's
+context. A report that was cut ends with one line:
 
 ```text
 [report clipped: 8192 of 44167 bytes delivered; the full report is the final answer of session ID: read it with the session tools]
