@@ -13,6 +13,8 @@ use crate::{
     theme,
 };
 
+mod repositories;
+
 #[derive(Clone)]
 pub enum Reference {
     Project(WorkProject),
@@ -23,10 +25,6 @@ pub enum Reference {
     },
     Folder(String),
     Directory(String),
-    Previous {
-        handle: String,
-        name: String,
-    },
 }
 impl Reference {
     fn label(&self) -> &str {
@@ -39,7 +37,6 @@ impl Reference {
                 .trim_end_matches(".git"),
             Self::Directory(path) => path,
             Self::Folder(path) => path.rsplit('/').next().unwrap_or(path),
-            Self::Previous { name, .. } => name,
         }
     }
     fn detail(&self) -> &str {
@@ -53,16 +50,45 @@ impl Reference {
                 "Works in place on the selected machine; no copied inputs or managed outputs"
             }
             Self::Folder(path) => path,
-            Self::Previous { handle, .. } => handle,
         }
     }
+    fn display_label(&self) -> String {
+        match self {
+            Self::Git {
+                repository,
+                branch,
+                commit,
+            } => {
+                let pin = if commit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", &commit[..commit.len().min(8)])
+                };
+                format!("{} · {branch}{pin}", repositories::name(repository))
+            }
+            _ => self.label().to_owned(),
+        }
+    }
+
     fn token(&self) -> String {
+        if let Self::Git {
+            repository,
+            branch,
+            commit,
+        } = self
+        {
+            let pin = if commit.is_empty() {
+                String::new()
+            } else {
+                format!("#{}", &commit[..commit.len().min(8)])
+            };
+            return format!("repo:{}#{branch}{pin}", repositories::name(repository));
+        }
         let kind = match self {
             Self::Project(_) => "project",
             Self::Git { .. } => "repo",
             Self::Directory(_) => "dir",
             Self::Folder(_) => "folder",
-            Self::Previous { .. } => "output",
         };
         format!("{kind}:{}", self.label())
     }
@@ -72,7 +98,6 @@ impl Reference {
             Self::Git { .. } => "Repositories (copies)",
             Self::Directory(_) => "Directory (in place)",
             Self::Folder(_) => "Folders (copies)",
-            Self::Previous { .. } => "Previous work (closed sessions only)",
         }
     }
 }
@@ -121,6 +146,9 @@ struct GitForm {
     branch: Entity<Editor>,
     commit: Entity<Editor>,
     error: Option<(usize, String)>,
+    suggestions: bool,
+    highlighted: usize,
+    query: String,
 }
 
 impl GitForm {
@@ -128,6 +156,9 @@ impl GitForm {
         Self {
             open: false,
             error: None,
+            suggestions: true,
+            highlighted: 0,
+            query: String::new(),
             repository: cx.new(|cx| {
                 Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
             }),
@@ -158,6 +189,7 @@ pub struct NewSession {
     git: GitForm,
     directory: DirectoryForm,
     catalog: Vec<Reference>,
+    repositories: Vec<repositories::Repository>,
     references: HashMap<String, Reference>,
     generation: u64,
     next_key: u64,
@@ -222,6 +254,7 @@ impl NewSession {
                 error: None,
             },
             catalog: Vec::new(),
+            repositories: Vec::new(),
             references: HashMap::new(),
             generation: 0,
             next_key: 0,
@@ -268,7 +301,9 @@ impl NewSession {
             EditorEvent::Move(delta) if self.picking(cx) => {
                 let count = self.choice_count(cx);
                 if count > 0 {
-                    self.highlighted = if *delta < 0 {
+                    self.highlighted = if self.highlighted >= count {
+                        0
+                    } else if *delta < 0 {
                         (self.highlighted + count - 1) % count
                     } else {
                         (self.highlighted + 1) % count
@@ -302,18 +337,14 @@ impl NewSession {
                 },
             ),
         );
-        for field in git.editors() {
+        events.push(cx.observe(&git.repository, |this: &mut Self, _, cx| {
+            this.repository_changed(cx);
+        }));
+        for (index, field) in git.editors().into_iter().enumerate() {
             events.push(
-                cx.subscribe(
-                    field,
-                    |this: &mut Self, _, event: &EditorEvent, cx| match event {
-                        EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
-                        EditorEvent::Interrupt => {
-                            this.close_git(cx);
-                        }
-                        _ => {}
-                    },
-                ),
+                cx.subscribe(field, move |this: &mut Self, _, event: &EditorEvent, cx| {
+                    this.git_event(index, event, cx);
+                }),
             );
         }
         events
@@ -337,6 +368,7 @@ impl NewSession {
                 self.selected = index;
                 self.unavailable = None;
                 self.catalog.clear();
+                self.repositories.clear();
                 self.load(cx);
             } else {
                 self.error = Some("Context is pinned to its executing server. Remove the marked mentions before changing server; your prompt is retained.".into());
@@ -360,6 +392,7 @@ impl NewSession {
                 self.directory.prefill_origin = None;
                 self.selected = index;
                 self.catalog.clear();
+                self.repositories.clear();
                 self.load(cx);
             }
             self.editor
@@ -424,23 +457,12 @@ impl NewSession {
             move || {
                 let projects = place.client.work_projects().map_err(|e| e.to_string())?;
                 let sessions = place.client.list().map_err(|e| e.to_string())?;
-                let mut catalog: Vec<_> = projects
+                let catalog: Vec<_> = projects
                     .into_iter()
                     .filter(|p| !p.archived)
                     .map(Reference::Project)
                     .collect();
-                catalog.extend(
-                    sessions
-                        .into_iter()
-                        .filter(|s| s.status == ev_client::SESSION_CLOSED)
-                        .filter_map(|s| {
-                            Some(Reference::Previous {
-                                handle: s.volume?.handle,
-                                name: if s.title.is_empty() { s.id } else { s.title },
-                            })
-                        }),
-                );
-                Ok::<_, String>(catalog)
+                Ok::<_, String>((catalog, repositories::recent(sessions)))
             },
             move |this, result, cx| {
                 if generation != this.generation {
@@ -448,8 +470,8 @@ impl NewSession {
                 }
                 this.loading = false;
                 match result {
-                    Ok(catalog) => {
-                        this.catalog = catalog;
+                    Ok((catalog, repositories)) => {
+                        this.set_catalog(catalog, repositories, cx);
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error),
@@ -458,6 +480,181 @@ impl NewSession {
             },
         )
         .detach();
+    }
+
+    fn selection_key(&self, cx: &App) -> Option<String> {
+        if let Some(reference) = self.results(cx).get(self.highlighted) {
+            return Some(match reference {
+                Reference::Project(p) => format!("project:{}", p.id),
+                Reference::Git { repository, .. } => format!("git:{repository}"),
+                _ => reference.token(),
+            });
+        }
+        self.actions(cx)
+            .get(self.highlighted.saturating_sub(self.results(cx).len()))
+            .map(|a| a.label().into())
+    }
+
+    fn set_catalog(
+        &mut self,
+        catalog: Vec<Reference>,
+        repositories: Vec<repositories::Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.selection_key(cx);
+        let was_picking = self.picking(cx);
+        self.catalog = catalog;
+        self.repositories = repositories;
+        if was_picking {
+            self.highlighted = (0..self.choice_count(cx))
+                .find(|index| {
+                    let old = std::mem::replace(&mut self.highlighted, *index);
+                    let key = self.selection_key(cx);
+                    self.highlighted = old;
+                    key.is_some() && key == previous
+                })
+                .unwrap_or(usize::MAX);
+        }
+    }
+
+    fn select_reference(&mut self, reference: Reference, cx: &mut Context<Self>) {
+        if let Reference::Git {
+            repository, branch, ..
+        } = reference
+        {
+            self.open_git(cx);
+            self.fill_repository(&repository, &branch, cx);
+        } else {
+            self.insert(reference, cx);
+        }
+    }
+
+    fn repository_results(&self, cx: &App) -> Vec<repositories::Repository> {
+        let query = self.git.repository.read(cx).text().trim().to_lowercase();
+        self.repositories
+            .iter()
+            .filter(|r| r.matches(&query))
+            .take(5)
+            .cloned()
+            .collect()
+    }
+
+    fn repository_focused(&self, window: &Window, cx: &App) -> bool {
+        use ev_gui::Focusable as _;
+        self.git
+            .repository
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    fn repository_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.git.repository.read(cx).text().to_owned();
+        if query != self.git.query {
+            self.git.query = query;
+            self.git.highlighted = 0;
+            self.git.suggestions = true;
+        }
+        let suggesting =
+            self.git.open && self.git.suggestions && !self.repository_results(cx).is_empty();
+        self.git
+            .repository
+            .update(cx, |e, _| e.set_suggesting(suggesting));
+        cx.notify();
+    }
+
+    fn fill_repository(&mut self, endpoint: &str, branch: &str, cx: &mut Context<Self>) {
+        self.git
+            .repository
+            .update(cx, |e, cx| e.set_text(endpoint, cx));
+        self.git.branch.update(cx, |e, cx| e.set_text(branch, cx));
+        self.git.commit.update(cx, |e, cx| e.set_text("", cx));
+        self.git.query = endpoint.into();
+        self.git.suggestions = false;
+        self.git.error = None;
+        self.focus = Focus::GitField(1);
+        cx.notify();
+    }
+
+    fn accept_repository(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.git.suggestions {
+            return false;
+        }
+        let Some(repository) = self
+            .repository_results(cx)
+            .get(self.git.highlighted)
+            .cloned()
+        else {
+            return false;
+        };
+        self.fill_repository(&repository.endpoint, &repository.branch, cx);
+        true
+    }
+
+    fn git_event(&mut self, field: usize, event: &EditorEvent, cx: &mut Context<Self>) {
+        match event {
+            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete
+                if field == 0 && self.accept_repository(cx) => {}
+            EditorEvent::Send | EditorEvent::Queue => self.add_git(cx),
+            EditorEvent::Move(delta) if field == 0 => {
+                let count = self.repository_results(cx).len();
+                if count > 0 {
+                    self.git.highlighted = if *delta < 0 {
+                        (self.git.highlighted + count - 1) % count
+                    } else {
+                        (self.git.highlighted + 1) % count
+                    };
+                }
+                cx.notify();
+            }
+            EditorEvent::Interrupt
+                if field == 0
+                    && self.git.suggestions
+                    && !self.repository_results(cx).is_empty() =>
+            {
+                self.git.suggestions = false;
+                self.git
+                    .repository
+                    .update(cx, |e, _| e.set_suggesting(false));
+                cx.notify();
+            }
+            EditorEvent::Interrupt => self.close_git(cx),
+            _ => {}
+        }
+    }
+
+    fn repository_picker(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        let mut picker = div().flex().flex_col().gap_1();
+        for (index, repository) in self.repository_results(cx).into_iter().enumerate() {
+            picker = picker.child(
+                div()
+                    .id(("repository-suggestion", index))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .when(index == self.git.highlighted, |d| d.bg(theme::selected()))
+                    .hover(|d| d.bg(theme::hover()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {}", repository.name, repository.branch)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(repository.endpoint.clone()),
+                    )
+                    .on_mouse_down(
+                        ev_gui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.fill_repository(&repository.endpoint, &repository.branch, cx);
+                        }),
+                    ),
+            );
+        }
+        picker
     }
 
     fn picking(&self, cx: &App) -> bool {
@@ -470,13 +667,36 @@ impl NewSession {
             .mention_query()
             .map(|(_, query)| query.to_lowercase())
             .unwrap_or_default();
+        let q = query.strip_prefix("repo:").unwrap_or(&query);
         let mut results: Vec<_> = self
             .catalog
             .iter()
             .filter(|r| r.token().to_lowercase().contains(&query))
-            .take(24)
+            .take(8)
             .cloned()
             .collect();
+        results.extend(
+            self.repositories
+                .iter()
+                .filter(|r| r.matches(q))
+                .take(8)
+                .map(|r| Reference::Git {
+                    repository: r.endpoint.clone(),
+                    branch: r.branch.clone(),
+                    commit: String::new(),
+                }),
+        );
+        results.sort_by_key(|r| {
+            let label = r.display_label().to_lowercase();
+            if label == q {
+                0
+            } else if label.starts_with(q) {
+                1
+            } else {
+                2
+            }
+        });
+        results.truncate(12);
         if let Some((_, query)) = self.editor.read(cx).mention_query()
             && let Some(path) = query.strip_prefix("dir:")
             && crate::directory_session::check_path(path).is_ok()
@@ -530,7 +750,7 @@ impl NewSession {
     fn choose(&mut self, cx: &mut Context<Self>) {
         let results = self.results(cx);
         if let Some(reference) = results.get(self.highlighted).cloned() {
-            self.insert(reference, cx);
+            self.select_reference(reference, cx);
         } else if let Some(action) = self
             .actions(cx)
             .get(self.highlighted.saturating_sub(results.len()))
@@ -768,10 +988,6 @@ fn freeze(references: &[&Reference]) -> Result<Intent, String> {
                 input.directory.clone_from(path);
                 ("folder", path.as_str(), "", "")
             }
-            Reference::Previous { handle, .. } => {
-                input.volume.clone_from(handle);
-                ("volume", handle.as_str(), "", "")
-            }
         };
         if !seen.insert(identity) {
             continue;
@@ -867,10 +1083,13 @@ impl NewSession {
         }
         self.directory.open = false;
         self.git.open = true;
+        self.git.suggestions = true;
+        self.git.highlighted = 0;
         self.git.error = None;
         self.directory.error = None;
         self.dismissed = true;
         self.focus = Focus::Git;
+        self.repository_changed(cx);
         cx.notify();
     }
 
@@ -944,11 +1163,30 @@ impl NewSession {
         use crate::forms::{field, input};
         div()
             .tab_group()
-            .capture_key_down(ev_view_ui::controls::plain_tab_navigation)
-            .capture_action(cx.listener(|_, _: &crate::editor::Complete, window, cx| {
-                window.focus_next();
-                cx.stop_propagation();
-            }))
+            .capture_key_down(
+                cx.listener(|this, event: &ev_gui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "tab"
+                        && !event.keystroke.modifiers.shift
+                        && !event.keystroke.modifiers.platform
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                        && this.repository_focused(window, cx)
+                        && this.accept_repository(cx)
+                    {
+                        cx.stop_propagation();
+                    } else {
+                        ev_view_ui::controls::plain_tab_navigation(event, window, cx);
+                    }
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &crate::editor::Complete, window, cx| {
+                    if !this.repository_focused(window, cx) || !this.accept_repository(cx) {
+                        window.focus_next();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .px(px(theme::READING_INSET))
             .flex()
             .flex_col()
@@ -959,6 +1197,9 @@ impl NewSession {
                     .child("Copy a Git repository when this session starts"),
             )
             .child(field("Repository", input(&self.git.repository, 32.)))
+            .when(self.git.suggestions, |d| {
+                d.child(self.repository_picker(cx))
+            })
             .children(self.git_error(0))
             .child(field("Branch", input(&self.git.branch, 32.)))
             .children(self.git_error(1))
@@ -1008,7 +1249,7 @@ impl NewSession {
                         div()
                             .flex()
                             .flex_col()
-                            .child(reference.label().to_owned())
+                            .child(reference.display_label())
                             .child(
                                 div()
                                     .text_xs()
@@ -1020,7 +1261,7 @@ impl NewSession {
                     .on_mouse_down(
                         ev_gui::MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.insert(reference.clone(), cx);
+                            this.select_reference(reference.clone(), cx);
                         }),
                     ),
             );
@@ -1203,10 +1444,6 @@ mod tests {
                     repository: "https://host/repo".into(),
                     branch: "main".into(),
                     commit: String::new(),
-                },
-                Reference::Previous {
-                    handle: "volume".into(),
-                    name: "work".into(),
                 },
             ] {
                 assert!(freeze(&[&dir, &input]).is_err());
@@ -1817,6 +2054,104 @@ mod tests {
         });
     }
 
+    fn recent_repository() -> repositories::Repository {
+        let mut session = crate::root::fixture::session(0);
+        session.volume = Some(ev_protocol::SessionVolume {
+            inputs: vec![VolumeInput {
+                repository: "https://github.com/cirocosta/ev".into(),
+                branch: "main".into(),
+                commit: "a".repeat(40),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        repositories::recent(vec![session]).pop().unwrap()
+    }
+
+    #[ev_gui::test]
+    fn repository_suggestion_prefills_branch_without_adding_or_reusing_pin(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft.repositories = vec![recent_repository()];
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @ev", cx));
+            draft.choose(cx);
+            assert!(draft.git.open);
+            assert_eq!(draft.git.branch.read(cx).text(), "main");
+            assert_eq!(draft.git.commit.read(cx).text(), "");
+            assert_eq!(draft.editor.read(cx).mentions(), []);
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text("ciro", cx));
+            draft.focus = Focus::Git;
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+            let view = draft.read(cx);
+            assert_eq!(
+                view.git.repository.read(cx).text(),
+                "https://github.com/cirocosta/ev"
+            );
+            assert!(view.git.branch.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(view.editor.read(cx).mentions(), []);
+        });
+        draft.update(cx, |draft, cx| {
+            draft.add_git(cx);
+            let live: Vec<_> = draft
+                .editor
+                .read(cx)
+                .mentions()
+                .iter()
+                .filter_map(|m| draft.references.get(&m.key))
+                .collect();
+            let (_, _, inputs) = freeze(&live).unwrap();
+            assert_eq!(
+                inputs[0].name, "ev",
+                "display identity must not change checkout paths"
+            );
+            assert_eq!(inputs[0].commit, "");
+            assert!(
+                draft
+                    .editor
+                    .read(cx)
+                    .text()
+                    .contains("@repo:cirocosta/ev#main")
+            );
+        });
+    }
+
+    #[ev_gui::test]
+    fn catalog_refresh_preserves_highlighted_identity(cx: &mut ev_gui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            let research = project("Research");
+            draft.catalog = vec![research.clone()];
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            let before = draft.selection_key(cx);
+            draft.set_catalog(
+                vec![project("Other"), research],
+                vec![recent_repository()],
+                cx,
+            );
+            assert_eq!(draft.selection_key(cx), before);
+            draft.set_catalog(vec![project("Other")], vec![], cx);
+            assert!(draft.selection_key(cx).is_none());
+            draft.choose(cx);
+            assert_eq!(draft.editor.read(cx).mentions(), []);
+        });
+    }
+
     #[ev_gui::test]
     fn git_validation_focuses_missing_branch_and_escape_clears_error(
         cx: &mut ev_gui::TestAppContext,
@@ -1992,11 +2327,8 @@ mod tests {
             description: None,
         });
         let folder = Reference::Folder("/tmp/répo".into());
-        let previous = Reference::Previous {
-            handle: "volume-id".into(),
-            name: "répo".into(),
-        };
-        let (id, _, inputs) = freeze(&[&project, &folder, &previous, &folder, &previous]).unwrap();
+        let other = Reference::Folder("/tmp/other/répo".into());
+        let (id, _, inputs) = freeze(&[&project, &folder, &other, &folder, &other]).unwrap();
         assert_eq!(id.as_deref(), Some("project"));
         assert_eq!(inputs.len(), 2);
         assert_eq!(inputs[0].name, "r-po");
@@ -2007,7 +2339,7 @@ mod tests {
                 .all(|input| ev_protocol::valid_input_name(&input.name, false))
         );
         assert_eq!(inputs[0].directory, "/tmp/répo");
-        assert_eq!(inputs[1].volume, "volume-id");
+        assert_eq!(inputs[1].directory, "/tmp/other/répo");
     }
     #[ev_gui::test]
     fn opening_and_editing_draft_only_retains_local_state(cx: &mut ev_gui::TestAppContext) {
