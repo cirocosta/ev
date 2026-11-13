@@ -83,22 +83,39 @@ with the outcome, decisions, blockers, and verification. A report of
 ## The `subagent` tool
 
 The tool has three uses, selected by its arguments. `task` and `session`
-are mutually exclusive.
+are mutually exclusive, as are `task` and `sessions`.
 
 | Argument | Use |
 | --- | --- |
 | `task` | Start a child with this task: 1 to 32768 bytes |
 | `session` | With no `task`: wait for that child. With `action: "stop"`: stop it |
+| `sessions` | With no `task`: wait for any of these children |
 | `action` | `stop`, or `models` to list provider, model, and effort choices |
 | `machine` | Run the new child on another machine, or list that machine's models |
 | `cwd` | Working directory of the new child |
 | `provider`, `model`, `effort` | Model settings of the new child |
 | `max_active_subagents` | Change the tree's limit, with a new task only |
 
-Waiting returns when the child reaches a final status, after 60 seconds,
-or earlier when new input from you or peer mail is waiting. A wait that times
-out does not stop the child. Several `subagent` calls in one model
-response start children that run in parallel.
+A wait covers the children that `session` and `sessions` name together.
+A call with no `task`, no `action`, and neither of them waits on every
+child of the session whose result is not delivered yet. The wait returns
+as soon as one of those children has a finished result to deliver, and
+its result names that child and counts the awaited children still
+running:
+
+```text
+subagent ID: results are delivered automatically at a safe turn boundary; status done
+awaited subagents still running: 1
+```
+
+A child that finished before the wait began ends it at once. The wait
+also returns when no awaited child is still running, after 60 seconds,
+or earlier when new input from you or peer mail is waiting; with several
+children awaited and none finished it says "no awaited subagent has
+finished". A wait that times out does not stop a child. A wait on one
+child reports that child's status. Children on this machine and on
+others are awaited alike. Several `subagent` calls in one model response
+start children that run in parallel.
 
 `stop` interrupts the child's current turn. Wait, stop, and results
 belong to the session that started the child. Another session, including

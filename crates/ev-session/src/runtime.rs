@@ -1502,10 +1502,16 @@ impl Session {
         for call in owner.state.open_calls() {
             let mut result_text: String = unknown_outcome(interrupted).into();
             if call.name == "subagent" {
-                result_text = format!(
-                    "the turn was interrupted before a result was recorded; subagent {} may still run; call subagent with the same session to wait for it",
-                    text(&call.arguments, "session")
-                );
+                let session = text(&call.arguments, "session");
+                result_text = if session.is_empty() {
+                    // a wait on several children, or a launch: a wait
+                    // that names no session covers them all.
+                    "the turn was interrupted before a result was recorded; its subagents may still run; call subagent without a task to wait for them".into()
+                } else {
+                    format!(
+                        "the turn was interrupted before a result was recorded; subagent {session} may still run; call subagent with the same session to wait for it"
+                    )
+                };
             }
             self.append(
                 owner,

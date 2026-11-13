@@ -14,13 +14,18 @@ use crate::{
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
-use std::{sync::Weak, thread, time::Instant};
+use std::{fmt::Write as _, sync::Weak, thread, time::Instant};
 
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
 const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 /// How often a remote child's progress is asked for.
 const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
+/// How long a wait holds a turn before it reports that no child finished;
+/// the model may wait again.
+const WAIT_CAP: Duration = Duration::from_secs(60);
+const NOT_OWNED: &str = "session is not an owned delegation";
+const DELIVERY: &str = "results are delivered automatically at a safe turn boundary";
 const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
 
 impl Session {
@@ -67,6 +72,16 @@ impl Session {
             let task = text(request, "task");
             let child = text(request, "session");
             let action = text(request, "action");
+            let sessions = match request.get("sessions") {
+                None | Some(Value::Null) => &[][..],
+                Some(Value::Array(sessions)) if sessions.iter().all(Value::is_string) => sessions,
+                Some(_) => {
+                    return Err(SessionError::invalid(
+                        "sessions must be a list of session ids",
+                    ));
+                }
+            };
+            let named = !child.is_empty() || !sessions.is_empty();
 
             let limit = match request.get("max_active_subagents") {
                 None => None,
@@ -80,13 +95,13 @@ impl Session {
                         })?,
                 ),
             };
-            if limit.is_some() && (task.is_empty() || !child.is_empty() || !action.is_empty()) {
+            if limit.is_some() && (task.is_empty() || named || !action.is_empty()) {
                 return Err(SessionError::invalid(
                     "max_active_subagents requires a new task",
                 ));
             }
             if action == "models" {
-                if !task.is_empty() || !child.is_empty() {
+                if !task.is_empty() || named {
                     return Err(SessionError::invalid(
                         "models accepts only action and optional machine",
                     ));
@@ -110,7 +125,7 @@ impl Session {
                     .map_err(|e| SessionError::unavailable(e.to_string()))?;
                 return Ok(ev_tools::ToolResult::text(catalog.to_string()));
             }
-            if !task.is_empty() && !child.is_empty() {
+            if !task.is_empty() && named {
                 return Err(SessionError::invalid(
                     "task and session are mutually exclusive",
                 ));
@@ -156,35 +171,27 @@ impl Session {
                     "scheduled; results arrive automatically at a safe turn boundary",
                 ));
             }
-            if child.is_empty() || !["", "stop"].contains(&action) {
-                return Err(SessionError::invalid(
-                    "subagent needs a task, an owned session to wait on, or action=stop with session",
-                ));
-            }
-            {
-                let owner = lock(&self.inner);
-                if !owner
+            // launch settings with no task and no session stay the error
+            // they were: only a bare call waits on every owned child.
+            let launch = ["machine", "cwd", "provider", "model", "effort"];
+            let stop = match action {
+                "" if named || launch.iter().all(|key| text(request, key).is_empty()) => false,
+                "stop" if !child.is_empty() && sessions.is_empty() => true,
+                _ => {
+                    return Err(SessionError::invalid(
+                        "subagent needs a task, owned sessions to wait on, or action=stop with one session",
+                    ));
+                }
+            };
+            if stop {
+                let machine = lock(&self.inner)
                     .state
                     .view
                     .delegations
                     .iter()
-                    .any(|d| d.child == child)
-                {
-                    return Err(SessionError::invalid("session is not an owned delegation"));
-                }
-            }
-            if action == "stop" {
-                let machine = {
-                    let owner = lock(&self.inner);
-                    owner
-                        .state
-                        .view
-                        .delegations
-                        .iter()
-                        .find(|d| d.child == child)
-                        .map(|d| d.machine.clone())
-                        .unwrap_or_default()
-                };
+                    .find(|d| d.child == child)
+                    .map(|d| d.machine.clone())
+                    .ok_or_else(|| SessionError::invalid(NOT_OWNED))?;
                 if !machine.is_empty() {
                     self.config
                         .remote_children
@@ -199,38 +206,39 @@ impl Session {
                 child_session.interrupt("parent", text(&info, "turn"))?;
                 return Ok(delegation_result(child, "interrupted", "stop requested"));
             }
-            let until = Instant::now() + Duration::from_secs(60);
-            loop {
-                let owner = lock(&self.inner);
-                let state = owner
-                    .state
-                    .view
-                    .delegations
-                    .iter()
-                    .find(|d| d.child == child)
-                    .expect("owned delegation");
-                // steering input and peer mail both wait for the next boundary.
-                if state.terminal()
-                    || cancel.load(Ordering::Acquire)
-                    || owner.state.queue().iter().any(|i| i.mode == "steer")
-                    || owner.state.pending_mail().next().is_some()
-                    || Instant::now() > until
-                {
-                    return Ok(delegation_result(
-                        child,
-                        &state.status,
-                        "results are delivered automatically at a safe turn boundary",
-                    ));
-                }
-                let remaining = until.saturating_duration_since(Instant::now());
-                drop(
-                    self.changed
-                        .wait_timeout(owner, remaining.min(crate::RECHECK))
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
-            }
+            let awaited = awaited(&lock(&self.inner).state.view.delegations, child, sessions)?;
+            Ok(self.wait_for_children(&awaited, cancel))
         })();
         result.unwrap_or_else(ev_tools::ToolResult::failure)
+    }
+    /// Hold the turn until a child among `awaited`, places among the
+    /// delegations, has a result to deliver, or none of them still runs.
+    /// A cancel, steering input, peer mail, and `WAIT_CAP` end the wait
+    /// sooner. Each record wakes it, and it reads the state again.
+    fn wait_for_children(&self, awaited: &[usize], cancel: &AtomicBool) -> ev_tools::ToolResult {
+        let until = Instant::now() + WAIT_CAP;
+        loop {
+            let owner = lock(&self.inner);
+            let delegations = &owner.state.view.delegations;
+            let children = || awaited.iter().filter_map(|place| delegations.get(*place));
+            let running = children().filter(|d| !d.terminal()).count();
+            // steering input and peer mail both wait for the next boundary.
+            if running == 0
+                || children().any(undelivered_result)
+                || cancel.load(Ordering::Acquire)
+                || owner.state.queue().iter().any(|i| i.mode == "steer")
+                || owner.state.pending_mail().next().is_some()
+                || Instant::now() > until
+            {
+                return wait_result(children(), running);
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            drop(
+                self.changed
+                    .wait_timeout(owner, remaining.min(crate::RECHECK))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
     }
     pub(crate) fn resume_delegations(self: &Arc<Self>) {
         let intents =
@@ -312,6 +320,65 @@ impl Session {
 fn undelivered_result(d: &ev_protocol::DelegationState) -> bool {
     d.terminal() && !d.delivered && !d.paused
 }
+/// The owned children a wait covers, as their places among `delegations`,
+/// which only grow: the ones `session` and `sessions` name, or with none
+/// named, every one whose result is not delivered yet.
+fn awaited(
+    delegations: &[ev_protocol::DelegationState],
+    session: &str,
+    sessions: &[Value],
+) -> Result<Vec<usize>> {
+    let mut places = sessions
+        .iter()
+        .filter_map(Value::as_str)
+        .chain((!session.is_empty()).then_some(session))
+        .map(|id| {
+            delegations
+                .iter()
+                .position(|d| d.child == id)
+                .ok_or_else(|| SessionError::invalid(NOT_OWNED))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if places.is_empty() {
+        places.extend((0..delegations.len()).filter(|place| !delegations[*place].delivered));
+    }
+    places.sort_unstable();
+    places.dedup();
+    Ok(places)
+}
+/// What a wait on `children` reports: each one with a result to deliver,
+/// and how many are still `running`. A wait on one child reports that
+/// child whatever its state, as it did before a wait took several.
+fn wait_result<'a>(
+    children: impl Iterator<Item = &'a ev_protocol::DelegationState> + Clone,
+    running: usize,
+) -> ev_tools::ToolResult {
+    let mut all = children.clone();
+    if let (Some(only), None) = (all.next(), all.next()) {
+        return delegation_result(&only.child, &only.status, DELIVERY);
+    }
+    let mut finished = children.filter(|d| undelivered_result(d));
+    let Some(first) = finished.next() else {
+        return ev_tools::ToolResult::text(if running == 0 {
+            "no awaited subagent has a result to deliver".to_owned()
+        } else {
+            format!("no awaited subagent has finished; still running: {running}")
+        });
+    };
+    // the facts name the first; the text names each.
+    let mut result = delegation_result(&first.child, &first.status, DELIVERY);
+    for d in finished {
+        let _ = write!(
+            result.text,
+            "\nsubagent {}: {DELIVERY}; status {}",
+            d.child, d.status
+        );
+    }
+    if running > 0 {
+        let _ = write!(result.text, "\nawaited subagents still running: {running}");
+    }
+    result
+}
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
 }
@@ -323,7 +390,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries. Omit task and give session to wait; action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, with the child session as the handle to the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
 fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
