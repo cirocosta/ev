@@ -963,7 +963,7 @@ mod tests {
                     id: "g".into(),
                     since: 1,
                     objective: "# Scope\n\n- **Keep** the final requirement.\n\nFinal paragraph."
-                        .into(),
+                        .repeat(70),
                     status: status.into(),
                     used: u32::MAX,
                     budget: u32::MAX,
@@ -973,6 +973,7 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
+            let scope = cx.debug_bounds("inspector-goal-objective").unwrap();
             for (action, visible) in [
                 ("goal-pause", pause),
                 ("goal-resume", resume),
@@ -988,12 +989,15 @@ mod tests {
                 if let Some(bounds) = bounds {
                     let inspector = cx.debug_bounds("inspector-details").unwrap();
                     assert!(
-                        bounds.left() >= inspector.left() && bounds.right() <= inspector.right(),
+                        bounds.left() >= inspector.left()
+                            && bounds.right() <= inspector.right()
+                            && bounds.top() >= inspector.top()
+                            && bounds.bottom() <= inspector.bottom()
+                            && bounds.bottom() <= scope.top(),
                         "{bounds:?} {inspector:?}"
                     );
                 }
             }
-            let scope = cx.debug_bounds("inspector-goal-objective").unwrap();
             assert!(
                 scope.size.height > px(70.),
                 "full Markdown scope is not clamped: {scope:?}"
