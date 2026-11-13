@@ -710,7 +710,7 @@ impl Providers {
         body
     }
     fn defaults_body(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let mut body = div().w_full().flex().flex_col().gap_4();
+        let mut body = div().flex().flex_col().gap_4();
         let editable = !self.busy && self.snapshot.as_ref().is_some_and(|s| s.can_set_defaults);
         for (i, (name, capability)) in ROLES.iter().enumerate() {
             body = body.child(self.role(i, name, capability, editable, cx));

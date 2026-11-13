@@ -308,8 +308,18 @@ fn defaults_fit_work_and_background_and_native_adapters_have_effort(
             bounds.top() >= px(0.) && bounds.bottom() <= px(840.),
             "{selector}: {bounds:?}"
         );
+        assert!(
+            bounds.left() >= px(36.) && bounds.right() <= px(964.),
+            "{selector} exceeds the settings column: {bounds:?}"
+        );
     }
     assert!(cx.debug_bounds("role-0-effort").unwrap().size.height > px(0.));
+    cx.simulate_resize(ev_gui::size(px(1800.), px(840.)));
+    cx.update(|w, cx| w.draw(cx).clear());
+    let budget = cx.debug_bounds("role-1-budget").unwrap();
+    assert!(budget.right() <= px(1364.), "wide defaults: {budget:?}");
+    cx.simulate_resize(ev_gui::size(px(1000.), px(840.)));
+    cx.update(|w, cx| w.draw(cx).clear());
     click(cx, "role-0-connection-claude");
     panel.update(cx, |p, cx| {
         p.sync(cx);
