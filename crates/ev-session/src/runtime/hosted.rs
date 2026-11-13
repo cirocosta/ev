@@ -175,6 +175,53 @@ mod tests {
     }
 
     #[test]
+    fn claude_approval_journals_pending_thinking_first() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-approve-{}", crate::new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                crate::journal::AppendClass::Normal,
+            )
+            .unwrap();
+        let settings = Settings {
+            permissions: "full-access".into(),
+            ..Default::default()
+        };
+        let turn = AtomicBool::new(false);
+        let mut host = ClaudeHost {
+            session: &session,
+            settings: &settings,
+            turn: &turn,
+        };
+        let now = std::time::Instant::now();
+        session.reasoning("first ", now);
+        session.reasoning("second", now + std::time::Duration::from_millis(1));
+        assert_eq!(
+            lock(&session.inner).thinking.as_ref().unwrap().pending,
+            "second"
+        );
+        let call = ToolCall {
+            id: "call".into(),
+            name: "Bash".into(),
+            arguments: json!({"command":"true"}),
+        };
+        assert!(host.approve(&call, &AtomicBool::new(false)).unwrap());
+        let events = session.events();
+        let thinking: Vec<_> = events.iter().filter(|e| e["type"] == "thinking").collect();
+        assert_eq!(thinking.len(), 3);
+        assert_eq!(thinking[0]["thinking"]["delta"], "first ");
+        assert_eq!(thinking[1]["thinking"]["delta"], "second");
+        assert_eq!(thinking[2]["thinking"]["op"], "end");
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn full_access_claude_approval_is_fenced_after_thinking_write_failure() {
         let root = std::env::temp_dir().join(format!("ev-thinking-claude-{}", crate::new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();

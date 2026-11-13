@@ -489,6 +489,26 @@ mod tests {
     }
 
     #[test]
+    fn planning_presentation_journals_pending_thinking_first() {
+        let f = Fixture::new();
+        let call = f.call(json!({}));
+        let now = std::time::Instant::now();
+        f.session.reasoning("first ", now);
+        f.session
+            .reasoning("second", now + std::time::Duration::from_millis(1));
+        let before = lock(&f.session.inner).state.last_seq;
+        f.session
+            .present_plan(&call, &AtomicBool::new(false))
+            .unwrap();
+        let events = f.session.events();
+        let after = &events[usize::try_from(before).unwrap()..];
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0]["thinking"]["delta"], "second");
+        assert_eq!(after[1]["thinking"]["op"], "end");
+        assert_eq!(after[2]["message"]["role"], "tool");
+    }
+
+    #[test]
     fn planning_new_goal_rejects_oversized_objective_before_acceptance() {
         let f = Fixture::new();
         std::fs::write(f.root.join(&f.path), "x".repeat(16 * 1024 + 1)).unwrap();

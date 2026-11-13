@@ -1372,11 +1372,26 @@ impl Session {
         self.changed.notify_all();
     }
     /// Capture a reasoning delta that arrived at `now`.
-    fn reasoning(&self, delta: &str, now: Instant) {
+    pub(crate) fn reasoning(&self, delta: &str, now: Instant) {
         let mut owner = lock(&self.inner);
         if let Err(error) = self.capture_thinking(&mut owner, delta, now) {
             self.latch_thinking_error(&mut owner, error);
         }
+    }
+    /// The length of the next delta record cut from `rest`: within the
+    /// record limit and the byte budgets of the segment and the turn, on
+    /// a character boundary. Zero when a budget is spent.
+    fn thinking_room(owner: &Inner, rest: &str) -> usize {
+        let view = &owner.state.view;
+        let open = view.thinking.as_ref();
+        if open.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
+            || view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
+        {
+            return 0;
+        }
+        let bytes = (ev_protocol::THINKING_BYTES - open.map_or(0, |s| s.bytes))
+            .min(ev_protocol::THINKING_TURN_BYTES - view.thinking_budget.bytes);
+        rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(bytes))
     }
     fn capture_thinking(&self, owner: &mut Inner, delta: &str, now: Instant) -> Result<()> {
         Self::admit_append(owner)?;
@@ -1386,43 +1401,55 @@ impl Session {
         if owner.state.view.thinking.is_none() && owner.state.view.thinking_budget.exhausted() {
             return Ok(());
         }
-        let turn = owner.state.turn.clone().unwrap();
         let open = owner.thinking.get_or_insert_with(|| OpenThinking {
             segment: new_id(),
             started: now,
             truncated: false,
+            pending: String::new(),
+            flushed: None,
         });
-        let segment = open.segment.clone();
         if open.truncated {
             return Ok(());
         }
-        let mut rest = delta;
-        while !rest.is_empty() {
-            let state = owner.state.view.thinking.as_ref();
-            let remaining = (ev_protocol::THINKING_BYTES - state.map_or(0, |s| s.bytes))
-                .min(ev_protocol::THINKING_TURN_BYTES - owner.state.view.thinking_budget.bytes);
-            if remaining == 0
-                || state.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
-                || owner.state.view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
-            {
-                owner.thinking.as_mut().unwrap().truncated = true;
-                break;
-            }
-            let end = rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(remaining));
-            if end == 0 {
-                owner.thinking.as_mut().unwrap().truncated = true;
-                break;
-            }
-            self.append(
-                owner,
-                "thinking",
-                "thinking",
-                json!({"op":"delta","turn":turn,"segment":segment,"delta":&rest[..end]}),
-                AppendClass::Normal,
-            )?;
-            rest = &rest[end..];
+        open.pending.push_str(delta);
+        // the first text of a burst is journaled at once; what follows
+        // waits for the window or a full record.
+        let due = open.pending.len() >= ev_protocol::THINKING_DELTA_BYTES
+            || open
+                .flushed
+                .is_none_or(|at| now.saturating_duration_since(at) >= THINKING_WINDOW);
+        if !due {
+            return Ok(());
         }
-        Ok(())
+        open.flushed = Some(now);
+        let mut start = 0;
+        let result = loop {
+            let Some(open) = owner.thinking.as_ref() else {
+                break Ok(());
+            };
+            let rest = &open.pending[start..];
+            if rest.is_empty() {
+                break Ok(());
+            }
+            let end = Self::thinking_room(owner, rest);
+            if end == 0 {
+                break Ok(());
+            }
+            let record = json!({"op":"delta","turn":owner.state.turn,"segment":open.segment,"delta":&rest[..end]});
+            if let Err(error) =
+                self.append(owner, "thinking", "thinking", record, AppendClass::Normal)
+            {
+                break Err(error);
+            }
+            start += end;
+        };
+        // text that a spent budget or a failed write left behind is dropped,
+        // as the rest of a delta was when each one was a record.
+        if let Some(open) = owner.thinking.as_mut() {
+            open.truncated |= result.is_ok() && start < open.pending.len();
+            open.pending.clear();
+        }
+        result
     }
     pub(crate) fn finish_thinking_locked(
         &self,
@@ -1435,13 +1462,37 @@ impl Session {
             return Ok(());
         };
         let segment = open.segment.clone();
+        let turn = owner.state.turn.clone().unwrap_or_default();
+        // the pending text is journaled before the record that ends it.
+        let tail = owner
+            .thinking
+            .as_ref()
+            .filter(|thinking| thinking.segment == segment)
+            .map_or("", |thinking| thinking.pending.as_str());
+        let kept = Self::thinking_room(owner, tail);
+        let cut = kept < tail.len();
+        if kept > 0 {
+            let record = json!({"op":"delta","turn":turn,"segment":segment,"delta":&tail[..kept]});
+            // after this the text is in the journal or dropped, never both.
+            if let Some(thinking) = owner.thinking.as_mut() {
+                thinking.pending.clear();
+            }
+            // an end must not fail for its text: the tail may use the headroom.
+            self.append(
+                owner,
+                "thinking",
+                "thinking",
+                record,
+                AppendClass::Finalization,
+            )?;
+        }
         let runtime = owner
             .thinking
             .as_ref()
             .filter(|thinking| thinking.segment == segment);
-        let truncated = runtime.is_some_and(|thinking| thinking.truncated)
+        let truncated = cut
+            || runtime.is_some_and(|thinking| thinking.truncated)
             || owner.state.view.thinking_budget.exhausted();
-        let turn = owner.state.turn.clone().unwrap_or_default();
         let interrupted = interrupted
             || runtime.is_none()
             || owner
@@ -1747,6 +1798,13 @@ fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
     }
 }
 
+/// How long reasoning text waits for more before its journal record.
+/// Clients read thinking only from the journal, and each record is a
+/// write and a sync, so one record per provider delta made thinking most
+/// of a journal (`session.thinking` in `make server-perf`). Five records
+/// a second still read as a stream.
+const THINKING_WINDOW: Duration = Duration::from_millis(200);
+
 struct DecisionGate {
     factory: Arc<ev_provider::Factory>,
     inner: ev_tools::decisions::DecisionTools,
@@ -1766,6 +1824,9 @@ impl ev_tools::ToolExtension for DecisionGate {
         ev_tools::ToolExtension::execute(&self.inner, call, cancel)
     }
 }
+
+#[cfg(test)]
+mod thinking_tests;
 
 #[cfg(test)]
 mod compaction_tests {
@@ -1826,9 +1887,13 @@ mod compaction_tests {
                     AppendClass::Normal,
                 )
                 .unwrap();
+            // a delta a window after the last is its own record, so the
+            // one-character deltas spend the event budgets as records do.
+            let mut now = Instant::now();
             for _ in 0..segments {
                 for _ in 0..per_segment {
-                    session.progress(Progress::Reasoning(chunk.clone()));
+                    now += THINKING_WINDOW;
+                    session.reasoning(&chunk, now);
                 }
                 session.progress(Progress::Text("answer".into()));
             }
@@ -1968,7 +2033,8 @@ mod compaction_tests {
         session.progress(Progress::Reasoning("evidence".into()));
         // exercise the same capacity gate without writing 64 MiB of filler.
         lock(&session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
-        session.progress(Progress::Reasoning("refused".into()));
+        // a window later the text is due, and its record is refused.
+        session.reasoning("refused", Instant::now() + THINKING_WINDOW);
         assert!(lock(&session.inner).broken.is_some());
         session.repair_storage(&mut lock(&session.inner)).unwrap();
         assert!(lock(&session.inner).state.turn.is_none());
