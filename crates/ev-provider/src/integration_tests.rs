@@ -402,7 +402,11 @@ impl claude::Host for ClaudeHost {
         self.records.push((m, failed));
         Ok(())
     }
-    fn approve(&mut self, _call: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error> {
+    fn approve(
+        &mut self,
+        _call: &ToolCall,
+        cancel: &AtomicBool,
+    ) -> Result<Result<(), &'static str>, Error> {
         self.approvals += 1;
         if self.wait_cancel {
             let start = Instant::now();
@@ -410,9 +414,9 @@ impl claude::Host for ClaudeHost {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(cancel.load(Ordering::Acquire));
-            return Ok(false);
+            return Ok(Err(claude::DENIED));
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 }
 fn script(temp: &tempfile::TempDir, body: &str) -> claude::Claude {
@@ -959,14 +963,18 @@ fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
         fn record(&mut self, _: Message, _: bool) -> Result<(), Error> {
             Ok(())
         }
-        fn approve(&mut self, _: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error> {
+        fn approve(
+            &mut self,
+            _: &ToolCall,
+            cancel: &AtomicBool,
+        ) -> Result<Result<(), &'static str>, Error> {
             fs::write(&self.marker, b"waiting")?;
             let until = Instant::now() + Duration::from_secs(10);
             while !cancel.load(Ordering::Acquire) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(cancel.load(Ordering::Acquire));
-            Ok(false)
+            Ok(Err(claude::DENIED))
         }
     }
     let temp = tempfile::tempdir().unwrap();

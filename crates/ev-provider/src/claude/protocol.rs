@@ -1,4 +1,4 @@
-use super::{Host, Signals, write};
+use super::{DENIED, Host, Signals, write};
 use crate::{Error, Message, Progress, ToolCall, Usage};
 use serde_json::{Value, json};
 use std::{
@@ -153,22 +153,23 @@ impl Protocol<'_> {
         let result = if eligible {
             self.host.approve(&call, &flag)
         } else {
-            Ok(false)
+            Ok(Err(DENIED))
         };
         self.signals.pending.lock().unwrap().remove(id);
-        let allowed = match result {
-            Ok(allowed) => allowed,
-            Err(Error::Cancelled) => false,
+        let cancelled = flag.load(Ordering::Acquire) || self.cancel.load(Ordering::Acquire);
+        let denied = match result {
+            Ok(Ok(())) if !cancelled => None,
+            Ok(Ok(())) | Err(Error::Cancelled) => Some(DENIED),
+            Ok(Err(reason)) => Some(reason),
             Err(error) => return Err(error),
-        } && !flag.load(Ordering::Acquire)
-            && !self.cancel.load(Ordering::Acquire);
-        if allowed {
+        };
+        if denied.is_none() {
             self.approved.insert(call.id.clone(), call);
         } else if valid {
             self.denied.insert(call.id.clone(), call);
         }
         Ok(
-            json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":if allowed{"allow"}else{"deny"},"permissionDecisionReason":if allowed{"approved in ev"}else{"ev denied this tool call; do not retry it unchanged"}}}),
+            json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":if denied.is_none(){"allow"}else{"deny"},"permissionDecisionReason":denied.unwrap_or("approved in ev")}}),
         )
     }
     fn stream(&mut self, event: &Value) {
@@ -388,7 +389,8 @@ mod tests {
         messages: Vec<Message>,
         text: String,
         approvals: usize,
-        deny: bool,
+        /// The reason the host denies every call with.
+        deny: Option<&'static str>,
         failures: Vec<bool>,
         reasoning: Vec<String>,
     }
@@ -406,9 +408,13 @@ mod tests {
             self.messages.push(m);
             Ok(())
         }
-        fn approve(&mut self, _: &ToolCall, _: &AtomicBool) -> Result<bool, Error> {
+        fn approve(
+            &mut self,
+            _: &ToolCall,
+            _: &AtomicBool,
+        ) -> Result<Result<(), &'static str>, Error> {
             self.approvals += 1;
-            Ok(!self.deny)
+            Ok(self.deny.map_or(Ok(()), Err))
         }
     }
     fn run(frames: Vec<Value>) -> (TestHost, Vec<u8>) {
@@ -419,14 +425,18 @@ mod tests {
     fn try_run(frames: Vec<Value>, deny: bool) -> (TestHost, Vec<u8>, Result<(), Error>) {
         let mut writer = Vec::new();
         let mut host = TestHost {
-            deny,
+            deny: deny.then_some(DENIED),
             ..TestHost::default()
         };
+        let result = consume(&mut host, &mut writer, frames);
+        (host, writer, result)
+    }
+    fn consume(host: &mut TestHost, writer: &mut Vec<u8>, frames: Vec<Value>) -> Result<(), Error> {
         let signals = Signals::default();
         let cancel = AtomicBool::new(false);
         let mut p = Protocol {
-            writer: &mut writer,
-            host: &mut host,
+            writer,
+            host,
             signals: &signals,
             cancel: &cancel,
             content: Value::Null,
@@ -439,11 +449,27 @@ mod tests {
             message_id: "".into(),
             blocks: HashMap::new(),
         };
-        let result = frames
+        frames
             .into_iter()
-            .try_for_each(|frame| p.consume(&frame).map(|_| ()));
-        drop(p);
-        (host, writer, result)
+            .try_for_each(|frame| p.consume(&frame).map(|_| ()))
+    }
+    #[test]
+    fn a_denial_gives_claude_the_hosts_reason() {
+        let mut host = TestHost {
+            deny: Some("this session is read-only"),
+            ..TestHost::default()
+        };
+        let mut writer = Vec::new();
+        consume(&mut host, &mut writer, vec![proposal(), hook()]).unwrap();
+        let answer: Value = serde_json::from_slice(&writer).unwrap();
+        let decision = &answer["response"]["response"]["hookSpecificOutput"];
+        assert_eq!(decision["permissionDecision"], "deny");
+        assert_eq!(
+            decision["permissionDecisionReason"],
+            "this session is read-only"
+        );
+        // a denied call still accepts only an error result.
+        assert!(consume(&mut host, &mut writer, vec![tool_result(false)]).is_err());
     }
     #[test]
     fn readable_thinking_deltas_never_export_signatures() {
