@@ -524,21 +524,39 @@ fn verb(tool: &ToolCallItem) -> SharedString {
     tools::call_verb(&tool.call, tool.result.as_ref()).into()
 }
 
-/// A call's verb, at most part of its row.
-fn verb_cell(verb: impl Into<SharedString>, color: ev_gui::Rgba, selector: &'static str) -> Div {
-    // neutral callers share one weight; outcome colors keep their meaning.
-    let color = if color == theme::text() || color == theme::faint() {
-        theme::muted()
+/// Neutral actions recede behind their targets; outcomes retain their color.
+pub(crate) fn action_color(color: ev_gui::Rgba) -> ev_gui::Rgba {
+    if color == theme::text() || color == theme::muted() {
+        theme::faint()
     } else {
         color
-    };
+    }
+}
+
+/// An action prefix within one shaped label, without another layout node.
+pub(crate) fn action_label(
+    text: String,
+    action_end: usize,
+    color: ev_gui::Rgba,
+) -> ev_gui::StyledText {
+    ev_gui::StyledText::new(text).with_highlights([(
+        0..action_end,
+        ev_gui::HighlightStyle {
+            color: Some(action_color(color).into()),
+            ..Default::default()
+        },
+    )])
+}
+
+/// A call's verb, at most part of its row.
+fn verb_cell(verb: impl Into<SharedString>, color: ev_gui::Rgba, selector: &'static str) -> Div {
     div()
         .flex_none()
         .max_w(relative(0.45))
         .min_w_0()
         .truncate()
         .debug_selector(move || selector.into())
-        .text_color(color)
+        .text_color(action_color(color))
         .child(verb.into())
 }
 
@@ -935,7 +953,7 @@ fn issue_activity_label(tool: &ToolCallItem, label: String, color: ev_gui::Rgba)
             (
                 0..action_end,
                 ev_gui::HighlightStyle {
-                    color: Some(color.into()),
+                    color: Some(action_color(color).into()),
                     ..Default::default()
                 },
             ),
@@ -1223,7 +1241,7 @@ fn skill_tool(
         .text_color(theme::muted())
         .pl(px(DISCLOSURE_WIDTH))
         .child(mark(status, Icon::Bookmark))
-        .child(div().flex_none().child(verb(tool)))
+        .child(verb_cell(verb(tool), theme::faint(), "activity-action"))
         .child(name)
         .children(timing(tools::timing::completed(tool.result.as_ref())))
         .into_any_element()
@@ -1292,7 +1310,7 @@ pub fn tests(
                 .flex_none()
                 .text_color(theme::muted())
                 .debug_selector(|| "activity-title".into())
-                .child(ran),
+                .child(action_label(ran, 3, theme::faint())),
         )
         .when(failed, |line| {
             line.child(
@@ -1714,7 +1732,7 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
             .flex()
             .text_size(px(theme::ACTIVITY_TEXT))
             .text_color(theme::muted())
-            .child(ran)
+            .child(action_label(ran, 3, theme::faint()))
             .when(failed > 0, |d| {
                 d.child(
                     div()
@@ -2186,6 +2204,12 @@ pub fn peer_sent(
     expanded: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    let call_status = tools::status(&tool.call, tool.result.as_ref());
+    let action = if matches!(call_status, Status::Failed(_)) {
+        theme::danger()
+    } else {
+        theme::faint()
+    };
     let recipients = tool
         .call
         .arguments
@@ -2197,7 +2221,7 @@ pub fn peer_sent(
         .min_w_0()
         .truncate()
         .text_color(theme::muted())
-        .child(verb(tool));
+        .child(verb_cell(verb(tool), action, "activity-action"));
     if let Some([recipient]) = recipients.map(Vec::as_slice)
         && let Some(link) = peer_recipient(key, recipient, machine, view)
     {
@@ -2219,10 +2243,7 @@ pub fn peer_sent(
             toggle.update(cx, |v, cx| v.toggle_full(key, cx));
         })
         .child(chevron(expanded))
-        .child(mark(
-            &tools::status(&tool.call, tool.result.as_ref()),
-            tool_icon("session_send"),
-        ))
+        .child(mark(&call_status, tool_icon("session_send")))
         .child(header)
         .child(
             div()
@@ -2345,7 +2366,7 @@ pub fn peer_mail(
                     div()
                         .flex()
                         .text_sm()
-                        .text_color(theme::muted())
+                        .text_color(theme::faint())
                         .child("Received a note from")
                         .child(session_link_named(
                             key,
@@ -2360,7 +2381,7 @@ pub fn peer_mail(
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme::muted())
+                        .text_color(theme::faint())
                         .child(if delivered { "Delivered" } else { "Waiting" }),
                 ),
         )
@@ -2620,9 +2641,9 @@ pub fn thinking(
                 .debug_selector(|| "activity-title".into())
                 .flex()
                 .gap_1()
-                .text_color(theme::muted())
+                .text_color(theme::faint())
                 .child(label)
-                .children(detail.map(|text| div().text_color(theme::faint()).child(text))),
+                .children(detail.map(|text| div().child(text))),
         )
         .when(truncated, |line| {
             line.child(
