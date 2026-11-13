@@ -684,7 +684,6 @@ impl SessionView {
             compact: true,
             ..Input::default()
         };
-        let running = self.transcript.state.turn.is_some();
         self.run_draft(
             claim,
             draft,
@@ -692,8 +691,11 @@ impl SessionView {
             move |view, result, cx| {
                 match result {
                     Err(err) => view.failed("compact the conversation", &err),
-                    Ok(()) if running => {
-                        view.notice = Some("Compaction runs when this turn ends".into());
+                    Ok(()) if view.transcript.state.turn.is_some() => {
+                        view.notice = Some(
+                            "Compaction waits for the running turn and earlier queued messages"
+                                .into(),
+                        );
                     }
                     Ok(()) => {}
                 }
