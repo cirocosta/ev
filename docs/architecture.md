@@ -278,11 +278,13 @@ sequenceDiagram
    frames. The complete reply becomes one assistant `message` event.
    Reasoning has no live frame: subscribers read it from `thinking`
    records. The session journals the first reasoning delta of a burst at
-   once and buffers the text that follows. It journals the buffer as
-   one record when a delta arrives 200 ms or more after the segment's
-   last record, or when the buffer holds 4096 bytes. The text still
-   buffered when the segment ends is written with the segment's `end`
-   record, in one write. A crash loses only the buffered text.
+   once and buffers the text that follows. It journals the buffer, in
+   records of at most 4096 bytes, when a delta arrives 200 ms or more
+   after the buffer was last journaled, or when the buffer holds 4096
+   bytes. No timer runs: text that arrives inside the window waits for
+   the next reasoning delta or for the end of the segment, where it is
+   written with the segment's `end` record in one write. Until then
+   subscribers do not see that text, and a crash loses it.
 6. **Tools.** For each tool call in the reply, `calls` asks the tool for
    its effect. In the `ask` permission mode an effect appends an
    `approval` event and waits for a `decision`; `full-access` skips the
