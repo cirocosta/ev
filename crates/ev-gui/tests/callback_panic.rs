@@ -1,7 +1,8 @@
 //! A panic in a listener of a real window, under the AppKit callback
 //! that the mouse press comes in through: the process must end in the
-//! function set with `on_callback_panic`, not abort. And a quit asked for
-//! before a panic must leave the process to that function.
+//! function set with `on_callback_panic`, not abort. So must a panic in
+//! an observer of presents, under the block that Metal calls. And a quit
+//! asked for before a panic must leave the process to that function.
 //!
 //! AppKit needs the process's main thread and libtest runs tests on
 //! others, so this test has no harness. It opens a window, which takes a
@@ -23,15 +24,15 @@ fn main() {}
 mod macos {
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cocoa::appkit::{NSApp, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     use cocoa::base::{NO, id, nil};
     use cocoa::foundation::{NSInteger, NSPoint};
     use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
     use ev_gui::{
-        Application, Context, IntoElement, MouseButton, Render, Window, WindowOptions, div,
-        prelude::*,
+        Application, Context, IntoElement, MouseButton, Presented, Render, Window, WindowOptions,
+        div, prelude::*,
     };
     use objc::{msg_send, sel, sel_impl};
 
@@ -39,16 +40,31 @@ mod macos {
     const CHILD: &str = "EV_GUI_TEST_WINDOW_PANIC";
     /// What `end` exits with.
     const STATUS: i32 = 70;
+    /// What a child that aborts exits with.
+    const ABORTED: i32 = 71;
     const ENDED: &str = "end ran";
     const MESSAGE: &str = "boom at line ";
 
     /// How many times the application's task ran.
     static TICKS: AtomicUsize = AtomicUsize::new(0);
+    /// How many presents the application's observer was told of.
+    static PRESENTS: AtomicUsize = AtomicUsize::new(0);
 
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+        fn _exit(status: i32) -> !;
+    }
+
+    extern "C" fn aborted(_: i32) {
+        unsafe { _exit(ABORTED) }
+    }
+
+    /// Draws a frame at every refresh, and panics at a press.
     struct Fails;
 
     impl Render for Fails {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            window.request_animation_frame();
             // the message carries the line, so the parent can check the location.
             #[rustfmt::skip]
             let fail = |_: &_, _: &mut _, _: &mut _| panic!("{MESSAGE}{}", line!());
@@ -58,17 +74,23 @@ mod macos {
 
     /// What an application sets. Where it would show its alert, this runs
     /// the event loop for a while, and reports whether the application's
-    /// task ran under it.
+    /// task and its observer ran meanwhile.
     fn end() -> ! {
         eprintln!("{ENDED}");
         let before = TICKS.load(Ordering::Relaxed);
+        let presents = PRESENTS.load(Ordering::Relaxed);
+        let until = Instant::now() + Duration::from_millis(300);
         CFRunLoop::run_in_mode(
             unsafe { kCFRunLoopDefaultMode },
             Duration::from_millis(300),
             false,
         );
+        // a present's block may run on a thread with no event loop.
+        std::thread::sleep(until.saturating_duration_since(Instant::now()));
         let ran = TICKS.load(Ordering::Relaxed) - before;
         eprintln!("ticks before the panic: {before}; under the event loop of end: {ran}");
+        let came = PRESENTS.load(Ordering::Relaxed) - presents;
+        eprintln!("presents before the panic: {presents}; while the process ended: {came}");
         std::process::exit(STATUS)
     }
 
@@ -96,12 +118,18 @@ mod macos {
         }
     }
 
-    /// A child that panics in the listener of a window, under a press.
+    /// A child that panics in the listener of a window, under a press,
+    /// while the last frames it drew are on their way to the display.
     fn press_child() -> ! {
         ev_gui::on_callback_panic(end);
+        ev_gui::observe_presents(|_| {
+            PRESENTS.fetch_add(1, Ordering::Relaxed);
+        });
         Application::new().run(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Fails))
                 .unwrap();
+            // a window behind others draws one frame and no more.
+            cx.activate(true);
             // a task of the application that would run on under `end`.
             cx.spawn(async move |cx| {
                 loop {
@@ -119,6 +147,36 @@ mod macos {
                 press();
                 timer(10).await;
                 eprintln!("the press did not reach the listener");
+                std::process::exit(1);
+            })
+            .detach();
+        });
+        unreachable!("the application returned")
+    }
+
+    /// Panics at the third present.
+    fn observer(_: Presented) {
+        if PRESENTS.fetch_add(1, Ordering::Relaxed) == 2 {
+            panic!("{MESSAGE}{}", line!());
+        }
+    }
+
+    /// A child whose observer of presents panics, under the block that
+    /// Metal calls when a frame of its window reaches the display.
+    fn observer_child() -> ! {
+        ev_gui::on_callback_panic(end);
+        ev_gui::observe_presents(observer);
+        Application::new().run(|cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Fails))
+                .unwrap();
+            // a window behind others draws one frame and no more.
+            cx.activate(true);
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                let presents = PRESENTS.load(Ordering::Relaxed);
+                eprintln!("the observer did not panic; presents: {presents}");
                 std::process::exit(1);
             })
             .detach();
@@ -162,8 +220,14 @@ mod macos {
     }
 
     pub fn main() {
+        if std::env::var_os(CHILD).is_some() {
+            // an abort would leave a crash report behind.
+            const SIGABRT: i32 = 6;
+            unsafe { signal(SIGABRT, aborted) };
+        }
         match std::env::var(CHILD).as_deref() {
             Ok("press") => press_child(),
+            Ok("observer") => observer_child(),
             Ok("quit") => quit_child(),
             Ok("quit alone") => Application::new().run(|cx| cx.quit()),
             _ => {}
@@ -173,6 +237,7 @@ mod macos {
             return;
         }
         ended("quit");
+        ended("observer");
         // with no panic the quit ends the process, as AppKit ends it.
         let quit = Command::new(std::env::current_exe().unwrap())
             .env(CHILD, "quit alone")
@@ -193,6 +258,19 @@ mod macos {
             .unwrap();
         assert!(before.parse::<usize>().unwrap() > 0, "{stderr}");
         assert_eq!(ran, "0", "{stderr}");
+
+        // nor was the observer told of the frames that were presented after.
+        let (_, presents) = stderr
+            .split_once("presents before the panic: ")
+            .expect(&stderr);
+        let (before, came) = presents
+            .lines()
+            .next()
+            .unwrap()
+            .split_once("; while the process ended: ")
+            .unwrap();
+        assert!(before.parse::<usize>().unwrap() > 0, "{stderr}");
+        assert_eq!(came, "0", "{stderr}");
         println!("callback_panic: ok");
     }
 }
