@@ -542,7 +542,14 @@ impl State {
     fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         self.check_input_event(input.as_deref())?;
         let input = input.expect("validated input");
-        self.clear_proposal();
+        // a compaction request answers no plan and resumes no delegation:
+        // its turn sends the model nothing.
+        if !input.compact {
+            self.clear_proposal();
+            for d in &mut self.delegations {
+                d.paused = false;
+            }
+        }
         if input.implementation.is_some()
             && let Some(planning) = &mut self.planning
         {
@@ -559,9 +566,6 @@ impl State {
                 ));
             }
             planning.enabled = false;
-        }
-        for d in &mut self.delegations {
-            d.paused = false;
         }
         if self.title.is_empty()
             && let Some(voice) = &input.voice

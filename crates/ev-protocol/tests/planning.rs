@@ -411,3 +411,33 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
     input.text.clear();
     assert!(input.check_implementation().is_err());
 }
+
+#[test]
+fn a_compaction_request_keeps_the_presented_plan() {
+    let mut state = planning_turn();
+    state
+        .apply(&event(
+            5,
+            "message",
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"v1"}}}),
+        ))
+        .unwrap();
+    state.apply(&serde_json::from_value(json!({"seq":6,"time":"2026-10-18T12:00:00Z","type":"turn.end","turn_end":{"id":"t","status":"done"}})).unwrap()).unwrap();
+    state
+        .apply(&event(
+            7,
+            "input",
+            json!({"id":"compact","mode":"queue","compact":true}),
+        ))
+        .unwrap();
+    let proposal = |state: &State| state.planning.as_ref().unwrap().proposal.clone();
+    assert_eq!(proposal(&state).unwrap().version, "v1");
+    state
+        .apply(&event(
+            8,
+            "input",
+            json!({"id":"other","text":"revise","mode":"queue"}),
+        ))
+        .unwrap();
+    assert!(proposal(&state).is_none());
+}
