@@ -2,6 +2,7 @@ use crate::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DispatchEventResult, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, RequestFrameOptions, Size, TestPlatform, TileId, WindowAppearance, WindowParams,
+    platform::callback_panic,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -169,7 +170,12 @@ impl TestWindow {
             return false;
         };
         drop(lock);
-        let result = callback(event);
+        // under the guard, as the macOS input callbacks are.
+        let unhandled = DispatchEventResult {
+            propagate: true,
+            default_prevented: false,
+        };
+        let result = callback_panic::guard(unhandled, || callback(event));
         self.0.lock().input_callback = Some(callback);
         !result.propagate
     }
