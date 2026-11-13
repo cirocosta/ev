@@ -464,6 +464,62 @@ fn a_query_with_no_searchable_word_is_refused_and_an_empty_one_lists() {
     assert!(found[0].text.starts_with("Provider replay"));
 }
 #[test]
+fn a_proposal_about_an_older_text_is_closed_without_a_decision() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let was = "Run journal benchmarks on persistent storage";
+    let fact = store
+        .add(draft("machine", was), FactSource::default(), false)
+        .unwrap()
+        .fact;
+    let forget = |text: &str| {
+        store
+            .propose(memory::Proposal {
+                kind: "forget".into(),
+                fact: fact.id.clone(),
+                level: "machine".into(),
+                text: text.into(),
+                ..memory::Proposal::default()
+            })
+            .unwrap()
+    };
+    let open = || {
+        let open = store.proposals().unwrap();
+        open.into_iter().map(|p| p.id).collect::<Vec<_>>()
+    };
+    let (first, created) = forget(was);
+    assert!(created);
+    let (again, created) = forget(was);
+    assert_eq!((again.id, created), (first.id.clone(), false));
+    assert_eq!(open(), [first.id.clone()]);
+    // a pin leaves the text alone, so the proposal still describes the fact.
+    let edit = |edit: Edit| store.change(&fact.id, edit, FactSource::default()).unwrap();
+    edit(Edit {
+        pinned: Some(true),
+        ..Edit::default()
+    });
+    assert_eq!(open(), [first.id.clone()]);
+
+    let seen = store.proposals_version().unwrap();
+    let now = "Journal benchmarks need a tmpfs since the storage move";
+    edit(Edit {
+        text: Some(now.into()),
+        ..Edit::default()
+    });
+    assert_eq!(open(), Vec::<String>::new());
+    assert!(store.proposals_version().unwrap() > seen);
+    // nobody decided on the new text, so it can be proposed.
+    let (second, created) = forget(now);
+    assert!(created);
+    assert_eq!(open(), [second.id.clone()]);
+    // a restart reads the same open list.
+    drop(store);
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let open = store.proposals().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, second.id);
+}
+#[test]
 fn writer_lock_and_symlinked_log_are_rejected() {
     use std::os::unix::fs::symlink;
     let directory = private_temp().unwrap();

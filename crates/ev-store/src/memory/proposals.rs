@@ -1,4 +1,4 @@
-use super::{Store, new_id, valid_id};
+use super::{Inner, Store, new_id, valid_id};
 use crate::{Error, Result, fs, invalid};
 use chrono::Utc;
 use ev_protocol::Time;
@@ -25,6 +25,18 @@ pub struct Proposal {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub by: String,
 }
+impl Inner {
+    /// Whether a proposal still quotes its fact's text. An edit closes an
+    /// open proposal: nobody proposed anything about the new text. A
+    /// session keeps its own facts, so the store cannot tell for those.
+    fn quotes_fact(&self, proposal: &Proposal) -> bool {
+        !proposal.session.is_empty()
+            || self
+                .latest
+                .get(&proposal.fact)
+                .is_none_or(|index| self.versions[*index].fact.text == proposal.text)
+    }
+}
 impl Store {
     pub fn propose(&self, mut proposal: Proposal) -> Result<(Proposal, bool)> {
         if !["promote", "forget"].contains(&proposal.kind.as_str()) || !valid_id(&proposal.fact) {
@@ -42,6 +54,8 @@ impl Store {
                 && old.kind == proposal.kind
                 && old.level == proposal.level
                 && old.status != "accepted"
+                // an open proposal about an older text is closed.
+                && (old.status != "open" || old.text == proposal.text)
         }) {
             return Ok((old.clone(), false));
         }
@@ -58,11 +72,11 @@ impl Store {
         Ok(self.lock()?.proposed)
     }
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
-        Ok(self
-            .lock()?
+        let inner = self.lock()?;
+        Ok(inner
             .proposals
             .iter()
-            .filter(|proposal| proposal.status == "open")
+            .filter(|proposal| proposal.status == "open" && inner.quotes_fact(proposal))
             .cloned()
             .collect())
     }
