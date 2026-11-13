@@ -253,6 +253,9 @@ pub struct SessionView {
     services_generation: u64,
     /// The open menu of the message box.
     picker: Option<Picker>,
+    picker_at: usize,
+    picker_scroll: ev_gui::ScrollHandle,
+    picker_focus: [ev_gui::FocusHandle; 2],
     /// the viewport turn captured when the folding menu opened.
     folding_menu: Option<bar::FoldingMenu>,
     /// The commands the box suggests.
@@ -556,6 +559,9 @@ impl SessionView {
             goals: crate::commands::GoalSupport::default(),
             services_generation: 0,
             picker: None,
+            picker_at: 0,
+            picker_scroll: ev_gui::ScrollHandle::new(),
+            picker_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             folding_menu: None,
             slash: Slash::default(),
             trail: Trail::default(),

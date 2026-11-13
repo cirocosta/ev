@@ -220,6 +220,9 @@ pub struct Choice<'a> {
     pub models: &'a ev_client::Models,
     pub efforts: &'a [String],
     pub open: Option<Picker>,
+    pub at: usize,
+    pub scroll: &'a ev_gui::ScrollHandle,
+    pub focus: [&'a ev_gui::FocusHandle; 2],
     pub view: &'a Entity<SessionView>,
 }
 
@@ -300,7 +303,7 @@ impl Composer<'_> {
         mode: Mode,
     ) -> ev_gui::Div {
         let hint = if self.initial {
-            "@ adds project or working context".into()
+            "".into()
         } else {
             self.hint(cx)
         };
@@ -312,7 +315,7 @@ impl Composer<'_> {
                 .text_color(theme::muted())
                 .child("Inherited session settings")
         } else {
-            pickers(&self.choice)
+            pickers(&self.choice, self.initial)
         };
         // the pinned header already identifies the goal; avoid a duplicate label
         // wrapping the controls onto another row in a short goal surface.
@@ -599,7 +602,7 @@ impl Waiting {
 
 /// The model and effort pickers: quiet text that opens a small menu
 /// above it.
-fn pickers(choice: &Choice) -> ev_gui::Div {
+fn pickers(choice: &Choice, initial: bool) -> ev_gui::Div {
     let picker = |which: Picker, value: &str| {
         let open = choice.open == Some(which);
         let view = choice.view.clone();
@@ -607,7 +610,19 @@ fn pickers(choice: &Choice) -> ev_gui::Div {
             Picker::Model => ("picker-Model", "composer-picker-Model"),
             Picker::Effort => ("picker-Effort", "composer-picker-Effort"),
         };
+        let available = match which {
+            Picker::Model => choice.models.providers.iter().any(|p| !p.models.is_empty()),
+            Picker::Effort => !choice.efforts.is_empty(),
+        };
+        let focus = choice.focus[usize::from(which == Picker::Effort)].clone();
+        let click_focus = focus.clone();
         let button = clickable(id)
+            .when(initial && available, |d| {
+                d.track_focus(&focus)
+                    .border_1()
+                    .border_color(ev_gui::transparent_black())
+                    .focus(|d| d.border_color(theme::accent()))
+            })
             .debug_selector(move || selector.into())
             .flex()
             .items_center()
@@ -617,7 +632,10 @@ fn pickers(choice: &Choice) -> ev_gui::Div {
             .text_color(theme::muted())
             .when(open, |b| b.bg(theme::hover()))
             .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
+                if initial {
+                    window.focus(&click_focus);
+                }
                 let next = (!open).then_some(which);
                 view.update(cx, |v, cx| v.open_picker(next, cx));
             })
@@ -627,10 +645,6 @@ fn pickers(choice: &Choice) -> ev_gui::Div {
                     .flex_none()
                     .ml_1(),
             );
-        let available = match which {
-            Picker::Model => choice.models.providers.iter().any(|p| !p.models.is_empty()),
-            Picker::Effort => !choice.efforts.is_empty(),
-        };
         // the menu comes first, so that its anchor is the top of the button:
         // a long menu then ends above it instead of covering it.
         div()
@@ -644,7 +658,14 @@ fn pickers(choice: &Choice) -> ev_gui::Div {
                         .snap_to_window()
                         .child(match which {
                             Picker::Model => model_menu(choice),
-                            Picker::Effort => menu(which, value, choice.efforts, choice.view),
+                            Picker::Effort => menu(
+                                which,
+                                value,
+                                choice.efforts,
+                                choice.at,
+                                choice.scroll,
+                                choice.view,
+                            ),
                         }),
                 )
             }))
@@ -671,46 +692,40 @@ fn provider_label(provider: &str) -> &str {
 }
 
 fn model_menu(choice: &Choice) -> ev_gui::Div {
-    let groups = choice
+    let mut menu = div()
+        .id("composer-model-menu")
+        .debug_selector(|| "composer-model-menu".into())
+        .flex()
+        .flex_col()
+        .max_h(px(360.))
+        .flex_none()
+        .overflow_y_scroll()
+        .track_scroll(choice.scroll);
+    let mut row = 0;
+    for provider in choice
         .models
         .providers
         .iter()
-        .map(|p| (p.name.as_str(), p.models.as_slice()));
-    let mut row = 0;
-    menu_surface(choice.view).child(
-        div()
-            .id("composer-model-menu")
-            .debug_selector(|| "composer-model-menu".into())
-            .flex()
-            .flex_col()
-            .max_h(px(360.))
-            .flex_none()
-            .overflow_y_scroll()
-            .children(
-                groups
-                    .filter(|(_, models)| !models.is_empty())
-                    .map(|(provider, models)| {
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .pt_2()
-                                    .pb_1()
-                                    .text_xs()
-                                    .text_color(theme::faint())
-                                    .debug_selector(move || format!("model-provider-{provider}"))
-                                    .child(provider_label(provider).to_string()),
-                            )
-                            .children(models.iter().map(|model| {
-                                row += 1;
-                                model_row(choice, provider, model, row)
-                            }))
-                    }),
-            ),
-    )
+        .filter(|p| !p.models.is_empty())
+    {
+        let name = provider.name.clone();
+        menu = menu.child(
+            div()
+                .flex_none()
+                .px_3()
+                .pt_2()
+                .pb_1()
+                .text_xs()
+                .text_color(theme::muted())
+                .debug_selector(move || format!("model-provider-{name}"))
+                .child(provider_label(&provider.name).to_owned()),
+        );
+        for model in &provider.models {
+            row += 1;
+            menu = menu.child(model_row(choice, &provider.name, model, row));
+        }
+    }
+    menu_surface(choice.view).child(menu)
 }
 
 /// A model of the menu; `row` numbers the rows of the whole menu, as a
@@ -719,12 +734,12 @@ fn model_row(
     choice: &Choice,
     provider: &str,
     model: &str,
-    row: u64,
+    row: usize,
 ) -> ev_gui::Stateful<ev_gui::Div> {
     let view = choice.view.clone();
     let provider_name = provider.to_string();
     let value = model.to_string();
-    clickable(ElementId::NamedInteger("pick-model".into(), row))
+    clickable(("pick-model", row))
         .debug_selector(move || format!("model-option-{provider}-{model}"))
         .flex()
         .items_center()
@@ -733,6 +748,7 @@ fn model_row(
         .mx_1()
         .rounded_md()
         .hover(|b| b.bg(theme::hover()))
+        .when(choice.at == row - 1, |d| d.bg(theme::selected()))
         .on_click(move |_, _, cx| {
             view.update(cx, |v, cx| {
                 v.pick_model(provider_name.clone(), value.clone(), cx);
@@ -772,28 +788,38 @@ fn menu(
     which: Picker,
     current: &str,
     options: &[String],
+    at: usize,
+    scroll: &ev_gui::ScrollHandle,
     view: &Entity<SessionView>,
 ) -> ev_gui::Div {
-    menu_surface(view).children(options.iter().map(|option| {
-        let view = view.clone();
-        let value = option.clone();
-        clickable(ElementId::Name(format!("pick-{which:?}-{option}").into()))
-            .flex()
-            .items_center()
-            .h(px(28.))
-            .px_3()
-            .mx_1()
-            .rounded_md()
-            .hover(|b| b.bg(theme::hover()))
-            .on_click(move |_, _, cx| {
-                let value = value.clone();
-                view.update(cx, |v, cx| v.pick(which, value, cx));
-            })
-            .child(div().flex_1().child(option.clone()))
-            .when(option == current, |row| {
-                row.child(icons::icon(Icon::CircleCheck, 13., theme::accent()))
-            })
-    }))
+    menu_surface(view).child(
+        div()
+            .id("composer-effort-menu")
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .children(options.iter().enumerate().map(|(index, option)| {
+                let view = view.clone();
+                let value = option.clone();
+                clickable(ElementId::Name(format!("pick-{which:?}-{option}").into()))
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .px_3()
+                    .mx_1()
+                    .rounded_md()
+                    .hover(|b| b.bg(theme::hover()))
+                    .when(index == at, |d| d.bg(theme::selected()))
+                    .on_click(move |_, _, cx| {
+                        let value = value.clone();
+                        view.update(cx, |v, cx| v.pick(which, value, cx));
+                    })
+                    .child(div().flex_1().child(option.clone()))
+                    .when(option == current, |row| {
+                        row.child(icons::icon(Icon::CircleCheck, 13., theme::accent()))
+                    })
+            })),
+    )
 }
 
 fn control_status(control: &Control) -> Option<String> {
@@ -1342,21 +1368,27 @@ mod tests {
     }
 
     impl Render for CompactFooter {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let sent = self.sent.clone();
             let body = footer(
                 &self.control,
                 false,
                 Box::new(move |_, _, _| sent.set(sent.get() + 1)),
-                pickers(&Choice {
-                    model: "a-very-long-model-name-with-many-components",
-                    effort: "high",
-                    provider: "codex",
-                    models: &ev_client::Models::default(),
-                    efforts: &[],
-                    open: None,
-                    view: &self.view,
-                }),
+                pickers(
+                    &Choice {
+                        model: "a-very-long-model-name-with-many-components",
+                        effort: "high",
+                        provider: "codex",
+                        models: &ev_client::Models::default(),
+                        efforts: &[],
+                        open: None,
+                        at: 0,
+                        scroll: &ev_gui::ScrollHandle::new(),
+                        focus: [&cx.focus_handle(), &cx.focus_handle()],
+                        view: &self.view,
+                    },
+                    false,
+                ),
                 "Enter to send, Cmd+Enter to queue".into(),
             );
             if self.inset {

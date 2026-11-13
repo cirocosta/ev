@@ -1651,6 +1651,34 @@ fn palette_finds_and_opens_a_session(cx: &mut TestAppContext) {
     });
 }
 
+#[ev_gui::test]
+fn setup_escape_closes_a_layer_before_the_page(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing(std::iter::once(session(5))), false);
+    cx.update(|_, cx| {
+        crate::layout::init(cx);
+        crate::shortcuts::init(cx);
+        cx.bind_keys(crate::editor::bindings());
+    });
+    root.update(cx, Root::show_new_session);
+    cx.run_until_parked();
+    cx.simulate_input("@git");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("new-session-git-form").is_some());
+    // a popup can leave focus outside the setup view's own key listener.
+    cx.update(|window, cx| window.focus(&root.read(cx).focus));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("new-session-git-form").is_none());
+    root.read_with(cx, |root, _| {
+        assert!(matches!(root.page, Some(super::Page::NewSession(_))));
+    });
+    cx.update(|window, cx| window.focus(&root.read(cx).focus));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| assert!(root.page.is_none()));
+}
+
 /// Events that `tx` sends, one at a time, and the frames the window
 /// asked for as they arrived.
 fn frames_for(

@@ -739,7 +739,113 @@ impl SessionView {
     /// Opens a menu of the message box, or closes it.
     pub fn open_picker(&mut self, picker: Option<Picker>, cx: &mut Context<Self>) {
         self.picker = picker;
+        self.picker_at = match picker {
+            Some(Picker::Model) => self
+                .models
+                .providers
+                .iter()
+                .flat_map(|p| p.models.iter().map(move |m| (p.name.as_str(), m.as_str())))
+                .position(|(p, m)| p == self.picked_provider() && m == self.picked().0)
+                .unwrap_or(0),
+            Some(Picker::Effort) => self
+                .models
+                .efforts_of(self.picked_provider())
+                .iter()
+                .position(|e| *e == self.picked().1)
+                .unwrap_or(0),
+            None => 0,
+        };
         cx.notify();
+    }
+
+    /// Keyboard selection keeps focus on the menu's trigger.
+    pub(crate) fn picker_key(
+        &mut self,
+        event: &ev_gui::KeyDownEvent,
+        window: &mut ev_gui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(picker) = self.picker else {
+            return false;
+        };
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return false;
+        }
+        let count = match picker {
+            Picker::Model => self.models.providers.iter().map(|p| p.models.len()).sum(),
+            Picker::Effort => self.models.efforts_of(self.picked_provider()).len(),
+        };
+        match event.keystroke.key.as_str() {
+            "escape" => self.open_picker(None, cx),
+            "tab" => {
+                self.open_picker(None, cx);
+                if modifiers.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+            }
+            "up" | "down" if count > 0 => {
+                self.picker_at = if event.keystroke.key == "up" {
+                    (self.picker_at.min(count) + count - 1) % count
+                } else {
+                    (self.picker_at + 1) % count
+                };
+                let mut group = 0;
+                if picker == Picker::Model {
+                    let mut remaining = self.picker_at;
+                    for provider in self
+                        .models
+                        .providers
+                        .iter()
+                        .filter(|p| !p.models.is_empty())
+                    {
+                        group += 1;
+                        if remaining < provider.models.len() {
+                            break;
+                        }
+                        remaining -= provider.models.len();
+                    }
+                }
+                self.picker_scroll.scroll_to_item(self.picker_at + group);
+                cx.notify();
+            }
+            "enter" | "space" => match picker {
+                Picker::Model => {
+                    if let Some((provider, model)) = self
+                        .models
+                        .providers
+                        .iter()
+                        .flat_map(|p| p.models.iter().map(move |m| (p.name.clone(), m.clone())))
+                        .nth(self.picker_at)
+                    {
+                        self.pick_model(provider, model, cx);
+                    }
+                }
+                Picker::Effort => {
+                    if let Some(effort) = self
+                        .models
+                        .efforts_of(self.picked_provider())
+                        .get(self.picker_at)
+                        .cloned()
+                    {
+                        self.pick(Picker::Effort, effort, cx);
+                    }
+                }
+            },
+            _ => return false,
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    pub(crate) fn dismiss_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.picker.is_none() {
+            return false;
+        }
+        self.open_picker(None, cx);
+        true
     }
 
     /// Picks a model or an effort for the next message.
@@ -1006,6 +1112,9 @@ impl SessionView {
                 models: &self.models,
                 efforts: self.models.efforts_of(self.picked_provider()),
                 open: self.picker,
+                at: self.picker_at,
+                scroll: &self.picker_scroll,
+                focus: [&self.picker_focus[0], &self.picker_focus[1]],
                 view,
             },
             chips,
@@ -1058,6 +1167,53 @@ pub(super) const PLACEHOLDER: &str = "Send a message";
 
 #[cfg(test)]
 mod tests {
+    #[ev_gui::test]
+    fn setup_picker_keyboard_selects_and_escape_dismisses(cx: &mut ev_gui::TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("test", "test", cx));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.models = ev_client::Models {
+                    providers: vec![ev_client::Provider {
+                        name: "codex".into(),
+                        models: vec!["first".into(), "second".into()],
+                        efforts: Some(vec!["low".into(), "high".into()]),
+                    }],
+                    ..Default::default()
+                };
+                view.choice.provider = "codex".into();
+                view.choice.model = "first".into();
+                view.choice.effort = "low".into();
+                view.open_picker(Some(Picker::Model), cx);
+                for key in ["down", "enter"] {
+                    assert!(view.picker_key(
+                        &ev_gui::KeyDownEvent {
+                            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
+                            is_held: false
+                        },
+                        window,
+                        cx
+                    ));
+                }
+                assert_eq!(view.choice.model, "second");
+                assert!(view.picker.is_none());
+                view.open_picker(Some(Picker::Effort), cx);
+                for key in ["down", "escape"] {
+                    assert!(view.picker_key(
+                        &ev_gui::KeyDownEvent {
+                            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
+                            is_held: false
+                        },
+                        window,
+                        cx
+                    ));
+                }
+                assert_eq!(view.choice.effort, "low");
+                assert!(view.picker.is_none());
+            });
+        });
+    }
+
     use super::*;
     use ev_gui::AppContext as _;
     use serde_json::json;
