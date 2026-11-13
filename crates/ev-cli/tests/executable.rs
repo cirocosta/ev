@@ -3008,6 +3008,11 @@ fn show_reads_a_closed_session() {
             "usage": usage_of(&ends),
         })
     );
+    let shown = checked(show(root, &["--transcript", &id]));
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "> test prompt\nfixture answer\n"
+    );
     assert_eq!(
         journal(root, &id),
         before,
@@ -3282,6 +3287,12 @@ fn show_counts_a_subagents_coming_result_as_running() {
     let result = json_result(&checked(show(root, &["--json", &ask.session])).stdout);
     assert_eq!(result["answer"], "parent answer");
     assert_eq!(result["running"], true);
+    // the call returned when the child started; its outcome is the child's.
+    let shown = checked(show(root, &["--transcript", &ask.session]));
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "> delegate\ntool subagent: running\nparent answer\n"
+    );
     rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
     ask.finish();
 }
