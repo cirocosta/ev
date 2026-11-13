@@ -771,7 +771,7 @@ impl<'a> Ui<'a> {
                 let mut queue = self.state.queue().iter();
                 queue.find(|input| input.id == discard.input)
             })
-            .map(|input| input.text.clone());
+            .map(|input| (input.text.clone(), input.compact));
         if event.persisted() {
             self.state
                 .apply(event)
@@ -821,8 +821,19 @@ impl<'a> Ui<'a> {
             self.draft.clear();
         }
         self.streamed.apply(event);
-        if let (Some(discard), Some(text)) = (&event.discard, discarded) {
-            self.input_discarded(&text, &discard.reason)?;
+        match (&event.discard, discarded) {
+            // its turn retires a compaction request as it starts compacting.
+            (Some(_), Some((_, true))) => {
+                self.emit(feed::block(" ", "ev: compacting earlier messages"))?;
+            }
+            (Some(discard), Some((text, false))) => self.input_discarded(&text, &discard.reason)?,
+            _ => {}
+        }
+        if event.kind == ev_protocol::TYPE_COMPACT {
+            self.emit(feed::block(
+                " ",
+                "ev: earlier messages compacted for the model",
+            ))?;
         }
         Ok(())
     }

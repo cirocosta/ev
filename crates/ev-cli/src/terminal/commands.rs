@@ -7,7 +7,7 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /compact, /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
 /// warns: the catalog lists what ev knows, not all a provider takes, such as
@@ -518,6 +518,7 @@ impl Ui<'_> {
                 }
             }
             ["/goal", ..] if words.len() > 1 => self.change_goal(text),
+            ["/compact"] => self.compact(),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
             }
@@ -530,6 +531,20 @@ impl Ui<'_> {
         self.draft.clear();
         self.remember(text);
         Ok(())
+    }
+
+    /// Asks the session to compact its conversation once. The request
+    /// waits behind a running turn; its refusal is printed.
+    fn compact(&self) {
+        let input = Input {
+            id: ev_client::new_input_id(),
+            mode: ev_protocol::QUEUE.into(),
+            compact: true,
+            ..Input::default()
+        };
+        self.action(Lane::Normal, move |client, id| {
+            no_session(client.submit(&id, &input))
+        });
     }
 
     /// Reports a request refused by a full queue, keeping what it carried.
