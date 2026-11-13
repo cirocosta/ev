@@ -1385,20 +1385,24 @@ impl Session {
             self.latch_thinking_error(&mut owner, error);
         }
     }
-    /// The length of the next delta record cut from `rest`: within the
-    /// record limit and the byte budgets of the segment and the turn, on
-    /// a character boundary. Zero when a budget is spent.
-    fn thinking_room(owner: &Inner, rest: &str) -> usize {
-        let view = &owner.state.view;
-        let open = view.thinking.as_ref();
-        if open.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
-            || view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
+    /// The length of the next delta record cut from `rest`, for a segment
+    /// that holds `bytes` in `events` records and a turn that spent
+    /// `turn`: within the record limit and both byte budgets, on a
+    /// character boundary. Zero when a budget is spent.
+    fn thinking_room(
+        bytes: usize,
+        events: usize,
+        turn: &ev_protocol::ThinkingBudget,
+        rest: &str,
+    ) -> usize {
+        if events >= ev_protocol::THINKING_EVENTS
+            || turn.events >= ev_protocol::THINKING_TURN_EVENTS
         {
             return 0;
         }
-        let bytes = (ev_protocol::THINKING_BYTES - open.map_or(0, |s| s.bytes))
-            .min(ev_protocol::THINKING_TURN_BYTES - view.thinking_budget.bytes);
-        rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(bytes))
+        let room = (ev_protocol::THINKING_BYTES - bytes)
+            .min(ev_protocol::THINKING_TURN_BYTES - turn.bytes);
+        rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(room))
     }
     fn capture_thinking(&self, owner: &mut Inner, delta: &str, now: Instant) -> Result<()> {
         Self::admit_append(owner)?;
@@ -1434,7 +1438,12 @@ impl Session {
         let mut rest = text.as_str();
         let mut result = Ok(());
         while !rest.is_empty() {
-            let end = Self::thinking_room(owner, rest);
+            let view = &owner.state.view;
+            let (bytes, events) = view
+                .thinking
+                .as_ref()
+                .map_or((0, 0), |open| (open.bytes, open.events));
+            let end = Self::thinking_room(bytes, events, &view.thinking_budget, rest);
             if end == 0 {
                 break;
             }
@@ -1477,24 +1486,33 @@ impl Session {
             return Ok(());
         };
         let segment = open.segment.clone();
+        let (mut bytes, mut events) = (open.bytes, open.events);
         let turn = owner.state.turn.clone().unwrap_or_default();
         let runtime = owner
             .thinking
             .as_ref()
             .filter(|thinking| thinking.segment == segment);
         // the pending text is journaled before the record that ends it, in
-        // the same write, so the end describes the budget with it counted.
-        let tail = runtime.map_or("", |thinking| thinking.pending.as_str());
-        let kept = Self::thinking_room(owner, tail);
+        // the same write, so each record and the end count the ones before.
+        // it is one record unless a failed write left more behind.
+        let mut rest = runtime.map_or("", |thinking| thinking.pending.as_str());
         let mut budget = owner.state.view.thinking_budget.clone();
         let mut records = Vec::with_capacity(2);
-        if kept > 0 {
-            budget.bytes += kept;
+        while !rest.is_empty() {
+            let end = Self::thinking_room(bytes, events, &budget, rest);
+            if end == 0 {
+                break;
+            }
+            bytes += end;
+            events += 1;
+            budget.bytes += end;
             budget.events += 1;
-            let delta = json!({"op":"delta","turn":turn,"segment":segment,"delta":&tail[..kept]});
+            let delta = json!({"op":"delta","turn":turn,"segment":segment,"delta":&rest[..end]});
             records.push(("thinking", "thinking", delta));
+            rest = &rest[end..];
         }
-        let cut = kept < tail.len();
+        let cut = !rest.is_empty();
+        let deltas = records.len() as u64;
         let truncated =
             cut || runtime.is_some_and(|thinking| thinking.truncated) || budget.exhausted();
         let interrupted = interrupted
@@ -1516,9 +1534,8 @@ impl Session {
         let before = owner.state.last_seq;
         // an end must not fail for its text: the tail may use the headroom.
         if let Err(error) = self.append_group(owner, records, AppendClass::Finalization) {
-            // a tail refused past the headroom is gone.
-            if kept > 0
-                && owner.state.last_seq == before
+            // tail text refused past the headroom is gone.
+            if owner.state.last_seq - before < deltas
                 && !owner.journal.pending()
                 && let Some(thinking) = owner.thinking.as_mut()
             {
