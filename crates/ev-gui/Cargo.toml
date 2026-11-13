@@ -10,6 +10,12 @@ build = "build.rs"
 [lib]
 doctest = false
 
+# opens a real window, which needs the process's main thread: libtest
+# runs tests on others.
+[[test]]
+name = "callback_panic"
+harness = false
+
 [features]
 default = []
 test-support = ["rand"]

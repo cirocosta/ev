@@ -275,6 +275,11 @@ the function may show a modal alert, whose event loop still calls
 them. With no function set, the panic goes on and aborts as before.
 The test platform dispatches simulated input under the same guard.
 
+The headless tests do not reach the `extern "C"` functions. A test
+with a real window does
+([callback_panic.rs](../../crates/ev-gui/tests/callback_panic.rs)); it
+needs a GUI session, so it runs only with `-- --ignored`.
+
 ## Measuring presents
 
 `ev_gui::observe_presents(fn)` registers one process-wide observer
