@@ -441,22 +441,89 @@ fn a_failed_write_of_pending_text_repairs_once_in_order() {
     assert_eq!(f.shape().last().unwrap(), "turn.end");
     f.close();
 
-    // the write of the tail and the segment's end fails.
+    // the first of two due records fails: the repair writes it, and the
+    // text after it leaves with the end.
     let f = Fixture::new();
     f.reason(0, "a");
-    f.reason(1, "b");
+    f.reason(1, &"b".repeat(100));
     lock(&f.session.inner).journal.fail_next_sync();
-    assert!(f.session.finish_thinking(false).is_err());
-    assert_eq!(f.pending(), "");
+    f.reason(2, &"c".repeat(5000));
+    assert_eq!(f.pending().len(), 5100 - THINKING_DELTA_BYTES);
     f.session
         .repair_storage(&mut lock(&f.session.inner))
         .unwrap();
-    // the repair writes both as the unit they were.
-    let shape = f.shape();
-    assert_eq!(shape[..3], ["+a", "+b", "end"]);
-    assert_eq!(f.deltas().len(), 2);
-    assert_eq!(shape.iter().filter(|r| r.starts_with("end")).count(), 1);
-    assert_eq!(shape.last().unwrap(), "turn.end");
+    let deltas = f.deltas();
+    let lengths: Vec<_> = deltas.iter().map(String::len).collect();
+    assert_eq!(
+        lengths,
+        [1, THINKING_DELTA_BYTES, 5100 - THINKING_DELTA_BYTES]
+    );
+    assert_eq!(
+        deltas.concat(),
+        format!("a{}{}", "b".repeat(100), "c".repeat(5000))
+    );
+    assert_eq!(f.shape()[3], "end interrupted");
+    f.close();
+
+    // the write of the tail and the segment's end fails, at its sync or
+    // part way through.
+    for partial in [false, true] {
+        let f = Fixture::new();
+        f.reason(0, "a");
+        f.reason(1, "b");
+        {
+            let mut owner = lock(&f.session.inner);
+            if partial {
+                owner.journal.fail_next_write_after(10);
+            } else {
+                owner.journal.fail_next_sync();
+            }
+        }
+        assert!(f.session.finish_thinking(false).is_err());
+        assert_eq!(f.pending(), "");
+        f.session
+            .repair_storage(&mut lock(&f.session.inner))
+            .unwrap();
+        // the repair writes both as the unit they were.
+        let shape = f.shape();
+        assert_eq!(shape[..3], ["+a", "+b", "end"], "{partial}");
+        assert_eq!(f.deltas().len(), 2);
+        assert_eq!(shape.iter().filter(|r| r.starts_with("end")).count(), 1);
+        assert_eq!(shape.last().unwrap(), "turn.end");
+        f.close();
+    }
+}
+
+#[test]
+fn text_buffered_before_a_refused_record_leaves_with_the_end() {
+    let f = Fixture::new();
+    f.reason(0, "a");
+    f.reason(1, "b");
+    f.reason(2, "c");
+    lock(&f.session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+    // the due record is refused at the size limit; its text is kept.
+    f.reason(300, "d");
+    assert!(lock(&f.session.inner).broken.is_some());
+    assert_eq!(f.pending(), "bcd");
+    f.session
+        .repair_storage(&mut lock(&f.session.inner))
+        .unwrap();
+    assert_eq!(f.shape()[..3], ["+a", "+bcd", "end interrupted"]);
+    f.close();
+}
+
+#[test]
+fn a_tail_refused_past_the_headroom_is_reported_as_cut() {
+    let f = Fixture::new();
+    f.reason(0, "a");
+    f.reason(1, &"b".repeat(1000));
+    let mut owner = lock(&f.session.inner);
+    // room for an end record, not for the tail before it.
+    owner.journal.size = crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM - 600;
+    assert!(f.session.finish_thinking_locked(&mut owner, false).is_err());
+    f.session.finish_thinking_locked(&mut owner, false).unwrap();
+    drop(owner);
+    assert_eq!(f.shape(), ["+a", "end truncated"]);
     f.close();
 }
 
