@@ -167,6 +167,20 @@ mod tests {
         assert_eq!(message, format!("{MESSAGE}{line}"), "{record}");
     }
 
+    /// Whether a backtrace in `text` has the frame of `fail`: a numbered
+    /// line that names it. linux prints the path to it,
+    /// `ev_view::panic_log::tests::fail`, from the symbol table. macos
+    /// prints `fail` alone, from the debug info, where this profile's
+    /// `line-tables-only` keeps the name and not the path.
+    fn has_frame(text: &str) -> bool {
+        text.lines().any(|line| {
+            let frame = line.trim_start().split_once(": ");
+            frame.is_some_and(|(index, name)| {
+                index.parse::<u32>().is_ok() && name.split("::").any(|part| part == "fail")
+            })
+        })
+    }
+
     #[test]
     fn a_panic_on_a_named_thread_leaves_one_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -187,7 +201,7 @@ mod tests {
         let text = fs::read_to_string(&log).unwrap();
         let (record, backtrace) = text.split_once('\n').unwrap();
         assert_record(record);
-        assert!(backtrace.contains("panic_log::tests::fail"), "{text}");
+        assert!(has_frame(backtrace), "{text}");
         assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "{text:?}");
     }
 
@@ -211,9 +225,8 @@ mod tests {
             let output = panic_with(&log, backtrace);
             let text = fs::read_to_string(&log).unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let frame = "panic_log::tests::fail";
-            assert_eq!(text.contains(frame), wanted, "{backtrace:?}: {text}");
-            assert_eq!(stderr.contains(frame), wanted, "{backtrace:?}: {stderr}");
+            assert_eq!(has_frame(&text), wanted, "{backtrace:?}: {text}");
+            assert_eq!(has_frame(&stderr), wanted, "{backtrace:?}: {stderr}");
         }
     }
 
