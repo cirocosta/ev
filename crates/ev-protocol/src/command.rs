@@ -82,6 +82,10 @@ pub struct InputCommand {
     pub attachments: Vec<Attachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<VoiceInput>,
+    /// Compact the conversation instead of sending text; see
+    /// [`crate::Input::compact`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
 }
 impl From<InputCommand> for crate::Input {
     fn from(value: InputCommand) -> Self {
@@ -94,6 +98,7 @@ impl From<InputCommand> for crate::Input {
             review: value.review,
             attachments: value.attachments,
             voice: value.voice,
+            compact: value.compact,
         }
     }
 }
@@ -108,6 +113,7 @@ impl From<&crate::Input> for InputCommand {
             review: value.review.clone(),
             attachments: value.attachments.clone(),
             voice: value.voice.clone(),
+            compact: value.compact,
         }
     }
 }
@@ -305,5 +311,20 @@ mod tests {
         assert!(decode(r#"{"type":"settings.change","permissions":"ask"}"#).is_err());
         assert!(decode(r#"{"type":"goal.pause","objective":"o"}"#).is_err());
         assert!(decode(r#"{"type":"nothing"}"#).is_err());
+    }
+
+    #[test]
+    fn a_compaction_request_reaches_the_session_input() {
+        let Command::Input(command) =
+            decode(r#"{"type":"input.submit","id":"i","mode":"queue","compact":true}"#).unwrap()
+        else {
+            panic!("expected input.submit");
+        };
+        let input = crate::Input::from(command.clone());
+        assert!(input.compact);
+        assert_eq!(InputCommand::from(&input), command);
+        // an ordinary input does not spell the flag on the wire.
+        let plain = serde_json::to_value(InputCommand::default()).unwrap();
+        assert!(plain.get("compact").is_none());
     }
 }

@@ -315,6 +315,43 @@ fn rejected_input_delivery_preserves_queue_and_full_history() {
 }
 
 #[test]
+fn a_compaction_request_clears_a_pause_and_retires_by_discard() {
+    let mut s = state();
+    start(&mut s);
+    apply(
+        &mut s,
+        "turn.end",
+        "turn_end",
+        json!({"id":"turn","status":"error","error":"compaction failed","reason":"compaction"}),
+    );
+    assert!(s.view.compaction_paused.is_some());
+    for malformed in [
+        json!({"id":"a","mode":"steer","compact":true}),
+        json!({"id":"b","mode":"queue","text":"hi","compact":true}),
+        json!({"id":"c","mode":"queue","resume":"turn","compact":true}),
+    ] {
+        assert!(s.apply(&event(&s, "input", "input", malformed)).is_err());
+    }
+    apply(
+        &mut s,
+        "input",
+        "input",
+        json!({"id":"in","mode":"queue","compact":true}),
+    );
+    assert!(s.view.compaction_paused.is_none());
+    assert!(s.queue()[0].compact);
+    apply(&mut s, "turn.start", "turn_start", json!({"id":"next"}));
+    apply(
+        &mut s,
+        "discard",
+        "discard",
+        json!({"input":"in","reason":"compaction requested"}),
+    );
+    assert_eq!(s.queue(), [] as [Input; 0]);
+    assert_eq!(s.messages(), [] as [model::Message; 0]);
+}
+
+#[test]
 fn unknown_future_events_advance_without_reencoding_their_payload() {
     let mut s = state();
     let raw = event(
