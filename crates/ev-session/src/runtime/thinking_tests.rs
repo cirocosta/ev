@@ -128,8 +128,8 @@ fn a_burst_inside_one_window_is_two_records() {
     f.session.finish_thinking(false).unwrap();
     let tail = format!("+{}", &input["word0 ".len()..]);
     assert_eq!(f.shape(), ["+word0 ", tail.as_str(), "end"]);
-    // the tail and the end share a write and a sync.
-    assert_eq!(f.syncs() - syncs, 2);
+    // one write and one sync a record.
+    assert_eq!(f.syncs() - syncs, 3);
     f.close();
 }
 
@@ -465,7 +465,7 @@ fn a_failed_write_of_pending_text_repairs_once_in_order() {
     assert_eq!(f.shape()[3], "end interrupted");
     f.close();
 
-    // the write of the tail and the segment's end fails, at its sync or
+    // the write of the tail fails as the segment ends, at its sync or
     // part way through.
     for partial in [false, true] {
         let f = Fixture::new();
@@ -484,9 +484,9 @@ fn a_failed_write_of_pending_text_repairs_once_in_order() {
         f.session
             .repair_storage(&mut lock(&f.session.inner))
             .unwrap();
-        // the repair writes both as the unit they were.
+        // the repair writes the tail, and the turn's end closes the segment.
         let shape = f.shape();
-        assert_eq!(shape[..3], ["+a", "+b", "end"], "{partial}");
+        assert_eq!(shape[..3], ["+a", "+b", "end interrupted"], "{partial}");
         assert_eq!(f.deltas().len(), 2);
         assert_eq!(shape.iter().filter(|r| r.starts_with("end")).count(), 1);
         assert_eq!(shape.last().unwrap(), "turn.end");
@@ -542,50 +542,101 @@ fn a_long_tail_spends_the_byte_budget_record_by_record() {
 }
 
 #[test]
-fn text_buffered_before_a_refused_record_leaves_with_the_end() {
+fn a_long_tail_leaves_the_headroom_to_the_closing_records() {
+    let f = Fixture::new();
+    f.reason(0, "a");
+    f.reason(1, "b");
+    lock(&f.session.inner).journal.fail_next_sync();
+    // a control character takes six bytes in a record, so the text left
+    // behind is more than the headroom holds.
+    f.reason(2, &"\u{1}".repeat(300_000));
+    let mut owner = lock(&f.session.inner);
+    owner.journal.size = crate::journal::MAX_LOG_BYTES - 100;
+    f.session.repair_storage(&mut owner).unwrap();
+    assert!(owner.state.turn.is_none());
+    drop(owner);
+    // the repaired record, then no more text: the turn still ends.
+    let shape = f.shape();
+    assert_eq!(f.deltas().len(), 2);
+    assert_eq!(shape[2], "end interrupted truncated");
+    assert_eq!(shape.last().unwrap(), "turn.end");
+    f.close();
+}
+
+/// A tail that a failed write left, as long as two records, with room in
+/// the journal for one: the end says that text was cut, whichever write
+/// fails first.
+#[test]
+fn a_tail_cut_at_the_size_limit_is_reported_after_a_failed_write() {
+    let limit = crate::journal::MAX_LOG_BYTES;
+    let headroom = crate::journal::ENDING_HEADROOM;
+    let cases = [
+        // no text fits, and the write of the end fails.
+        (limit + headroom - 5000, 1, "end truncated"),
+        // the first record fits and its write fails; the second is refused.
+        (limit - 5000, 2, "end interrupted truncated"),
+    ];
+    for (size, deltas, end) in cases {
+        let f = Fixture::new();
+        f.reason(0, "a");
+        {
+            let mut owner = lock(&f.session.inner);
+            owner.thinking.as_mut().unwrap().pending = "c".repeat(5904);
+            owner.journal.size = size;
+            owner.journal.fail_next_sync();
+        }
+        assert!(f.session.finish_thinking(false).is_err());
+        f.session
+            .repair_storage(&mut lock(&f.session.inner))
+            .unwrap();
+        let shape = f.shape();
+        let ended = shape.iter().find(|record| record.starts_with("end"));
+        assert_eq!(ended.unwrap(), end, "{size}");
+        assert_eq!(f.deltas().len(), deltas, "{size}");
+        assert_eq!(shape.last().unwrap(), "turn.end");
+        f.close();
+    }
+}
+
+#[test]
+fn text_refused_at_the_size_limit_is_reported_as_cut() {
     let f = Fixture::new();
     f.reason(0, "a");
     f.reason(1, "b");
     f.reason(2, "c");
     lock(&f.session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
-    // the due record is refused at the size limit; its text is kept.
+    // the due record is refused at the size limit and fences the session.
     f.reason(300, "d");
     assert!(lock(&f.session.inner).broken.is_some());
     assert_eq!(f.pending(), "bcd");
     f.session
         .repair_storage(&mut lock(&f.session.inner))
         .unwrap();
-    assert_eq!(f.shape()[..3], ["+a", "+bcd", "end interrupted"]);
+    // the limit still refuses the text, so the end says it was cut.
+    assert_eq!(f.shape()[..2], ["+a", "end interrupted truncated"]);
+    assert_eq!(f.shape().last().unwrap(), "turn.end");
     f.close();
 }
 
 #[test]
-fn a_tail_refused_past_the_headroom_is_reported_as_cut() {
-    let f = Fixture::new();
-    f.reason(0, "a");
-    f.reason(1, &"b".repeat(1000));
-    let mut owner = lock(&f.session.inner);
-    // room for an end record, not for the tail before it.
-    owner.journal.size = crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM - 600;
-    assert!(f.session.finish_thinking_locked(&mut owner, false).is_err());
-    f.session.finish_thinking_locked(&mut owner, false).unwrap();
-    drop(owner);
-    assert_eq!(f.shape(), ["+a", "end truncated"]);
-    f.close();
-}
-
-#[test]
-fn the_size_limit_refuses_due_text_but_not_a_tail_at_the_end() {
-    let f = Fixture::new();
-    f.reason(0, "a");
-    f.reason(1, "b");
-    lock(&f.session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
-    // an end must not fail for its text: the tail uses the headroom.
-    f.session.finish_thinking(false).unwrap();
-    assert_eq!(f.shape(), ["+a", "+b", "end"]);
+fn a_tail_at_the_size_limit_is_cut_and_the_segment_still_ends() {
+    let limit = crate::journal::MAX_LOG_BYTES;
+    // at the normal limit, and with room past it for the end alone.
+    for size in [limit, limit + crate::journal::ENDING_HEADROOM - 600] {
+        let f = Fixture::new();
+        f.reason(0, "a");
+        f.reason(1, &"b".repeat(1000));
+        lock(&f.session.inner).journal.size = size;
+        // an end must not fail for its text.
+        f.session.finish_thinking(false).unwrap();
+        assert_eq!(f.shape(), ["+a", "end truncated"], "{size}");
+        f.close();
+    }
     // nothing new is journaled past the limit.
-    f.reason(1000, "c");
+    let f = Fixture::new();
+    lock(&f.session.inner).journal.size = limit;
+    f.reason(0, "c");
     assert!(lock(&f.session.inner).broken.is_some());
-    assert_eq!(f.shape(), ["+a", "+b", "end"]);
+    assert_eq!(f.shape(), [] as [&str; 0]);
     f.close();
 }
