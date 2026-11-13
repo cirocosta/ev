@@ -1,9 +1,14 @@
 //! The `PATH` of the login shell, for an app launch. Launch Services starts
 //! the app with a bare `PATH`, so the tools a shell profile adds would be
 //! missing from the server, the viewer and every session they create.
+//!
+//! A launch does not wait for a profile: it uses the answer that the launch
+//! before it cached, and leaves a refresh behind for the launch after it.
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::io::{ErrorKind, Read};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,8 +17,15 @@ use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-/// How long a launch waits for the shell.
+/// The hidden command that a launch leaves behind; see [`refresh`].
+pub const REFRESH: &str = "__login-path";
+/// The file in the state directory that holds the last answer.
+const CACHE: &str = "login-path";
+/// How long a launch with no cached answer waits for the shell.
 const LAUNCH: Duration = Duration::from_secs(2);
+/// How long the refresh waits. No launch waits for it, so a slow profile,
+/// which would never answer a launch in time, still gets cached.
+const BEHIND: Duration = Duration::from_secs(10);
 /// The longest `PATH` accepted, in bytes.
 const LIMIT: usize = 16 * 1024;
 /// How much of what a profile prints is read in search of the answer.
@@ -22,24 +34,98 @@ const PRINTED: usize = 256 * 1024;
 const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
 
 /// The `PATH` for what an app launch starts, or `None` to leave the one of
-/// this process: the launch did not ask, `$SHELL` is unknown, or the shell
-/// gave no usable answer.
-pub fn launch() -> Option<String> {
+/// this process: the launch did not ask, `$SHELL` is unknown, or there is
+/// no cached answer and the shell gave no usable one in time.
+pub fn launch(state: &Path) -> Option<String> {
     if std::env::var_os("EV_LOGIN_PATH")? != "1" {
         return None;
     }
     let shell = std::env::var_os("SHELL")?;
+    let shell = known(&shell)?;
     let current = match std::env::var("PATH") {
         Ok(current) => current,
         Err(std::env::VarError::NotPresent) => String::new(),
         // sessions take their environment as text; leave such a PATH alone.
         Err(std::env::VarError::NotUnicode(_)) => return None,
     };
-    resolve(known(&shell)?, &current, LAUNCH)
+    let path = resolve(shell, &state.join(CACHE), &current, LAUNCH);
+    // after the answer: a first launch then has the shell to itself.
+    start_refresh();
+    path
 }
 
-fn resolve(shell: &Path, current: &str, deadline: Duration) -> Option<String> {
-    Some(merge(&capture(shell, deadline)?, current))
+fn resolve(shell: &Path, cache: &Path, current: &str, deadline: Duration) -> Option<String> {
+    let login = cached(cache).or_else(|| capture(shell, deadline))?;
+    Some(merge(&login, current))
+}
+
+/// The answer in `cache`, when the file holds a valid one.
+fn cached(cache: &Path) -> Option<String> {
+    let mut path = String::new();
+    // one byte past the limit shows a file that is too large.
+    let mut cache = File::open(cache).ok()?.take(LIMIT as u64 + 1);
+    cache.read_to_string(&mut path).ok()?;
+    valid(&path).then_some(path)
+}
+
+/// Starts the hidden command as the child of no process. This one becomes
+/// the viewer, which would never reap a child it did not start.
+fn start_refresh() {
+    let Ok(ev) = std::env::current_exe() else {
+        return;
+    };
+    // sh leaves its background job to init and exits at once.
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "\"$0\" \"$1\" &"])
+        .arg(ev)
+        .arg(REFRESH)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Asks the shell again and caches its answer for the next launch.
+pub fn refresh(state: &Path) -> io::Result<()> {
+    // a session of its own: with the terminal of a launch from one, an
+    // interactive shell in a background group would stop until killed.
+    let _ = rustix::process::setsid();
+    let Some(shell) = std::env::var_os("SHELL") else {
+        return Ok(());
+    };
+    match known(&shell) {
+        Some(shell) => rewrite(shell, &state.join(CACHE), BEHIND),
+        None => Ok(()),
+    }
+}
+
+/// Replaces `cache` with the shell's answer. No usable answer leaves the
+/// last one in place.
+fn rewrite(shell: &Path, cache: &Path, deadline: Duration) -> io::Result<()> {
+    let Some(path) = capture(shell, deadline) else {
+        return Ok(());
+    };
+    if let Some(state) = cache.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state)?;
+    }
+    // renamed over the cache, so a launch reads the last answer or this
+    // one, never a part of either.
+    let new = cache.with_extension(std::process::id().to_string());
+    let written = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)
+        .and_then(|mut file| file.write_all(path.as_bytes()))
+        .and_then(|()| fs::rename(&new, cache));
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
 }
 
 /// `shell` as a path, when it is absolute and names a known shell.
@@ -237,10 +323,13 @@ mod tests {
             answer("/go/bin:/usr/bin")
         );
         let shell = shell(dir.path(), &body);
+        let cache = dir.path().join("login-path");
         assert_eq!(
-            resolve(&shell, "/usr/bin:/bin", Duration::from_secs(30)).as_deref(),
+            resolve(&shell, &cache, "/usr/bin:/bin", Duration::from_secs(30)).as_deref(),
             Some("/go/bin:/usr/bin:/bin")
         );
+        // the launch only reads the cache; the refresh writes it.
+        assert!(!cache.exists());
     }
 
     #[test]
@@ -256,7 +345,8 @@ mod tests {
         // long enough for the shell to start on a busy machine.
         let deadline = Duration::from_secs(1);
         let started = Instant::now();
-        assert_eq!(resolve(&shell, "/usr/bin:/bin", deadline), None);
+        let cache = dir.path().join("login-path");
+        assert_eq!(resolve(&shell, &cache, "/usr/bin:/bin", deadline), None);
         assert!(started.elapsed() >= deadline);
         assert_eq!(
             gone.recv_timeout(Duration::from_secs(10)).unwrap(),
@@ -279,6 +369,73 @@ mod tests {
         assert_eq!(capture(&shell, deadline).as_deref(), Some("/go/bin"));
         assert!(started.elapsed() < deadline);
         assert_eq!(gone.recv_timeout(Duration::from_secs(10)).unwrap(), "");
+    }
+
+    #[test]
+    fn a_cached_answer_is_used_without_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let body = format!("echo ran >'{}'\n{}", ran.display(), answer("/go/bin"));
+        let shell = shell(dir.path(), &body);
+        let cache = dir.path().join("login-path");
+        fs::write(&cache, "/cached/bin:/usr/bin").unwrap();
+        let resolve = || resolve(&shell, &cache, "/usr/bin:/bin", Duration::from_secs(30));
+        assert_eq!(resolve().as_deref(), Some("/cached/bin:/usr/bin:/bin"));
+        assert!(!ran.exists());
+        // a cache that holds no valid answer is as good as none.
+        let oversized = format!("/{}", "a".repeat(LIMIT));
+        for damaged in ["", "cached/bin", &oversized] {
+            fs::write(&cache, damaged).unwrap();
+            assert_eq!(resolve().as_deref(), Some("/go/bin:/usr/bin:/bin"));
+        }
+        assert!(ran.exists());
+    }
+
+    #[test]
+    fn the_refresh_replaces_the_cache_with_the_new_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        // the state directory of a first launch may not exist yet.
+        let state = dir.path().join("state");
+        let cache = state.join("login-path");
+        let deadline = Duration::from_secs(30);
+        rewrite(&shell(dir.path(), &answer("/go/bin")), &cache, deadline).unwrap();
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "/go/bin");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&state), mode(&cache)), (0o700, 0o600));
+        rewrite(&shell(dir.path(), &answer("/opt/bin")), &cache, deadline).unwrap();
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
+        // no usable answer keeps the last one.
+        rewrite(&shell(dir.path(), &answer("bin")), &cache, deadline).unwrap();
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
+        // nothing but the cache is left behind.
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_launch_never_reads_a_cache_in_the_middle_of_its_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("login-path");
+        // long answers, of which a part would still be a valid PATH.
+        let answers = ["a", "b"].map(|name| format!("/{}", name.repeat(LIMIT - 1)));
+        let shells = [0, 1].map(|index| {
+            let dir = dir.path().join(index.to_string());
+            fs::create_dir(&dir).unwrap();
+            shell(&dir, &answer(&answers[index]))
+        });
+        rewrite(&shells[0], &cache, Duration::from_secs(30)).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let read = cached(&cache);
+                    assert!(read.as_ref().is_some_and(|read| answers.contains(read)));
+                }
+            });
+            for round in 1..40 {
+                rewrite(&shells[round % 2], &cache, Duration::from_secs(30)).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
     }
 
     #[test]
