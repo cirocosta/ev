@@ -382,6 +382,126 @@ fn peer_mail_is_refused_and_peers_are_still_listed_and_read() {
     fixture.end();
 }
 
+/// Every tool a session can offer, with a call of it that has an effect,
+/// or `None` for a tool that only reads or writes the session's own journal.
+/// A new tool belongs here: with a sample, read-only must refuse it.
+fn effects() -> Vec<(&'static str, Option<Value>)> {
+    let write = r#"(call "write_file" (object "path" "written" "content" "x"))"#;
+    vec![
+        (
+            "shell",
+            Some(json!({"action":"run","command":"touch shell-ran"})),
+        ),
+        (
+            "experiment",
+            Some(json!({"hypothesis":"h","expected":"e","command":"touch experiment-ran"})),
+        ),
+        ("write_file", Some(json!({"path":"written","content":"x"}))),
+        (
+            "edit_file",
+            Some(json!({"path":"kept","old_string":"before","new_string":"after"})),
+        ),
+        ("read_file", None),
+        ("glob_files", None),
+        ("grep_files", None),
+        ("plan", None),
+        ("skill", None),
+        (
+            "browser",
+            Some(json!({"action":"open","url":"http://localhost:9/"})),
+        ),
+        ("computer", Some(json!({"action":"press","key":"a"}))),
+        // it names an effect only on macOS, where the tool gate refuses it.
+        ("record", None),
+        ("view_artifact", None),
+        ("mcp_search", None),
+        ("mcp_select_tool", None),
+        ("decide", None),
+        ("verify_claim", None),
+        ("rank_evidence", None),
+        ("codemode", Some(json!({"source":write}))),
+        ("ask", None),
+        ("present_plan", None),
+        // a child inherits the mode, so starting one changes nothing more.
+        ("subagent", None),
+        ("session_self", None),
+        ("session_list", None),
+        ("session_read", None),
+        ("session_attention", None),
+        ("session_context", None),
+        (
+            "session_send",
+            Some(json!({"recipients":[{"session":"a".repeat(32)}],"key":"k","text":"t"})),
+        ),
+        (
+            "report_bug",
+            Some(json!({"summary":"s","expected":"e","actual":"a"})),
+        ),
+        ("memory", Some(json!({"action":"add","text":"a fact"}))),
+        ("act", Some(json!({}))),
+    ]
+}
+
+#[test]
+fn every_offered_tool_with_an_effect_is_refused() {
+    let table = effects();
+    let samples: Vec<(&str, &str, Value)> = table
+        .iter()
+        .filter_map(|(name, sample)| Some((*name, *name, sample.clone()?)))
+        .collect();
+    let script = Script::new(vec![calls(&samples)]);
+    let fixture = Fixture::new(&script);
+    fs::write(fixture.root.join("kept"), "before\n").unwrap();
+    fixture.turn();
+    let offered = script.requests().remove(0).tools;
+    for tool in &offered {
+        assert!(
+            table.iter().any(|(name, _)| *name == tool.name),
+            "{} is offered but not listed in effects(): say whether it has an effect",
+            tool.name
+        );
+    }
+    for (name, _, _) in &samples {
+        assert!(
+            offered.iter().any(|tool| tool.name == *name),
+            "{name} has a sample but this session does not offer it"
+        );
+        fixture.refused(name);
+    }
+    fixture.asked_no_one();
+    // nothing but messages, prompts and the turn reached the journal.
+    for event in fixture.session.events() {
+        let kind = text(&event, "type").to_owned();
+        assert!(
+            [
+                "session",
+                "input",
+                "turn.start",
+                "prompt",
+                "message",
+                "codemode.call",
+                "codemode.result",
+                "turn.end"
+            ]
+            .contains(&kind.as_str()),
+            "{event}"
+        );
+    }
+    let left: Vec<_> = fs::read_dir(&fixture.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !["sessions", "volumes", "memory", "home", "kept"].contains(&name.as_str()))
+        .collect();
+    assert_eq!(left, [] as [String; 0], "the directory is unchanged");
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("kept")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(fixture.acts.0.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.reports.0.load(Ordering::Acquire), 0);
+    fixture.end();
+}
+
 #[cfg(unix)]
 #[test]
 fn hosted_claude_is_denied_every_tool_but_its_reads() {
