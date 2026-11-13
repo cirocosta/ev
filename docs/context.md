@@ -232,7 +232,8 @@ Messages sent meanwhile wait for the next turn.
 
 Only the hard limits still apply. Fewer than 4 messages, a newest tool
 exchange that reaches the first message, or a provider failure ends
-that turn with the status `error`. It does not pause the session. A
+that turn with the status `error`. It does not pause the session, but
+like any failed turn it pauses a running [goal](goals.md). A
 session with no messages yet, or on the `claude` adapter, refuses the
 request at once. Over HTTP, `/compact` is `input.submit` with `compact`;
 see [Session commands](http-api-commands.md#inputsubmit).
