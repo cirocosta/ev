@@ -28,6 +28,13 @@ pub(crate) const INTERRUPTED: &str = "interrupted before a decision; the action 
 /// names the mode, so the model plans around it instead of retrying.
 pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and no one can approve one. Do not retry it; read, search, and report instead";
 
+/// Why the permission mode refuses a call that has an effect before anyone
+/// is asked: only read-only does. `permit` decides here, and so does a site
+/// whose effect no mode asks a person about, such as a memory write.
+pub(crate) fn refuses(settings: &Settings) -> Option<&'static str> {
+    (settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY).then_some(READ_ONLY)
+}
+
 /// Why an approval let nothing run.
 fn refusal(cancels: &[&AtomicBool]) -> &'static str {
     if cancels.iter().any(|cancel| cancel.load(Ordering::Acquire)) {
@@ -1199,11 +1206,19 @@ impl Session {
                 },
             }
         } else if call.name == "memory" {
-            self.memory_tool(call)
+            // a fact outlives the turn, and other sessions recall it.
+            match refuses(settings).filter(|_| text(&call.arguments, "action") != "search") {
+                Some(reason) => ev_tools::ToolResult::failure(reason),
+                None => self.memory_tool(call),
+            }
         } else if call.name == "subagent" {
             self.subagent(call, cancel)
         } else if ev_tools::sessions::is_session_tool(&call.name) {
-            self.session_tool(call, offered, cancel)
+            // mail can steer a peer that holds more access than this session.
+            match refuses(settings).filter(|_| call.name == ev_tools::sessions::SEND) {
+                Some(reason) => ev_tools::ToolResult::failure(reason),
+                None => self.session_tool(call, offered, cancel),
+            }
         } else {
             match tools.effect(call) {
                 Err(error) => ev_tools::ToolResult::failure(error),
@@ -1245,10 +1260,10 @@ impl Session {
         Ok(owner.state.last_seq)
     }
     /// Decides whether `call` may run, given the `effect` its tool names.
-    /// Every site that can run an effect asks here, so the permission mode
-    /// is read in one place: a call with no effect runs, full access runs
-    /// the rest, read-only refuses them and asks no one, and ask waits for
-    /// a person. `Err` holds what the model is told instead.
+    /// Every site that can run an effect asks here: a call with no effect
+    /// runs, read-only refuses the rest and asks no one, full access runs
+    /// them, and ask waits for a person. `Err` holds what the model is told
+    /// instead.
     pub(crate) fn permit(
         &self,
         call: &ToolCall,
@@ -1259,12 +1274,18 @@ impl Session {
         let Some(effect) = effect else {
             return Ok(Ok(()));
         };
-        Ok(match settings.permissions.as_str() {
-            "full-access" => Ok(()),
-            ev_protocol::PERMISSIONS_READ_ONLY => Err(READ_ONLY),
-            _ if self.approve_any(call, effect, false, cancels)? => Ok(()),
-            _ => Err(refusal(cancels)),
-        })
+        if let Some(reason) = refuses(settings) {
+            return Ok(Err(reason));
+        }
+        Ok(
+            if settings.permissions == "full-access"
+                || self.approve_any(call, effect, false, cancels)?
+            {
+                Ok(())
+            } else {
+                Err(refusal(cancels))
+            },
+        )
     }
     /// Waits for a person's decision. `required` marks authority that the
     /// permission mode cannot grant; callers skip this only for ordinary effects.

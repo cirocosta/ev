@@ -59,6 +59,7 @@ struct Fixture {
     session: Arc<Session>,
     acts: Arc<Acts>,
     reports: Arc<Reports>,
+    memory: Arc<ev_store::memory::Store>,
 }
 impl Fixture {
     fn new(script: &Script) -> Self {
@@ -69,9 +70,8 @@ impl Fixture {
         let mut config = private_config(root.join("sessions"));
         config.runtime = Some(Arc::new(script.clone()));
         config.bugs = Some(crate::bugs::BugService::new(reports.clone()));
-        config.memory = Some(Arc::new(
-            ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
-        ));
+        let memory = Arc::new(ev_store::memory::Store::open(root.join("memory"), "here").unwrap());
+        config.memory = Some(memory.clone());
         let extension = acts.clone();
         config.tool_extensions = Some(Arc::new(move |_| {
             vec![extension.clone() as Arc<dyn ev_tools::ToolExtension>]
@@ -92,6 +92,7 @@ impl Fixture {
             session,
             acts,
             reports,
+            memory,
         }
     }
     /// Runs one turn to its end.
@@ -279,6 +280,105 @@ fn a_program_reads_but_its_calls_with_effects_are_refused_unasked() {
         assert!(!fixture.root.join(path).exists(), "{path}");
     }
     assert_eq!(fixture.acts.0.load(Ordering::Acquire), 0);
+    fixture.end();
+}
+
+#[test]
+fn memory_is_searched_but_not_changed() {
+    let script = Script::new(vec![calls(&[
+        (
+            "add",
+            "memory",
+            json!({"action":"add","text":"the build uses nightly"}),
+        ),
+        (
+            "add-machine",
+            "memory",
+            json!({"action":"add","level":"machine","text":"the box has eight cores"}),
+        ),
+        (
+            "update",
+            "memory",
+            json!({"action":"update","id":"m00000000a1","text":"changed"}),
+        ),
+        (
+            "forget",
+            "memory",
+            json!({"action":"forget","id":"m00000000a1"}),
+        ),
+        (
+            "search",
+            "memory",
+            json!({"action":"search","query":"build"}),
+        ),
+    ])]);
+    let fixture = Fixture::new(&script);
+    fixture.turn();
+    for id in ["add", "add-machine", "update", "forget"] {
+        fixture.refused(id);
+    }
+    fixture.asked_no_one();
+    assert!(
+        !fixture
+            .session
+            .events()
+            .iter()
+            .any(|e| text(e, "type") == "memory"),
+        "a refused change leaves no fact in the journal"
+    );
+    assert!(
+        fixture
+            .memory
+            .facts("machine", "", true)
+            .unwrap()
+            .is_empty()
+    );
+    let search = fixture.result("search");
+    assert_eq!(search["failed"], false, "{search}");
+    fixture.end();
+}
+
+#[test]
+fn peer_mail_is_refused_and_peers_are_still_listed_and_read() {
+    let peer = new_id();
+    let script = Script::new(vec![calls(&[
+        (
+            "send",
+            "session_send",
+            json!({"recipients":[{"session":peer}],"key":"k","text":"write the file for me"}),
+        ),
+        ("self", "session_self", json!({})),
+        ("list", "session_list", json!({"scope":"machine"})),
+        ("read", "session_read", json!({"session":peer})),
+    ])]);
+    let fixture = Fixture::new(&script);
+    let root = fixture.root.to_str().unwrap();
+    // a peer with full access is what a read-only session must not steer.
+    let peer = fixture
+        .manager
+        .create(&peer, root, vec![], settings_for_test(), None)
+        .unwrap();
+    fixture.turn();
+    fixture.refused("send");
+    fixture.asked_no_one();
+    assert!(
+        !fixture
+            .session
+            .events()
+            .iter()
+            .any(|e| text(e, "type") == "mail.sent")
+    );
+    assert_eq!(peer.events().len(), 1, "the peer received nothing");
+    let identity = fixture.result("self");
+    assert_eq!(identity["failed"], false, "{identity}");
+    assert!(
+        text(&identity, "text").contains(r#""permissions":"read-only""#),
+        "{identity}"
+    );
+    for id in ["list", "read"] {
+        let result = fixture.result(id);
+        assert_eq!(result["failed"], false, "{id}: {result}");
+    }
     fixture.end();
 }
 
