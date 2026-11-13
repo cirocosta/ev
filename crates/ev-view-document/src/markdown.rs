@@ -1245,7 +1245,7 @@ fn shown_diagram_source<'a>(source: &'a str, diagrams: &Diagrams) -> &'a str {
     if diagrams.document {
         document::diagram_source(source)
     } else {
-        source.trim_end()
+        source
     }
 }
 
@@ -1298,7 +1298,7 @@ fn visual_panel(
             .text_color(theme::code())
             .child(diagram_source(diagrams, |diagrams| {
                 let shown = if label == "mermaid" {
-                    shown_diagram_source(source, diagrams)
+                    shown_diagram_source(source.trim_end(), diagrams)
                 } else {
                     source.trim_end()
                 };
