@@ -30,11 +30,11 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
     section(&mut result, &copies(session, cwd));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
-    } else {
+    } else if offers("ask") {
         section(&mut result, QUESTIONS);
     }
     // native children can delegate too; human questions remain root-only.
-    if !session["pod"].is_object() {
+    if offers(ev_protocol::SUBAGENT_TOOL) {
         section(&mut result, SUBAGENTS);
     }
     if let Some(pod) = session["pod"].as_object() {
@@ -65,7 +65,9 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
             &ev_tools::codemode::prompt_text("codemode.md", CODEMODE),
         );
     }
-    section(&mut result, MEMORY);
+    if offers("memory") {
+        section(&mut result, MEMORY);
+    }
     section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {
         section(&mut result, captured);
@@ -248,15 +250,25 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_guidance_follows_the_code_tool() {
-        for session in [
-            json!({"cwd":"/project"}),
-            json!({"cwd":"/project","parent":{"session":"parent"}}),
-        ] {
-            assert!(compose(&session, &tools(&["codemode"])).contains(CODEMODE.trim()));
-            // advice for a tool the request lacks would cost its 3 KiB for nothing.
-            let without = compose(&session, &tools(&["shell", "memory"]));
-            assert!(!without.contains("Code mode"), "{without}");
+    fn a_section_follows_the_tool_it_instructs_about() {
+        let all = ["ask", "subagent", "codemode", "memory"];
+        for (tool, section) in all
+            .into_iter()
+            .zip([QUESTIONS, SUBAGENTS, CODEMODE, MEMORY])
+        {
+            let rest: Vec<&str> = all.into_iter().filter(|other| *other != tool).collect();
+            for session in [
+                json!({"cwd":"/project"}),
+                json!({"cwd":"/project","parent":{"session":"parent"}}),
+            ] {
+                // a child returns its questions to the parent whatever it is offered.
+                let expected = tool != "ask" || !session["parent"].is_object();
+                let with = compose(&session, &tools(&all));
+                assert_eq!(with.contains(section.trim()), expected, "{tool}");
+                // advice for a tool the request lacks costs its size for nothing.
+                let without = compose(&session, &tools(&rest));
+                assert!(!without.contains(section.trim()), "{tool}");
+            }
         }
     }
     #[test]
@@ -280,7 +292,8 @@ mod tests {
     #[test]
     fn children_return_decisions_to_parent_but_pod_roots_can_ask() {
         let child = json!({"cwd":"/project","parent":{"session":"parent"}});
-        for policy in [compose(&child, &[]), compose_claude(&child)] {
+        let offered = tools(&["ask", "subagent"]);
+        for policy in [compose(&child, &offered), compose_claude(&child)] {
             assert!(policy.contains(CHILD.trim()));
             assert!(policy.contains("Do not ask the user questions."));
             assert!(!policy.contains(QUESTIONS.trim()));
@@ -290,11 +303,12 @@ mod tests {
                 ev_protocol::DELEGATION_REPORT_BOUND >> 10
             )));
         }
-        assert!(compose(&child, &[]).contains(SUBAGENTS.trim()));
+        assert!(compose(&child, &offered).contains(SUBAGENTS.trim()));
         assert!(!compose_claude(&child).contains(SUBAGENTS.trim()));
+        // a pod offers no subagent tool.
         let pod = compose(
             &json!({"cwd":"/project","pod":{"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"}}),
-            &[],
+            &tools(&["ask"]),
         );
         assert!(pod.contains(QUESTIONS.trim()));
         assert!(!pod.contains(SUBAGENTS.trim()));
@@ -305,7 +319,7 @@ mod tests {
     fn child_policy_offers_delegation_but_not_user_questions() {
         let policy = compose(
             &json!({"cwd":"/project","parent":{"session":"parent"},"instructions":"Project rule","skills":[{"name":"review","location":"/skills/review/SKILL.md"}]}),
-            &[],
+            &tools(&["subagent"]),
         );
         assert!(policy.contains("You are a subagent"));
         assert!(policy.contains(SUBAGENTS.trim()));
@@ -329,8 +343,6 @@ mod tests {
         );
         assert!(container.contains("run in a Docker container of your own"));
         assert!(container.contains("nothing outside the container changes"));
-        assert!(!pod.contains(SUBAGENTS.trim()));
-        assert!(compose(&json!({"cwd":"/w"}), &[]).contains(SUBAGENTS.trim()));
         assert!(pod.contains("\n\nWorking directory: /w\n"));
         // a pod with a workspace of its own names that one.
         let own = compose(
@@ -350,7 +362,6 @@ mod tests {
         assert!(machine.contains("CPU and memory limits are not enforced"));
         assert!(machine.contains("copies the working directory back after each turn"));
         assert!(!machine.contains("rust:1") && !machine.contains("12Gi"));
-        assert!(!machine.contains(SUBAGENTS.trim()));
         assert!(!own.contains("/w\n"));
     }
 
