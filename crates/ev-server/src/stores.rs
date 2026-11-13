@@ -1,5 +1,5 @@
 use ev_protocol::FactSource;
-use ev_store::memory::{Draft, Edit};
+use ev_store::memory::{Draft, Edit, Proposal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -187,8 +187,25 @@ pub(crate) fn fact_history(call: &Call) -> Reply {
 }
 pub(crate) fn proposals(call: &Call) -> Reply {
     Ok(json_response(
-        json!({"proposals":call.app.memory.proposals()?}),
+        json!({"proposals":open_proposals(&call.app)?}),
     ))
+}
+/// The proposals a person can still decide. The store leaves out those
+/// about an older text of its own facts; a session keeps its facts, so
+/// those are compared here.
+pub(crate) fn open_proposals(app: &crate::App) -> Result<Vec<Proposal>, ServerError> {
+    let mut proposals = app.memory.proposals()?;
+    proposals.retain(|proposal| {
+        // a session that cannot be read keeps its proposal listed.
+        proposal.session.is_empty()
+            || app
+                .sessions
+                .session_fact_text(&proposal.session, &proposal.fact)
+                .ok()
+                .flatten()
+                .is_none_or(|text| text == proposal.text)
+    });
+    Ok(proposals)
 }
 pub(crate) fn decide_proposal(call: &Call) -> Reply {
     let app = &call.app;

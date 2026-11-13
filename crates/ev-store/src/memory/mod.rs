@@ -18,7 +18,10 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub const MAX_FACTS: usize = 200;
@@ -163,6 +166,8 @@ pub struct Store {
     machine: String,
     epoch: String,
     inner: Arc<Mutex<Inner>>,
+    /// Counts the facts that sessions wrote; see [`Self::session_fact_written`].
+    session_writes: AtomicU64,
     writer: File,
 }
 impl Drop for Store {
@@ -242,6 +247,7 @@ impl Store {
             machine: machine.into(),
             epoch: random_id(12)?,
             inner: Arc::new(Mutex::new(Inner::default())),
+            session_writes: AtomicU64::new(0),
             writer,
         };
         let mut paths = vec![store.directory.join("machine.jsonl")];

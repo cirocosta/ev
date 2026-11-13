@@ -572,7 +572,7 @@ fn an_edit_that_quotes_a_text_is_checked_where_the_fact_is_written() {
         let now = format!("echo{round} foxtrot{round} golf{round} hotel{round}");
         let fact = add(&was);
         let start = std::sync::Barrier::new(2);
-        let forgot = std::thread::scope(|scope| {
+        let raced = std::thread::scope(|scope| {
             let racer = scope.spawn(|| {
                 start.wait();
                 forget(&fact.id, &was)
@@ -590,7 +590,7 @@ fn an_edit_that_quotes_a_text_is_checked_where_the_fact_is_written() {
             racer.join().unwrap()
         });
         let current = store.get(&fact.id).unwrap().unwrap();
-        match forgot {
+        match raced {
             Ok(versions) => assert_eq!(versions[0].fact.text, was, "round {round}"),
             Err(Error::Conflict(_)) => assert!(!current.forgotten, "round {round}"),
             Err(error) => panic!("round {round}: {error}"),
