@@ -80,13 +80,21 @@ reads on with `session_read`, giving the child's ID, `report: true`, and
 
 Each call returns the next part of the report as `text`, as much as
 fits 16 KiB once JSON escapes it, with `next_after`, `has_more`, and
-`total_bytes`. The read uses the parent's
-own record, so it works alike for a child on this machine, on another,
-or since deleted, and only the session that started the child can make
-it. A report of more than 64 KiB was stored with its middle left out,
-as before; the child's journal alone has all of it. A child is told to
-lead its report with the outcome, decisions, blockers, and
-verification. A report of 8 KiB or less arrives whole.
+`total_bytes`. Only the session that started the child can make this
+read.
+
+The read answers from the parent's own record of the report, so it works
+alike for a child on this machine, on another, or since deleted. A
+report of more than 64 KiB was stored with its middle left out, as
+before, and the line counts that stored copy. When the stored copy is
+long enough to have been cut, the read takes the report from the child's
+journal instead: without loading a child on this machine, and by
+replaying the journal of a child on another machine, once for each
+page. If that journal cannot be read, the page holds the stored copy
+and a `note` that says so.
+
+A child is told to lead its report with the outcome, decisions,
+blockers, and verification. A report of 8 KiB or less arrives whole.
 
 | Status | Meaning |
 | --- | --- |

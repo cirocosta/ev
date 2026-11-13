@@ -767,7 +767,7 @@ fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
             None => None,
         })
         .collect();
-    let update = |id: &str, status: &str, body: &str| json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,64<<10)});
+    let update = |id: &str, status: &str, body: &str| json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,super::REPORT_CAP)});
     let records: Vec<_> = updates
         .iter()
         .map(|(index, status, body)| (&observed[*index].0.id, status, body))

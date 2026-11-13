@@ -24,6 +24,9 @@ const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 /// How long a wait holds a turn before it reports that no child finished;
 /// the model may wait again.
 const WAIT_CAP: Duration = Duration::from_secs(60);
+/// The most of a child's report that its parent stores; a longer one
+/// loses its middle.
+pub(crate) const REPORT_CAP: usize = 64 << 10;
 const NOT_OWNED: &str = "session is not an owned delegation";
 const DELIVERY: &str = "results are delivered automatically at a safe turn boundary";
 const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
@@ -287,7 +290,7 @@ impl Session {
         {
             return;
         }
-        if self.append(&mut owner,"delegation","delegation",json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,64<<10)}),AppendClass::Normal).is_err(){return;}
+        if self.append(&mut owner,"delegation","delegation",json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,REPORT_CAP)}),AppendClass::Normal).is_err(){return;}
         drop(owner);
         self.start_turn();
     }
@@ -393,7 +396,21 @@ pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
     ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
-fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
+impl Manager {
+    /// What the task delegated to the local `child` reported, whole: read
+    /// from the child's journal without loading it. `None` until the task
+    /// ends.
+    pub(crate) fn task_report(&self, child: &str) -> Result<Option<String>> {
+        // copies that share the journal's bytes, decoded after the child's
+        // lock is released.
+        let lines = self.passive(child, |_, lines| lines.to_vec())?;
+        let mut task = task::Task::new(derive(&format!("{child}/task")));
+        task.follow(lines.len(), &lines);
+        Ok(task.outcome.map(|outcome| outcome.text))
+    }
+}
+
+pub(crate) fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
     RemoteHandle {
         machine: machine.into(),
         session: child.into(),

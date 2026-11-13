@@ -1,5 +1,6 @@
 //! Outbound remote supervision uses the same client transport as the viewer.
 use crate::ErrorCode;
+use crate::delegation::task::Task;
 use crate::{Result, SessionError, lock, valid_id};
 use ev_client::Client;
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
@@ -50,6 +51,12 @@ pub trait RemoteChildren: Send + Sync {
         cancel: &AtomicBool,
     ) -> Result<RemoteHandle>;
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value>;
+    /// What the child's delegated task reported, whole, read from the
+    /// child's journal: `None` until the task ends. An observation holds
+    /// at most 64 KiB of it.
+    fn report(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<Option<String>> {
+        Err(peers_unavailable())
+    }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()>;
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
@@ -500,6 +507,36 @@ impl RemoteChildren for RemotePool {
             ));
         }
         self.snapshot(handle)
+    }
+    fn report(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Option<String>> {
+        let client = self.client(handle, cancel)?;
+        let mut task = Task::new(task_id(&handle.session));
+        // replayed from the start rather than kept: an observation caps
+        // the answer so that a followed child costs a bounded amount.
+        let mut after = 0;
+        loop {
+            let (events, complete) = client
+                .child_event_batch(&handle.session, after, CALL_TIMEOUT)
+                .map_err(|error| remote_error(&error))?;
+            check(cancel)?;
+            let before = after;
+            for event in &events {
+                // the live frame that ends a replay has no sequence.
+                let seq = event["seq"].as_u64().unwrap_or_default();
+                if seq > after {
+                    after = seq;
+                    task.event(event);
+                }
+            }
+            if task.outcome.is_some() || complete {
+                return Ok(task.outcome.map(|outcome| outcome.text));
+            }
+            if after == before {
+                return Err(SessionError::unavailable(
+                    "remote child replay is catching up",
+                ));
+            }
+        }
     }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
@@ -1031,6 +1068,41 @@ mod tests {
             client: "parent".into(),
         }
     }
+    #[test]
+    fn a_report_is_read_whole_from_the_remote_journal() {
+        let handle = fixture_handle();
+        let parent = json!({"session":"b".repeat(32),"call":"call","machine":"local-host"});
+        let mut events = awaiting_events(&handle.session, &parent, &task_id(&handle.session));
+        // an observation keeps 64 KiB of an answer; the journal has it all.
+        let answer = "finding é\n".repeat(10_000);
+        assert!(answer.len() > TEXT_LIMIT);
+        let unfinished = stream(events.clone());
+        events.push(event(
+            7,
+            "message",
+            "message",
+            json!({"role":"assistant","text":answer}),
+        ));
+        events.push(event(
+            8,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"error","error":"provider disconnected","usage":{}}),
+        ));
+        let (endpoint, server) = serve(vec![(200, unfinished), (200, stream(events))]);
+        let pool = pool(endpoint);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(pool.report(&handle, &cancel).unwrap(), None);
+        assert_eq!(
+            pool.report(&handle, &cancel).unwrap(),
+            Some(format!("{answer}\n\nprovider disconnected"))
+        );
+        // each read replays the journal from its start.
+        for head in server.join().unwrap() {
+            assert!(head.contains("events?after=0 "), "{head}");
+        }
+    }
+
     #[test]
     fn task_result_survives_later_human_turns_and_approvals() {
         let pool = offline_pool();

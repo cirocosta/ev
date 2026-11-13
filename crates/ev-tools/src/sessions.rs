@@ -68,8 +68,8 @@ pub struct ReadRequest {
     pub target: Target,
     pub after: u64,
     pub limit: usize,
-    /// Read the report the caller stored for this child, from byte
-    /// `after`, rather than the child's records.
+    /// Read what this child of the caller reported, from byte `after`,
+    /// rather than the child's records.
     pub report: bool,
 }
 
@@ -292,8 +292,8 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             READ,
-            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Outside-tree reads follow approvals.sessions.read_outside_tree (default allow; ask requires human approval; deny blocks it). Each record's seq and digest can be shared as evidence with session_send. With report=true, session names a child you started: returns the report you stored for it, 16 KiB from byte offset after, which is how to read past a clipped result.",
-            json!({"session":session,"machine":target,"after":after,"limit":limit,"report":{"type":"boolean","description":"read your stored report of this child from byte offset after, not the child's records"}}),
+            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Outside-tree reads follow approvals.sessions.read_outside_tree (default allow; ask requires human approval; deny blocks it). Each record's seq and digest can be shared as evidence with session_send. With report=true, session names a child you started: returns what it reported, a page from byte offset after, which is how to read past a clipped result.",
+            json!({"session":session,"machine":target,"after":after,"limit":limit,"report":{"type":"boolean","description":"read the report of this child of yours from byte offset after, not the child's records"}}),
             &["session"],
         ),
         spec(
