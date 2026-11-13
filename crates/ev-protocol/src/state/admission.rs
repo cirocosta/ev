@@ -301,7 +301,7 @@ impl State {
             "pause" => Ok(()),
             "start" => {
                 if change.child != crate::child_id(&self.session.id, &change.call)
-                    || !matches!(change.permissions.as_str(), "ask" | "full-access")
+                    || !crate::valid_permissions(&change.permissions)
                     || change.call.is_empty()
                     || change.task.is_empty()
                     || change.status != crate::DELEGATION_STARTING

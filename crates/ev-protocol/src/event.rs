@@ -623,6 +623,16 @@ pub struct Edited {
     pub time: Option<Time>,
 }
 
+/// The permission mode that refuses every call with an effect outside the
+/// session's own journal, and asks no one.
+pub const PERMISSIONS_READ_ONLY: &str = "read-only";
+
+/// Whether `mode` names a permission mode. A session keeps the mode it
+/// starts with.
+pub fn valid_permissions(mode: &str) -> bool {
+    matches!(mode, "ask" | "full-access" | PERMISSIONS_READ_ONLY)
+}
+
 /// Who runs a session's turns, with which model, and how tools are
 /// approved. An empty provider is codex, ev's own loop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
