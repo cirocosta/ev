@@ -40,6 +40,13 @@ const CLAUDE_COMPACTS: &str =
 // stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
 const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
 
+/// How long buffered reasoning text waits before a later delta journals
+/// it. Clients read thinking only from the journal, and each record is a
+/// write and a sync, so one record per provider delta made thinking most
+/// of a journal (`session.thinking` in `make server-perf`). Five records
+/// a second still read as a stream.
+const THINKING_WINDOW: Duration = Duration::from_millis(200);
+
 impl Session {
     pub(crate) fn start_turn(self: &Arc<Self>) {
         let mut owner = lock(&self.inner);
@@ -1422,32 +1429,40 @@ impl Session {
             return Ok(());
         }
         open.flushed = Some(now);
-        let mut start = 0;
-        let result = loop {
-            let Some(open) = owner.thinking.as_ref() else {
-                break Ok(());
-            };
-            let rest = &open.pending[start..];
-            if rest.is_empty() {
-                break Ok(());
-            }
+        let segment = open.segment.clone();
+        let mut text = std::mem::take(&mut open.pending);
+        let mut rest = text.as_str();
+        let mut result = Ok(());
+        while !rest.is_empty() {
             let end = Self::thinking_room(owner, rest);
             if end == 0 {
-                break Ok(());
+                break;
             }
-            let record = json!({"op":"delta","turn":owner.state.turn,"segment":open.segment,"delta":&rest[..end]});
+            let record = json!({"op":"delta","turn":owner.state.turn,"segment":segment,"delta":&rest[..end]});
             if let Err(error) =
                 self.append(owner, "thinking", "thinking", record, AppendClass::Normal)
             {
-                break Err(error);
+                // a record whose write is uncertain is the journal's to repair.
+                if owner.journal.pending() {
+                    rest = &rest[end..];
+                }
+                result = Err(error);
+                break;
             }
-            start += end;
-        };
-        // text that a spent budget or a failed write left behind is dropped,
-        // as the rest of a delta was when each one was a record.
+            rest = &rest[end..];
+        }
+        let left = rest.len();
         if let Some(open) = owner.thinking.as_mut() {
-            open.truncated |= result.is_ok() && start < open.pending.len();
-            open.pending.clear();
+            if result.is_ok() {
+                // a spent budget cut the rest.
+                open.truncated |= left > 0;
+                text.clear();
+            } else {
+                // text from earlier deltas must outlive a failed write: the
+                // segment's end journals what was not written.
+                text.drain(..text.len() - left);
+            }
+            open.pending = text;
         }
         result
     }
@@ -1479,9 +1494,9 @@ impl Session {
             let delta = json!({"op":"delta","turn":turn,"segment":segment,"delta":&tail[..kept]});
             records.push(("thinking", "thinking", delta));
         }
-        let truncated = kept < tail.len()
-            || runtime.is_some_and(|thinking| thinking.truncated)
-            || budget.exhausted();
+        let cut = kept < tail.len();
+        let truncated =
+            cut || runtime.is_some_and(|thinking| thinking.truncated) || budget.exhausted();
         let interrupted = interrupted
             || runtime.is_none()
             || owner
@@ -1492,12 +1507,25 @@ impl Session {
             u64::try_from(thinking.started.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
         records.push(("thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted})));
-        // from here the tail is in the journal or dropped, never both.
+        // from here the tail is in the journal or dropped, never both, and
+        // an end written after this one failed still reports a cut.
         if let Some(thinking) = owner.thinking.as_mut() {
+            thinking.truncated |= cut;
             thinking.pending.clear();
         }
+        let before = owner.state.last_seq;
         // an end must not fail for its text: the tail may use the headroom.
-        self.append_group(owner, records, AppendClass::Finalization)?;
+        if let Err(error) = self.append_group(owner, records, AppendClass::Finalization) {
+            // a tail refused past the headroom is gone.
+            if kept > 0
+                && owner.state.last_seq == before
+                && !owner.journal.pending()
+                && let Some(thinking) = owner.thinking.as_mut()
+            {
+                thinking.truncated = true;
+            }
+            return Err(error);
+        }
         owner.thinking = None;
         Ok(())
     }
@@ -1792,13 +1820,6 @@ fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
         start = expanded;
     }
 }
-
-/// How long reasoning text waits for more before its journal record.
-/// Clients read thinking only from the journal, and each record is a
-/// write and a sync, so one record per provider delta made thinking most
-/// of a journal (`session.thinking` in `make server-perf`). Five records
-/// a second still read as a stream.
-const THINKING_WINDOW: Duration = Duration::from_millis(200);
 
 struct DecisionGate {
     factory: Arc<ev_provider::Factory>,
