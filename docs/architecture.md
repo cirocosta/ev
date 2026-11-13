@@ -150,7 +150,7 @@ is `review`.
 | `turn.start`, `turn.end` | A turn opened; a turn closed with its status and usage |
 | `prompt` | The exact instructions and tool specifications of a turn |
 | `message` | One user, assistant, or tool message |
-| `thinking` | Readable reasoning from the provider, kept out of the conversation |
+| `thinking` | Readable reasoning from the provider, kept out of the conversation: `delta` records with the text of one or more provider deltas, then an `end` record for the segment |
 | `approval`, `decision` | A tool call waits for permission; the answer |
 | `question`, `answer` | An `ask` call waits for the reader; the answer |
 | `compact.attempt`, `compact` | A compaction started or finished; the summary that replaces older messages |
@@ -276,6 +276,13 @@ sequenceDiagram
    (see [Compaction](#compaction)), and calls the provider. Text arrives
    as deltas, which the session sends to subscribers as live `text`
    frames. The complete reply becomes one assistant `message` event.
+   Reasoning has no live frame: subscribers read it from `thinking`
+   records. The session journals the first reasoning delta of a burst at
+   once and buffers the text that follows. It journals the buffer as
+   one record when a delta arrives 200 ms or more after the segment's
+   last record, or when the buffer holds 4096 bytes. The text still
+   buffered when the segment ends is written with the segment's `end`
+   record, in one write. A crash loses only the buffered text.
 6. **Tools.** For each tool call in the reply, `calls` asks the tool for
    its effect. In the `ask` permission mode an effect appends an
    `approval` event and waits for a `decision`; `full-access` skips the
