@@ -1,6 +1,7 @@
 //! A panic in a listener of a real window, under the AppKit callback
 //! that the mouse press comes in through: the process must end in the
-//! function set with `on_callback_panic`, not abort.
+//! function set with `on_callback_panic`, not abort. And a quit asked for
+//! before a panic must leave the process to that function.
 //!
 //! AppKit needs the process's main thread and libtest runs tests on
 //! others, so this test has no harness. It opens a window, which takes a
@@ -34,7 +35,7 @@ mod macos {
     };
     use objc::{msg_send, sel, sel_impl};
 
-    /// Marks the child process, which opens the window.
+    /// Names the case for the child process, which runs the application.
     const CHILD: &str = "EV_GUI_TEST_WINDOW_PANIC";
     /// What `end` exits with.
     const STATUS: i32 = 70;
@@ -95,7 +96,8 @@ mod macos {
         }
     }
 
-    fn child() -> ! {
+    /// A child that panics in the listener of a window, under a press.
+    fn press_child() -> ! {
         ev_gui::on_callback_panic(end);
         Application::new().run(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Fails))
@@ -124,30 +126,62 @@ mod macos {
         unreachable!("the application returned")
     }
 
+    /// A child that asks to quit and then panics. The quit is queued, and
+    /// comes up under the event loop of `end`, where it would end the
+    /// process with AppKit's status before `end` does with its own.
+    fn quit_child() -> ! {
+        ev_gui::on_callback_panic(end);
+        Application::new().run(|cx| {
+            cx.quit();
+            panic!("{MESSAGE}{}", line!());
+        });
+        unreachable!("the application returned")
+    }
+
+    /// Runs the child `case`, checks that its panic went to `end` and that
+    /// the process ended there, and returns its stderr.
+    fn ended(case: &str) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, case)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(STATUS), "{case}: {stderr}");
+
+        // the hook named the line of the panic, then `end` ran, once.
+        let (_, line) = stderr.split_once(MESSAGE).expect(&stderr);
+        let line = line.lines().next().unwrap();
+        let location = format!("panicked at {}:{line}:", file!());
+        assert!(stderr.contains(&location), "{case}: {stderr}");
+        assert_eq!(stderr.matches(ENDED).count(), 1, "{case}: {stderr}");
+        assert!(
+            stderr.find(MESSAGE) < stderr.find(ENDED),
+            "{case}: {stderr}"
+        );
+        stderr
+    }
+
     pub fn main() {
-        if std::env::var_os(CHILD).is_some() {
-            child();
+        match std::env::var(CHILD).as_deref() {
+            Ok("press") => press_child(),
+            Ok("quit") => quit_child(),
+            Ok("quit alone") => Application::new().run(|cx| cx.quit()),
+            _ => {}
         }
         if !std::env::args().any(|arg| arg == "--ignored") {
             println!("callback_panic: ignored, it opens a window; run it with `-- --ignored`");
             return;
         }
-        let output = Command::new(std::env::current_exe().unwrap())
-            .env(CHILD, "1")
-            .output()
+        ended("quit");
+        // with no panic the quit ends the process, as AppKit ends it.
+        let quit = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "quit alone")
+            .status()
             .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(STATUS), "{stderr}");
-
-        // the hook named the listener's line, then `end` ran, once.
-        let (_, line) = stderr.split_once(MESSAGE).expect(&stderr);
-        let line = line.lines().next().unwrap();
-        let location = format!("panicked at {}:{line}:", file!());
-        assert!(stderr.contains(&location), "{stderr}");
-        assert_eq!(stderr.matches(ENDED).count(), 1, "{stderr}");
-        assert!(stderr.find(MESSAGE) < stderr.find(ENDED), "{stderr}");
+        assert_eq!(quit.code(), Some(0));
 
         // the task ran until the panic and not once after it.
+        let stderr = ended("press");
         let (_, ticks) = stderr
             .split_once("ticks before the panic: ")
             .expect(&stderr);
