@@ -2438,22 +2438,93 @@ async fn the_same_proposal_decision_again_answers_the_recorded_one() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     app.sessions.shutdown().unwrap();
 }
+/// The ids of the open memory proposals, as their route lists them.
+async fn open_proposals(app: &App) -> Vec<String> {
+    let response = request(app.clone(), "GET", "/v1/memory/proposals", "").await;
+    let proposals = value(response).await["proposals"].take();
+    let ids = proposals.as_array().unwrap().iter();
+    ids.map(|proposal| proposal["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+/// Adds a fact that the session `owner` keeps, or the machine when
+/// `owner` is empty.
+async fn add_memory_fact(app: &App, owner: &str, text: &str) -> String {
+    let level = if owner.is_empty() {
+        "machine"
+    } else {
+        "session"
+    };
+    let add = json!({"level":level,"scope":owner,"text":text}).to_string();
+    let response = request(app.clone(), "POST", "/v1/memory/facts", &add).await;
+    assert_eq!(response.status(), StatusCode::OK, "{level}");
+    value(response).await["id"].as_str().unwrap().to_owned()
+}
+/// Changes a fact as a person does, through the session that keeps it.
+async fn change_memory_fact(app: &App, owner: &str, fact: &str, mut change: Value) {
+    change["session"] = json!(owner);
+    let route = format!("/v1/memory/facts/{fact}");
+    let response = request(app.clone(), "PATCH", &route, &change.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK, "{owner}");
+}
+/// Proposes to forget a fact that read `text`, as consolidation does.
+fn propose_forget(app: &App, owner: &str, fact: &str, text: &str) -> String {
+    let proposal = ev_store::memory::Proposal {
+        kind: "forget".into(),
+        fact: fact.into(),
+        session: owner.into(),
+        level: if owner.is_empty() {
+            "machine"
+        } else {
+            "session"
+        }
+        .into(),
+        text: text.into(),
+        reason: "no longer true".into(),
+        ..ev_store::memory::Proposal::default()
+    };
+    app.memory.propose(proposal).unwrap().0.id
+}
+#[tokio::test]
+async fn a_proposal_about_an_older_text_leaves_the_list_and_its_notification() {
+    let (root, app) = fixture(true);
+    let session = "f".repeat(32);
+    let create = json!({"id":session,"cwd":root.path()}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let noticed = || {
+        let notification = app.notifications.get("memory/proposals").unwrap();
+        notification.map(|notification| notification.title)
+    };
+    let mut tick = crate::notifications::Tick::default();
+    // a machine fact lives in the store, a session fact in its journal.
+    for owner in ["", session.as_str()] {
+        let was = "Run the checks before pushing";
+        let fact = add_memory_fact(&app, owner, was).await;
+        let stale = propose_forget(&app, owner, &fact, was);
+        tick.proposals(&app).unwrap();
+        assert_eq!(noticed().as_deref(), Some("1 memory proposal"), "{owner}");
+        assert_eq!(open_proposals(&app).await, [stale.as_str()], "{owner}");
+
+        // a person corrects the fact: nobody proposed to forget this text.
+        let change = json!({"text":"Run make check before pushing"});
+        change_memory_fact(&app, owner, &fact, change).await;
+        assert_eq!(open_proposals(&app).await, [""; 0], "{owner}");
+        tick.proposals(&app).unwrap();
+        assert_eq!(noticed(), None, "{owner}");
+        if !owner.is_empty() {
+            // the journal of an unloaded session answers as its state did.
+            let unloaded = app.sessions.unload_idle(std::time::Duration::ZERO);
+            assert_eq!(unloaded, [owner]);
+            assert_eq!(open_proposals(&app).await, [""; 0]);
+        }
+    }
+    app.sessions.shutdown().unwrap();
+}
 #[tokio::test]
 async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
     let (root, app) = fixture(true);
     let session = "f".repeat(32);
     let create = json!({"id":session,"cwd":root.path()}).to_string();
     request(app.clone(), "POST", "/v1/sessions", &create).await;
-    let open = async || {
-        let response = request(app.clone(), "GET", "/v1/memory/proposals", "").await;
-        let ids: Vec<String> = value(response).await["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|proposal| proposal["id"].as_str().unwrap().to_owned())
-            .collect();
-        ids
-    };
     // a machine fact lives in the store, a session fact in its journal.
     for owner in ["", session.as_str()] {
         let level = if owner.is_empty() {
@@ -2462,10 +2533,7 @@ async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
             "session"
         };
         let was = "Run the checks before pushing";
-        let add = json!({"level":level,"scope":owner,"text":was}).to_string();
-        let response = request(app.clone(), "POST", "/v1/memory/facts", &add).await;
-        assert_eq!(response.status(), StatusCode::OK, "{level}");
-        let fact = value(response).await["id"].as_str().unwrap().to_owned();
+        let fact = add_memory_fact(&app, owner, was).await;
         let history = format!("/v1/memory/facts/{fact}/history?session={owner}");
         let versions = async || {
             let response = request(app.clone(), "GET", &history, "").await;
@@ -2474,24 +2542,8 @@ async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
                 .unwrap()
                 .clone()
         };
-        let patch = async |mut change: Value| {
-            change["session"] = json!(owner);
-            let route = format!("/v1/memory/facts/{fact}");
-            let response = request(app.clone(), "PATCH", &route, &change.to_string()).await;
-            assert_eq!(response.status(), StatusCode::OK, "{level}");
-        };
-        let forget = |text: &str| {
-            let proposal = ev_store::memory::Proposal {
-                kind: "forget".into(),
-                fact: fact.clone(),
-                session: owner.into(),
-                level: level.into(),
-                text: text.into(),
-                reason: "no longer true".into(),
-                ..ev_store::memory::Proposal::default()
-            };
-            app.memory.propose(proposal).unwrap().0.id
-        };
+        let patch = async |change: Value| change_memory_fact(&app, owner, &fact, change).await;
+        let forget = |text: &str| propose_forget(&app, owner, &fact, text);
         let accept = async |proposal: &str| {
             let route = format!("/v1/memory/proposals/{proposal}/decision");
             let response = request(app.clone(), "PUT", &route, r#"{"accept":true}"#).await;
@@ -2526,16 +2578,13 @@ async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
             "{level}"
         );
         assert_eq!(versions().await, before, "{level}: the refusal wrote");
-        assert!(open().await.contains(&fresh), "{level}");
+        assert!(open_proposals(&app).await.contains(&fresh), "{level}");
         patch(json!({"pinned":false})).await;
         assert_eq!(accept(&fresh).await.0, StatusCode::OK, "{level}");
         let last = versions().await.pop().unwrap();
         assert_eq!(last["forgotten"], true, "{level}");
-        if owner.is_empty() {
-            // the store sees its own fact, so the outdated proposal has
-            // left the open list without a decision.
-            assert_eq!(open().await, Vec::<String>::new());
-        }
+        // the outdated proposal left the open list without a decision.
+        assert_eq!(open_proposals(&app).await, [""; 0], "{level}");
     }
     app.sessions.shutdown().unwrap();
 }

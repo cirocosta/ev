@@ -178,7 +178,7 @@ impl Tick {
     }
 }
 fn proposals(app: &App) -> Result<(), ServerError> {
-    let proposals = app.memory.proposals()?;
+    let proposals = crate::stores::open_proposals(app)?;
     let newest = proposals.last();
     app.notifications.proposals(
         proposals.len(),

@@ -230,7 +230,12 @@ impl Session {
             "memory",
             json!(version),
             AppendClass::Normal,
-        )
+        )?;
+        // a proposal the store keeps may quote the text this replaced.
+        if let Some(store) = &self.config.memory {
+            store.session_fact_written();
+        }
+        Ok(())
     }
     pub(crate) fn recall(&self, query: &str, fresh: bool) -> Result<()> {
         let Some(store) = &self.config.memory else {
@@ -509,6 +514,29 @@ impl Session {
                 "memory action must be add, update, forget, or search",
             )),
         }
+    }
+}
+impl crate::Manager {
+    /// The text of a session's fact as its journal has it now, read without
+    /// loading the session. `None` when no memory record names the fact.
+    pub fn session_fact_text(&self, session: &str, fact: &str) -> Result<Option<String>> {
+        if let Some(session) = self.loaded(session) {
+            let owner = lock(&session.inner);
+            let fact = owner.state.memory.get(fact);
+            return Ok(fact.map(|fact| text(fact, "text").to_owned()));
+        }
+        self.passive(session, |_, lines| {
+            let mentions = memchr::memmem::Finder::new(fact.as_bytes());
+            lines
+                .iter()
+                .rev()
+                .filter(|line| mentions.find(line).is_some())
+                .map(|line| crate::journal::decode(line))
+                .find(|event| {
+                    text(event, "type") == "memory" && text(&event["memory"], "id") == fact
+                })
+                .map(|event| text(&event["memory"], "text").to_owned())
+        })
     }
 }
 fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionError {
@@ -830,7 +858,7 @@ mod tests {
             let now = format!("echo{round} foxtrot{round} golf{round} hotel{round}");
             let id = add(&was);
             let start = std::sync::Barrier::new(2);
-            let forgot = std::thread::scope(|scope| {
+            let raced = std::thread::scope(|scope| {
                 let racer = scope.spawn(|| {
                     start.wait();
                     forget(&id, &was)
@@ -839,7 +867,7 @@ mod tests {
                 edit(&id, json!({"text":now})).unwrap();
                 racer.join().unwrap()
             });
-            match forgot {
+            match raced {
                 Ok(fact) => assert_eq!(text(&fact, "text"), was, "round {round}"),
                 Err(error) => assert_eq!(error.code, ErrorCode::Conflict, "round {round}"),
             }

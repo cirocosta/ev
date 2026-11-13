@@ -1,4 +1,4 @@
-use super::{Inner, Store, new_id, valid_id};
+use super::{Inner, Ordering, Store, new_id, valid_id};
 use crate::{Error, Result, fs, invalid};
 use chrono::Utc;
 use ev_protocol::Time;
@@ -28,7 +28,8 @@ pub struct Proposal {
 impl Inner {
     /// Whether a proposal still quotes its fact's text. An edit closes an
     /// open proposal: nobody proposed anything about the new text. A
-    /// session keeps its own facts, so the store cannot tell for those.
+    /// session keeps its own facts, so whoever lists proposals compares
+    /// those with the session.
     fn quotes_fact(&self, proposal: &Proposal) -> bool {
         !proposal.session.is_empty()
             || self
@@ -69,7 +70,13 @@ impl Store {
     }
     /// Moves whenever the open proposals may have changed.
     pub fn proposals_version(&self) -> Result<u64> {
-        Ok(self.lock()?.proposed)
+        Ok(self.lock()?.proposed + self.session_writes.load(Ordering::Acquire))
+    }
+    /// A session wrote one of its facts, which may close a proposal that
+    /// quotes the text it replaced. Takes no lock: the session calls this
+    /// while it holds its own.
+    pub fn session_fact_written(&self) {
+        self.session_writes.fetch_add(1, Ordering::AcqRel);
     }
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
         let inner = self.lock()?;
