@@ -4,7 +4,9 @@ the user. Run serially when delegation is
 unavailable or unsuitable. Do not launch parallel agent CLIs as a substitute.
 
 The tool schedules a task in a child session and returns a handle promptly.
-Children outlive this turn. Use session without task to wait; waiting yields to
+Children outlive this turn. Omit task to wait: session names one child, sessions
+several, and neither means every owned child whose result is undelivered. A wait
+returns when any awaited child finishes and names it; waiting yields to
 steering. Use action=stop with session to stop an owned child. Results arrive as
 attributed child messages, not human instructions. Several subagent calls in one
 response run in parallel. The whole task tree shares a default limit of 50 active

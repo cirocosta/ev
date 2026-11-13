@@ -1,6 +1,13 @@
-//! The bound on the report a finished child delivers to its parent.
+//! The `subagent` tool's waits on several children, and the bound on the
+//! report a finished child delivers to its parent.
 use super::*;
 
+fn steer(text: &str) -> Input {
+    Input {
+        mode: "steer".into(),
+        ..input(text)
+    }
+}
 fn child_of(parent: &Session, call: &str) -> String {
     ev_protocol::child_id(&id_of(parent), call)
 }
@@ -20,8 +27,356 @@ fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
         ..Message::default()
     }
 }
+fn hold(script: &Script) {
+    script.release.store(false, Ordering::Release);
+}
+fn release(script: &Script) {
+    script.release.store(true, Ordering::Release);
+}
 fn recorded(session: &Session, found: impl Fn(&Value) -> bool) -> Option<usize> {
     session.events().iter().position(found)
+}
+fn finished(child: &str) -> impl Fn(&Value) -> bool {
+    move |e| e["delegation"]["child"] == child && e["delegation"]["status"] == "done"
+}
+fn answered(call: &'static str) -> impl Fn(&Value) -> bool {
+    move |e| text(&e["message"], "tool_call_id") == call
+}
+
+/// A parent whose turn started the children `fast` and `slow`, both held
+/// before their answer, and now waits on what `arguments` names of them.
+fn waiting_parent(
+    fixture: &Fixture,
+    arguments: impl FnOnce(&str, &str) -> Value,
+) -> (Arc<Session>, String, String) {
+    let parent = fixture.session("waiter", &new_id(), None);
+    let (fast, slow) = (child_of(&parent, "fast"), child_of(&parent, "slow"));
+    hold(&fixture.script("fast"));
+    hold(&fixture.script("slow"));
+    let script = fixture.script("waiter");
+    script.reply(spawn(&fixture.root, &[("fast", ""), ("slow", "")]));
+    script.reply(call("wait", "subagent", arguments(&fast, &slow)));
+    parent.submit("client", input("delegate and wait")).unwrap();
+    wait(|| recorded(&parent, |e| e["message"]["tool_calls"][0]["id"] == "wait").is_some());
+    (parent, fast, slow)
+}
+/// Let the held children finish, and their parent settle.
+fn settle(fixture: &Fixture, parent: &Session) {
+    release(&fixture.script("fast"));
+    release(&fixture.script("slow"));
+    wait(|| {
+        text(&parent.info(), "status") == "idle"
+            && lock(&parent.inner)
+                .state
+                .view
+                .delegations
+                .iter()
+                .all(|d| d.delivered)
+    });
+}
+
+/// The wait returned for `finished`, after it ended and while `running`
+/// had not.
+fn assert_named(parent: &Session, finished_child: &str, running: &str) {
+    wait(|| recorded(parent, answered("wait")).is_some());
+    let result = result_of(parent, "wait");
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(result["facts"]["subagent"]["child"], finished_child);
+    assert_eq!(result["facts"]["subagent"]["status"], "done");
+    let said = text(&result, "text");
+    assert!(
+        said.contains(&format!("subagent {finished_child}: ")) && said.contains("status done"),
+        "{said}"
+    );
+    assert!(
+        said.contains("awaited subagents still running: 1"),
+        "{said}"
+    );
+    assert!(!said.contains(running), "{said}");
+    let returned = recorded(parent, answered("wait")).unwrap();
+    assert!(recorded(parent, finished(finished_child)).unwrap() < returned);
+    assert!(recorded(parent, finished(running)).is_none_or(|at| at > returned));
+    // the result follows at the boundary the wait gave way to.
+    wait(|| {
+        recorded(parent, |e| e["message"]["delegation"] == finished_child)
+            .is_some_and(|at| at > returned)
+    });
+}
+
+#[test]
+fn a_wait_on_two_children_returns_when_the_first_finishes_and_names_it() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) =
+        waiting_parent(&fixture, |fast, slow| json!({"sessions":[fast, slow]}));
+    release(&fixture.script("fast"));
+    assert_named(&parent, &fast, &slow);
+    settle(&fixture, &parent);
+}
+
+#[test]
+fn a_wait_that_names_no_session_covers_every_owned_child() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    release(&fixture.script("slow"));
+    assert_named(&parent, &slow, &fast);
+    settle(&fixture, &parent);
+}
+
+#[test]
+fn session_and_sessions_name_the_awaited_children_together() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(
+        &fixture,
+        |fast, slow| json!({"session":fast,"sessions":[slow]}),
+    );
+    release(&fixture.script("slow"));
+    assert_named(&parent, &slow, &fast);
+    settle(&fixture, &parent);
+}
+
+/// The wait ended with no child finished, and the turn went on.
+fn assert_yielded(parent: &Session, fast: &str, slow: &str) {
+    wait(|| recorded(parent, answered("wait")).is_some());
+    let returned = recorded(parent, answered("wait")).unwrap();
+    for child in [fast, slow] {
+        assert!(recorded(parent, finished(child)).is_none_or(|at| at > returned));
+    }
+    let result = result_of(parent, "wait");
+    assert_eq!(
+        text(&result, "text"),
+        "no awaited subagent has finished; still running: 2"
+    );
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(result["facts"], Value::Null, "{result}");
+}
+
+#[test]
+fn steering_ends_a_wait_on_several_children() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) =
+        waiting_parent(&fixture, |fast, slow| json!({"sessions":[fast, slow]}));
+    parent
+        .submit("client", steer("look at this first"))
+        .unwrap();
+    assert_yielded(&parent, &fast, &slow);
+    settle(&fixture, &parent);
+}
+
+#[test]
+fn mail_ends_a_wait_on_every_owned_child() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    fixture
+        .manager
+        .receive_mail(&mail(&new_id(), "k", &id_of(&parent), "news"))
+        .unwrap();
+    assert_yielded(&parent, &fast, &slow);
+    settle(&fixture, &parent);
+    assert_eq!(lock(&parent.inner).state.pending_mail().count(), 0);
+}
+
+#[test]
+fn an_interrupt_ends_a_wait_on_several_children() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) =
+        waiting_parent(&fixture, |fast, slow| json!({"sessions":[fast, slow]}));
+    parent.interrupt("client", "").unwrap();
+    assert_yielded(&parent, &fast, &slow);
+    wait(|| {
+        kinds(&parent, "turn.end")
+            .first()
+            .is_some_and(|e| e["turn_end"]["status"] == "interrupted")
+    });
+    // an interrupt pauses the delegations until the next input.
+    parent.submit("client", input("go on")).unwrap();
+    settle(&fixture, &parent);
+}
+
+#[test]
+fn a_child_that_finished_before_the_wait_returns_at_once() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("idle", &new_id(), None);
+    // no turn is open, so nothing delivers the result meanwhile.
+    let nothing = delegate(&parent, "none", json!({}));
+    assert!(!nothing.failed);
+    assert_eq!(nothing.text, "no awaited subagent has a result to deliver");
+    let early = id_of(&fixture.child(&parent, "early", "early"));
+    let late = id_of(&fixture.child(&parent, "late", "late"));
+    {
+        let mut owner = lock(&parent.inner);
+        parent
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                json!({"action":"update","child":early,"status":"done","text":"report"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let started = Instant::now();
+    for arguments in [json!({"sessions":[late, early]}), json!({})] {
+        let result = delegate(&parent, "wait", arguments);
+        assert_eq!(
+            result.text,
+            format!(
+                "subagent {early}: results are delivered automatically at a safe turn boundary; status done\nawaited subagents still running: 1"
+            )
+        );
+    }
+    // a wait on one child reads as it did before waits took several.
+    assert_eq!(
+        delegate(&parent, "wait", json!({"session":early})).text,
+        format!(
+            "subagent {early}: results are delivered automatically at a safe turn boundary; status done"
+        )
+    );
+    // each wait would otherwise last up to a minute.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    for (arguments, error) in [
+        (
+            json!({"sessions":[early, "stranger"]}),
+            "session is not an owned delegation",
+        ),
+        (
+            json!({"sessions":early}),
+            "sessions must be a list of session ids",
+        ),
+        (
+            json!({"sessions":[7]}),
+            "sessions must be a list of session ids",
+        ),
+        (
+            json!({"task":"work","sessions":[early]}),
+            "task and session are mutually exclusive",
+        ),
+        (
+            json!({"action":"stop","sessions":[early]}),
+            "action=stop with one session",
+        ),
+        // a launch that lost its task is not a wait on every child.
+        (json!({"model":"late"}), "subagent needs a task"),
+    ] {
+        let result = delegate(&parent, "bad", arguments.clone());
+        assert!(result.failed, "{arguments}");
+        assert!(result.text.contains(error), "{arguments}: {}", result.text);
+    }
+}
+
+#[test]
+fn a_wait_left_open_by_a_restart_says_how_to_wait_again() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("restarted", &new_id(), None);
+    let id = id_of(&parent);
+    let child = id_of(&fixture.child(&parent, "child", "child"));
+    {
+        let mut owner = lock(&parent.inner);
+        let mut append = |kind: &str, field: &str, value: Value| {
+            parent
+                .append(&mut owner, kind, field, value, AppendClass::Normal)
+                .unwrap();
+        };
+        append("turn.start", "turn_start", json!({"id":"turn"}));
+        append(
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"all","name":"subagent","arguments":{}},
+                {"id":"one","name":"subagent","arguments":{"session":child}},
+            ]}),
+        );
+    }
+    fixture.manager.shutdown().unwrap();
+    drop(parent);
+    let manager = Manager::open(config(&fixture.root, fixture.router.clone())).unwrap();
+    let parent = manager.get(&id).unwrap();
+    assert_eq!(
+        text(&result_of(&parent, "all"), "text"),
+        "the turn was interrupted before a result was recorded; its subagents may still run; call subagent without a task to wait for them"
+    );
+    assert_eq!(
+        text(&result_of(&parent, "one"), "text"),
+        format!(
+            "the turn was interrupted before a result was recorded; subagent {child} may still run; call subagent with the same session to wait for it"
+        )
+    );
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn a_wait_names_a_remote_child_that_finishes_first() {
+    let directory = std::env::temp_dir().join(format!("ev-remote-wait-{}", new_id()));
+    fs::create_dir(&directory).unwrap();
+    let router = Arc::new(Router::default());
+    let machines = Arc::new(Machines::default());
+    let open = |name: &'static str| {
+        let root = directory.join(name);
+        fs::create_dir(&root).unwrap();
+        let mut config = config(&root, router.clone());
+        config.machine = Some(Arc::new(move || name.into()));
+        config.remote_children = Some(machines.clone());
+        let manager = Manager::open(config).unwrap();
+        lock(&machines.0).insert(name.into(), manager.clone());
+        manager
+    };
+    let near = open("near");
+    let far = open("far");
+    let script = |model: &str| lock(&router.0).entry(model.into()).or_default().clone();
+    let parent = near
+        .create(
+            &new_id(),
+            directory.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "waiter".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let (remote, local) = (child_of(&parent, "remote"), child_of(&parent, "local"));
+    hold(&script("remote"));
+    hold(&script("local"));
+    script("remote").reply(Message {
+        role: "assistant".into(),
+        text: "built on far".into(),
+        ..Message::default()
+    });
+    script("waiter").reply(spawn(&directory, &[("remote", "far"), ("local", "")]));
+    script("waiter").reply(call(
+        "wait",
+        "subagent",
+        json!({"sessions":[local, remote]}),
+    ));
+    parent.submit("client", input("delegate and wait")).unwrap();
+    wait(|| recorded(&parent, |e| e["message"]["tool_calls"][0]["id"] == "wait").is_some());
+    release(&script("remote"));
+    assert_named(&parent, &remote, &local);
+    assert_eq!(
+        result_of(&parent, "wait")["facts"]["subagent"]["child"],
+        remote
+    );
+    let delivery = recorded(&parent, |e| e["message"]["delegation"] == remote).unwrap();
+    assert_eq!(
+        text(&parent.events()[delivery]["message"], "text"),
+        format!("Subagent {remote} on far (done):\nbuilt on far")
+    );
+    release(&script("local"));
+    wait(|| {
+        text(&parent.info(), "status") == "idle"
+            && lock(&parent.inner)
+                .state
+                .view
+                .delegations
+                .iter()
+                .all(|d| d.delivered)
+    });
+    lock(&machines.0).clear();
+    far.shutdown().unwrap();
+    near.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
