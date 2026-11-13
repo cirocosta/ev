@@ -57,6 +57,7 @@ impl Root {
         self.archive_library = Some(page.clone());
         let events = vec![
             cx.subscribe(&page, |root, _, action: &Action, cx| match action {
+                Action::Close => root.dismiss_page(cx),
                 Action::Open {
                     machine,
                     id,
@@ -118,6 +119,37 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[ev_gui::test]
+    fn library_navigation_preserves_the_saved_sidebar(cx: &mut ev_gui::TestAppContext) {
+        let mut panes = crate::layout::Panes::default();
+        panes.sidebar = 350.;
+        cx.update(|cx| cx.set_global(panes.clone()));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = crate::root::fixture::root(
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            root.show_archive(None, cx);
+            root
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(cx.debug_bounds("main-page").unwrap().left(), ev_gui::px(0.));
+        assert!(cx.debug_bounds("sidebar-toggle").is_none());
+        cx.update(|_, cx| assert_eq!(crate::layout::Panes::of(cx), panes));
+        let back = cx.debug_bounds("archive-back").unwrap();
+        cx.simulate_click(back.center(), ev_gui::Modifiers::default());
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert!(!matches!(root.page, Some(Page::Archive(_))));
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert_eq!(crate::layout::Panes::of(cx), panes);
+        });
+        assert!(cx.debug_bounds("sidebar-toggle").is_some());
+    }
 
     #[ev_gui::test]
     fn archived_owner_keeps_delegated_history_reachable(cx: &mut ev_gui::TestAppContext) {
