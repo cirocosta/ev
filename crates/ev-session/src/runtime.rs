@@ -2200,6 +2200,8 @@ mod compaction_tests {
             spec.description
                 .contains("Search without level reads every level")
         );
+        assert_eq!(properties["reason"]["type"], "string");
+        assert!(spec.description.contains("keeps the rest"));
         assert!(spec.description.contains("direct-only"));
         assert!(spec.description.contains("match the fact's level"));
         for text in [format!("{}a", " ".repeat(301)), "界".repeat(300)] {
