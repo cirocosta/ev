@@ -182,6 +182,8 @@ composer; an existing composer draft stays intact.
 
 The **Plan** section opens the available draft file in the editor, even
 after Plan mode ends or when no progress steps have been recorded. The
+section offers **Recheck** when a draft is unavailable, so a paused goal
+can recover from a failed check without sending a message. The
 viewer does not show a separate accepted-plan reader. Verdicts stay below
 the turns they judged in the conversation, and the timeline stays
 available. The composer keeps its goal color and indicator when the

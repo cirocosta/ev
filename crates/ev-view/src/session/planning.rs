@@ -236,13 +236,37 @@ impl SessionView {
             )
             .into_any_element()
         } else {
+            let owner = view.clone();
             row.debug_selector(|| "inspector-plan-availability".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
                 .child(match self.plan_draft.state {
                     Availability::Unchecked => "Plan draft not checked",
                     Availability::Checking => "Checking Plan draft…",
                     Availability::Missing => "Plan draft not created yet",
                     Availability::Failed => "Plan draft check failed",
                     Availability::Available => unreachable!(),
+                })
+                .when(self.plan_draft.state != Availability::Checking, |row| {
+                    row.child(
+                        clickable("inspector-plan-recheck")
+                            .debug_selector(|| "inspector-plan-recheck".into())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .focusable()
+                            .tab_index(0)
+                            .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
+                            .on_key_down(ev_view_ui::controls::plain_tab_navigation)
+                            .h(px(22.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                            .on_click(move |_, _, cx| owner.update(cx, Self::refresh_plan))
+                            .child("Recheck"),
+                    )
                 })
                 .into_any_element()
         })
@@ -722,7 +746,7 @@ mod tests {
 
     #[ev_gui::test]
     fn inspector_draft_opens_with_keyboard_and_tracks_availability(cx: &mut TestAppContext) {
-        let (client, worker) = fixture(vec![200]);
+        let (client, worker) = fixture(vec![200, 200]);
         let view = cx.new(|cx| {
             let mut v = crate::session::closed_view("machine", "session", cx);
             v.client = client;
@@ -746,7 +770,6 @@ mod tests {
         });
         crate::cards::press(cx, "enter");
         cx.run_until_parked();
-        assert_eq!(worker.join().unwrap(), 1);
         view.read_with(cx, |v, _| {
             assert!(v.files.visible);
         });
@@ -763,7 +786,23 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(cx.debug_bounds("inspector-plan-draft").is_none());
             assert!(cx.debug_bounds("inspector-plan-availability").is_some());
+            assert_eq!(
+                cx.debug_bounds("inspector-plan-recheck").is_some(),
+                state != Availability::Checking,
+                "{state:?} can recover without sending a message"
+            );
         }
+        cx.update(|window, cx| {
+            window.blur();
+            window.focus_next();
+            window.draw(cx).clear();
+        });
+        crate::cards::press(cx, "space");
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap(), 2);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("inspector-plan-draft").is_some());
+        assert!(cx.debug_bounds("inspector-plan-recheck").is_none());
     }
 
     #[ev_gui::test]
