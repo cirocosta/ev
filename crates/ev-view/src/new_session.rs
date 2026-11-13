@@ -541,17 +541,16 @@ impl NewSession {
         .detach();
     }
 
-    fn selection_key(&self, cx: &App) -> Option<String> {
-        if let Some(reference) = self.results(cx).get(self.highlighted) {
-            return Some(match reference {
+    fn choice_keys(&self, cx: &App) -> Vec<String> {
+        self.results(cx)
+            .iter()
+            .map(|reference| match reference {
                 Reference::Project(p) => format!("project:{}", p.id),
                 Reference::Git { repository, .. } => format!("git:{repository}"),
                 _ => reference.token(),
-            });
-        }
-        self.actions(cx)
-            .get(self.highlighted.saturating_sub(self.results(cx).len()))
-            .map(|a| a.label().into())
+            })
+            .chain(self.actions(cx).iter().map(|action| action.label().into()))
+            .collect()
     }
 
     fn set_catalog(
@@ -560,7 +559,7 @@ impl NewSession {
         repositories: Vec<repositories::Repository>,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.selection_key(cx);
+        let previous = self.choice_keys(cx).get(self.highlighted).cloned();
         let repository = self
             .repository_results(cx)
             .get(self.git.highlighted)
@@ -577,13 +576,10 @@ impl NewSession {
             self.repository_changed(cx);
         }
         if was_picking {
-            self.highlighted = (0..self.choice_count(cx))
-                .find(|index| {
-                    let old = std::mem::replace(&mut self.highlighted, *index);
-                    let key = self.selection_key(cx);
-                    self.highlighted = old;
-                    key.is_some() && key == previous
-                })
+            self.highlighted = self
+                .choice_keys(cx)
+                .iter()
+                .position(|key| Some(key) == previous.as_ref())
                 .unwrap_or(usize::MAX);
         }
     }
@@ -2965,17 +2961,37 @@ mod tests {
             let research = project("Research");
             draft.catalog = vec![research.clone()];
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
-            let before = draft.selection_key(cx);
+            let before = draft.choice_keys(cx).get(draft.highlighted).cloned();
             draft.set_catalog(
                 vec![project("Other"), research],
                 vec![recent_repository()],
                 cx,
             );
-            assert_eq!(draft.selection_key(cx), before);
+            assert_eq!(
+                draft.choice_keys(cx).get(draft.highlighted),
+                before.as_ref()
+            );
             draft.set_catalog(vec![project("Other")], vec![], cx);
-            assert!(draft.selection_key(cx).is_none());
+            assert!(draft.choice_keys(cx).get(draft.highlighted).is_none());
             draft.choose(cx);
             assert_eq!(draft.editor.read(cx).mentions(), []);
+
+            let action = ContextAction::Directory.label();
+            draft.highlighted = draft
+                .choice_keys(cx)
+                .iter()
+                .position(|key| key == action)
+                .unwrap();
+            draft.set_catalog(
+                vec![project("Research"), project("Other")],
+                vec![recent_repository()],
+                cx,
+            );
+            draft.choose(cx);
+            assert!(
+                draft.directory.open,
+                "catalog refresh keeps the chosen action"
+            );
         });
     }
 
