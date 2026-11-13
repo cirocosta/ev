@@ -277,6 +277,26 @@ mod tests {
     }
 
     #[test]
+    fn directory_runs_keep_the_filename_ink() {
+        let was_dark = crate::theme::is_dark();
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            let path = PathText::new("./src/file.rs:37").directory_color(crate::theme::faint());
+            let style = TextStyle {
+                color: crate::theme::muted().into(),
+                ..Default::default()
+            };
+            let (runs, count) = path.runs(&style, path.text.len(), path.file);
+            assert_eq!(count, 2);
+            assert_eq!(runs[0].len, "./src/".len());
+            assert_eq!(runs[0].color, crate::theme::faint().into());
+            assert_eq!(runs[1].len, "file.rs:37".len());
+            assert_eq!(runs[1].color, crate::theme::muted().into());
+        }
+        crate::theme::set_dark(was_dark);
+    }
+
+    #[test]
     fn hints_split_into_directory_file_and_line() {
         for (hint, parts) in [
             ("/w/src/a.rs:37", ["/w/src/", "a.rs", ":37"]),

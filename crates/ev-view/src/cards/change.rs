@@ -49,6 +49,11 @@ fn header(
     view: &Entity<SessionView>,
 ) -> Stateful<Div> {
     let toggle = view.clone();
+    let color = if matches!(status, tools::Status::Failed(_)) {
+        theme::danger()
+    } else {
+        theme::muted()
+    };
     call_line(hashed("change", key))
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
         .focusable()
@@ -65,7 +70,7 @@ fn header(
                 .min_w_0()
                 .debug_selector(|| "activity-title".into())
                 .child(
-                    verb_cell(verb(tool), theme::muted(), "activity-action")
+                    verb_cell(verb(tool), color, "activity-action")
                         .mr_1()
                         .text_xs(),
                 )
@@ -73,10 +78,10 @@ fn header(
                     open_button(key, path, line, view)
                         .flex_1()
                         .min_w_0()
-                        .child(file_path(
-                            format!("{}:{line}", tools::hint_in(&tool.call, cwd)),
-                            theme::muted(),
-                        ))
+                        .child(file_path(format!(
+                            "{}:{line}",
+                            tools::hint_in(&tool.call, cwd)
+                        )))
                 })),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))

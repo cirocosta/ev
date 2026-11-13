@@ -116,7 +116,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.call("experiment", json!({"command":"cargo test --lib","hypothesis":"the target stays readable","expected":"all cases pass"}), Some(json!({"text":"Synthetic launch failure","failed":true})));
         }
         2 => {
-            h.say("Program source/value, browser snapshot/raw output, MCP result, desktop request, and session helpers. The experiment changes action-row targets only; expanded bodies keep their existing colors.");
+            h.say("Program source/value, browser snapshot/raw output, MCP result, desktop request, and session helpers. Row targets share muted ink; expanded bodies keep their reading colors.");
             h.call(
                 "codemode",
                 json!({"source":"(let sizes [2 4 7] (sum n sizes n))"}),
@@ -150,7 +150,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.say("## A readable feed\n\nPrimary content uses the text color. Supporting context recedes. **Outcomes remain explicit.**\n\n- Keep labels action-first.\n- Keep targets readable.\n\n```rust\nlet target = palette.text;\n```\n\n| Role | Meaning |\n| --- | --- |\n| Target | What the action concerns |\n| Status | What is known about its outcome |");
             h.push(json!({"type":"thinking","thinking":{"op":"delta","turn":"showcase-turn","segment":"s1","delta":"Synthetic captured reasoning for a visual reference."}}));
             h.push(json!({"type":"thinking","thinking":{"op":"end","turn":"showcase-turn","segment":"s1","duration_ms":3200,"truncated":false,"interrupted":false}}));
-            let plan = json!({"title":"Review feed colors","goal":"One visual vocabulary","steps":[{"text":"Collect representative events","status":"done"},{"text":"Compare current and semantic colors","status":"in_progress"},{"text":"Choose production changes","status":"pending"}]});
+            let plan = json!({"title":"Review feed colors","goal":"One visual vocabulary","steps":[{"text":"Collect representative events","status":"done"},{"text":"Check light and dark appearances","status":"in_progress"},{"text":"Choose production changes","status":"pending"}]});
             h.call(
                 "plan",
                 plan.clone(),
@@ -178,7 +178,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                     h.push(json!({"type":"message","message":{"role":"tool","tool_call_id":id,"text":"Synthetic decision","skipped":!approved}}));
                 }
             }
-            let questions = json!([{"question":"Which target treatment is clearer?","options":[{"title":"Current"},{"title":"Semantic"}]}]);
+            let questions = json!([{"question":"Which task should run next?","options":[{"title":"Review"},{"title":"Test"}]}]);
             h.push(json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"ask","name":"ask","arguments":{"questions":questions}}]}}));
             h.push(json!({"type":"question","question":{"id":"question","call_id":"ask","questions":questions}}));
         }

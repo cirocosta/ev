@@ -14,7 +14,6 @@ use crate::border;
 
 mod browser;
 mod change;
-pub(crate) mod colors;
 pub(crate) mod disclosure;
 mod group_summary;
 mod layer;
@@ -506,7 +505,7 @@ pub fn disclosure(open: bool) -> Svg {
 }
 
 /// The quiet file-location style shared by reads and completed changes.
-fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
+fn file_path(hint: String) -> Div {
     div()
         .flex()
         .min_w_0()
@@ -514,9 +513,9 @@ fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
         .font_family(theme::MONO)
         .font_weight(FontWeight::NORMAL)
         .text_xs()
-        .text_color(colors::target(color))
+        .text_color(theme::muted())
         .debug_selector(|| "file-path".into())
-        .child(PathText::new(hint).directory_color(colors::directory(theme::faint())))
+        .child(PathText::new(hint).directory_color(theme::faint()))
 }
 
 /// What `tool` did, as its row words it. Most verbs are static, so
@@ -527,6 +526,12 @@ fn verb(tool: &ToolCallItem) -> SharedString {
 
 /// A call's verb, at most part of its row.
 fn verb_cell(verb: impl Into<SharedString>, color: ev_gui::Rgba, selector: &'static str) -> Div {
+    // neutral callers share one weight; outcome colors keep their meaning.
+    let color = if color == theme::text() || color == theme::faint() {
+        theme::muted()
+    } else {
+        color
+    };
     div()
         .flex_none()
         .max_w(relative(0.45))
@@ -545,7 +550,7 @@ fn call_text(name: &str, verb: impl Into<SharedString>, hint: String, color: ev_
         .items_center()
         .min_w_0()
         .text_color(color)
-        .child(verb_cell(verb, colors::action(color), "activity-action"));
+        .child(verb_cell(verb, color, "activity-action"));
     if hint.is_empty() {
         return label;
     }
@@ -554,9 +559,9 @@ fn call_text(name: &str, verb: impl Into<SharedString>, hint: String, color: ev_
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_color(colors::target(color));
+        .text_color(theme::muted());
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        file_path(hint, color).ml_1().flex_1()
+        file_path(hint).ml_1().flex_1()
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -588,11 +593,12 @@ fn activity_text(
             .items_center()
             .min_w_0()
             .text_color(color)
-            .child(div().flex_none().mr_1().child(verb(tool)))
+            .child(verb_cell(verb(tool), color, "activity-action").mr_1())
             .child(
                 div()
                     .min_w_0()
                     .truncate()
+                    .text_color(theme::muted())
                     .child(tools::display_hint_in(tool, cwd)),
             )
             .when(tools::ask_count(&tool.call) > 1, |row| {
@@ -613,28 +619,8 @@ fn activity_text(
             .items_center()
             .min_w_0()
             .text_color(color)
-            .child(verb_cell(
-                verb(tool),
-                colors::action(color),
-                "activity-shell-action",
-            ))
-            .child(
-                div()
-                    .ml_2()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::MONO)
-                    .text_xs()
-                    .text_color(colors::target(theme::faint()))
-                    .debug_selector(|| "activity-command-preview".into())
-                    // a call without its own key is shown uncached, never
-                    // cached under an unrelated group key.
-                    .child(key.map_or_else(
-                        || tools::shell_hint(&tool.call).into(),
-                        |key| views.shell_hint(key, &tool.call),
-                    )),
-            )
+            .child(verb_cell(verb(tool), color, "activity-shell-action"))
+            .child(command_preview(tool, key, views))
             .children(host.map(|host| {
                 div()
                     .ml_2()
@@ -642,6 +628,7 @@ fn activity_text(
                     .max_w(relative(0.35))
                     .min_w_0()
                     .truncate()
+                    .text_color(theme::faint())
                     .debug_selector(|| "activity-shell-host".into())
                     .child(format!("on {host}"))
             }));
@@ -655,6 +642,24 @@ fn activity_text(
         tools::display_hint_in(tool, cwd),
         color,
     )
+}
+
+fn command_preview(tool: &ToolCallItem, key: Option<Key>, views: &ToolCache) -> Div {
+    div()
+        .ml_2()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_family(theme::MONO)
+        .text_xs()
+        .text_color(theme::muted())
+        .debug_selector(|| "activity-command-preview".into())
+        // a call without its own key is shown uncached, never
+        // cached under an unrelated group key.
+        .child(key.map_or_else(
+            || tools::shell_hint(&tool.call).into(),
+            |key| views.shell_hint(key, &tool.call),
+        ))
 }
 
 fn agent_label(
@@ -711,7 +716,7 @@ fn agent_label(
                 } else {
                     SharedString::from(verb)
                 },
-                colors::action(color),
+                color,
                 "activity-child-action",
             ))
             .when(!task.trim().is_empty(), |label| {
@@ -722,7 +727,7 @@ fn agent_label(
                         .min_w_0()
                         .flex()
                         .overflow_hidden()
-                        .text_color(color)
+                        .text_color(theme::muted())
                         .debug_selector(|| "activity-child-task".into())
                         .child(path::PathText::plain(
                             task.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -916,6 +921,34 @@ fn coordination(
         .child(output_footer(row, false, show_all))
 }
 
+fn issue_activity_label(tool: &ToolCallItem, label: String, color: ev_gui::Rgba) -> Div {
+    let action_end = verb(tool).len();
+    let chrome_start = label.rfind(" · ").unwrap_or(label.len());
+    let end = label.len();
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(theme::muted())
+        .debug_selector(|| "jira-activity-label".into())
+        .child(ev_gui::StyledText::new(label).with_highlights([
+            (
+                0..action_end,
+                ev_gui::HighlightStyle {
+                    color: Some(color.into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                chrome_start..end,
+                ev_gui::HighlightStyle {
+                    color: Some(theme::faint().into()),
+                    ..Default::default()
+                },
+            ),
+        ]))
+}
+
 pub fn tool(
     row: usize,
     key: Key,
@@ -963,14 +996,7 @@ pub fn tool(
         })
         .child(
             if let Some(label) = tools::mcp::issue_label(&tool.call, result, mcp_preview) {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(color)
-                    .debug_selector(|| "jira-activity-label".into())
-                    .child(label)
-                    .into_any_element()
+                issue_activity_label(tool, label, color).into_any_element()
             } else {
                 let scope = (machine, delegation);
                 activity_label(key, tool, cwd, (color, expanded), scope, views, view)

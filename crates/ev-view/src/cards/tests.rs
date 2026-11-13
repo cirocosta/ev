@@ -269,3 +269,76 @@ fn expanded_command_caps_large_unicode_text() {
     );
     assert_eq!(command_text("  echo ok\n"), "$ echo ok");
 }
+
+// observe the inherited style after layout, rather than the input palette token.
+fn painted_color(cx: &mut ev_gui::VisualTestContext, cell: Div) -> ev_gui::Hsla {
+    let color = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = color.clone();
+    cx.draw(
+        ev_gui::point(px(0.), px(0.)),
+        ev_gui::size(px(600.), px(40.)),
+        |_, _| {
+            div()
+                .text_color(theme::danger())
+                .child(cell.on_children_prepainted(move |_, window, _| {
+                    observed.set(Some(window.text_style().color));
+                }))
+        },
+    );
+    color.get().expect("the cell was laid out")
+}
+
+#[ev_gui::test]
+fn row_words_use_muted_ink_under_an_inherited_failure(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| EditLabel(600., "file.rs".into(), "read_file"));
+    let was_dark = theme::is_dark();
+    for dark in [false, true] {
+        theme::set_dark(dark);
+        for neutral in [theme::text(), theme::faint(), theme::muted()] {
+            assert_eq!(
+                painted_color(cx, verb_cell("Ran", neutral, "test-action")),
+                theme::muted().into(),
+                "neutral verb in dark={dark}"
+            );
+        }
+        for outcome in [
+            theme::danger(),
+            theme::added(),
+            theme::removed(),
+            theme::link(),
+            theme::attention(),
+        ] {
+            assert_eq!(
+                painted_color(cx, verb_cell("Result", outcome, "test-action")),
+                outcome.into()
+            );
+        }
+        assert_eq!(
+            painted_color(cx, file_path("./src/file.rs:1".into())),
+            theme::muted().into(),
+            "failed file target in dark={dark}"
+        );
+    }
+    theme::set_dark(was_dark);
+}
+
+#[ev_gui::test]
+fn shell_and_experiment_previews_use_muted_ink(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| EditLabel(600., "file.rs".into(), "read_file"));
+    let was_dark = theme::is_dark();
+    let views = ToolCache::default();
+    for dark in [false, true] {
+        theme::set_dark(dark);
+        for name in ["shell", "experiment"] {
+            let mut tool = remote("color-test");
+            tool.call.name = name.into();
+            tool.call.arguments = json!({"command": "echo example"});
+            assert_eq!(
+                painted_color(cx, command_preview(&tool, None, &views)),
+                theme::muted().into(),
+                "{name} preview in dark={dark}"
+            );
+        }
+    }
+    theme::set_dark(was_dark);
+}

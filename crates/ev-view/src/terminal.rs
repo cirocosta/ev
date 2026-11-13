@@ -143,7 +143,6 @@ pub(crate) struct Terminal {
     timing: Option<String>,
     metadata: Option<String>,
     experiment: bool,
-    target_color: Option<ev_gui::Rgba>,
     title: String,
     id: String,
     seen: usize,
@@ -170,7 +169,6 @@ impl Terminal {
             timing: None,
             metadata: None,
             experiment: false,
-            target_color: None,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -186,14 +184,6 @@ impl Terminal {
     /// the showcase host resets list measurements after a batch disclosure.
     pub(crate) fn show_output(&mut self, open: bool) {
         self.collapsed = !open;
-    }
-
-    pub(crate) fn set_semantic_colors(&mut self, semantic: bool, cx: &mut Context<Self>) {
-        let color = semantic.then(theme::text);
-        if self.target_color != color {
-            self.target_color = color;
-            cx.notify();
-        }
     }
 
     pub(crate) fn set_metadata(&mut self, metadata: Option<String>, experiment: bool) {
@@ -423,16 +413,13 @@ impl Terminal {
         };
         let title = self.action_title();
         let start = title.len() - self.title.len();
-        let title =
-            ev_gui::StyledText::new(title).with_highlights(self.target_color.map(|color| {
-                (
-                    start..start + self.title.len(),
-                    ev_gui::HighlightStyle {
-                        color: Some(color.into()),
-                        ..Default::default()
-                    },
-                )
-            }));
+        let title = ev_gui::StyledText::new(title).with_highlights([(
+            0..start,
+            ev_gui::HighlightStyle {
+                color: Some(color.into()),
+                ..Default::default()
+            },
+        )]);
         div()
             .id("terminal-header")
             .debug_selector(|| "terminal-header".into())
@@ -488,7 +475,11 @@ impl Terminal {
                             .debug_selector(|| "terminal-status".into())
                             .flex_none()
                             .text_xs()
-                            .text_color(color)
+                            .text_color(if self.tail.exit.is_some_and(|code| code != 0) {
+                                theme::danger()
+                            } else {
+                                theme::faint()
+                            })
                             .child(status)
                     }))
                     .children(self.timing.clone().map(timing)),

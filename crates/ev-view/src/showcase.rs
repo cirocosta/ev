@@ -51,7 +51,6 @@ fn init_menu(cx: &mut App) {
 struct Showcase {
     session: Entity<SessionView>,
     scenario: usize,
-    semantic: bool,
     dark: bool,
     width: u16,
     expanded: bool,
@@ -63,7 +62,6 @@ impl Showcase {
         Self {
             session: cx.new(|cx| SessionView::showcase(&events, cx)),
             scenario: 0,
-            semantic: false,
             dark: theme::is_dark(),
             width: 780,
             expanded: false,
@@ -75,7 +73,6 @@ impl Showcase {
         let events = scenarios::events(index);
         self.session = cx.new(|cx| {
             let mut session = SessionView::showcase(&events, cx);
-            session.showcase_style(self.semantic, cx);
             session.showcase_expand(self.expanded, cx);
             if index >= 7 {
                 session.workbench_mode(true, cx);
@@ -87,8 +84,7 @@ impl Showcase {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         theme::set_dark(self.dark);
-        self.session
-            .update(cx, |session, cx| session.showcase_style(self.semantic, cx));
+        self.session.update(cx, SessionView::showcase_refresh);
         cx.notify();
     }
 }
@@ -101,19 +97,6 @@ impl Render for Showcase {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(
-                cards::button("showcase-colors", false)
-                    .child(if self.semantic {
-                        "Colors: Semantic experiment"
-                    } else {
-                        "Colors: Current"
-                    })
-                    .debug_selector(|| "showcase-colors".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.semantic = !this.semantic;
-                        this.refresh(cx);
-                    })),
-            )
             .child(
                 cards::button("showcase-theme", false)
                     .child(if self.dark {
@@ -168,7 +151,7 @@ impl Render for Showcase {
                             .debug_selector(move || format!("showcase-scenario-{index}"))
                             .child(*name).on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                     }))
-                    .child(div().mt_4().text_xs().text_color(theme::muted()).child("Experiment: neutral actions, primary targets, uniform path color. Status, links and diffs keep their colors."))
+                    .child(div().mt_4().text_xs().text_color(theme::muted()).child("Muted actions and targets, faint directories and chrome. Status, links and diffs keep their colors."))
                     .child(div().mt_3().text_xs().text_color(theme::muted()).child("Coverage: curated feed families, not every protocol event. No media, child replay or live streaming. Goal scenarios include an offline composer.")))
                 .child(div().flex_1().min_w_0().min_h_0().flex().justify_center().px_2()
                     .child(div().w(px(f32::from(self.width))).max_w_full().min_w_0().h_full().flex().flex_col()
@@ -185,7 +168,7 @@ mod tests {
     use ev_gui::TestAppContext;
 
     #[ev_gui::test]
-    fn controls_reuse_the_production_feed_in_both_palettes(cx: &mut TestAppContext) {
+    fn controls_reuse_the_production_feed_in_both_appearances(cx: &mut TestAppContext) {
         cx.set_global(crate::layout::Panes::default());
         let (view, cx) = cx.add_window_view(|_, cx| Showcase::new(cx));
         cx.simulate_resize(size(px(1180.), px(860.)));
@@ -193,11 +176,10 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.select(scenario, cx);
             });
-            for semantic in [false, true, false] {
+            for dark in [false, true, false] {
                 view.update(cx, |view, cx| {
-                    view.semantic = semantic;
-                    view.dark = semantic;
-                    view.width = if semantic { 360 } else { 780 };
+                    view.dark = dark;
+                    view.width = if dark { 360 } else { 780 };
                     view.refresh(cx);
                 });
                 cx.run_until_parked();

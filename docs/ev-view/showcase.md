@@ -53,13 +53,12 @@ edit.
 
 ## Controls
 
-The left column lists the scenarios. Four buttons above the feed change
+The left column lists the scenarios. Three buttons above the feed change
 how the selected scenario draws. Each button's label shows the current
 value.
 
 | Button | Values | Starts at |
 | --- | --- | --- |
-| **Colors** | **Current**, **Semantic experiment** | Current |
 | **Appearance** | **Light**, **Dark** | The window's appearance |
 | **Feed** | **780 px**, **360 px** | 780 px |
 | **Expand tools** / **Collapse tools** | Collapsed, expanded | Collapsed |
@@ -77,14 +76,12 @@ failing test results that a real session opens by default. The row at the
 top of the view stays in place across the switch. You can still open or
 close any single row by clicking it.
 
-**Colors: Semantic experiment** is a showcase-only color trial
-([colors.rs](../../crates/ev-view/src/cards/colors.rs)). It draws action
-verbs in the muted color, and targets and the directory part of paths in
-the text color. Status, link, and diff colors do not change. The normal
-viewer never enables it.
+Feed rows use muted ink for neutral verbs and targets, faint ink for path
+directories and chrome, and outcome colors for failures, links and diffs.
+A failed row keeps its target muted.
 
 Selecting a scenario builds a new view, so the scroll position and any
-rows you opened by hand reset. The four button settings carry over.
+rows you opened by hand reset. The three button settings carry over.
 Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 
 ## Scenarios

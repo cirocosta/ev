@@ -7,14 +7,11 @@ use ev_protocol::{Entry, Event, Item, Transcript};
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Live,
-    Showcase { semantic: bool },
+    Showcase,
 }
 impl Mode {
     pub(super) fn offline(self) -> bool {
-        matches!(self, Self::Showcase { .. })
-    }
-    pub(super) fn semantic(self) -> bool {
-        matches!(self, Self::Showcase { semantic: true })
+        matches!(self, Self::Showcase)
     }
 }
 
@@ -29,7 +26,7 @@ impl SessionView {
             ),
             crate::subagent::Clients::default(),
             ev_gui::Task::ready(()),
-            Mode::Showcase { semantic: false },
+            Mode::Showcase,
             cx,
         );
         view.transcript = Transcript::from_events(events);
@@ -44,10 +41,10 @@ impl SessionView {
         self.panes.transcript()
     }
 
-    pub(crate) fn showcase_style(&mut self, semantic: bool, cx: &mut Context<Self>) {
-        self.showcase = Mode::Showcase { semantic };
+    pub(crate) fn showcase_refresh(&mut self, cx: &mut Context<Self>) {
         // cached row views must pick up color changes without changing their folds.
         let top = self.list.logical_scroll_top();
+        self.terminal_surfaces.showcase_refresh(cx);
         self.relayout(true);
         self.list.scroll_to(top);
         cx.notify();
@@ -128,7 +125,7 @@ mod tests {
                 client,
                 crate::subagent::Clients::default(),
                 ev_gui::Task::ready(()),
-                Mode::Showcase { semantic: false },
+                Mode::Showcase,
                 cx,
             );
             view.transcript = Transcript::from_events(&events);
@@ -159,12 +156,12 @@ mod tests {
                 view.rows.len() != before,
                 "real diff disclosure changes production rows"
             );
-            view.showcase_style(true, cx);
+            view.showcase_refresh(cx);
             assert!(
                 view.folds.calls.contains(&key),
-                "palette switch preserves the disclosure"
+                "appearance refresh preserves the disclosure"
             );
-            view.showcase_style(false, cx);
+            view.showcase_refresh(cx);
             assert!(view.folds.calls.contains(&key));
             view.open_card_file(key, "/synthetic/project/main.rs", 1, cx);
             view.decide("synthetic-approval".into(), true, cx);

@@ -62,12 +62,7 @@ fn header(
                 .min_w_0()
                 .debug_selector(|| "activity-title".into())
                 .child(
-                    verb_cell(
-                        verb(tool),
-                        super::colors::action(theme::text()),
-                        "activity-action",
-                    )
-                    .max_w(ev_gui::relative(0.35)),
+                    verb_cell(verb(tool), color, "activity-action").max_w(ev_gui::relative(0.35)),
                 )
                 .child(
                     control(key, "program-open-source", view, true)
@@ -89,7 +84,7 @@ fn header(
                         .truncate()
                         .font_family(theme::MONO)
                         .text_xs()
-                        .text_color(super::colors::target(color))
+                        .text_color(theme::muted())
                         .child(inline.to_string()),
                 ),
         );
