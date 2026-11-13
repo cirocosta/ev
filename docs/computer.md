@@ -159,10 +159,10 @@ place. The guards below reject a call before any event is posted, with
   target window before it posts the event.
 - `physical_drag` checks the window again at release. If the drop point
   no longer belongs to the verified window, ev cancels the drag by
-  releasing the button at the starting point. The request schema
-  defines `unverified_drop: true` as consent to skip that check for a
-  drag that ends in another window, on macOS only; Linux rejects the
-  field.
+  releasing the button at the starting point. On macOS,
+  `unverified_drop: true` is consent to skip that check: the drop point
+  may then lie outside the window, over another one, and the result
+  carries `unverified_drop: true`. Linux rejects the field.
 - Physical input is refused while a modifier or button is already held;
   on X11, also while any key is held.
 
