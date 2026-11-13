@@ -1141,7 +1141,6 @@ impl SessionView {
             stop: self.composer_stop(cx),
             context: self.context_dock(view, surface_height, cx),
             surface_height,
-            input_height: self.goal_input_height(window),
             draw: self.composer_draw(view),
             closed: self.transcript.state.closed,
             send_disabled: (empty && self.fork_composer.is_none())

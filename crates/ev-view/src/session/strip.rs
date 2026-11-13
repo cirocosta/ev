@@ -132,17 +132,6 @@ impl SessionView {
     /// few frames: each lays out what it has time for and asks for the
     /// next.
     pub(super) fn timeline(&self, view: &Entity<Self>, window: &mut Window) -> Option<AnyElement> {
-        if self.goal_reader_open()
-            || (self
-                .transcript
-                .state
-                .goal
-                .as_ref()
-                .is_some_and(|goal| goal.status != ev_protocol::GOAL_CLEARED)
-                && self.surface_size(window).height < ev_gui::px(600.))
-        {
-            return None;
-        }
         if self.strip.laying_out() {
             self.strip.drop_model();
         }

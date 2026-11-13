@@ -55,6 +55,7 @@ impl SessionView {
         self.plan_draft.active = true;
         self.plan_draft.state = Availability::Checking;
         self.panes.redraw_box(cx);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let request_path = path.clone();
             let request_session = session.clone();
@@ -214,13 +215,46 @@ impl SessionView {
             .into_any_element()
     }
 
+    pub(super) fn inspector_plan(&self, view: &Entity<Self>) -> Option<AnyElement> {
+        let plan = self.transcript.state.planning.as_ref()?;
+        let row = div().min_w_0().text_xs().text_color(theme::muted());
+        Some(if self.plan_draft.state == Availability::Available {
+            let view = view.clone();
+            row.child(
+                clickable("inspector-plan-draft")
+                    .debug_selector(|| "inspector-plan-draft".into())
+                    .focusable()
+                    .tab_index(0)
+                    .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
+                    .on_key_down(ev_view_ui::controls::plain_tab_navigation)
+                    .min_w_0()
+                    .w_full()
+                    .truncate()
+                    .text_color(theme::link())
+                    .on_click(move |_, _, cx| view.update(cx, Self::open_plan))
+                    .child(plan.path.clone()),
+            )
+            .into_any_element()
+        } else {
+            row.debug_selector(|| "inspector-plan-availability".into())
+                .child(match self.plan_draft.state {
+                    Availability::Unchecked => "Plan draft not checked",
+                    Availability::Checking => "Checking Plan draft…",
+                    Availability::Missing => "Plan draft not created yet",
+                    Availability::Failed => "Plan draft check failed",
+                    Availability::Available => unreachable!(),
+                })
+                .into_any_element()
+        })
+    }
+
     pub(super) fn planning_document(&self, view: &Entity<Self>) -> Option<AnyElement> {
         let plan = self.transcript.state.planning.as_ref()?;
-        // the goal header owns accepted-plan access; the draft remains in its menu.
+        // the inspector keeps draft access after accepting a goal.
         if !plan.enabled
             && self
                 .goal_status()
-                .is_some_and(|stand| stand != crate::goal::Stand::Cleared)
+                .is_some_and(|stand| stand != crate::composer::Stand::Cleared)
         {
             return None;
         }
@@ -672,6 +706,64 @@ mod tests {
         assert_eq!(worker.join().unwrap(), 5);
         events(&view, &mut cx, &["session", "planning", "live"]);
         settle(&view, &mut cx, Availability::Failed);
+    }
+
+    struct InspectorDraft(ev_gui::Entity<SessionView>);
+
+    impl ev_gui::Render for InspectorDraft {
+        fn render(
+            &mut self,
+            _: &mut ev_gui::Window,
+            cx: &mut ev_gui::Context<Self>,
+        ) -> impl ev_gui::IntoElement {
+            self.0.read(cx).inspector_plan(&self.0).unwrap()
+        }
+    }
+
+    #[ev_gui::test]
+    fn inspector_draft_opens_with_keyboard_and_tracks_availability(cx: &mut TestAppContext) {
+        let (client, worker) = fixture(vec![200]);
+        let view = cx.new(|cx| {
+            let mut v = crate::session::closed_view("machine", "session", cx);
+            v.client = client;
+            v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                enabled: false,
+                path: ".ev.local/plans/session.md".into(),
+                proposal: None,
+            });
+            v.plan_draft.state = Availability::Available;
+            v
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            InspectorDraft(view.clone())
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.blur();
+            window.focus_next();
+            window.draw(cx).clear();
+        });
+        crate::cards::press(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap(), 1);
+        view.read_with(cx, |v, _| {
+            assert!(v.files.visible);
+        });
+        for state in [
+            Availability::Unchecked,
+            Availability::Checking,
+            Availability::Missing,
+            Availability::Failed,
+        ] {
+            view.update(cx, |v, cx| {
+                v.plan_draft.state = state;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert!(cx.debug_bounds("inspector-plan-draft").is_none());
+            assert!(cx.debug_bounds("inspector-plan-availability").is_some());
+        }
     }
 
     #[ev_gui::test]

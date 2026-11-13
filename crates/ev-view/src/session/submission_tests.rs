@@ -122,26 +122,43 @@ fn make_session(client: Client, cx: &mut ev_gui::Context<SessionView>) -> Sessio
 }
 
 #[ev_gui::test]
-fn header_goal_action_does_not_own_the_composer(cx: &mut TestAppContext) {
-    let (client, worker) = server(200);
-    let (view, cx) = cx.add_window_view(|_, cx| make_session(client, cx));
-    view.update_in(cx, |v, window, cx| {
-        v.goals = GoalSupport::Available;
-        v.set_box("  unrelated draft\n ", cx);
-        v.goal_action("pause", window, cx);
-        assert_eq!(v.box_text(cx), "  unrelated draft\n ");
-    });
-    cx.run_until_parked();
-    let request = worker.join().unwrap();
-    assert_eq!(
-        request.line,
-        "POST /v1/sessions/session/commands HTTP/1.1\r\n"
-    );
-    assert_eq!(request.body, json!({"type":"goal.pause"}));
-    view.read_with(cx, |v, cx| {
-        assert!(v.submitting.is_none());
-        assert_eq!(v.box_text(cx), "  unrelated draft\n ");
-    });
+fn inspector_goal_actions_preserve_drafts_and_send_exact_commands(cx: &mut TestAppContext) {
+    for (selector, status, command) in [
+        ("goal-pause", ev_protocol::GOAL_WORKING, "goal.pause"),
+        ("goal-resume", ev_protocol::GOAL_PAUSED, "goal.resume"),
+        ("goal-clear", ev_protocol::GOAL_VERIFIED, "goal.clear"),
+    ] {
+        let (client, worker) = server(200);
+        let (view, cx) = cx.add_window_view(|_, cx| make_session(client, cx));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(900.)));
+        view.update(cx, |v, cx| {
+            v.transcript.state.goal = Some(ev_protocol::Goal {
+                id: "g".into(),
+                objective: "Scope".into(),
+                status: status.into(),
+                ..Default::default()
+            });
+            v.set_box("  unrelated draft\n ", cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _| v.goals = GoalSupport::Available);
+        let button = cx
+            .debug_bounds(selector)
+            .expect("inspector action is visible");
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
+        cx.run_until_parked();
+        let request = worker.join().expect(selector);
+        assert_eq!(
+            request.line,
+            "POST /v1/sessions/session/commands HTTP/1.1\r\n"
+        );
+        assert_eq!(request.body, json!({"type":command}));
+        view.read_with(cx, |v, cx| {
+            assert!(v.submitting.is_none());
+            assert_eq!(v.box_text(cx), "  unrelated draft\n ");
+        });
+    }
 }
 
 #[test]
@@ -459,7 +476,7 @@ fn header_takeover_does_not_turn_an_unrelated_draft_into_a_command() {
 }
 
 #[test]
-fn switching_header_goal_action_requires_its_own_takeover_confirmation() {
+fn switching_inspector_goal_action_requires_its_own_takeover_confirmation() {
     let mut cx = TestAppContext::single();
     let view = session(&mut cx, crate::bench_client());
     view.update(&mut cx, |v, cx| {
@@ -481,7 +498,7 @@ fn switching_header_goal_action_requires_its_own_takeover_confirmation() {
 }
 
 #[test]
-fn header_confirmation_cannot_confirm_a_composer_goal_action() {
+fn inspector_confirmation_cannot_confirm_a_composer_goal_action() {
     let mut cx = TestAppContext::single();
     let view = session(&mut cx, crate::bench_client());
     view.update(&mut cx, |v, cx| {

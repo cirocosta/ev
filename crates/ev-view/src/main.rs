@@ -31,7 +31,6 @@ mod feed;
 mod flame;
 mod fork_intents;
 mod forms;
-mod goal;
 mod inspector;
 mod instance;
 mod jev;

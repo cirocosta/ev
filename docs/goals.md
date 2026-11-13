@@ -166,7 +166,7 @@ If another client controls the session, the command answers `409`; see
 | `/goal clear` | Clears the goal |
 
 The status line shows `goal STATUS`, for example `goal working`. It does
-not show the reason for a pause; read that in the viewer.
+not show the reason for a pause.
 
 **The terminal client has no `/goal edit`. Any text after `/goal` other
 than `pause`, `resume`, or `clear` is an objective, so `/goal edit fix
@@ -177,11 +177,14 @@ stays.
 ### Viewer
 
 The composer takes the same commands and adds `/goal edit OBJECTIVE`.
-While a goal is not cleared, a goal header above the feed shows its
-state (**Working**, **Jev is checking**, **Paused**, **Verified**), the
-turns used, **Pause** or **Resume**, and a menu with **Verification
-history**, **Edit goal**, and **Clear goal**. [Plan mode](ev-view/planning.md)
-describes the header, and [Composer](ev-view/composer.md) the commands.
+While a goal is not cleared, the inspector's **Goal** section shows its
+state (**Working**, **Jev is checking**, **Paused**, **Verified**), turns
+used, and full objective as Markdown. Active goals offer **Pause** and
+**Edit**; paused goals offer **Resume** and **Edit**. All offer **Clear**.
+The composer keeps its goal color and indicator when the inspector is
+folded or hidden. Verdicts remain below the turns they judged in the feed.
+[Plan mode](ev-view/planning.md) describes these controls, and
+[Composer](ev-view/composer.md) the commands.
 
 ### HTTP API
 
@@ -201,7 +204,7 @@ objective.
 
 ## Every way a goal pauses
 
-A paused goal records one reason. The viewer shows it in the goal reader.
+A paused goal records one reason.
 
 | Reason | Cause |
 | --- | --- |
@@ -281,7 +284,7 @@ raise it, change `budget` in the `decisions` assignment; see
 - [ev decide](decide.md): enabling the Decisions role, and Jev for
   scripts
 - [Plan mode](ev-view/planning.md): plans that run as goals, and the
-  goal header
+  inspector controls
 - [Session commands](http-api-commands.md): the `goal.*` commands
 - [Context](context.md): what the working model sees in each turn
 - Source: [goals.rs](../crates/ev-session/src/goals.rs) for the commands
@@ -290,5 +293,5 @@ raise it, change `budget` in the `decisions` assignment; see
   fold, [audit.rs](../crates/ev-provider/src/audit.rs) for the evidence
   and the verdict,
   [commands.rs](../crates/ev-cli/src/terminal/commands.rs) for the
-  terminal client, and [goal.rs](../crates/ev-view/src/goal.rs) for the
-  viewer's header
+  terminal client, and [inspector.rs](../crates/ev-view/src/inspector.rs)
+  for the viewer's goal controls

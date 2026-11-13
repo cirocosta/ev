@@ -339,7 +339,10 @@ The inspector is the right-hand pane with the details of the selected
 session. Its sections are **Summary**, **Goal**, **Plan**,
 **Instructions**, **Memory**, **Activity**, **Tools**, **Files**,
 **Skills**, and **Linked sessions**. **Set a goal** starts a goal from
-here. A field you edited by hand is marked **Edited** and offers **Reset
+here. An explicit goal shows its state, turn budget, full Markdown
+objective, and Pause or Resume, Edit, and Clear controls. Verified goals
+offer Clear. The Plan section links to the available draft in the editor
+and also retains any recorded progress steps. A field you edited by hand is marked **Edited** and offers **Reset
 to auto**. **Inspect loaded context and prompt** opens the context the
 session loaded.
 

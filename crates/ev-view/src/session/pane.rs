@@ -884,21 +884,16 @@ mod tests {
                     });
                     cx.simulate_resize(ev_gui::size(px(width), px(height)));
                     cx.run_until_parked();
-                    let header = cx.debug_bounds("session-goal-column").unwrap();
+                    assert!(cx.debug_bounds("session-goal-column").is_none());
+                    assert!(cx.debug_bounds("composer-mode-indicator-Goal").is_some());
+                    assert_eq!(cx.debug_bounds("flame-panel").is_some(), timeline);
                     let composer = cx.debug_bounds("session-composer").unwrap();
                     let transcript = cx.debug_bounds("transcript-viewport").unwrap();
-                    assert!(header.size.height <= px(110.), "{header:?}");
+
                     assert!(composer.bottom() <= px(height), "{composer:?}");
                     assert!(
                         transcript.bottom() <= composer.top(),
                         "{transcript:?} {composer:?}"
-                    );
-                    let reserve = if height < 440. { 96. } else { 144. };
-                    assert!(
-                        transcript.size.height >= px(reserve),
-                        "{width}x{height}, timeline={timeline}: {transcript:?}, header={header:?}, composer={composer:?}, text={:?}, surface={:?}",
-                        cx.debug_bounds("composer-text"),
-                        view.read_with(cx, |v, _| v.surface.get())
                     );
                 }
             }
@@ -906,7 +901,28 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn pinned_goal_stays_centered_and_timeline_uses_available_width(cx: &mut TestAppContext) {
+    fn goal_uses_the_ordinary_composer_height_cap(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
+        let mut heights = Vec::new();
+        for goal in [true, false] {
+            view.update(cx, |view, cx| {
+                view.transcript.state.goal = goal.then(|| ev_protocol::Goal {
+                    objective: "Scope".into(),
+                    status: ev_protocol::GOAL_PAUSED.into(),
+                    ..Default::default()
+                });
+                view.set_box(&"A long composer line\n".repeat(40), cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            heights.push(cx.debug_bounds("composer-text").unwrap().size.height);
+        }
+        assert_eq!(heights, [px(220.), px(220.)]);
+    }
+
+    #[ev_gui::test]
+    fn goal_keeps_reading_column_and_timeline_uses_available_width(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |view, cx| {
             view.transcript.state.goal = Some(ev_protocol::Goal::set(
@@ -924,13 +940,149 @@ mod tests {
             cx.run_until_parked();
             assert_reading_column(cx, width - 280.);
             let composer = cx.debug_bounds("session-composer").unwrap();
-            let bounds = cx.debug_bounds("session-goal-column").unwrap();
-            assert_eq!(bounds.left(), composer.left());
-            assert_eq!(bounds.size.width, composer.size.width);
+            assert!(cx.debug_bounds("session-goal-column").is_none());
             let timeline = cx.debug_bounds("flame-panel").unwrap();
             assert_eq!(timeline.center().x, composer.center().x);
             assert_eq!(timeline.size.width, px(width - 280.));
             assert!(timeline.size.width >= composer.size.width);
+        }
+    }
+
+    #[ev_gui::test]
+    fn inspector_owns_goal_states_and_edit_preserves_composer_drafts(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.simulate_resize(ev_gui::size(px(1000.), px(1400.)));
+        for (status, running, pause, resume, edit) in [
+            (ev_protocol::GOAL_WORKING, true, true, false, true),
+            (ev_protocol::GOAL_WORKING, false, true, false, true),
+            (ev_protocol::GOAL_PAUSED, false, false, true, true),
+            (ev_protocol::GOAL_VERIFIED, false, false, false, false),
+        ] {
+            view.update(cx, |view, cx| {
+                view.transcript.state.goal = Some(ev_protocol::Goal {
+                    id: "g".into(),
+                    since: 1,
+                    objective: "# Scope\n\n- **Keep** the final requirement.\n\nFinal paragraph."
+                        .into(),
+                    status: status.into(),
+                    used: u32::MAX,
+                    budget: u32::MAX,
+                    ..Default::default()
+                });
+                view.transcript.state.turn = running.then(|| "t".into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for (action, visible) in [
+                ("goal-pause", pause),
+                ("goal-resume", resume),
+                ("goal-edit", edit),
+                ("goal-clear", true),
+            ] {
+                let bounds = cx.debug_bounds(action);
+                assert_eq!(
+                    bounds.is_some(),
+                    visible,
+                    "{status}, running={running}, {action}"
+                );
+                if let Some(bounds) = bounds {
+                    let inspector = cx.debug_bounds("inspector-details").unwrap();
+                    assert!(
+                        bounds.left() >= inspector.left() && bounds.right() <= inspector.right(),
+                        "{bounds:?} {inspector:?}"
+                    );
+                }
+            }
+            let scope = cx.debug_bounds("inspector-goal-objective").unwrap();
+            assert!(
+                scope.size.height > px(70.),
+                "full Markdown scope is not clamped: {scope:?}"
+            );
+            if edit {
+                let button = cx.debug_bounds("goal-edit").unwrap();
+                view.update(cx, |view, cx| view.set_box("Keep this draft", cx));
+                cx.simulate_click(button.center(), ev_gui::Modifiers::default());
+                view.read_with(cx, |view, cx| {
+                    assert_eq!(view.editor.read(cx).text(), "Keep this draft");
+                });
+                view.update(cx, |view, cx| view.set_box("", cx));
+                cx.simulate_click(button.center(), ev_gui::Modifiers::default());
+                view.read_with(cx, |view, cx| {
+                    assert!(
+                        view.editor
+                            .read(cx)
+                            .text()
+                            .starts_with("/goal edit # Scope")
+                    );
+                });
+                view.update(cx, |view, cx| view.set_box("", cx));
+            }
+        }
+        view.update(cx, |view, cx| {
+            view.transcript.state.goal.as_mut().unwrap().status = ev_protocol::GOAL_CLEARED.into();
+            view.transcript.state.meta.edit(
+                &ev_protocol::MetaChange {
+                    description: Some("Human purpose".into()),
+                    ..Default::default()
+                },
+                "2026-10-19T00:00:00Z".parse().unwrap(),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("inspector-goal-status").is_none());
+        assert!(cx.debug_bounds("goal-clear").is_none());
+        assert!(cx.debug_bounds("inspector-description").is_some());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.description().unwrap().text, "Human purpose");
+        });
+    }
+
+    struct GoalActions(Entity<SessionView>);
+
+    impl Render for GoalActions {
+        fn render(&mut self, _: &mut Window, _: &mut ev_gui::Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .child(crate::inspector::action_button("edit", "Edit", &self.0))
+                .child(crate::inspector::action_button("clear", "Clear", &self.0))
+        }
+    }
+
+    #[ev_gui::test]
+    fn goal_actions_follow_tab_order_and_edit_with_enter_or_space(cx: &mut ev_gui::TestAppContext) {
+        let session = cx.new(|cx| {
+            let mut view = crate::session::closed_view("test", "s", cx);
+            view.transcript.state.goal = Some(ev_protocol::Goal {
+                objective: "Scope".into(),
+                status: ev_protocol::GOAL_WORKING.into(),
+                ..Default::default()
+            });
+            view
+        });
+        let (_, cx) = cx.add_window_view(|_, _| GoalActions(session.clone()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.blur();
+            window.focus_next();
+        });
+        let first = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("tab");
+        let second = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(first, second);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(cx.update(|window, cx| window.focused(cx).unwrap()), first);
+        for key in ["enter", "space"] {
+            cx.update(|window, cx| {
+                session.update(cx, |v, cx| v.set_box("", cx));
+                window.blur();
+                window.focus_next();
+                window.draw(cx).clear();
+            });
+            crate::cards::press(cx, key);
+            session.read_with(cx, |v, cx| {
+                assert_eq!(v.editor.read(cx).text(), "/goal edit Scope");
+            });
         }
     }
 

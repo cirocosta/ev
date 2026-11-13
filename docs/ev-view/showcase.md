@@ -102,9 +102,10 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 The turn stays open in **Lifecycle**, **Approvals**, and **Large goal**;
 the others end their turn.
 
-The three goal scenarios draw the whole session view in its column
-presentation, because the goal line sits above the transcript pane. The
-other scenarios draw only the transcript pane.
+The three goal scenarios draw the whole session view, including the
+inspector's Goal section and the composer. At the compact width the
+inspector stays visible beside the conversation. The other scenarios draw
+only the transcript pane.
 
 The catalog is a curated reference, not every event type or combination.
 It has no images, no inline child-session replay, no live text streaming,

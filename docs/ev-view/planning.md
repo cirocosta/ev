@@ -172,30 +172,27 @@ Decisions role has an hourly budget; when it is spent, the goal pauses
 with `The completion auditor is disabled or its hourly budget is
 exhausted`.
 
-A goal header sits above the feed while the goal is not cleared:
+The inspector's **Goal** section shows **Working**, **Jev is checking**,
+**Paused**, or **Verified**, followed by **Turn N of M** and the full
+objective as Markdown. Active goals offer **Pause** and **Edit**; paused
+goals offer **Resume** and **Edit**. Resuming does not reset the turns used.
+A verified goal offers **Clear**, which is also available for active and
+paused goals. Editing first puts `/goal edit OBJECTIVE` in an empty
+composer; an existing composer draft stays intact.
 
-- Its state: **Working**, **Jev is checking**, **Paused**, or
-  **Verified**, and, when the pane is large enough, **Turn N of M** for
-  turns used against the budget.
-- **Pause** or **Resume**. Resuming does not reset the turns used.
-- **View accepted plan** opens a read-only copy of the plan exactly as
-  you accepted it. For a goal set directly with `/goal`, the button reads
-  **View goal**.
-- The **...** menu: **Verification history**, **View current goal**,
-  **Open plan draft** (the editable file, for a goal that came from a
-  plan), **Edit goal** (while the goal is active or paused), and
-  **Clear goal**.
-
-The reader that these open replaces the feed until you click **Back to
-conversation** or press Esc. **Scope changed** appears in the header when
-the goal was edited and no longer equals the accepted plan.
+The **Plan** section opens the available draft file in the editor, even
+after Plan mode ends or when no progress steps have been recorded. The
+viewer does not show a separate accepted-plan reader. Verdicts stay below
+the turns they judged in the conversation, and the timeline stays
+available. The composer keeps its goal color and indicator when the
+inspector is folded or hidden.
 
 The viewer has no control for the turn budget. To raise it, send a
 `goal.edit` command with a `budget`; see
 [Session commands](../http-api-commands.md).
 
 A goal does not need Plan mode. `/goal <objective>` in the composer
-starts one directly, with the same judge, budget, and header.
+starts one directly, with the same judge, budget, and Goal section.
 [Goals](../goals.md) covers goals on their own: what the judge sees, the
 turn budget, and every way a goal pauses.
 
@@ -234,9 +231,8 @@ or cleared.
   instructions the model receives.
 - [session/planning.rs](../../crates/ev-view/src/session/planning.rs)
   (ev-view): the Plan line, the recheck, and the implement request.
-- [goal.rs](../../crates/ev-view/src/goal.rs),
-  [judging.rs](../../crates/ev-view/src/session/judging.rs), and
-  [goal_details.rs](../../crates/ev-view/src/session/goal_details.rs):
-  the goal header, its actions, and the read-only reader.
+- [inspector.rs](../../crates/ev-view/src/inspector.rs) and
+  [judging.rs](../../crates/ev-view/src/session/judging.rs):
+  the goal controls and verdicts in the feed.
 - The Decisions role resolves to the judge in `ev-provider`; start from
   `goals_available` in [goals.rs](../../crates/ev-session/src/goals.rs).

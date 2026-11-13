@@ -288,7 +288,7 @@ pub struct SessionView {
     changing: changing::Changing,
     files: files::Files,
     prompt_inspector: Option<prompts::Inspector>,
-    goal_details: goal_details::Details,
+    goal_markdown: inspector::GoalMarkdown,
     exploring: exploring::Explorer,
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
@@ -572,7 +572,7 @@ impl SessionView {
             changing: changing::Changing::new(cx),
             files: files::Files::default(),
             prompt_inspector: None,
-            goal_details: goal_details::Details::default(),
+            goal_markdown: inspector::GoalMarkdown::default(),
             exploring: exploring::Explorer::new(cx),
             attaching: attaching::Attaching::new(cx),
             diagram_preview: None,
@@ -643,7 +643,10 @@ impl SessionView {
             let body = self.explorer_body(view);
             return Some(self.inspector_shell(body, view, width));
         }
+        let voice = self.voice_line(cx);
+        let plan_draft = self.inspector_plan(view);
         let details = inspector::Details {
+            plan_draft,
             transcript: &self.transcript,
             summary: &self.summary,
             status: &self.state_line(),
@@ -662,7 +665,10 @@ impl SessionView {
             open_tools: &self.open_tools,
             closed: &self.closed_sections,
             memory: self.memory.as_ref().map(|(panel, _)| panel),
-            voice: self.voice_line(cx),
+            voice,
+            goal_blocks: self
+                .goal_markdown
+                .blocks(self.transcript.state.goal.as_ref()),
         };
         let body = inspector::render(details, view);
         Some(self.inspector_shell(body, view, width))
@@ -686,7 +692,6 @@ impl SessionView {
 
     fn render_traced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view: Entity<Self> = cx.entity();
-        self.sync_goal_reader(window, cx);
         self.prepare_search(window, cx);
         let conversation = self.conversation_in_front();
         if self.presentation.focus == pane::Focus::Session
@@ -714,16 +719,11 @@ impl SessionView {
                 .unwrap_or_else(|| self.panes.transcript())
         } else if self.changing.open {
             self.render_changes(&view)
-        } else if let Some(reader) = self.render_goal_reader(&view) {
-            reader
         } else {
             self.panes.transcript()
         };
         let composer = ((conversation || self.commenting()) && self.draft.is_none())
             .then(|| self.panes.composer(window, cx, self.surface_size(window)));
-        let goal = conversation
-            .then(|| self.goal_line(&view, window))
-            .flatten();
         let body = div()
             .debug_selector(|| "session-body".into())
             .flex()
@@ -737,7 +737,6 @@ impl SessionView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .children(goal)
             .children(strip)
             .child(transcript)
             .into_any_element();
@@ -746,8 +745,7 @@ impl SessionView {
             None => body.child(feed).children(composer),
         };
         let preview = self.preview_overlay(window, &view, cx);
-        let surface = Self::session_actions(div().flex().size_full(), cx)
-            .capture_key_down(cx.listener(Self::goal_reader_key));
+        let surface = Self::session_actions(div().flex().size_full(), cx);
         timeline::interactions(surface, cx)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 if !view.composer_hidden() {
@@ -823,7 +821,6 @@ mod following;
 pub(crate) use following::PREFOLD_FROM;
 mod fork_composer;
 mod forking;
-mod goal_details;
 pub(crate) mod initial;
 mod judging;
 pub(crate) mod labelling;

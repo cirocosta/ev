@@ -1,7 +1,7 @@
 //! Slash commands of the message box: what `/` and the text after it
 //! suggest, as a cheap filter over a short list.
 
-use crate::goal::Stand;
+use crate::composer::Stand;
 use crate::session::Here;
 
 /// A command the message box runs instead of sending.

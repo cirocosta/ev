@@ -214,7 +214,7 @@ pub const CASES: &[Case] = &[
     // to show its thumbnail.
     Case::new("images.tool_scroll", 8_333, images_tool_scroll),
     // a goal's audit arriving over the long session: the fold moves the
-    // goal on, the turn's end shows Jev, and the goal line draws.
+    // goal on, and the turn's end shows Jev.
     Case::new("goal.audit", 8_333, goal_audit),
 ];
 
