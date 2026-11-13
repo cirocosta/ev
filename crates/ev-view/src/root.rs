@@ -174,6 +174,8 @@ pub struct Root {
     file_tabs: HashMap<Key, crate::session::FileTab>,
     /// Live terminals, by the id their tab carries.
     terminals: HashMap<String, ev_gui::Entity<ev_view_terminal::Terminal>>,
+    /// Hidden while closing, but retained in recovery until the server answers.
+    closing_terminals: HashSet<(Key, String)>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
@@ -492,6 +494,7 @@ impl Root {
             session_events: HashMap::new(),
             file_tabs: HashMap::new(),
             terminals: HashMap::new(),
+            closing_terminals: HashSet::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
             workbench_scroll: ev_gui::ScrollHandle::new(),

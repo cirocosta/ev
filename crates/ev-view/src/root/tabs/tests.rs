@@ -887,7 +887,7 @@ fn signal_exit_keeps_terminal_open() {
 }
 
 #[test]
-fn closing_terminal_removes_the_tab_before_the_server_answers() {
+fn closing_terminal_is_immediate_but_failure_keeps_retry_identity() {
     let mut cx = TestAppContext::single();
     let root = tabs_root(&mut cx, 5..6);
     root.update(&mut cx, |root, cx| {
@@ -907,18 +907,171 @@ fn closing_terminal_removes_the_tab_before_the_server_answers() {
             root.composer_focus.is_some(),
             "keyboard focus returns to the composer without a round trip"
         );
+        let saved = root.saved_workbench();
+        assert!(saved.contains(&surface), "quit must retain the pending ID");
+        let restored: crate::root::workbench::Workbench =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(restored.contains(&surface));
+        assert_eq!(saved.focused, root.workbench.focused);
+        assert_eq!(
+            root.composer_focus,
+            root.session.as_ref().map(ev_gui::Entity::entity_id)
+        );
     });
     cx.run_until_parked();
-    root.update(&mut cx, |root, _cx| {
+    root.update(&mut cx, |root, cx| {
         let key = ("mac".into(), format!("{:032x}", 5));
         let surface = Surface::Terminal {
             owner: key.clone(),
             id: "b".repeat(32),
         };
         assert!(
-            !root.workbench.contains(&surface),
-            "a failed request must not resurrect the tab"
+            root.workbench.contains(&surface),
+            "a failed request restores a background tab for retry"
         );
         assert_eq!(root.workbench.focused, Some(Surface::Session(key)));
+        assert!(root.closing_terminals.is_empty());
+        assert!(root.inbox.read(cx).all().any(|(_, report)| {
+            report.title == "Terminal close uncertain" && report.detail.contains("again to retry")
+        }));
     });
+}
+
+fn terminal_close_server(
+    statuses: Vec<u16>,
+) -> (
+    ev_client::Client,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<String>>,
+) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = ev_client::Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "viewer",
+    );
+    let (release, gate) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut requests = Vec::new();
+        for status in statuses {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            requests.push(request.trim().to_string());
+            loop {
+                let mut header = String::new();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Synthetic\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (client, release, worker)
+}
+
+#[test]
+fn terminal_close_retries_only_transient_failures_and_preserves_navigation() {
+    for (statuses, cancelled) in [
+        (vec![200], false),
+        (vec![503, 200], false),
+        (vec![403], false),
+        (vec![503, 503], false),
+        (vec![503, 503], true),
+    ] {
+        let failed = *statuses.last().unwrap() != 200 && !cancelled;
+        let attempts = statuses.len();
+        let (client, release, worker) = terminal_close_server(statuses);
+        let mut cx = TestAppContext::single();
+        let root = tabs_root(&mut cx, 5..8);
+        let owner = ("mac".into(), format!("{:032x}", 5));
+        let other = ("mac".into(), format!("{:032x}", 6));
+        let id = "b".repeat(32);
+        let surface = Surface::Terminal {
+            owner: owner.clone(),
+            id: id.clone(),
+        };
+        let pane = cx.new(|cx| {
+            ev_view_terminal::Terminal::remote(
+                cx,
+                ev_view_terminal::Origin {
+                    session_machine: "mac".into(),
+                    directory: "/synthetic".into(),
+                },
+                ev_view_terminal::screen::Size { cols: 80, rows: 24 },
+                ev_view_terminal::Metrics::default(),
+            )
+        });
+        root.update(&mut cx, |root, cx| {
+            root.select_tab(&other, cx);
+            root.select_tab(&owner, cx);
+            root.workbench.open_terminal(&owner, id.clone());
+            root.terminals.insert(id.clone(), pane.clone());
+            root.activate_surface(&surface, cx);
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.close_surface(&surface, cx);
+            root.close_surface(&surface, cx);
+            assert!(!root.workbench.contains(&surface));
+            assert!(matches!(root.workbench.focused, Some(Surface::Session(_))));
+            assert!(!root.terminals.contains_key(&id));
+            root.select_tab(&other, cx);
+            if cancelled {
+                // owner archive/deletion has already made recovery obsolete.
+                root.closing_terminals.clear();
+            }
+        });
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(
+            requests,
+            vec![format!("DELETE /v1/terminals/{id} HTTP/1.1"); attempts]
+        );
+        root.update(&mut cx, |root, cx| {
+            assert!(root.closing_terminals.is_empty());
+            assert_eq!(root.workbench.contains(&surface), failed);
+            assert_eq!(
+                root.terminals.get(&id).map(ev_gui::Entity::entity_id),
+                failed.then(|| pane.entity_id())
+            );
+            assert_eq!(root.saved_workbench().contains(&surface), failed);
+            assert_eq!(
+                root.workbench.focused,
+                Some(Surface::Session(other.clone()))
+            );
+            assert_eq!(
+                root.composer_focus,
+                root.session.as_ref().map(ev_gui::Entity::entity_id)
+            );
+            assert_eq!(
+                root.inbox
+                    .read(cx)
+                    .all()
+                    .any(|(_, report)| report.title == "Terminal close uncertain"),
+                failed
+            );
+        });
+    }
 }

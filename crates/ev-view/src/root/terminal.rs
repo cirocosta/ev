@@ -261,6 +261,13 @@ impl Root {
             owner: owner.clone(),
             id: id.clone(),
         };
+        let identity = (owner.clone(), id.clone());
+        if !self.closing_terminals.insert(identity.clone()) {
+            return;
+        }
+        // keep its connection alive until deletion settles; failure can restore
+        // the same pane without creating another shell or changing focus.
+        let terminal = self.terminals.get(&id).cloned();
         // The tab goes first and the request follows. Nothing the reader sees
         // waits on the server's answer, and that answer can take a while: the
         // server joins the shell's owner thread before replying, which runs the
@@ -273,22 +280,31 @@ impl Root {
                 .spawn(async move {
                     match client.close_terminal(&close_id) {
                         // deleting a terminal is idempotent, so one retry covers
-                        // a dropped connection or a refused request
+                        // a dropped connection or a transient server failure
                         Err(error) if error.transient() => client.close_terminal(&close_id),
                         other => other,
                     }
                 })
                 .await;
-            if let Err(error) = result {
-                let _ = root.update(cx, |root, cx| {
+            let _ = root.update(cx, |root, cx| {
+                // archiving or deleting the owner cancels recovery too.
+                if !root.closing_terminals.remove(&identity) {
+                    return;
+                }
+                if let Err(error) = result {
+                    root.workbench.ensure(&surface);
+                    if let Some(terminal) = terminal {
+                        root.terminals.insert(id.clone(), terminal);
+                    }
                     root.report(
                         "failed",
-                        "Terminal closed locally",
-                        format!("{id}: {error}; the server may still hold this terminal."),
+                        "Terminal close uncertain",
+                        format!("{id}: {error}; the tab was restored in the background. Close it again to retry."),
                         cx,
                     );
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

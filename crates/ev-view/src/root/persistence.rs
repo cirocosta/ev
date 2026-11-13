@@ -290,6 +290,20 @@ impl Root {
         }));
     }
 
+    /// An uncertain close must remain recoverable even if the viewer quits.
+    pub(super) fn saved_workbench(&self) -> Workbench {
+        let mut saved = self.workbench.session_projection();
+        let mut closing: Vec<_> = self.closing_terminals.iter().collect();
+        closing.sort_unstable();
+        for (owner, id) in closing {
+            saved.ensure(super::workbench::Surface::Terminal {
+                owner: owner.clone(),
+                id: id.clone(),
+            });
+        }
+        saved
+    }
+
     pub(super) fn save_workbench(&mut self, cx: &mut Context<Self>) {
         if matches!(self.persistence.status, Status::Unavailable) {
             return;
@@ -311,7 +325,7 @@ impl Root {
             self.persistence.captures += 1;
         }
         let mut state = Snapshot {
-            workbench: self.workbench.session_projection(),
+            workbench: self.saved_workbench(),
             surfaces: Vec::new(),
         };
         let mut drafts = BTreeMap::new();

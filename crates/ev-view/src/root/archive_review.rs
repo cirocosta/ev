@@ -410,6 +410,8 @@ impl Root {
     }
 
     fn close_archived_tabs(&mut self, completed: &[Key], cx: &mut Context<Self>) {
+        self.closing_terminals
+            .retain(|(owner, _)| !completed.contains(owner));
         let closes_selection = self
             .selected
             .as_ref()

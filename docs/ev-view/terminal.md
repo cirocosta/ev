@@ -74,10 +74,15 @@ terminal.
 The tab's title is the title the running program sets, or the name of the
 start directory.
 
-Closing the tab ends the shell. The server signals the shell's process
+Closing removes the tab immediately and ends the shell in the background.
+The server signals the shell's process
 group and the foreground process group with `SIGHUP`, then `SIGTERM`, then
-`SIGKILL`. If the close request fails, the viewer reports `Terminal close
-uncertain` and keeps the tab; close it again to retry.
+`SIGKILL`. The viewer retries one transient failure. If closing still fails,
+it reports `Terminal close uncertain` and restores the tab in the background
+without moving keyboard focus; close it again to retry the same terminal ID.
+Until the server answers, that ID stays in the saved workbench. Quitting
+during an uncertain close can therefore restore the tab on restart, even if
+the shell has since ended. Restoration never starts a replacement shell.
 
 ## Keys, selection, and scrolling
 
