@@ -647,6 +647,10 @@ pub struct Input {
     pub resume: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
+    /// Asks for one compaction of the conversation and no model answer;
+    /// see [`Input::check_compact`] for the shape it requires.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -2431,6 +2435,26 @@ pub const MAX_INPUT_TEXT: usize = 1 << 20;
 pub const IMPLEMENT_PLAN_TEXT: &str = "Implement the saved plan.";
 
 impl Input {
+    /// A compaction request is queued and carries nothing else: its turn
+    /// sends no message, so text or metadata would be lost.
+    pub fn check_compact(&self) -> Result<(), String> {
+        if !self.compact {
+            return Ok(());
+        }
+        if self.mode != QUEUE
+            || !self.text.is_empty()
+            || self.resume.is_some()
+            || self.implementation.is_some()
+            || self.review.is_some()
+            || self.voice.is_some()
+            || !self.attachments.is_empty()
+        {
+            return Err(
+                "a compaction request requires queue mode, no text, and no other metadata".into(),
+            );
+        }
+        Ok(())
+    }
     pub fn check_implementation(&self) -> Result<(), String> {
         let Some(plan) = &self.implementation else {
             return Ok(());
