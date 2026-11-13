@@ -348,6 +348,10 @@ pub enum Note {
         /// The id of the input that will not run.
         input: String,
     },
+    /// The reader asked for a compaction, and this turn carries it out.
+    CompactRequested {
+        time: Time,
+    },
     Compact {
         time: Time,
         summary: String,
@@ -537,17 +541,25 @@ impl Transcript {
         }
     }
 
-    /// The text of the input `e` discards, read before the fold forgets
-    /// it; `None` when no note is due. A compaction request its turn
-    /// retires has none: the compaction's own notes say what happened.
-    fn discarded_text(&self, e: &Event) -> Option<String> {
+    /// The note for the input `e` discards, read before the fold forgets
+    /// it; `None` when `e` is no discard.
+    fn discard_note(&self, e: &Event) -> Option<Note> {
         let d = e.discard.as_ref()?;
-        match self.state.queue().iter().find(|i| i.id == d.input) {
-            Some(input) if input.compact && d.reason == crate::COMPACT_REQUESTED => None,
-            Some(input) if input.compact => Some(crate::COMPACT_LABEL.into()),
-            Some(input) => Some(input.text.clone()),
-            None => Some(String::new()),
+        let input = self.state.queue().iter().find(|i| i.id == d.input);
+        if input.is_some_and(|i| i.compact) && d.reason == crate::COMPACT_REQUESTED {
+            return Some(Note::CompactRequested { time: e.time });
         }
+        let text = match input {
+            Some(input) if input.compact => crate::COMPACT_LABEL.into(),
+            Some(input) => input.text.clone(),
+            None => String::new(),
+        };
+        Some(Note::Discard {
+            time: e.time,
+            text,
+            reason: d.reason.clone(),
+            input: d.input.clone(),
+        })
     }
 
     /// Adds all of the event but the payload [`Rest`] names, which the
@@ -558,7 +570,7 @@ impl Transcript {
             return Rest::Nothing;
         }
         // the discarded input leaves the queue when it is applied.
-        let discarded = self.discarded_text(e);
+        let discarded = self.discard_note(e);
         let mode = modes::Before::capture(&self.state, e);
         if let Err(err) = self.state.apply_with(e, moved) {
             // step over an event that the fold refused, so the rest still
@@ -636,13 +648,8 @@ impl Transcript {
             TYPE_TURN_END => return Rest::TurnEnd,
             TYPE_DISCARD => {
                 // the fold refuses a discard without its payload.
-                if let (Some(d), Some(text)) = (&e.discard, discarded) {
-                    self.note(Note::Discard {
-                        time: e.time,
-                        text,
-                        reason: d.reason.clone(),
-                        input: d.input.clone(),
-                    });
+                if let Some(note) = discarded {
+                    self.note(note);
                 }
             }
             TYPE_COMPACT => {

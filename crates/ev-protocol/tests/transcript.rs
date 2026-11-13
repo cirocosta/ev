@@ -1168,7 +1168,7 @@ fn turn_model_is_historical_and_does_not_follow_later_settings() {
 }
 
 #[test]
-fn a_compaction_request_shows_its_compaction_not_a_discard() {
+fn a_compaction_request_opens_its_turn_instead_of_a_discard() {
     let t = Transcript::from_events(&events(&[
         r#"{"seq":1,"time":"2026-10-18T12:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
         r#"{"seq":2,"time":"2026-10-18T12:00:00Z","type":"input","input":{"id":"c","mode":"queue","compact":true}}"#,
@@ -1190,16 +1190,12 @@ fn a_compaction_request_shows_its_compaction_not_a_discard() {
             _ => None,
         }))
         .collect();
+    // the request opens the turn, then the compaction it asked for.
     assert!(
-        notes
-            .iter()
-            .any(|note| matches!(note, Note::Compact { .. })),
-        "{notes:?}"
-    );
-    assert!(
-        !notes
-            .iter()
-            .any(|note| matches!(note, Note::Discard { .. })),
+        matches!(
+            notes[..],
+            [Note::CompactRequested { .. }, Note::Compact { .. }]
+        ),
         "{notes:?}"
     );
     assert_eq!(t.state.queue(), []);

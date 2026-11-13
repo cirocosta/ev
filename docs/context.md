@@ -298,8 +298,8 @@ refuses `/compact`.
 While it runs, the session's activity is `compacting`, and the viewer
 shows the row **Compacting earlier messages for the model**. When it
 finishes, the feed keeps the note **Earlier messages compacted for the
-model** at that point, and the turn continues; after `/compact`, it
-ends. Nothing in your feed is
+model** at that point, and the turn continues. A turn that `/compact`
+started shows `/compact` as its prompt, and ends after the note. Nothing in your feed is
 removed: the note marks where the model's view of the conversation now
 starts.
 

@@ -256,6 +256,17 @@ pub type Shot<'a> = (
     Option<std::sync::Arc<ev_gui::RenderImage>>,
 );
 
+/// The fill a prompt sits in, which sets the reader's words apart.
+fn prompt_bubble() -> Div {
+    div()
+        .max_w(relative(0.9))
+        .px_3p5()
+        .py_2p5()
+        .rounded(px(8.))
+        .text_size(px(theme::SMALL))
+        .bg(theme::bubble())
+}
+
 pub fn user(
     (row, key): (usize, Key),
     text: &str,
@@ -282,13 +293,7 @@ pub fn user(
     } else {
         text.to_string()
     };
-    let mut bubble = div()
-        .max_w(relative(0.9))
-        .px_3p5()
-        .py_2p5()
-        .rounded(px(8.))
-        .text_size(px(theme::SMALL))
-        .bg(theme::bubble());
+    let mut bubble = prompt_bubble();
     if let Some(search) = search {
         let inline = crate::markdown::code_spans(&shown);
         bubble = bubble.child(crate::selection::scope_as_search(
@@ -2470,6 +2475,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
             return diagram_repair(repair, status);
         }
         Note::Discard { text, reason, .. } => format!("Discarded {text:?}: {reason}"),
+        Note::CompactRequested { .. } => return compact_requested(),
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),
         Note::FileEdit { edit, .. } => format!(
             "Human edit by {}: {} (+{}, -{})",
@@ -2483,6 +2489,18 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         Note::Error(err) => format!("Could not read {err}"),
     };
     rule_note(text).into_any_element()
+}
+
+/// A turn that the reader's `/compact` started opens with the command as
+/// its prompt; the compaction's note follows. It has no copy or fork
+/// controls: there is no message to copy or fork from.
+fn compact_requested() -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .debug_selector(|| "compact-requested".into())
+        .child(prompt_bubble().child(ev_protocol::COMPACT_LABEL))
+        .into_any_element()
 }
 
 fn diagram_repair_title(status: &str) -> &'static str {
