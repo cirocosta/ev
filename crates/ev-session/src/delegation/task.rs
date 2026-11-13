@@ -51,48 +51,52 @@ impl Task {
             return;
         }
         for line in lines {
-            let event = &crate::journal::decode(line);
-            match text(event, "type") {
-                "turn.start" => self.current = text(&event["turn_start"], "id").into(),
-                "message" => self.message(&event["message"]),
-                "turn.end" if self.turn.as_deref() == Some(text(&event["turn_end"], "id")) => {
-                    let status = text(&event["turn_end"], "status");
-                    let error = text(&event["turn_end"], "error");
-                    self.outcome = Some(Outcome {
-                        status: status.into(),
-                        text: if self.text.is_empty() {
-                            error.into()
-                        } else if !error.is_empty() {
-                            format!("{}\n\n{error}", self.text)
-                        } else {
-                            self.text.clone()
-                        },
-                    });
-                }
-                "discard"
-                    if text(&event["discard"], "input") == self.input && self.turn.is_none() =>
-                {
-                    self.outcome = Some(Outcome {
-                        status: "interrupted".into(),
-                        text: format!(
-                            "delegated input was discarded before execution: {}",
-                            text(&event["discard"], "reason")
-                        ),
-                    });
-                }
-                "close" => {
-                    self.outcome = Some(Outcome {
-                        status: "interrupted".into(),
-                        text: "child session closed before the delegated task finished".into(),
-                    });
-                }
-                _ => {}
-            }
+            self.event(&crate::journal::decode(line));
             if self.outcome.is_some() {
                 break;
             }
         }
         self.cursor = end;
+    }
+    /// Follow one record of the child's journal.
+    pub fn event(&mut self, event: &Value) {
+        if self.outcome.is_some() {
+            return;
+        }
+        match text(event, "type") {
+            "turn.start" => self.current = text(&event["turn_start"], "id").into(),
+            "message" => self.message(&event["message"]),
+            "turn.end" if self.turn.as_deref() == Some(text(&event["turn_end"], "id")) => {
+                let status = text(&event["turn_end"], "status");
+                let error = text(&event["turn_end"], "error");
+                self.outcome = Some(Outcome {
+                    status: status.into(),
+                    text: if self.text.is_empty() {
+                        error.into()
+                    } else if !error.is_empty() {
+                        format!("{}\n\n{error}", self.text)
+                    } else {
+                        self.text.clone()
+                    },
+                });
+            }
+            "discard" if text(&event["discard"], "input") == self.input && self.turn.is_none() => {
+                self.outcome = Some(Outcome {
+                    status: "interrupted".into(),
+                    text: format!(
+                        "delegated input was discarded before execution: {}",
+                        text(&event["discard"], "reason")
+                    ),
+                });
+            }
+            "close" => {
+                self.outcome = Some(Outcome {
+                    status: "interrupted".into(),
+                    text: "child session closed before the delegated task finished".into(),
+                });
+            }
+            _ => {}
+        }
     }
     fn message(&mut self, message: &Value) {
         if text(message, "input") == self.input && self.turn.is_none() {

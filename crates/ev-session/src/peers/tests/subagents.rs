@@ -55,6 +55,10 @@ fn report_of(lines: usize) -> String {
 fn long_report() -> String {
     report_of(3000)
 }
+/// About 83 KiB: over the 64 KiB a parent stores of a report.
+fn huge_report() -> String {
+    report_of(5000)
+}
 /// A parent that started one child, `model`, which answered `report`, and
 /// that was delivered the result.
 fn delivered_parent(fixture: &Fixture, model: &str, report: &str) -> (Arc<Session>, String) {
@@ -472,7 +476,7 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
     let (remote, local) = (child_of(&parent, "remote"), child_of(&parent, "local"));
     hold(&script("remote"));
     hold(&script("local"));
-    let report = long_report();
+    let report = huge_report();
     script("remote").reply(Message {
         role: "assistant".into(),
         text: report.clone(),
@@ -495,11 +499,32 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
     let delivery = recorded(&parent, |e| e["message"]["delegation"] == remote).unwrap();
     assert_eq!(
         text(&parent.events()[delivery]["message"], "text"),
-        format!("Subagent {remote} on far (done):\n{report}")
+        format!(
+            "Subagent {remote} on far (done):\n{}",
+            lock(&parent.inner).state.view.delegations[0].text
+        )
     );
-    // the parent holds the report of a remote child as it does a local
-    // one's, so the handle reads the rest without reaching the machine.
+    // the parent stored the report with its middle left out, so the handle
+    // reads the child's journal on its machine.
+    assert!(!text(&parent.events()[delivery]["message"], "text").contains("finding 2500: é\n"));
     assert_eq!(recovered(&parent, &remote), report);
+    // with the machine out of reach, the copy stored here answers, and
+    // the page says what it is.
+    let far_manager = lock(&machines.0).remove("far").unwrap();
+    let page = native(
+        &parent,
+        "session_read",
+        json!({"session":remote,"report":true}),
+    );
+    let page: Value = serde_json::from_str(&page.text).unwrap();
+    let stored = lock(&parent.inner).state.view.delegations[0].text.clone();
+    assert_eq!(page["total_bytes"], stored.len());
+    assert!(stored.starts_with(text(&page, "text")));
+    assert!(
+        text(&page, "note").starts_with("this is the copy stored with this session"),
+        "{page}"
+    );
+    lock(&machines.0).insert("far".into(), far_manager);
     release(&script("local"));
     wait(|| {
         text(&parent.info(), "status") == "idle"
@@ -542,6 +567,18 @@ fn the_handle_of_a_clipped_report_reads_the_rest_in_bounded_pages() {
     let stranger = read(json!({"session":id_of(&parent),"report":true}));
     assert!(stranger.failed);
     assert!(stranger.text.contains("session is not an owned delegation"));
+}
+
+#[test]
+fn a_report_over_the_stored_cap_is_read_whole_from_the_childs_journal() {
+    let fixture = Fixture::new();
+    let report = huge_report();
+    let (parent, child) = delivered_parent(&fixture, "huge", &report);
+    // the parent stored the report with its middle left out.
+    let stored = lock(&parent.inner).state.view.delegations[0].text.clone();
+    assert!(stored.len() <= 64 << 10 && stored.len() < report.len());
+    assert!(!stored.contains("finding 2500: é\n"));
+    assert_eq!(recovered(&parent, &child), report);
 }
 
 #[test]

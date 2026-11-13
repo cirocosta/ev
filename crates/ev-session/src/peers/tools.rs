@@ -18,6 +18,8 @@ const INSTRUCTION_PAGE: usize = 16 << 10;
 /// of escapes stays within the tool's output: a 64 KiB report of plain
 /// text, clipped to 8 KiB for the model, is read back in four.
 const REPORT_PAGE: usize = 16 << 10;
+/// What a page says when the child's journal could not give the report.
+const STORED_COPY: &str = "this is the copy stored with this session, which leaves out the middle of a report over 64 KiB; the child's journal could not be read";
 /// Bytes of one item in a context page.
 const CONTEXT_ITEM: usize = 4 << 10;
 /// Items `session_attention` shows per kind.
@@ -325,7 +327,7 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Value> {
         if request.report {
-            return self.read_report(&request.target.session, request.after);
+            return self.read_report(&request.target.session, request.after, cancel);
         }
         let target = self.normalize(request.target.address());
         let related = self.tree(cancel).contains(&target);
@@ -353,23 +355,53 @@ impl Session {
         Ok(value)
     }
 
-    /// A page of the report this session stored for its `child`, from
+    /// A page of what `child`, which this session started, reported, from
     /// byte `after`. The model reads a result clipped; this is the rest.
-    /// It reads this session's own state, so a child on another machine,
-    /// or one since deleted, is read the same way.
-    fn read_report(&self, child: &str, after: u64) -> Result<Value> {
-        let owner = lock(&self.inner);
-        let delegation = owner
-            .state
-            .view
-            .delegations
-            .iter()
-            .find(|d| d.child == child)
-            .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
-        let mut page = report_page(&delegation.text, after);
-        page["session"] = json!(child);
-        page["machine"] = json!(delegation.machine);
-        page["status"] = json!(delegation.status);
+    /// The copy stored here answers unless the stored cap may have cut
+    /// it: then the child's journal does, and the copy only if that
+    /// cannot be read.
+    fn read_report(&self, child: &str, after: u64, cancel: &AtomicBool) -> Result<Value> {
+        let (mut page, machine, capped) = {
+            let owner = lock(&self.inner);
+            let delegation = owner
+                .state
+                .view
+                .delegations
+                .iter()
+                .find(|d| d.child == child)
+                .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
+            let mut page = report_page(&delegation.text, after);
+            page["session"] = json!(child);
+            page["machine"] = json!(delegation.machine);
+            page["status"] = json!(delegation.status);
+            let capped = delegation.terminal()
+                && ev_tools::may_be_capped(&delegation.text, crate::delegation::REPORT_CAP);
+            (page, delegation.machine.clone(), capped)
+        };
+        if capped {
+            // a journal to decode or another machine to ask: not under the lock.
+            let whole = if machine.is_empty() {
+                self.manager()
+                    .and_then(|manager| manager.task_report(child))
+            } else {
+                self.remote().and_then(|remote| {
+                    remote.report(&crate::delegation::remote_handle(&machine, child), cancel)
+                })
+            };
+            match whole {
+                Ok(Some(report)) => {
+                    for (field, value) in report_page(&report, after)
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                    {
+                        page[field] = value.clone();
+                    }
+                }
+                Ok(None) => page["note"] = json!(STORED_COPY),
+                Err(error) => page["note"] = json!(format!("{STORED_COPY}: {error}")),
+            }
+        }
         Ok(page)
     }
 

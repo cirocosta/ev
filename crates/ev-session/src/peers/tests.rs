@@ -1026,6 +1026,9 @@ impl crate::RemoteChildren for Machines {
             None => json!({"turn":"pending"}),
         })
     }
+    fn report(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Option<String>> {
+        self.manager(&handle.machine)?.task_report(&handle.session)
+    }
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
     }
