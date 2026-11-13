@@ -114,6 +114,10 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 Some(json!({"text":json!({"id":"sh6","running":false,"exit_code":0,"output":"Synthetic environment check passed\n"}).to_string(),"facts":{"shell":{"id":"sh6","exit_code":0}}})),
             );
             h.call("experiment", json!({"command":"cargo test --lib","hypothesis":"the target stays readable","expected":"all cases pass"}), Some(json!({"text":"Synthetic launch failure","failed":true})));
+            for (state, skipped) in [("failed", false), ("skipped", true)] {
+                h.call("ask", json!({"questions":[{"question":format!("Synthetic {state} question?")}]}), Some(json!({"text":format!("Synthetic {state} question result"),"failed":!skipped,"skipped":skipped})));
+            }
+            h.push(json!({"type":"thinking","thinking":{"op":"delta","turn":"showcase-turn","segment":"running","delta":"Synthetic reasoning still in progress."}}));
         }
         2 => {
             h.say("Program source/value, browser snapshot/raw output, MCP result, desktop request, and session helpers. Row targets share muted ink; expanded bodies keep their reading colors.");
@@ -121,6 +125,11 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 "codemode",
                 json!({"source":"(let sizes [2 4 7] (sum n sizes n))"}),
                 Some(json!({"text":"13"})),
+            );
+            h.call(
+                "codemode",
+                json!({"source":"(error \"synthetic failure\")"}),
+                Some(json!({"text":"Synthetic program failure","failed":true})),
             );
             h.call("browser", json!({"action":"snapshot"}), Some(json!({"text":"Page: Synthetic settings\n- RootWebArea \"Synthetic settings\"\n- button \"Save\" [ref=e1]\n- checkbox \"Dark appearance\" [ref=e2]"})));
             h.call(
@@ -130,6 +139,11 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             );
             h.call("computer", json!({"action":"click","ref":"@synthetic:1"}), Some(json!({"text":"{\"ok\":true,\"data\":{\"delivery\":\"delivered_unverified\"}}"})));
             h.call("mcp__atlassian__getJiraIssue", json!({"key":"DEMO-42"}), Some(json!({"text":json!({"key":"DEMO-42","fields":{"summary":"Synthetic issue","status":{"name":"Open"},"assignee":null,"priority":{"name":"Medium"},"description":"Compare the synthetic feed colors."}}).to_string()})));
+            h.call(
+                "mcp__atlassian__getJiraIssue",
+                json!({"key":"DEMO-43"}),
+                Some(json!({"text":"Synthetic issue lookup failed","failed":true})),
+            );
             h.call(
                 "mcp__demo__lookup",
                 json!({"record":"synthetic"}),
@@ -145,11 +159,22 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 json!({"action":"search","query":"feed colors"}),
                 Some(json!({"text":"No synthetic facts matched"})),
             );
+            h.call(
+                "codemode",
+                json!({"source":"(synthetic-pending-operation)"}),
+                None,
+            );
         }
         3 => {
             h.say("## A readable feed\n\nPrimary content uses the text color. Supporting context recedes. **Outcomes remain explicit.**\n\n- Keep labels action-first.\n- Keep targets readable.\n\n```rust\nlet target = palette.text;\n```\n\n| Role | Meaning |\n| --- | --- |\n| Target | What the action concerns |\n| Status | What is known about its outcome |");
             h.push(json!({"type":"thinking","thinking":{"op":"delta","turn":"showcase-turn","segment":"s1","delta":"Synthetic captured reasoning for a visual reference."}}));
             h.push(json!({"type":"thinking","thinking":{"op":"end","turn":"showcase-turn","segment":"s1","duration_ms":3200,"truncated":false,"interrupted":false}}));
+            for (segment, truncated, interrupted) in
+                [("interrupted", false, true), ("truncated", true, false)]
+            {
+                h.push(json!({"type":"thinking","thinking":{"op":"delta","turn":"showcase-turn","segment":segment,"delta":format!("Synthetic {segment} reasoning.")}}));
+                h.push(json!({"type":"thinking","thinking":{"op":"end","turn":"showcase-turn","segment":segment,"duration_ms":if interrupted {None} else {Some(1500)},"truncated":truncated,"interrupted":interrupted}}));
+            }
             let plan = json!({"title":"Review feed colors","goal":"One visual vocabulary","steps":[{"text":"Collect representative events","status":"done"},{"text":"Check light and dark appearances","status":"in_progress"},{"text":"Choose production changes","status":"pending"}]});
             h.call(
                 "plan",
@@ -186,7 +211,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
             h.say("Coordination is synthetic. Session links do not navigate to a real session; expanding an agent never follows a server.");
             h.call(
                 "subagent",
-                json!({"task":"Review the color vocabulary"}),
+                json!({"task":"Review the color vocabulary","session":"cccccccccccccccccccccccccccccccc"}),
                 Some(json!({"text":"Scheduled synthetic review"})),
             );
             h.call("session_send", json!({"recipients":[{"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"text":"Compare these two target styles.","key":"synthetic-note"}), Some(json!({"text":"{\"receipts\":[{\"status\":\"accepted\"}]}"})));
@@ -198,7 +223,8 @@ pub(super) fn events(index: usize) -> Vec<Event> {
         }
         6 => {
             h.say("Test outcomes keep their existing green/red/neutral semantics. Expand the failing file and case; compaction is a separate system note.");
-            h.call("shell", json!({"command":"cargo test --verbose"}), Some(json!({"text":json!({"id":"sh-tests","running":false,"exit_code":101,"output":"test aligned ... ok\ntest narrow ... FAILED\ntest optional ... ignored\n"}).to_string(),"facts":{"shell":{"id":"sh-tests","exit_code":101,"duration_ms":180},"tests":{"runner":"cargo","files":[{"file":"src/feed_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"narrow","status":"fail","message":"Synthetic assertion: target exceeded row bounds","location":"src/feed_tests.rs:42"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}}}})));
+            h.call("shell", json!({"command":"cargo test --verbose"}), Some(json!({"text":json!({"id":"sh-tests","running":false,"exit_code":101,"output":"test aligned ... ok\ntest narrow ... FAILED\ntest optional ... ignored\n"}).to_string(),"facts":{"shell":{"id":"sh-tests","exit_code":101,"duration_ms":180},"tests":{"runner":"cargo","files":[{"file":"/synthetic/project/src/feed_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"narrow","status":"fail","message":"Synthetic assertion: target exceeded row bounds","location":"src/feed_tests.rs:42"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}}}})));
+            h.call("shell", json!({"command":"cargo test passing_file"}), Some(json!({"text":json!({"id":"sh-pass","running":false,"exit_code":0,"output":"test readable ... ok\n"}).to_string(),"facts":{"shell":{"id":"sh-pass","exit_code":0,"duration_ms":90},"tests":{"runner":"cargo","files":[{"file":"/synthetic/project/src/passing_tests.rs","tests":1,"cases":[{"name":"readable","status":"pass"}]}],"totals":{"tests":1,"passed":1,"failed":0,"skipped":0}}}})));
             h.push(json!({"type":"compact","compact":{"summary":"Synthetic earlier context retained for the visual reference.","start":0,"before_tokens":12000,"after_tokens":2000}}));
         }
         7 | 8 => {
@@ -249,7 +275,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
         }
         _ => unreachable!(),
     }
-    h.finish(!matches!(index, 1 | 4 | 7))
+    h.finish(!matches!(index, 1 | 2 | 4 | 7))
 }
 
 #[cfg(test)]

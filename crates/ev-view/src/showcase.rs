@@ -176,11 +176,22 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.select(scenario, cx);
             });
-            for dark in [false, true, false] {
+            for (dark, width, expanded) in [
+                (false, 780, false),
+                (false, 780, true),
+                (false, 360, false),
+                (false, 360, true),
+                (true, 780, false),
+                (true, 780, true),
+                (true, 360, false),
+                (true, 360, true),
+            ] {
                 view.update(cx, |view, cx| {
                     view.dark = dark;
-                    view.width = if dark { 360 } else { 780 };
+                    view.width = width;
                     view.refresh(cx);
+                    view.session
+                        .update(cx, |session, cx| session.showcase_expand(expanded, cx));
                 });
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear());

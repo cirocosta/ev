@@ -1309,7 +1309,7 @@ pub fn tests(
                 .truncate()
                 .font_family(theme::MONO)
                 .text_xs()
-                .text_color(theme::faint())
+                .text_color(theme::muted())
                 .child(tools::hint(&tool.call)),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
@@ -1374,8 +1374,7 @@ fn test_mark(icon: Icon, color: ev_gui::Rgba) -> Div {
         .child(icons::icon(icon, 13., color))
 }
 
-/// A file of a test run and how many of its tests ran and failed: faint
-/// when all passed, red when any failed.
+/// A test file keeps its target neutral; its mark and summary carry failure.
 pub fn test_file(
     row: usize,
     file: &TestFile,
@@ -1397,15 +1396,24 @@ pub fn test_file(
         opens,
         open,
     )
-    .text_color(color)
     .child(test_mark(Icon::FileCode, color))
     .child(
         div()
             .min_w_0()
             .truncate()
-            .child(test_file_label(&file.name, file.is_path, cwd)),
+            .text_color(theme::muted())
+            .child(if file.is_path {
+                file_path(test_file_label(&file.name, true, cwd)).into_any_element()
+            } else {
+                div().child(file.name.clone()).into_any_element()
+            }),
     )
-    .child(div().flex_none().child(format!(", {}", file.summary)));
+    .child(
+        div()
+            .flex_none()
+            .text_color(color)
+            .child(format!(", {}", file.summary)),
+    );
     line.into_any_element()
 }
 
@@ -1511,13 +1519,9 @@ pub fn plan(
         .child(chevron(open))
         .child(mark(&Status::Done, Icon::ListChecks))
         .child(
-            div()
+            call_text("plan", "Updated plan:", plan.title.clone(), theme::muted())
                 .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::text())
-                .debug_selector(|| "activity-title".into())
-                .child(format!("Updated plan: {}", plan.title)),
+                .debug_selector(|| "activity-title".into()),
         )
         .child(
             div()
@@ -2597,14 +2601,14 @@ pub fn thinking(
     open: bool,
     on_toggle: impl Fn(&mut ev_gui::App) + 'static,
 ) -> AnyElement {
-    let label = if interrupted {
-        "Thought (interrupted)".to_owned()
+    let (label, detail) = if interrupted {
+        ("Thought", Some("(interrupted)".to_owned()))
     } else if !ended {
-        "Thinking...".to_owned()
+        ("Thinking...", None)
     } else if let Some(ms) = duration_ms {
-        format!("Thought for {}", thinking_duration(ms))
+        ("Thought", Some(format!("for {}", thinking_duration(ms))))
     } else {
-        "Thought".to_owned()
+        ("Thought", None)
     };
     let line = call_line(ElementId::NamedInteger("thinking".into(), row as u64))
         .debug_selector(|| "thinking-toggle".into())
@@ -2614,13 +2618,17 @@ pub fn thinking(
         .child(
             div()
                 .debug_selector(|| "activity-title".into())
+                .flex()
+                .gap_1()
                 .text_color(theme::muted())
-                .child(label),
+                .child(label)
+                .children(detail.map(|text| div().text_color(theme::faint()).child(text))),
         )
         .when(truncated, |line| {
             line.child(
                 div()
-                    .text_color(theme::muted())
+                    .ml_1()
+                    .text_color(theme::faint())
                     .child("(capture limit reached)"),
             )
         });

@@ -89,17 +89,17 @@ Cmd-Q, or **Feed showcase > Quit showcase**, closes the window.
 | Scenario | Events it holds |
 | --- | --- |
 | **Files & search** | File reads with a short and a very long path, `grep_files`, `glob_files`, an edit and a new file with diffs |
-| **Lifecycle** | Tool calls that succeeded, failed, were interrupted, were skipped, and are still running; six `shell` runs (exit 0, exit 1, background, a multiline script, a heredoc, and a long environment prefix); a failed `experiment` |
-| **Structured tools** | A code-mode program, a browser snapshot, two `computer` calls, a Jira issue and a generic result from Model Context Protocol (MCP) tools, `session_read`, `memory` |
-| **Conversation & plan** | Markdown with a list, code block, and table; a thinking block; a `plan` call; a long assistant reply |
+| **Lifecycle** | Tool calls that succeeded, failed, were interrupted, were skipped, and are still running; six `shell` runs (exit 0, exit 1, background, a multiline script, a heredoc, and a long environment prefix); a failed `experiment`; failed/skipped questions; running thinking |
+| **Structured tools** | Successful, failed and running code-mode programs; a browser snapshot; two `computer` calls; successful/failed Jira lookups and a generic result from Model Context Protocol (MCP) tools; `session_read`; `memory` |
+| **Conversation & plan** | Markdown with a list, code block, and table; completed, interrupted and truncated thinking; a `plan` call; a long assistant reply |
 | **Approvals** | Approved, denied, and pending approvals; a pending question |
-| **Coordination** | A `subagent` call, a `session_send`, a loaded skill |
-| **Tests & compaction** | A `cargo test` run with passing, failing, and skipped cases; a compaction note |
+| **Coordination** | A `subagent` task with a session link, a `session_send`, a loaded skill |
+| **Tests & compaction** | Failed and successful `cargo test` runs/files, with passing, failing, and skipped cases; a compaction note |
 | **Large goal** | A long accepted plan running as a goal |
 | **Paused goal** | The same goal after four audits, paused with long reasons |
 | **Mode transitions** | Plan mode turned on, a plan accepted as a goal, and that goal paused, resumed, and verified, with the separator each draws |
 
-The turn stays open in **Lifecycle**, **Approvals**, and **Large goal**;
+The turn stays open in **Lifecycle**, **Structured tools**, **Approvals**, and **Large goal**;
 the others end their turn.
 
 The three goal scenarios draw the whole session view, including the
@@ -149,7 +149,7 @@ you add or reorder:
   non-goal scenario appended after **Mode transitions** gets that treatment
   too. Insert it before index 7 and renumber, or change the two `>= 7`
   checks.
-- The `7 | 8` arm and the `matches!(index, 1 | 4 | 7)` in `events`.
+- The `7 | 8` arm and the `matches!(index, 1 | 2 | 4 | 7)` in `events`.
 - The tests in `showcase.rs` and `scenarios.rs` that select scenarios 1,
   2, and 6 by number.
 
@@ -157,9 +157,9 @@ The tests then cover the new scenario without further edits:
 
 - `catalog_folds_without_rejected_events` folds every scenario and fails
   if the fold refused an event or if no turn has at least four items.
-- `controls_reuse_the_production_feed_in_both_palettes` draws every
-  scenario in both color modes, appearances, and widths, and requires an
-  activity row title in view.
+- `controls_reuse_the_production_feed_in_both_appearances` draws every
+  scenario across both appearances, both widths, and both tool disclosure
+  states (80 combinations), and requires an activity row title in view.
 
 ```sh
 cargo test -p ev-view showcase
