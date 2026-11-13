@@ -15,14 +15,24 @@ const ROTATE_ABOVE: u64 = 1 << 20;
 /// Appends a record of each panic, on any thread, to `path`, then runs
 /// the hook that was there before, so stderr reads as it did. A backtrace
 /// follows the record when `RUST_BACKTRACE` asks the default hook for
-/// one. A log larger than `ROTATE_ABOVE` first becomes `<path>.1`,
-/// replacing the one before it; nothing else touches the file until a
-/// panic.
+/// one. A log larger than `ROTATE_ABOVE` is first set aside as
+/// `<path>.1`, replacing the one before it; nothing else touches the file
+/// until a panic.
 pub fn install(path: PathBuf) {
     if std::fs::metadata(&path).is_ok_and(|log| log.len() > ROTATE_ABOVE) {
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
-        let _ = std::fs::rename(&path, aside);
+        // copied and emptied, not renamed: a viewer that `ev view` started
+        // holds this file open as stderr, and a rename would take what it
+        // writes next out of the log. every holder appends, so its next
+        // write lands at the new end; one between the copy and the
+        // emptying is lost.
+        if std::fs::copy(&path, aside).is_ok() {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|log| log.set_len(0));
+        }
     }
     // read here, not in the hook, which must not wait on the environment's
     // lock. the default hook's rule: set, and not to 0.
@@ -78,7 +88,7 @@ fn append(path: &Path, info: &PanicHookInfo<'_>, backtrace: bool) {
 mod tests {
     use std::fs;
     use std::path::Path;
-    use std::process::{Command, Output};
+    use std::process::{Command, Output, Stdio};
 
     use super::*;
 
@@ -234,6 +244,41 @@ mod tests {
         assert_eq!(fs::metadata(&aside).unwrap().len(), grown);
         let text = fs::read_to_string(&log).unwrap();
         assert_record(text.strip_suffix('\n').unwrap());
+    }
+
+    #[test]
+    fn stderr_held_on_the_log_stays_in_it_through_rotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("view.log");
+        let aside = dir.path().join("view.log.1");
+        // as `ev view` opens the stderr of the viewer it spawns.
+        let stderr = || {
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&log)
+                .unwrap()
+        };
+        // a viewer that keeps running while later ones start.
+        let mut running = stderr();
+        for round in ["first", "second"] {
+            running.set_len(ROTATE_ABOVE + 1).unwrap();
+            let status = child_process(&log, &[])
+                .stdout(Stdio::null())
+                .stderr(stderr())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(101));
+            writeln!(running, "{round}").unwrap();
+
+            // the start set the old log aside, and all that came after is
+            // in the new one: the record, the default hook's message on
+            // the child's stderr, and the running viewer's line.
+            assert!(fs::metadata(&aside).unwrap().len() > ROTATE_ABOVE);
+            let text = fs::read_to_string(&log).unwrap();
+            assert_eq!(text.matches(MESSAGE).count(), 2, "{text}");
+            assert!(text.ends_with(&format!("\n{round}\n")), "{text}");
+        }
     }
 
     #[test]
