@@ -271,9 +271,9 @@ panicked, and must not return. ev-gui does not keep the window alive,
 because the panic may have left entities and window state half
 changed: from the first panic caught, every guarded callback returns
 without running, so the function may show a modal alert, whose event
-loop still calls them. A callback that panics on another thread
-meanwhile waits for the process to end. With no function set, the
-panic goes on and aborts as before.
+loop still calls them. A quit that `cx.quit()` queued earlier is
+dropped, and a callback that panics on another thread meanwhile waits
+for the process to end. With no function set, the panic aborts as before.
 
 The test platform dispatches simulated input under the same guard, but
 headless tests do not reach the `extern "C"` functions. A test with a

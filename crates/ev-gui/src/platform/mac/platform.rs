@@ -344,10 +344,12 @@ impl Platform for MacPlatform {
         }
 
         unsafe extern "C" fn quit(_: *mut c_void) {
-            unsafe {
+            // a quit asked for before a panic comes up under the event loop
+            // of what ends the process: it must not end it first.
+            callback_panic::guard((), || unsafe {
                 let app = NSApplication::sharedApplication(nil);
                 let _: () = msg_send![app, terminate: nil];
-            }
+            })
         }
     }
 
