@@ -193,6 +193,16 @@ change; rejecting it changes nothing. The routine does not propose the
 same change to the same fact again while an earlier proposal is open or
 after you rejected it.
 
+A proposal quotes the text of its fact. If you edit that text while the
+proposal is open, the proposal no longer applies, and accepting it is
+refused with `the fact changed after this was proposed; the proposal no
+longer applies`. For a machine or project fact, such a proposal also
+leaves the open list, and the routine may make a new proposal about the
+new text. For a session fact, it stays listed until you reject it.
+Accepting a proposal to forget a fact that you have pinned since is
+refused with `the fact is pinned now; unpin it to forget it, or reject
+the proposal`. A refused accept changes nothing.
+
 ## Sync between machines
 
 Project facts are the one level that travels. About once a minute, an ev

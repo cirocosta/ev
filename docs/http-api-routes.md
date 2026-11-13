@@ -186,7 +186,7 @@ Memory holds durable facts at three levels: `session`, `project`, and
 | `POST /v1/memory/facts/{id}/revert` | client | Returns a fact to its version at time `to`. Body: `to`, `session`, `reason`. |
 | `GET /v1/memory/facts/{id}/history` | client | The fact's versions. `?session=ID` adds the versions that the session keeps. |
 | `GET /v1/memory/proposals` | client | Open proposals to forget or promote a fact. |
-| `PUT /v1/memory/proposals/{id}/decision` | client | Accepts or rejects a proposal. Body: `accept`. The same decision again returns the recorded one; the opposite answers `409`. |
+| `PUT /v1/memory/proposals/{id}/decision` | client | Accepts or rejects a proposal. Body: `accept`. The same decision again returns the recorded one; the opposite answers `409`. Accepting also answers `409`, and changes nothing, when the fact's text changed after the proposal or when the fact to forget is now pinned. |
 | `GET /v1/memory/digest` | client | Per-project digests. |
 | `GET /v1/memory/versions` | client | Versions of one project's facts. `?project=`. |
 | `GET /v1/memory/watch` | client | NDJSON stream of fact versions after `?after=N`, then live changes. |

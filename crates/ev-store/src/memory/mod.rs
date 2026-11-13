@@ -163,7 +163,8 @@ struct Inner {
     watchers: HashMap<u64, SyncSender<Version>>,
     next_watcher: u64,
     proposals: Vec<Proposal>,
-    /// Bumped when a proposal is added or decided.
+    /// Bumped when a proposal is added or decided, and when a fact is
+    /// written: a new text closes the open proposals about the old one.
     proposed: u64,
     /// The project digests as of the version count they were summed at;
     /// versions are only appended, so a new count invalidates them.
@@ -587,6 +588,7 @@ impl Inner {
     }
     fn index(&mut self, mut version: Version) -> Version {
         version.seq = self.versions.len() as u64 + 1;
+        self.proposed += 1;
         self.known.insert(version_key(&version));
         if self
             .latest
