@@ -233,16 +233,26 @@ mouse click only, not to the keyboard. Each other workspace asks again.**
 The Archives page is the library of archived sessions: `A place for work
 worth revisiting`. Type in **Search records** to filter by title,
 summary, label, machine, or repository. A row reads `Reviewed`, `Not
-reviewed`, or `Cleanup pending`. Select a record and choose:
+reviewed`, or `Cleanup pending`, with its last updated date below the title.
+Select a record to read its summary and choose:
 
 | Control | Shows or does |
 | --- | --- |
-| **Summary** | The stored summary and labels |
+| **Approved summary** | The stored summary and labels, shown by default |
 | **Full record** | The session's full conversation, read-only |
 | **Execution timeline** | The session's timeline |
 | **Start from context** | Opens the new-session page with a context block that cites the archived summary as reference material. Shown for a reviewed record. |
 | **Review this archive** | Opens the archive review for a record that has no summary yet |
 | **Finish archive cleanup** | Retries a workspace cleanup that did not complete |
+
+**Record details** expands the source identifier, repository, and retention
+information. Cleanup and offline notices stay visible. The full record and
+timeline load only when opened. **Back to app** returns to your workspace;
+the session sidebar's saved layout is preserved.
+
+Use Up/Down to browse from the search field or list, Enter to open the full
+record, and Tab to reach actions. With the list focused, Cmd-A selects the
+visible results. Escape clears checked records before leaving Archives.
 
 A record does not depend on its workspace: `Workspace removed · Full
 session record retained`. A record of an offline machine stays listed,

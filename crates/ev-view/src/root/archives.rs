@@ -121,6 +121,30 @@ mod tests {
     use super::*;
 
     #[ev_gui::test]
+    fn navigation_regression_review_keeps_sidebar_chrome_clear(cx: &mut ev_gui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut root = crate::root::fixture::root(
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            root.show_archive(None, cx);
+            root.archive_review = Some(cx.new(|cx| {
+                crate::archive_review::Review::new("Review archive", "Summary", None, 1, cx)
+            }));
+            root
+        });
+        cx.simulate_resize(ev_gui::size(ev_gui::px(720.), ev_gui::px(500.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let review = cx.debug_bounds("archive-review").unwrap();
+        assert!(
+            review.left() >= ev_gui::px(crate::layout::SIDEBAR),
+            "review must keep the native controls in the sidebar: {review:?}"
+        );
+        assert!(cx.debug_bounds("sidebar-toggle").is_some());
+    }
+
+    #[ev_gui::test]
     fn library_navigation_preserves_the_saved_sidebar(cx: &mut ev_gui::TestAppContext) {
         let mut panes = crate::layout::Panes::default();
         panes.sidebar = 350.;

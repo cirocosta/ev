@@ -24,7 +24,10 @@ const CONTEXT: usize = 3;
 const REVIEW: usize = 4;
 const DETAILS: usize = 5;
 const BACK: usize = 6;
-const CONTROL_COUNT: usize = 7;
+const SELECT_ALL: usize = 7;
+const CLEAR_CHECKED: usize = 8;
+const DELETE_CHECKED: usize = 9;
+const CONTROL_COUNT: usize = 10;
 
 #[derive(Clone)]
 pub(crate) struct Record {
@@ -300,6 +303,18 @@ impl Library {
         if key == "f" && event.keystroke.modifiers.platform {
             window.focus(&self.search.focus_handle(cx));
             cx.stop_propagation();
+        } else if key == "a"
+            && event.keystroke.modifiers.platform
+            && self.controls[LIST].is_focused(window)
+        {
+            self.check_all();
+            cx.notify();
+            cx.stop_propagation();
+        } else if key == "escape" && !self.checked.keys().is_empty() {
+            self.checked.clear();
+            window.focus(&self.controls[LIST]);
+            cx.notify();
+            cx.stop_propagation();
         } else if key == "tab" {
             self.cycle_focus(event.keystroke.modifiers.shift, window, cx);
             cx.stop_propagation();
@@ -326,6 +341,15 @@ impl Library {
 
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
         let mut handles = vec![self.controls[BACK].clone(), self.search.focus_handle(cx)];
+        if !self.visible.is_empty() {
+            handles.push(self.controls[SELECT_ALL].clone());
+        }
+        if !self.checked.keys().is_empty() {
+            handles.extend([
+                self.controls[CLEAR_CHECKED].clone(),
+                self.controls[DELETE_CHECKED].clone(),
+            ]);
+        }
         handles.push(self.controls[LIST].clone());
         if let Some(record) = self.records.iter().find(|r| self.is_selected(r)) {
             handles.extend(self.controls[RECORD..=TIMELINE].iter().cloned());
@@ -346,13 +370,59 @@ impl Library {
             }
         });
         window.focus(&handles[next]);
+        self.reveal_focus(window);
     }
 
-    fn activate(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn reveal_focus(&self, window: &Window) {
+        let Some(record) = self.records.iter().find(|r| self.is_selected(r)) else {
+            return;
+        };
+        let notices =
+            cleanup_pending(&record.session) || retained_legacy(&record.session) || record.offline;
+        // immediate sections: header, record actions, optional notices, summary, details.
+        let section = if self.controls[RECORD].is_focused(window)
+            || self.controls[TIMELINE].is_focused(window)
+        {
+            1
+        } else if self.controls[CONTEXT].is_focused(window)
+            || self.controls[REVIEW].is_focused(window)
+        {
+            2 + usize::from(notices)
+        } else if self.controls[DETAILS].is_focused(window) {
+            3 + usize::from(notices)
+        } else {
+            return;
+        };
+        if let Some(target) = self.detail_scroll.bounds_for_item(section) {
+            // align the section's top, even when its summary is taller than the viewport.
+            let offset = (self.detail_scroll.bounds().top() + px(16.) - target.top()).min(px(0.));
+            self.detail_scroll.set_offset(ev_gui::point(px(0.), offset));
+        }
+    }
+
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
-            if index == BACK {
-                cx.emit(Action::Close);
-                return;
+            match index {
+                BACK => {
+                    cx.emit(Action::Close);
+                    return;
+                }
+                SELECT_ALL => {
+                    self.check_all();
+                    cx.notify();
+                    return;
+                }
+                CLEAR_CHECKED => {
+                    self.checked.clear();
+                    window.focus(&self.controls[LIST]);
+                    cx.notify();
+                    return;
+                }
+                DELETE_CHECKED => {
+                    self.delete_checked(cx);
+                    return;
+                }
+                _ => {}
             }
             let Some(record) = self.records.iter().find(|r| self.is_selected(r)) else {
                 return;
@@ -360,6 +430,7 @@ impl Library {
             match index {
                 DETAILS => {
                     self.details_open = !self.details_open;
+                    self.reveal_focus(window);
                     cx.notify();
                     return;
                 }
@@ -572,15 +643,18 @@ impl Library {
             d.bg(theme::text())
                 .child(icon(Icon::Check, 11., theme::ground()))
         })
-        .on_click(cx.listener(move |this, event: &ev_gui::ClickEvent, _, cx| {
-            cx.stop_propagation();
-            if event.modifiers().shift {
-                this.check_range(&toggle);
-            } else {
-                this.toggle(toggle.clone());
-            }
-            cx.notify();
-        }))
+        .on_click(
+            cx.listener(move |this, event: &ev_gui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&this.controls[LIST]);
+                if event.modifiers().shift {
+                    this.check_range(&toggle);
+                } else {
+                    this.toggle(toggle.clone());
+                }
+                cx.notify();
+            }),
+        )
     }
 
     fn filters(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
@@ -608,17 +682,28 @@ impl Library {
 
     /// The record count, or the bulk actions once any record is checked.
     fn selection_bar(&self, cx: &mut Context<Self>) -> ev_gui::Div {
-        let link = |id: &'static str, label: &'static str, color: ev_gui::Rgba| {
+        let link = |index: usize, id: &'static str, label: &'static str, color: ev_gui::Rgba| {
             clickable(id)
                 .debug_selector(move || id.into())
+                .track_focus(&self.controls[index])
+                .px_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(ev_gui::transparent_black())
+                .focus(|d| d.border_color(theme::accent()))
+                .on_mouse_down(
+                    ev_gui::MouseButton::Left,
+                    cx.listener(move |this, _, window, _| window.focus(&this.controls[index])),
+                )
                 .text_xs()
                 .text_color(color)
                 .hover(ev_gui::Styled::underline)
                 .child(label)
         };
         let bar = div()
-            .h(px(18.))
+            .min_h(px(24.))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .text_xs()
@@ -633,32 +718,43 @@ impl Library {
         })
         .when(!self.visible.is_empty(), |d| {
             d.child(
-                link("archive-select-all", "Select all", theme::muted()).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.check_all();
-                        cx.notify();
-                    },
-                )),
+                link(
+                    SELECT_ALL,
+                    "archive-select-all",
+                    "Select all",
+                    theme::muted(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.check_all();
+                    cx.notify();
+                })),
             )
         })
         .when(checked, |d| {
             d.child(
-                link("archive-select-clear", "Clear", theme::muted()).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.checked.clear();
-                        cx.notify();
-                    },
-                )),
+                link(
+                    CLEAR_CHECKED,
+                    "archive-select-clear",
+                    "Clear",
+                    theme::muted(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.activate(window, cx))),
             )
             .child(
-                link("archive-delete-selected", "Delete", theme::danger())
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_checked(cx))),
+                link(
+                    DELETE_CHECKED,
+                    "archive-delete-selected",
+                    "Delete",
+                    theme::danger(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.delete_checked(cx))),
             )
         })
     }
 
     fn record_actions(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
+            .flex_none()
             .flex()
             .flex_wrap()
             .gap_2()
@@ -749,15 +845,39 @@ impl Library {
                 .into_any_element();
         };
         let session = &record.session;
-        div().id("archive-detail").debug_selector(|| "archive-detail".into()).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.detail_scroll)
-            .child(div().w_full().max_w(px(theme::MEASURE + 64.)).mx_auto().p_8().flex().flex_col().gap_6()
-                .child(detail_header(record))
-                .child(self.record_actions(cx))
-                .when(cleanup_pending(session), |d| d.child(archive_notice("Workspace cleanup is incomplete. Finish cleanup before removing its workspace.", Icon::CircleAlert)))
-                .when(retained_legacy(session), |d| d.child(archive_notice("This older archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.", Icon::Info)))
-                .when(record.offline, |d| d.child(archive_notice("This machine is offline. The listing may be out of date; opening the full record requires a connection.", Icon::WifiOff)))
-                .child(self.summary_card(record, cx))
-                .child(self.record_details(record, cx))).into_any_element()
+        let notices = div().flex_none().flex().flex_col().gap_3()
+            .when(cleanup_pending(session), |d| d.child(archive_notice("Workspace cleanup is incomplete. Finish cleanup before removing its workspace.", Icon::CircleAlert)))
+            .when(retained_legacy(session), |d| d.child(archive_notice("This older archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.", Icon::Info)))
+            .when(record.offline, |d| d.child(archive_notice("This machine is offline. The listing may be out of date; opening the full record requires a connection.", Icon::WifiOff)));
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("archive-detail")
+                    .debug_selector(|| "archive-detail".into())
+                    .w_full()
+                    .max_w(px(theme::MEASURE + 64.))
+                    .h_full()
+                    .p_8()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.detail_scroll)
+                    .child(detail_header(record))
+                    .child(self.record_actions(cx))
+                    .when(
+                        cleanup_pending(session) || retained_legacy(session) || record.offline,
+                        |d| d.child(notices),
+                    )
+                    .child(self.summary_card(record, cx))
+                    .child(self.record_details(record, cx)),
+            )
+            .into_any_element()
     }
 }
 
@@ -782,6 +902,7 @@ impl Library {
             .child(
                 div()
                     .id("archive-list")
+                    .debug_selector(|| "archive-list".into())
                     .track_focus(&self.controls[LIST])
                     .flex()
                     .flex_col()
@@ -1195,6 +1316,8 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(&*events.borrow(), &["record"]);
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(library.read(cx).controls[SELECT_ALL].is_focused(window)));
         for index in LIST..=REVIEW {
             cx.simulate_keystrokes("tab");
             cx.update(|window, cx| {
@@ -1445,5 +1568,93 @@ mod tests {
         cx.update(|window, cx| assert!(library.read(cx).controls[BACK].is_focused(window)));
         cx.simulate_keystrokes("enter");
         assert!(closed.get());
+    }
+    #[ev_gui::test]
+    fn keyboard_bulk_selection_emits_scope_and_escape_only_clears_checks(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        let (library, cx) =
+            cx.add_window_view(|_, cx| Library::new(vec![named("a"), named("b")], None, cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        let deleted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let result = deleted.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&library, move |_, action, _| {
+                if let Action::Delete(keys) = action {
+                    result.borrow_mut().push(keys.clone());
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&library.read(cx).controls[LIST]));
+        cx.simulate_keystrokes("cmd-a");
+        library.read_with(cx, |library, _| {
+            assert_eq!(library.checked.keys(), [key("a"), key("b")]);
+        });
+        // reverse from the list enters Delete, whose activation still only requests confirmation.
+        cx.simulate_keystrokes("shift-tab enter");
+        assert_eq!(*deleted.borrow(), [vec![key("a"), key("b")]]);
+        cx.simulate_keystrokes("escape");
+        library.read_with(cx, |library, _| {
+            assert_eq!(library.checked.keys(), [] as [SessionKey; 0]);
+        });
+        cx.update(|window, cx| assert!(library.read(cx).controls[LIST].is_focused(window)));
+        assert_eq!(deleted.borrow().len(), 1);
+    }
+    #[ev_gui::test]
+    fn navigation_regression_reveals_actions_around_long_summary(cx: &mut ev_gui::TestAppContext) {
+        let mut record = record();
+        record.session.archive = Some(ev_client::Archive {
+            complete: true,
+            keep_workspace: false,
+        });
+        record.session.review.as_mut().unwrap().summary =
+            "A long summary preserves the decisions and follow-up context. ".repeat(200);
+        let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record], None, cx));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(400.)));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&library.read(cx).controls[CONTEXT]);
+        });
+        for (keys, selector) in [
+            ("tab", "archive-record-details"),
+            ("shift-tab", "archive-context"),
+            ("shift-tab shift-tab", "archive-full-record"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.update(|window, cx| window.draw(cx).clear());
+            let viewport = cx.debug_bounds("archive-detail").unwrap();
+            let control = cx.debug_bounds(selector).unwrap();
+            assert!(
+                control.top() >= viewport.top() && control.bottom() <= viewport.bottom(),
+                "{selector} must be visible: {control:?} within {viewport:?}"
+            );
+        }
+    }
+
+    #[ev_gui::test]
+    fn navigation_regression_checked_actions_fit_compact_list(cx: &mut ev_gui::TestAppContext) {
+        let (library, cx) =
+            cx.add_window_view(|_, cx| Library::new(vec![named("a"), named("b")], None, cx));
+        cx.simulate_resize(ev_gui::size(px(720.), px(500.)));
+        library.update(cx, |library, cx| {
+            library.check_all();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let pane = cx.debug_bounds("archive-list").unwrap();
+        for selector in [
+            "archive-select-all",
+            "archive-select-clear",
+            "archive-delete-selected",
+        ] {
+            let button = cx.debug_bounds(selector).unwrap();
+            assert!(
+                button.left() >= pane.left() && button.right() <= pane.right(),
+                "{selector} escaped compact list: {button:?} within {pane:?}"
+            );
+        }
     }
 }

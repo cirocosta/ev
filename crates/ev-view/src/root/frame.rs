@@ -30,8 +30,9 @@ impl Render for Root {
         self.sync_session_focus(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(window, cx);
-        let dedicated_navigation =
-            self.settings.visible || matches!(self.page, Some(super::Page::Archive(_)));
+        let dedicated_navigation = self.settings.visible
+            || (matches!(self.page, Some(super::Page::Archive(_)))
+                && !self.archive_review_visible(cx));
         let width = if dedicated_navigation {
             0.
         } else {
