@@ -16,7 +16,12 @@ pub fn final_text(event: &Event) -> Option<Cow<'_, str>> {
     Some(
         match crate::terminal::unmark(&message.text, &message.marks) {
             Cow::Borrowed(text) => Cow::Borrowed(text.trim()),
-            Cow::Owned(text) => Cow::Owned(text.trim().to_owned()),
+            // trimmed in place: the text without its marks is already a copy.
+            Cow::Owned(mut text) => {
+                text.truncate(text.trim_end().len());
+                text.drain(..text.len() - text.trim_start().len());
+                Cow::Owned(text)
+            }
         },
     )
 }
@@ -170,8 +175,8 @@ mod tests {
     #[test]
     fn the_answer_has_no_marks() {
         let result = outcome(&[message(&json!({
-            "role": "assistant", "text": "It [failed](ev:ref/sh1).",
-            "marks": [{"kind": "ref", "src": [3, 23], "text": [4, 10]}],
+            "role": "assistant", "text": "\n It [failed](ev:ref/sh1). \n",
+            "marks": [{"kind": "ref", "src": [5, 25], "text": [6, 12]}],
         }))]);
         assert_eq!(result["answer"], "It failed.");
     }
