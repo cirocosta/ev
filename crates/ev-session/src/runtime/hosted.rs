@@ -4,6 +4,13 @@ use super::{
     json, lock, text,
 };
 
+/// The Claude Code tools a read-only session lets run. Claude Code asks
+/// before every tool, its reads included, so read-only cannot deny them
+/// all; these three only read files and change nothing. Every other tool
+/// is denied, among them the ones that write, run commands, fetch from
+/// the network, or keep state of their own.
+const READS: &[&str] = &["Read", "Glob", "Grep"];
+
 struct ClaudeHost<'a> {
     session: &'a Arc<Session>,
     settings: &'a Settings,
@@ -33,23 +40,27 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         &mut self,
         call: &ToolCall,
         cancel: &AtomicBool,
-    ) -> std::result::Result<bool, ev_provider::Error> {
+    ) -> std::result::Result<std::result::Result<(), &'static str>, ev_provider::Error> {
         self.session
             .finish_thinking(false)
             .map_err(|error| ev_provider::Error::Protocol(error.to_string()))?;
         if self.turn.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(Err(ev_provider::claude::DENIED));
         }
-        if self.settings.permissions == "full-access" {
-            return Ok(true);
-        }
+        // every Claude tool has an effect, except a read in a read-only
+        // session: in ask a person still approves each one.
+        let reads = super::refuses(self.settings).is_some() && READS.contains(&call.name.as_str());
+        let effect = (!reads).then(|| format!("run Claude tool {}", call.name));
         self.session
-            .approve_any(
-                call,
-                &format!("run Claude tool {}", call.name),
-                false,
-                &[cancel, self.turn],
-            )
+            .permit(call, effect.as_deref(), self.settings, &[cancel, self.turn])
+            // a person's refusal is worded for ev's own tools; the mode's
+            // is the one Claude should read.
+            .map(|permitted| {
+                permitted.map_err(|reason| match reason {
+                    super::READ_ONLY => reason,
+                    _ => ev_provider::claude::DENIED,
+                })
+            })
             .map_err(|error| ev_provider::Error::Protocol(error.to_string()))
     }
 }
@@ -211,7 +222,10 @@ mod tests {
             name: "Bash".into(),
             arguments: json!({"command":"true"}),
         };
-        assert!(host.approve(&call, &AtomicBool::new(false)).unwrap());
+        assert_eq!(
+            host.approve(&call, &AtomicBool::new(false)).unwrap(),
+            Ok(())
+        );
         let events = session.events();
         let thinking: Vec<_> = events.iter().filter(|e| e["type"] == "thinking").collect();
         assert_eq!(thinking.len(), 3);

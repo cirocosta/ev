@@ -17,11 +17,21 @@ use std::{
 };
 use tokio::sync::mpsc::error::TrySendError;
 
+/// What Claude is told of a denied call when the host has no reason of its
+/// own.
+pub const DENIED: &str = "ev denied this tool call; do not retry it unchanged";
+
 pub trait Host {
     fn progress(&mut self, progress: Progress);
     fn activity(&mut self, _text: &str) {}
     fn record(&mut self, message: Message, failed: bool) -> Result<(), Error>;
-    fn approve(&mut self, call: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error>;
+    /// Whether `call` may run. The inner error is the reason Claude reads
+    /// for a denial.
+    fn approve(
+        &mut self,
+        call: &ToolCall,
+        cancel: &AtomicBool,
+    ) -> Result<Result<(), &'static str>, Error>;
 }
 #[derive(Clone)]
 pub struct Claude {

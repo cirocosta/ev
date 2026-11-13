@@ -382,6 +382,82 @@ fn peer_mail_is_refused_and_peers_are_still_listed_and_read() {
     fixture.end();
 }
 
+#[cfg(unix)]
+#[test]
+fn hosted_claude_is_denied_every_tool_but_its_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("ev-read-only-claude-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    // asks to run Bash, then to Read, and logs each answer of the hook.
+    let executable = root.join("claude-fixture");
+    fs::write(&executable, r#"#!/bin/sh
+ask() {
+  printf '%s\n' '{"type":"assistant","message":{"id":"m-'"$1"'","content":[{"type":"tool_use","id":"'"$1"'","name":"'"$2"'","input":{}}]}}'
+  printf '%s\n' '{"type":"control_request","request_id":"r-'"$1"'","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"'"$1"'","input":{"hook_event_name":"PreToolUse","tool_name":"'"$2"'","tool_input":{}}}}'
+  IFS= read -r answer
+  printf '%s\n' "$answer" >> "$EV_FIXTURE_LOG"
+}
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+ask bash Bash
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bash","content":"denied","is_error":true}]}}'
+ask read Read
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"observed"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":2}}'
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.claude_executable = Some(executable);
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![
+                "PATH=/usr/bin:/bin".into(),
+                format!("EV_FIXTURE_LOG={}", root.join("answers").display()),
+            ],
+            Settings {
+                provider: "claude".into(),
+                model: "claude-sonnet-5-5".into(),
+                effort: "medium".into(),
+                permissions: "read-only".into(),
+            },
+            None,
+        )
+        .unwrap();
+    session.submit("client", input("review")).unwrap();
+    done(&session);
+    let events = session.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| ["approval", "decision"].contains(&text(e, "type"))),
+        "the mode decides alone"
+    );
+    let answers = fs::read_to_string(root.join("answers")).unwrap();
+    let answers: Vec<Value> = answers
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let decision = |index: usize| &answers[index]["response"]["response"]["hookSpecificOutput"];
+    assert_eq!(decision(0)["permissionDecision"], "deny", "{answers:?}");
+    assert!(
+        text(decision(0), "permissionDecisionReason").contains("read-only"),
+        "{answers:?}"
+    );
+    assert_eq!(decision(1)["permissionDecision"], "allow", "{answers:?}");
+    let observed = events
+        .iter()
+        .find(|e| text(&e["message"], "tool_call_id") == "read")
+        .unwrap();
+    assert_eq!(observed["message"]["text"], "observed");
+    assert_eq!(events.last().unwrap()["turn_end"]["status"], "done");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_session_starts_in_each_permission_mode_and_no_other() {
     let (root, manager, _) = fixture(&Script::new(vec![]));
