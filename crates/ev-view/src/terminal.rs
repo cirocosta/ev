@@ -413,13 +413,7 @@ impl Terminal {
         };
         let title = self.action_title();
         let start = title.len() - self.title.len();
-        let title = ev_gui::StyledText::new(title).with_highlights([(
-            0..start,
-            ev_gui::HighlightStyle {
-                color: Some(color.into()),
-                ..Default::default()
-            },
-        )]);
+        let title = crate::cards::action_label(title, start, color);
         div()
             .id("terminal-header")
             .debug_selector(|| "terminal-header".into())

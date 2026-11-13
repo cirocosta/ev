@@ -215,6 +215,8 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 Some(json!({"text":"Scheduled synthetic review"})),
             );
             h.call("session_send", json!({"recipients":[{"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"text":"Compare these two target styles.","key":"synthetic-note"}), Some(json!({"text":"{\"receipts\":[{\"status\":\"accepted\"}]}"})));
+            h.call("session_send", json!({"recipients":[{"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"text":"Synthetic failed delivery.","key":"synthetic-failed-note"}), Some(json!({"text":"Synthetic delivery failed","failed":true})));
+            h.call("session_send", json!({"recipients":[{"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"session":"cccccccccccccccccccccccccccccccc"}],"text":"Synthetic group note.","key":"synthetic-group-note"}), Some(json!({"text":"{\"receipts\":[{\"status\":\"accepted\"},{\"status\":\"accepted\"}]}"})));
             h.call(
                 "skill",
                 json!({"location":"/synthetic/skills/review/SKILL.md"}),
