@@ -20,19 +20,7 @@ const ROTATE_ABOVE: u64 = 1 << 20;
 /// until a panic.
 pub fn install(path: PathBuf) {
     if std::fs::metadata(&path).is_ok_and(|log| log.len() > ROTATE_ABOVE) {
-        let mut aside = path.as_os_str().to_owned();
-        aside.push(".1");
-        // copied and emptied, not renamed: a viewer that `ev view` started
-        // holds this file open as stderr, and a rename would take what it
-        // writes next out of the log. every holder appends, so its next
-        // write lands at the new end; one between the copy and the
-        // emptying is lost.
-        if std::fs::copy(&path, aside).is_ok() {
-            let _ = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .and_then(|log| log.set_len(0));
-        }
+        let _ = set_aside(&path);
     }
     // read here, not in the hook, which must not wait on the environment's
     // lock. the default hook's rule: set, and not to 0.
@@ -42,6 +30,27 @@ pub fn install(path: PathBuf) {
         append(&path, info, backtrace);
         previous(info);
     }));
+}
+
+/// Copies a log that is still above the limit to `<path>.1` and empties
+/// it. Not a rename: a viewer that `ev view` started holds this file open
+/// as stderr, and a rename would take what it writes next out of the log.
+/// Every holder appends, so its next write lands at the new end; one
+/// between the copy and the emptying is lost.
+fn set_aside(path: &Path) -> std::io::Result<()> {
+    let log = std::fs::OpenOptions::new().write(true).open(path)?;
+    // two viewers that start together both see the size. one at a time,
+    // and the size read again: the second would copy the log the first
+    // has just emptied over what that one set aside. a start that finds
+    // the lock taken leaves the log to its holder rather than wait.
+    log.try_lock()?;
+    if log.metadata()?.len() > ROTATE_ABOVE {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(".1");
+        std::fs::copy(path, aside)?;
+        log.set_len(0)?;
+    }
+    Ok(())
 }
 
 /// Writes one record: the time, thread, location and message on a line,
@@ -279,6 +288,47 @@ mod tests {
             assert_eq!(text.matches(MESSAGE).count(), 2, "{text}");
             assert!(text.ends_with(&format!("\n{round}\n")), "{text}");
         }
+    }
+
+    #[test]
+    fn a_start_during_another_rotation_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("view.log");
+        let aside = dir.path().join("view.log.1");
+        fs::write(&aside, "oldest\n").unwrap();
+        // another viewer is setting this log aside: it holds the lock.
+        let other = fs::File::create(&log).unwrap();
+        other.set_len(ROTATE_ABOVE + 1).unwrap();
+        other.try_lock().unwrap();
+
+        // a copy now could follow the other's emptying, and replace what
+        // that one set aside with the little that came after.
+        panic_with(&log, &[]);
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "oldest\n");
+        let grown = fs::metadata(&log).unwrap().len();
+        assert!(grown > ROTATE_ABOVE + 1);
+
+        // only that start skipped it: the next one finds the lock free.
+        drop(other);
+        panic_with(&log, &[]);
+        assert_eq!(fs::metadata(&aside).unwrap().len(), grown);
+        let text = fs::read_to_string(&log).unwrap();
+        assert_record(text.strip_suffix('\n').unwrap());
+    }
+
+    #[test]
+    fn a_start_that_another_one_beat_keeps_what_that_one_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("view.log");
+        let aside = dir.path().join("view.log.1");
+        // two viewers start on a log above the limit and both see its
+        // size. the first has set it aside and written since; the second
+        // comes here with the size it saw before.
+        fs::write(&aside, "the crash record\n").unwrap();
+        fs::write(&log, "since\n").unwrap();
+        set_aside(&log).unwrap();
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "the crash record\n");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "since\n");
     }
 
     #[test]
