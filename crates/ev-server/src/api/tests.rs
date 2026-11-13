@@ -1106,12 +1106,18 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
     {
         let id = index.to_string().repeat(32);
         let response = create(id.clone(), mode).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "{mode}: {}",
-            value(response).await
-        );
+        assert_eq!(response.status(), StatusCode::OK, "{mode}");
+        // the row names the mode beside the model, not the settings.
+        let created = value(response).await;
+        assert_eq!(created["permissions"], mode, "{created}");
+        assert!(created.get("settings").is_none(), "{created}");
+        let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
+        let row = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id);
+        assert_eq!(row.unwrap()["permissions"], mode, "{listed}");
         assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
         let change = json!({"type":"settings.change","permissions":other}).to_string();
         let path = format!("/v1/sessions/{id}/commands");

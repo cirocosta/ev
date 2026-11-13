@@ -23,6 +23,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "ask",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -63,6 +64,7 @@
         "session": "207745e9cfc40af4edcafccf48e5cbf1"
       },
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -95,6 +97,7 @@
       },
       "model": "synthetic",
       "pending_bug_reports": 0,
+      "permissions": "ask",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -137,6 +140,7 @@
         "session": "21df190f70c233c7560ce9e5e2c9aa22"
       },
       "pending_bug_reports": 0,
+      "permissions": "ask",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -173,6 +177,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -209,6 +214,7 @@
       },
       "model": "m",
       "pending_bug_reports": 0,
+      "permissions": "ask",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -245,6 +251,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -281,6 +288,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -317,6 +325,7 @@
       },
       "model": "m",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "plan": {
         "goal": "go test passes",
         "steps": [
@@ -371,6 +380,7 @@
       },
       "model": "m",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -408,6 +418,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -445,6 +456,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "plan": {
         "goal": "",
         "steps": [
@@ -499,6 +511,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -535,6 +548,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -572,6 +586,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -609,6 +624,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -649,6 +665,7 @@
         "session": "6e71733415291d22666c657e941ab292"
       },
       "pending_bug_reports": 0,
+      "permissions": "full-access",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -686,6 +703,7 @@
       },
       "model": "gpt-6.1-sol",
       "pending_bug_reports": 0,
+      "permissions": "ask",
       "project_id": null,
       "project_revision": 0,
       "provider": "codex",
@@ -700,5 +718,5 @@
       "watchers": 0
     }
   },
-  "version": 5
+  "version": 6
 }

@@ -15,7 +15,8 @@
       "title": "",
       "status": "idle",
       "model": "gpt-6.1-terra",
-      "effort": "low"
+      "effort": "low",
+      "permissions": "full-access"
     }
   },
   {
@@ -92,7 +93,8 @@
       "id": "22222222222222222222222222222222",
       "cwd": "/tmp",
       "status": "idle",
-      "controller": "owner"
+      "controller": "owner",
+      "permissions": "full-access"
     }
   },
   {

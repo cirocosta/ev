@@ -654,6 +654,12 @@ fn a_session_starts_in_each_permission_mode_and_no_other() {
                 assert!(admitted, "{mode:?}");
                 let header = &session.events()[0]["session"];
                 assert_eq!(header["settings"]["permissions"], mode);
+                // a listing shows the mode without the private settings.
+                let id = session.id();
+                for row in [session.info(), manager.describe(&id).unwrap()] {
+                    assert_eq!(row["permissions"], mode, "{row}");
+                    assert!(row.get("settings").is_none(), "{row}");
+                }
             }
             Err(error) => {
                 assert!(!admitted, "{mode:?}: {error}");
