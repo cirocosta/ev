@@ -264,6 +264,53 @@ fn compaction_started_rejects_nonzero_or_malformed_usage_without_advancing() {
 }
 
 #[test]
+fn a_delegation_result_is_retained_clipped_for_the_model() {
+    let mut s = state();
+    let parent = "a".repeat(32);
+    let report = format!("a{}", "é".repeat(5000));
+    let deliver = |s: &mut AuthoritativeState, call: &str, report: &str| {
+        let child = crate::child_id(&parent, call);
+        apply(
+            s,
+            "delegation",
+            "delegation",
+            json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"}),
+        );
+        apply(
+            s,
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":report}),
+        );
+        let delivery = format!("Subagent {child} on this machine (done):\n{report}");
+        if s.turn.is_none() {
+            start(s);
+        }
+        apply(
+            s,
+            "message",
+            "message",
+            json!({"role":"user","delegation":child,"text":delivery}),
+        );
+        (child, delivery)
+    };
+    let (long, _) = deliver(&mut s, "long", &report);
+    let (_, short) = deliver(&mut s, "short", "short report");
+    let read = s.messages();
+    assert_eq!(
+        read[0].text,
+        format!(
+            "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read it with the session tools]",
+            "é".repeat(4095)
+        )
+    );
+    // a report within the bound is read as the journal holds it.
+    assert_eq!(read[1].text, short);
+    // the stored result keeps the whole report.
+    assert_eq!(s.view.delegations[0].text, report);
+}
+
+#[test]
 fn model_history_retains_phase_and_opaque_replay() {
     let mut s = state();
     start(&mut s);

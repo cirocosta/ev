@@ -465,7 +465,12 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
         "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read it with the session tools]",
         "é".repeat(4095)
     );
-    assert_eq!(delivered(&long), clipped);
+    // the journal delivers the whole report: a client built before the
+    // clip checks a delivery against the stored result byte for byte.
+    assert_eq!(
+        delivered(&long),
+        format!("Subagent {long} on this machine (done):\n{report}")
+    );
     // a report within the bound is delivered as it always was.
     assert_eq!(
         delivered(&short),
@@ -491,4 +496,14 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
             .iter()
             .any(|e| e["message"]["role"] == "assistant" && e["message"]["text"] == report)
     );
+    // a reload folds the whole delivery into the same clipped message.
+    let id = id_of(&parent);
+    fixture.manager.shutdown().unwrap();
+    drop((parent, child));
+    let manager = Manager::open(config(&fixture.root, fixture.router.clone())).unwrap();
+    let reloaded = manager.get(&id).unwrap();
+    let read = lock(&reloaded.inner).state.messages();
+    assert!(read.iter().any(|m| m.text == clipped));
+    assert!(read.iter().all(|m| !m.text.contains(&report)));
+    manager.shutdown().unwrap();
 }
