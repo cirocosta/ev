@@ -8,7 +8,7 @@ use crate::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString,
     CursorStyle, ForegroundExecutor, Image, ImageFormat, KeyContext, Keymap, MacDispatcher,
     MacDisplay, MacWindow, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformTextSystem, PlatformWindow, Result, WindowParams, hash,
+    PlatformTextSystem, PlatformWindow, Result, WindowParams, hash, platform::callback_panic,
 };
 use block::ConcreteBlock;
 use cocoa::{
@@ -732,7 +732,7 @@ extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {
 }
 
 extern "C" fn did_finish_launching(this: &mut Object, _: Sel, _: id) {
-    unsafe {
+    callback_panic::guard((), || unsafe {
         let app: id = msg_send![APP_CLASS, sharedApplication];
         app.setActivationPolicy_(NSApplicationActivationPolicyRegular);
 
@@ -741,57 +741,64 @@ extern "C" fn did_finish_launching(this: &mut Object, _: Sel, _: id) {
         if let Some(callback) = callback {
             callback();
         }
-    }
+    })
 }
 
 extern "C" fn should_handle_reopen(this: &mut Object, _: Sel, _: id, has_open_windows: bool) {
-    if !has_open_windows {
-        let platform = unsafe { get_mac_platform(this) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.reopen.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().reopen.get_or_insert(callback);
+    callback_panic::guard((), || {
+        if !has_open_windows {
+            let platform = unsafe { get_mac_platform(this) };
+            let mut lock = platform.0.lock();
+            if let Some(mut callback) = lock.reopen.take() {
+                drop(lock);
+                callback();
+                platform.0.lock().reopen.get_or_insert(callback);
+            }
         }
-    }
+    })
 }
 
 extern "C" fn will_terminate(this: &mut Object, _: Sel, _: id) {
-    let platform = unsafe { get_mac_platform(this) };
-    let mut lock = platform.0.lock();
-    if let Some(mut callback) = lock.quit.take() {
-        drop(lock);
-        callback();
-        platform.0.lock().quit.get_or_insert(callback);
-    }
+    callback_panic::guard((), || {
+        let platform = unsafe { get_mac_platform(this) };
+        let mut lock = platform.0.lock();
+        if let Some(mut callback) = lock.quit.take() {
+            drop(lock);
+            callback();
+            platform.0.lock().quit.get_or_insert(callback);
+        }
+    })
 }
 
 extern "C" fn open_urls(this: &mut Object, _: Sel, _: id, urls: id) {
-    let urls = unsafe {
-        (0..urls.count())
-            .filter_map(|i| {
-                let url = urls.objectAtIndex(i);
-                match CStr::from_ptr(url.absoluteString().UTF8String() as *mut c_char).to_str() {
-                    Ok(string) => Some(string.to_string()),
-                    Err(err) => {
-                        log::error!("error converting path to string: {}", err);
-                        None
+    callback_panic::guard((), || {
+        let urls = unsafe {
+            (0..urls.count())
+                .filter_map(|i| {
+                    let url = urls.objectAtIndex(i);
+                    match CStr::from_ptr(url.absoluteString().UTF8String() as *mut c_char).to_str()
+                    {
+                        Ok(string) => Some(string.to_string()),
+                        Err(err) => {
+                            log::error!("error converting path to string: {}", err);
+                            None
+                        }
                     }
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    let platform = unsafe { get_mac_platform(this) };
-    let mut lock = platform.0.lock();
-    if let Some(mut callback) = lock.open_urls.take() {
-        drop(lock);
-        callback(urls);
-        platform.0.lock().open_urls.get_or_insert(callback);
-    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let platform = unsafe { get_mac_platform(this) };
+        let mut lock = platform.0.lock();
+        if let Some(mut callback) = lock.open_urls.take() {
+            drop(lock);
+            callback(urls);
+            platform.0.lock().open_urls.get_or_insert(callback);
+        }
+    })
 }
 
 extern "C" fn handle_menu_item(this: &mut Object, _: Sel, item: id) {
-    unsafe {
+    callback_panic::guard((), || unsafe {
         let platform = get_mac_platform(this);
         let mut lock = platform.0.lock();
         if let Some(mut callback) = lock.menu_command.take() {
@@ -804,11 +811,11 @@ extern "C" fn handle_menu_item(this: &mut Object, _: Sel, item: id) {
             }
             platform.0.lock().menu_command.get_or_insert(callback);
         }
-    }
+    })
 }
 
 extern "C" fn validate_menu_item(this: &mut Object, _: Sel, item: id) -> bool {
-    unsafe {
+    callback_panic::guard(false, || unsafe {
         let mut result = false;
         let platform = get_mac_platform(this);
         let mut lock = platform.0.lock();
@@ -827,7 +834,7 @@ extern "C" fn validate_menu_item(this: &mut Object, _: Sel, item: id) -> bool {
                 .get_or_insert(callback);
         }
         result
-    }
+    })
 }
 
 unsafe fn ns_string(string: &str) -> id {
