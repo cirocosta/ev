@@ -40,6 +40,7 @@ mod memory;
 mod new_session;
 mod notify;
 mod page;
+mod panic_log;
 mod placement;
 mod processes;
 mod projects;
@@ -84,6 +85,10 @@ const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | session
 
 fn main() {
     perf::started();
+    // before any work, so that every later panic leaves a record.
+    if let Some(log) = record::path("logs/view.log") {
+        panic_log::install(log);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
