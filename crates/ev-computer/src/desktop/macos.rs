@@ -158,16 +158,13 @@ impl Mac {
         };
         let mut button_down = false;
         let mut result = super::sequence::deliver(events, cx, |input, cleanup, cx| {
-            // mid-gesture waypoints stay id-less so only the guarded down and the
-            // final up pay for receiver/geometry verification.
-            let waypoint = button_down && matches!(input.kind.as_str(), "move" | "drag");
             self.call(
                 if cleanup {
                     "release_event"
                 } else {
                     "input_event"
                 },
-                json!({"id":if cleanup || waypoint {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)}),
+                payload(input, target, cleanup, button_down),
                 cx,
                 true,
             )?;
@@ -188,6 +185,14 @@ impl Mac {
     fn node(value: Value) -> Result<Node> {
         serde_json::from_value(value).map_err(|_| Failure::new("INTERNAL", "invalid AX node"))
     }
+}
+/// one helper event. the helper verifies the receiver and the window geometry
+/// only for an event that carries the target id.
+fn payload(input: &crate::Input, target: Option<&Node>, cleanup: bool, held: bool) -> Value {
+    // mid-gesture waypoints stay id-less so only the guarded down and the
+    // final up pay for receiver/geometry verification.
+    let waypoint = held && matches!(input.kind.as_str(), "move" | "drag");
+    json!({"id":if cleanup || waypoint {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)})
 }
 impl Backend for Mac {
     fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value> {
@@ -279,5 +284,43 @@ impl Backend for Mac {
                 })?;
         }
         Ok((metadata, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the id that each event of a two-waypoint drag carries to the helper.
+    fn ids() -> Vec<Value> {
+        let window = Node {
+            id: "w".into(),
+            ..Default::default()
+        };
+        [
+            ("move", false),
+            ("down", false),
+            ("drag", true),
+            ("drag", true),
+            ("up", true),
+        ]
+        .into_iter()
+        .map(|(kind, held)| {
+            let input = crate::Input {
+                kind: kind.into(),
+                ..Default::default()
+            };
+            payload(&input, Some(&window), false, held)["id"].clone()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_drag_guards_its_down_and_its_drop_but_not_its_waypoints() {
+        let id = Value::from("w");
+        assert_eq!(
+            ids(),
+            [id.clone(), id.clone(), Value::Null, Value::Null, id]
+        );
     }
 }
