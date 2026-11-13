@@ -127,19 +127,21 @@ the launcher runs, takes `PATH` from your login shell:
    of the launcher's own `PATH` that the shell did not give.
 
 The server that this launch starts, the viewer, and the session that
-`ev view DIR` creates get the result. A server that was already running
-keeps the `PATH` it started with until you restart it with `ev restart`.
+`ev view DIR` creates get the result. A session that you create in the
+viewer takes its environment from the server, so a server that was
+already running keeps giving the `PATH` it started with until you
+restart it with `ev restart`.
 
 A launch does not wait for your profile. It uses the answer in
 `$EV_STATE/login-path`, which the launch before it saved, and starts a
 refresh in the background. The refresh asks the shell again, for at most
 10 seconds, and replaces the file. A change to your profile therefore
 takes effect on the launch after the next: the first launch after the
-change saves the new answer, and the second one uses it. Only a launch
-that finds no saved answer, such as the first one, asks the shell itself
-and waits for at most 2 seconds; with no answer in that time, it keeps
-the launcher's `PATH`. To make the next launch ask again, delete the
-file.
+change saves the new answer, and the second one uses it for what it
+starts. Only a launch that finds no saved answer, such as the first one,
+asks the shell itself and waits for at most 2 seconds; with no answer in
+that time, it keeps the launcher's `PATH`. To make the next launch ask
+again, delete the file.
 
 `ev view` in a terminal already has your `PATH`: the `ev-view` wrapper
 passes it to the app with `EV_LOGIN_PATH=0`, and the shell is not asked.
