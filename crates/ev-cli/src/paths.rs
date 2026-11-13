@@ -15,6 +15,9 @@ pub struct Paths {
     pub state: PathBuf,
     pub config: PathBuf,
     pub codex: PathBuf,
+    /// The `PATH` for the server and the viewer started from here, when an
+    /// app launch resolved one; otherwise they inherit this process's.
+    pub path: Option<String>,
 }
 
 impl Paths {
@@ -37,6 +40,7 @@ impl Paths {
             state: path("EV_STATE", home.join(".local/state/ev"))?,
             config: path("EV_HOME", home.join(".ev"))?,
             codex: path("CODEX_HOME", home.join(".codex"))?,
+            path: None,
         })
     }
 
@@ -102,11 +106,10 @@ impl Paths {
             .mode(0o600)
             .open(&log_path)
             .map_err(|error| Error::at(log_path.display(), error))?;
-        let child = Command::new(std::env::current_exe()?)
+        let mut server = Command::new(std::env::current_exe()?);
+        self.export(&mut server);
+        let child = server
             .arg("serve")
-            .env("EV_STATE", &self.state)
-            .env("EV_HOME", &self.config)
-            .env("CODEX_HOME", &self.codex)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -142,6 +145,18 @@ impl Paths {
                 )));
             }
             std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// Gives `command` where the files of this ev are and, for an app
+    /// launch, its `PATH`.
+    pub fn export(&self, command: &mut Command) {
+        command
+            .env("EV_STATE", &self.state)
+            .env("EV_HOME", &self.config)
+            .env("CODEX_HOME", &self.codex);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
         }
     }
 
@@ -262,6 +277,7 @@ mod tests {
             state: root.into(),
             config: root.join("home"),
             codex: root.join("codex"),
+            path: None,
         }
     }
 
@@ -294,6 +310,23 @@ mod tests {
                 return request;
             }
         }
+    }
+
+    #[test]
+    fn a_resolved_path_is_passed_to_what_is_started() {
+        let path = |paths: &Paths| {
+            let mut command = Command::new("unused");
+            paths.export(&mut command);
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .map(|(_, path)| path.map(std::ffi::OsStr::to_owned))
+        };
+        let mut paths = in_dir(std::path::Path::new("/unused"));
+        // nothing resolved: the child inherits the PATH of this process.
+        assert_eq!(path(&paths), None);
+        paths.path = Some("/go/bin:/usr/bin".into());
+        assert_eq!(path(&paths), Some(Some("/go/bin:/usr/bin".into())));
     }
 
     #[test]

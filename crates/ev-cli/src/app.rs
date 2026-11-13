@@ -243,14 +243,13 @@ impl App {
         if !self.local_client(client) {
             return Vec::new();
         }
+        let path = self.paths.path.as_deref();
         std::env::vars_os()
-            .filter_map(|(key, value)| {
-                Some(format!(
-                    "{}={}",
-                    key.into_string().ok()?,
-                    value.into_string().ok()?
-                ))
-            })
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+            // an app launch supplies the PATH it resolved, not the one it has.
+            .filter(|(key, _)| path.is_none() || key != "PATH")
+            .map(|(key, value)| format!("{key}={value}"))
+            .chain(path.map(|path| format!("PATH={path}")))
             .collect()
     }
 
@@ -679,10 +678,14 @@ impl App {
         terminal::run(self, client, session, args, prompt)
     }
 
-    fn view(&self, input: &[String]) -> Result<()> {
+    fn view(mut self, input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
         let launch = crate::view::directory(input)?;
+        if replace {
+            // before the server and the viewer start: both get it.
+            self.paths.path = crate::login_path::launch();
+        }
         let mut forwarded = input.to_vec();
         if crate::view::needs_server(input) {
             let client = self
@@ -715,11 +718,9 @@ impl App {
             PathBuf::from(VIEWER)
         };
         let mut command = Command::new(&path);
+        self.paths.export(&mut command);
         command
             .args(args)
-            .env("EV_STATE", &self.paths.state)
-            .env("EV_HOME", &self.paths.config)
-            .env("CODEX_HOME", &self.paths.codex)
             .env("EV_BIN", &executable)
             .env_remove("EV_VIEW_EXEC");
         let unstarted = |error: std::io::Error| {
@@ -1501,6 +1502,35 @@ mod prompt_tests {
         ] {
             assert_eq!(near_command(word), None, "{word}");
         }
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_path_replaces_the_one_a_session_would_get() {
+        let mut app = App {
+            paths: Paths {
+                state: "/unused".into(),
+                config: "/unused".into(),
+                codex: "/unused".into(),
+                path: None,
+            },
+            client_id: "test-client".into(),
+        };
+        let client = app.paths.client(&app.client_id);
+        let paths = |app: &App| -> Vec<String> {
+            app.environment(&client)
+                .into_iter()
+                .filter(|entry| entry.starts_with("PATH="))
+                .collect()
+        };
+        let inherited = format!("PATH={}", std::env::var("PATH").unwrap());
+        assert_eq!(paths(&app), [inherited]);
+        app.paths.path = Some("/go/bin:/usr/bin".into());
+        assert_eq!(paths(&app), ["PATH=/go/bin:/usr/bin"]);
     }
 }
 

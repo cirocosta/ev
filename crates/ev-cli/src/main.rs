@@ -13,6 +13,7 @@ mod compute;
 mod devcontainer;
 mod dictate;
 mod judge;
+mod login_path;
 mod mcp;
 mod paths;
 mod pod;

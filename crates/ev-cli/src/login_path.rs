@@ -1,0 +1,298 @@
+//! The `PATH` of the login shell, for an app launch. Launch Services starts
+//! the app with a bare `PATH`, so the tools a shell profile adds would be
+//! missing from the server, the viewer and every session they create.
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::io::{ErrorKind, Read};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use rustix::process::{Pid, Signal, kill_process_group};
+
+/// How long a launch waits for the shell.
+const LAUNCH: Duration = Duration::from_secs(2);
+/// The longest `PATH` accepted, in bytes.
+const LIMIT: usize = 16 * 1024;
+/// How much of what a profile prints is read in search of the answer.
+const PRINTED: usize = 256 * 1024;
+/// The shells known to take `-l -i -c`.
+const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
+
+/// The `PATH` for what an app launch starts, or `None` to leave the one of
+/// this process: the launch did not ask, `$SHELL` is unknown, or the shell
+/// gave no usable answer.
+pub fn launch() -> Option<String> {
+    if std::env::var_os("EV_LOGIN_PATH")? != "1" {
+        return None;
+    }
+    let shell = std::env::var_os("SHELL")?;
+    let current = match std::env::var("PATH") {
+        Ok(current) => current,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        // sessions take their environment as text; leave such a PATH alone.
+        Err(std::env::VarError::NotUnicode(_)) => return None,
+    };
+    resolve(known(&shell)?, &current, LAUNCH)
+}
+
+fn resolve(shell: &Path, current: &str, deadline: Duration) -> Option<String> {
+    Some(merge(&capture(shell, deadline)?, current))
+}
+
+/// `shell` as a path, when it is absolute and names a known shell.
+fn known(shell: &OsStr) -> Option<&Path> {
+    let shell = Path::new(shell);
+    let name = shell.file_name()?.to_str()?;
+    (shell.is_absolute() && SHELLS.contains(&name)).then_some(shell)
+}
+
+/// Asks `shell`, run as a login and interactive shell, for its `PATH`.
+/// Nothing in the shell's process group outlives the call.
+fn capture(shell: &Path, deadline: Duration) -> Option<String> {
+    // new for each run, so nothing a profile prints passes for one.
+    let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c"])
+        .arg(format!("printf '%s%s%s' {marker} \"$PATH\" {marker}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let printed = child.stdout.take();
+    let (sender, receiver) = mpsc::channel();
+    // a process that left the group can hold the pipe open past the
+    // deadline, so the wait is for the reader, not in the read.
+    std::thread::spawn(move || {
+        let _ = sender.send(printed.and_then(|printed| read(printed, marker.as_bytes())));
+    });
+    let path = receiver.recv_timeout(deadline).ok().flatten();
+    // the answer is in or the deadline passed; a profile may have left jobs.
+    let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    let _ = child.wait();
+    path.filter(|path| valid(path))
+}
+
+/// Reads what the shell prints until the answer is complete.
+fn read(mut printed: impl Read, marker: &[u8]) -> Option<String> {
+    let mut text = Vec::new();
+    let mut chunk = [0; 4096];
+    while text.len() <= PRINTED {
+        match printed.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => text.extend_from_slice(&chunk[..count]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        if let Some(path) = parse(&text, marker) {
+            return String::from_utf8(path.to_vec()).ok();
+        }
+    }
+    None
+}
+
+/// What `printed` has between its first two `marker`s.
+fn parse<'a>(printed: &'a [u8], marker: &[u8]) -> Option<&'a [u8]> {
+    let find = |text: &[u8]| {
+        text.windows(marker.len())
+            .position(|window| window == marker)
+    };
+    let start = find(printed)? + marker.len();
+    let end = start + find(&printed[start..])?;
+    Some(&printed[start..end])
+}
+
+/// Whether `path` can replace a `PATH`: within the limit, and absolute in
+/// every entry. An empty value is one empty entry.
+fn valid(path: &str) -> bool {
+    path.len() <= LIMIT
+        // no environment holds a NUL: starting a child with one would fail.
+        && !path.contains('\0')
+        && path.split(':').all(|entry| Path::new(entry).is_absolute())
+}
+
+/// The entries of `login` in their order, then those of `current` that
+/// `login` lacks. An empty entry, which means the working directory, is
+/// left out.
+fn merge(login: &str, current: &str) -> String {
+    let mut seen = HashSet::new();
+    let entries: Vec<&str> = login
+        .split(':')
+        .chain(current.split(':'))
+        .filter(|entry| !entry.is_empty() && seen.insert(*entry))
+        .collect();
+    entries.join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    /// What a login shell does with the command it is given, once its
+    /// `PATH` is `login`.
+    fn answer(login: &str) -> String {
+        format!("(PATH='{login}'; eval \"$4\")\n")
+    }
+
+    /// An executable `sh` script in `dir`. `cp` writes it: a file this
+    /// process had open for writing may still be open in a child that
+    /// another test forked, and the system refuses to run such a file.
+    fn shell(dir: &Path, body: &str) -> PathBuf {
+        let text = dir.join("shell.text");
+        let shell = dir.join("shell");
+        fs::write(&text, format!("#!/bin/sh\n{body}")).unwrap();
+        assert!(
+            Command::new("cp")
+                .args([&text, &shell])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+        shell
+    }
+
+    /// A pipe in `dir` that a fake shell holds open, and the text written
+    /// to it, which arrives once no process holds it any more.
+    fn held(dir: &Path) -> (PathBuf, mpsc::Receiver<String>) {
+        let pipe = dir.join("held");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (sender, receiver) = mpsc::channel();
+        let read = pipe.clone();
+        std::thread::spawn(move || sender.send(fs::read_to_string(read).unwrap()));
+        (pipe, receiver)
+    }
+
+    #[test]
+    fn the_answer_is_what_the_markers_enclose() {
+        assert_eq!(parse(b"motd\n<>/a:/b<>bye\n", b"<>"), Some(&b"/a:/b"[..]));
+        assert_eq!(parse(b"<><>", b"<>"), Some(&b""[..]));
+        // an answer still on its way is no answer.
+        assert_eq!(parse(b"motd\n<>/a:/b", b"<>"), None);
+        assert_eq!(parse(b"motd\n", b"<>"), None);
+        assert_eq!(parse(b"", b"<>"), None);
+    }
+
+    #[test]
+    fn only_absolute_entries_within_the_limit_are_valid() {
+        assert!(valid("/usr/bin"));
+        assert!(valid("/opt/a b/bin:/usr/bin"));
+        let longest = format!("/{}", "a".repeat(LIMIT - 1));
+        assert!(valid(&longest));
+        assert!(!valid(&format!("{longest}a")));
+        for path in [
+            "",
+            "bin",
+            "/usr/bin:bin",
+            "/usr/bin:./bin",
+            "/usr/bin:",
+            ":/usr/bin",
+            "/usr/bin::/bin",
+            "/usr/\0bin",
+        ] {
+            assert!(!valid(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn login_entries_come_first_and_none_repeats() {
+        assert_eq!(
+            merge("/go/bin:/usr/bin:/go/bin", "/usr/bin:/bin:/opt/bin:/bin"),
+            "/go/bin:/usr/bin:/bin:/opt/bin"
+        );
+        assert_eq!(merge("/go/bin", ""), "/go/bin");
+        assert_eq!(merge("/go/bin", ":/bin::rel:"), "/go/bin:/bin:rel");
+    }
+
+    #[test]
+    fn only_an_absolute_known_shell_is_asked() {
+        for shell in ["/bin/zsh", "/opt/homebrew/bin/fish", "/usr/bin/bash"] {
+            assert_eq!(known(OsStr::new(shell)), Some(Path::new(shell)));
+        }
+        for shell in ["", "zsh", "bin/zsh", "/bin/nu", "/bin/zsh -l", "/bin/"] {
+            assert_eq!(known(OsStr::new(shell)), None, "{shell:?}");
+        }
+    }
+
+    #[test]
+    fn a_profile_that_prints_does_not_change_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        // a login, interactive shell with nothing to read.
+        let body = format!(
+            "[ \"$1 $2 $3\" = '-l -i -c' ] || exit 1\nread line && exit 1\necho 'welcome, PATH=/not/this'\n{}echo goodbye\n",
+            answer("/go/bin:/usr/bin")
+        );
+        let shell = shell(dir.path(), &body);
+        assert_eq!(
+            resolve(&shell, "/usr/bin:/bin", Duration::from_secs(30)).as_deref(),
+            Some("/go/bin:/usr/bin:/bin")
+        );
+    }
+
+    #[test]
+    fn a_shell_that_hangs_dies_with_its_group_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pipe, gone) = held(dir.path());
+        // the shell and the job it starts both hold the pipe.
+        let body = format!(
+            "exec 3>'{}'\necho started >&3\nsleep 1000 &\nsleep 1000\n",
+            pipe.display()
+        );
+        let shell = shell(dir.path(), &body);
+        // long enough for the shell to start on a busy machine.
+        let deadline = Duration::from_secs(1);
+        let started = Instant::now();
+        assert_eq!(resolve(&shell, "/usr/bin:/bin", deadline), None);
+        assert!(started.elapsed() >= deadline);
+        assert_eq!(
+            gone.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "started\n"
+        );
+    }
+
+    #[test]
+    fn a_shell_that_stays_after_its_answer_does_not_hold_the_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pipe, gone) = held(dir.path());
+        let body = format!(
+            "exec 3>'{}'\n{}sleep 1000 &\nsleep 1000\n",
+            pipe.display(),
+            answer("/go/bin")
+        );
+        let shell = shell(dir.path(), &body);
+        let deadline = Duration::from_secs(30);
+        let started = Instant::now();
+        assert_eq!(capture(&shell, deadline).as_deref(), Some("/go/bin"));
+        assert!(started.elapsed() < deadline);
+        assert_eq!(gone.recv_timeout(Duration::from_secs(10)).unwrap(), "");
+    }
+
+    #[test]
+    fn an_answer_that_is_not_valid_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let oversized = format!("/{}", "a".repeat(LIMIT));
+        for login in ["", "/usr/bin:bin", &oversized] {
+            let shell = shell(dir.path(), &answer(login));
+            assert_eq!(capture(&shell, Duration::from_secs(30)), None);
+        }
+        // no answer at all, and no shell at all.
+        let shell = shell(dir.path(), "echo welcome\n");
+        assert_eq!(capture(&shell, Duration::from_secs(30)), None);
+        let missing = dir.path().join("missing");
+        assert_eq!(capture(&missing, Duration::from_secs(30)), None);
+    }
+}
