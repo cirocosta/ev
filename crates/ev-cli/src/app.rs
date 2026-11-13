@@ -700,7 +700,7 @@ impl App {
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(crate::view::stderr(&self.paths.state))
                 .process_group(0)
                 .spawn()
                 .map_err(unstarted)?;
