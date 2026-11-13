@@ -54,6 +54,8 @@ fn caught(panic: Box<dyn Any + Send>) -> ! {
     if ENDING.swap(true, Ordering::Relaxed) {
         // a callback that was running on another thread when the first
         // panic was caught: `end` runs once, and it has the process.
+        #[cfg(test)]
+        tests::OTHER_WAITS.store(true, Ordering::Relaxed);
         loop {
             std::thread::park();
         }
@@ -69,7 +71,7 @@ fn caught(panic: Box<dyn Any + Send>) -> ! {
 mod tests {
     use std::process::{Command, Output};
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::{
@@ -85,12 +87,14 @@ mod tests {
     /// What the child whose `end` panics exits with when it aborts.
     const ABORTED: i32 = 71;
     const ENDED: &str = "end ran";
+    const WAITED: &str = "the other panic waits";
     const MESSAGE: &str = "boom at line ";
 
     /// Set by `end`, for the callback on the other thread to panic.
     static ENDS: AtomicBool = AtomicBool::new(false);
-    /// Set by that callback as it panics.
-    static OTHER_PANICS: AtomicBool = AtomicBool::new(false);
+    /// Set by `caught` when that panic comes to wait for the process to
+    /// end, which is all it may do.
+    pub(super) static OTHER_WAITS: AtomicBool = AtomicBool::new(false);
 
     // the message carries the line, so the parent can check the location.
     #[rustfmt::skip]
@@ -106,11 +110,14 @@ mod tests {
         });
         eprintln!("a late callback returned {late}");
         ENDS.store(true, Ordering::Relaxed);
-        while !OTHER_PANICS.load(Ordering::Relaxed) {
+        // not for long: a panic that wrongly came here again waits too.
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !OTHER_WAITS.load(Ordering::Relaxed) && Instant::now() < limit {
             std::thread::yield_now();
         }
-        // time for that panic to come to `end` again, if it wrongly does.
-        std::thread::sleep(Duration::from_millis(50));
+        if OTHER_WAITS.load(Ordering::Relaxed) {
+            eprintln!("{WAITED}");
+        }
         std::process::exit(STATUS)
     }
 
@@ -125,7 +132,6 @@ mod tests {
                 while !ENDS.load(Ordering::Relaxed) {
                     std::thread::yield_now();
                 }
-                OTHER_PANICS.store(true, Ordering::Relaxed);
                 panic!("a panic on another thread");
             });
         });
@@ -236,6 +242,7 @@ mod tests {
         assert_location(&stderr);
         assert_eq!(stderr.matches(ENDED).count(), 1, "{stderr}");
         assert!(stderr.find(MESSAGE) < stderr.find(ENDED), "{stderr}");
+        assert_eq!(stderr.matches(WAITED).count(), 1, "{stderr}");
         assert!(
             stderr.contains("a late callback returned its fallback"),
             "{stderr}"
