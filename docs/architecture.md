@@ -259,6 +259,8 @@ sequenceDiagram
    compaction is paused, or nothing is queued to run. Otherwise it
    appends `turn.start` and the queued input as a user `message` in one
    write, starts a worker thread for the turn, and releases the mutex.
+   A compaction request is written as a `discard` instead, and its
+   worker compacts once and asks the model nothing.
    A fork or changed settings adds exact harness notice text to `turn.start`.
    The authority projects that explicit text before the turn's messages;
    legacy starts add nothing, preserving recorded compaction offsets.
@@ -308,7 +310,9 @@ turn loop, in `compact` in
 request whose estimated size reaches the provider's threshold, and once
 after a request that the provider refuses for its context limit. The
 threshold comes from the provider's `context_budget`, or from the model
-catalog in [catalog.rs](../crates/ev-provider/src/catalog.rs).
+catalog in [catalog.rs](../crates/ev-provider/src/catalog.rs). A third
+case, `compact_on_request`, runs for an input with `compact`: it skips
+the threshold and ends the turn without a model request.
 
 The loop appends a `compact.attempt` event with phase `started`, calls
 the provider's `compact`, and appends a second `compact.attempt` with
@@ -320,7 +324,8 @@ latest messages stay, together with the tool calls their results answer.
 The journal keeps every earlier record: `compact` changes what the fold
 sends to the model, not what is stored. An attempt has a deadline of 30
 minutes (`COMPACTION_DEADLINE`). A failed attempt ends the turn with
-`compaction failed: ...`. [Context](context.md) describes compaction from
+`compaction failed: ...` and, unless the reader requested it, pauses
+the session. [Context](context.md) describes compaction from
 the user's side.
 
 ### Providers

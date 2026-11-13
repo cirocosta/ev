@@ -63,7 +63,7 @@ The request body may be at most 2 MiB.
 | `type` | Effect | Safe to repeat |
 | --- | --- | --- |
 | `control.claim` | Take control of the session | Yes |
-| `input.submit` | Send a message to the model | Yes, with the same `id` and content |
+| `input.submit` | Send a message to the model, or compact the conversation | Yes, with the same `id` and content |
 | `input.discard` | Withdraw a queued input | Yes |
 | `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
@@ -103,6 +103,7 @@ been copied back can be claimed so that a client can close it again.
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
 | `voice` | No | Marks input that a voice conversation delegated. |
+| `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
 
 The server appends an `input` record and starts a turn if none runs.
 During a running turn, a `steer` input reaches the model at its next
@@ -110,12 +111,21 @@ step, and tool calls of that step that have not started are skipped. A
 `queue` input waits in the queue until the turn ends.
 
 An input with blank text and no attachments is accepted and ignored: the
-response is `200` and no record is written. A `mode` other than `steer`
+response is `200` and no record is written. A `compact` input is the
+exception. A `mode` other than `steer`
 or `queue` answers `400` with `input mode must be steer or queue`.
 
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
+
+A `compact` input waits in the queue like any other. Its turn records a
+`discard` of it with the reason `compaction requested`, compacts once,
+and ends without a model request; see [Compact on
+demand](context.md#compact-on-demand). It answers `409` when the session
+has no messages, or when it uses the `claude` adapter. As with any input,
+the response's `seq` proves only that the input is recorded: the
+compaction's records come later.
 
 ### `input.discard`
 

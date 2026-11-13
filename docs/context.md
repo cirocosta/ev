@@ -222,7 +222,20 @@ Compaction also runs once when the provider itself rejects a request as
 over its context limit. If the retried request is rejected again, the
 turn fails with the provider's error.
 
-There is no command to compact on demand.
+### Compact on demand
+
+`/compact`, in the viewer and in the terminal client, compacts the
+conversation now, whatever the estimate. It waits for a running turn to
+end. Then it runs a turn that compacts once and asks the model nothing:
+the feed shows the compaction rows below, and the turn ends `done`.
+Messages sent meanwhile wait for the next turn.
+
+Only the hard limits still apply. Fewer than 4 messages, a newest tool
+exchange that reaches the first message, or a provider failure ends
+that turn with the status `error`. It does not pause the session. A
+session with no messages yet, or on the `claude` adapter, refuses the
+request at once. Over HTTP, `/compact` is `input.submit` with `compact`;
+see [Session commands](http-api-commands.md#inputsubmit).
 
 ### The threshold
 
@@ -276,14 +289,16 @@ ev keeps the newest messages as they are and replaces the rest.
   and a full memory recall.
 
 A session on the `claude` adapter does not go through this step: ev
-sends its conversation to Claude Code and does not compact it.
+sends its conversation to Claude Code and does not compact it, and it
+refuses `/compact`.
 
 ### What you see
 
 While it runs, the session's activity is `compacting`, and the viewer
 shows the row **Compacting earlier messages for the model**. When it
 finishes, the feed keeps the note **Earlier messages compacted for the
-model** at that point, and the turn continues. Nothing in your feed is
+model** at that point, and the turn continues; after `/compact`, it
+ends. Nothing in your feed is
 removed: the note marks where the model's view of the conversation now
 starts.
 
@@ -308,7 +323,12 @@ ways out:
   paused turn. Over HTTP this is an `input` command with the `resume`
   field; see [Session commands](http-api-commands.md).
 - Any new message clears the pause and starts a turn, which tries the
-  compaction again. In the terminal client this is the only way.
+  compaction again.
+- `/compact` clears the pause and tries the compaction alone, without a
+  message the model must answer. If it fails, the session does not
+  pause again.
+
+The terminal client has no **Resume**; it uses the other two.
 
 Two reasons do not go away by waiting: `the conversation is too long to
 compact further` (fewer than 4 messages are left to work with) and `the

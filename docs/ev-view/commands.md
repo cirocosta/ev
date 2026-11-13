@@ -236,6 +236,7 @@ the box. A click on a suggestion takes it too.
 | `/stop` | Stop the running turn. Without one, the viewer reports `No turn is running`. |
 | `/goal TEXT` | Keep working toward an objective until Jev verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit TEXT`. |
 | `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enter or leave Plan mode, or implement the saved plan. `/plan` alone is `/plan on`. See [Planning](planning.md). |
+| `/compact` | Compact earlier messages to free the model's context, once and without a model answer. It waits for a running turn. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
 | `/fold`, `/unfold` | Fold or unfold every turn. |
 | `/timeline` | Show or hide the timeline. |
