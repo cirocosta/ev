@@ -910,7 +910,6 @@ impl Library {
                     .min_h_0()
                     .border_1()
                     .border_color(theme::border())
-                    .focus(|d| d.border_color(theme::attention()))
                     .child(rows),
             )
             .child(
