@@ -59,6 +59,7 @@ mod tests {
             state: root.path().join("state"),
             config: root.path().join("home"),
             codex: root.path().join("codex"),
+            path: None,
         };
         let store = Store::new(
             paths.config.clone(),

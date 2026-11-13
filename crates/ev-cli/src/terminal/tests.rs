@@ -20,6 +20,7 @@ fn test_app() -> App {
             state: "/unused".into(),
             config: "/unused".into(),
             codex: "/unused".into(),
+            path: None,
         },
         client_id: "test-client".into(),
     }
