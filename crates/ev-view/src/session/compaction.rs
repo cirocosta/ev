@@ -128,11 +128,7 @@ impl SessionView {
     }
 
     pub(super) fn compaction_failure_shape(&self, turn: &ev_protocol::Turn) -> u64 {
-        if turn
-            .end
-            .as_ref()
-            .is_none_or(|(_, end)| end.reason != ev_protocol::EndReason::Compaction)
-        {
+        if !compaction_failed(turn) {
             return 0;
         }
         let paused = self.transcript.state.compaction_paused.as_deref() == Some(turn.id.as_str());
@@ -140,7 +136,7 @@ impl SessionView {
             .sending
             .iter()
             .any(|input| input.resume.as_deref() == Some(turn.id.as_str()));
-        u64::from(paused) << 1
+        1 | u64::from(paused) << 1
             | u64::from(pending) << 2
             | u64::from(self.can_resume_compaction(&turn.id)) << 3
     }
@@ -220,7 +216,7 @@ impl SessionView {
                     .whitespace_normal()
                     .text_color(theme::muted())
                     .child(if paused {
-                        "Your history is preserved. Resume to try again, or send a new message."
+                        "Your history is preserved. Resume to try again, send a new message, or use /compact to retry the compaction alone."
                     } else {
                         "Earlier messages and tool results remain in this conversation."
                     }),
@@ -253,6 +249,15 @@ impl SessionView {
                 }),
         )
     }
+}
+
+/// Whether `turn` ended because its compaction failed: an automatic one
+/// that paused the session, or one the reader asked for with `/compact`.
+pub(super) fn compaction_failed(turn: &ev_protocol::Turn) -> bool {
+    turn.end.as_ref().is_some_and(|(_, end)| {
+        end.reason == ev_protocol::EndReason::Compaction
+            || (turn.compact_requested() && !end.error.is_empty() && end.status != "interrupted")
+    })
 }
 
 #[cfg(test)]

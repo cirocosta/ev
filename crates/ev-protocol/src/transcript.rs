@@ -149,6 +149,25 @@ pub struct Response {
 }
 
 impl Turn {
+    /// What the reader asked in the turn: its first prompt, or `/compact`
+    /// for a turn that command started.
+    pub fn prompt(&self) -> Option<&str> {
+        if self.compact_requested() {
+            return Some(crate::COMPACT_LABEL);
+        }
+        self.items.iter().find_map(|item| match item {
+            Item::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+    /// Whether the reader's `/compact` started the turn, which then sends
+    /// the model nothing.
+    pub fn compact_requested(&self) -> bool {
+        matches!(
+            self.items.first(),
+            Some(Item::Note(Note::CompactRequested { .. }))
+        )
+    }
     /// Derives display state without rewriting the append-only repair evidence.
     pub fn diagram_repair_status<'a>(&self, repair: &'a crate::DiagramRepair) -> &'a str {
         if repair.status != "requested" {
