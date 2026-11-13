@@ -770,6 +770,9 @@ pub struct Discard {
 #[serde(default)]
 pub struct TurnStart {
     pub id: String,
+    /// A harness boundary delivered with this turn; absent in legacy journals.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notice: String,
 }
 
 /// One conversation message: a user message names the input it

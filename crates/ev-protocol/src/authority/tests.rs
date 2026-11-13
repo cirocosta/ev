@@ -23,6 +23,86 @@ fn start(s: &mut AuthoritativeState) {
 }
 
 #[test]
+fn turn_notices_are_explicit_durable_boundaries() {
+    let mut s = state();
+    start(&mut s);
+    apply(
+        &mut s,
+        "settings",
+        "settings",
+        json!({"model":"next","effort":"high"}),
+    );
+    assert!(
+        s.messages().is_empty(),
+        "a running turn cannot see future settings"
+    );
+    let notice = s.turn_notice();
+    assert!(notice.contains("m -> next"), "{notice}");
+    assert!(notice.contains("high"), "{notice}");
+    apply(
+        &mut s,
+        "turn.end",
+        "turn_end",
+        json!({"id":"turn","status":"done"}),
+    );
+    apply(
+        &mut s,
+        "turn.start",
+        "turn_start",
+        json!({"id":"next","notice":notice}),
+    );
+    assert_eq!(s.messages().len(), 1);
+    assert_eq!(s.messages()[0].text, notice);
+    assert_eq!(s.turn_notice(), "");
+    assert_eq!(s.conversation("codex", "next")[0].text, notice);
+    assert_eq!(s.conversation("codex", "next")[0].text, notice);
+    apply(
+        &mut s,
+        "compact",
+        "compact",
+        json!({"start":1,"summary":"checkpoint"}),
+    );
+    assert_eq!(
+        s.compacted_turn_notice("codex", "next"),
+        Some(notice.as_str())
+    );
+    assert_eq!(
+        s.conversation("codex", "next").len(),
+        1,
+        "restoration must not change message accounting"
+    );
+    apply(&mut s, "settings", "settings", json!({"model":"other"}));
+    apply(&mut s, "settings", "settings", json!({"model":"next"}));
+    assert!(
+        s.turn_notice().is_empty(),
+        "reverted changes do not change a turn"
+    );
+}
+
+#[test]
+fn legacy_turns_do_not_insert_notices_or_shift_compaction_indices() {
+    let mut s = state();
+    apply(&mut s, "settings", "settings", json!({"model":"old"}));
+    start(&mut s);
+    apply(
+        &mut s,
+        "message",
+        "message",
+        json!({"role":"user","text":"retained"}),
+    );
+    apply(
+        &mut s,
+        "compact",
+        "compact",
+        json!({"start":1,"summary":"old summary"}),
+    );
+    assert_eq!(s.messages().len(), 1);
+    assert_eq!(s.conversation("codex", "old").len(), 1);
+    assert_eq!(s.turn_notice(), "");
+    assert_eq!(s.compacted_turn_notice("codex", "old"), None);
+}
+
+#[test]
 fn human_notices_follow_all_pending_tool_results_and_replay_identically() {
     let mut s = state();
     start(&mut s);

@@ -45,14 +45,16 @@ does not authorize commits or publication; the separate approval rules still app
 
 Use `[<harness>:<model>#<effort>]` with the actual identity responsible for the
 content. Read it from authoritative harness context or an available native identity
-tool. Refresh it after model or effort changes. Use the settings for the turn that
+tool. Refresh it when a harness turn-boundary notice announces a fork or settings
+change. A notice describes the configured settings captured at that turn's start;
+later settings changes apply to the next turn. Use the settings for the turn that
 produced the content, not an unrelated session or provider default. The provider
 is not the harness. Do not infer identity from repository settings or copy an
 example as your identity. Omit unavailable components and their separators
 instead of inserting placeholder values. For example, use `[ev:gpt-6.1-sol]`
 when effort is unavailable, or `[ev]` when only the harness is known. Do not
 guess or block publication solely on a missing field. A session's
-`configured_effort` alone does not establish current-turn effort; omit
+`configured_effort` read during a turn can describe newer settings; omit
 provider-selected `auto` effort unless resolved by the harness.
 
 Start every agent-authored issue/PR comment, review body, inline review comment,
