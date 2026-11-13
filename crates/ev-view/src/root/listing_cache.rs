@@ -40,6 +40,7 @@ pub(super) struct ListedAt {
     at: rustc_hash::FxHashMap<u64, sidebar::At>,
     pub(super) orders: Orders,
     projects_built: Option<ProjectRevision>,
+    project_fingerprint: Option<u64>,
     duplicate_projects: bool,
     projects: Rc<ProjectAssociations>,
 }
@@ -74,6 +75,11 @@ impl ListedAt {
         };
         if self.projects_built != Some(listing) {
             let entries = self.orders.of(changes, machines, true);
+            let fingerprint = project_fingerprint(&entries);
+            if self.project_fingerprint == Some(fingerprint) {
+                self.projects_built = Some(listing);
+                return self.projects.clone();
+            }
             let mut unique = rustc_hash::FxHashSet::default();
             self.duplicate_projects = entries
                 .iter()
@@ -96,6 +102,7 @@ impl ListedAt {
                 ordering: self.duplicate_projects.then(ordering),
                 ..listing
             });
+            self.project_fingerprint = (!self.duplicate_projects).then_some(fingerprint);
         }
         self.projects.clone()
     }
@@ -122,6 +129,25 @@ impl ListedAt {
         }
         self.at.get(&key_hash(&key.0, &key.1)).copied()
     }
+}
+
+/// Status and updated order do not change ownership. Fingerprint only
+/// project inputs in created order, as in the ancestry cache's traits.
+/// Conflicting copies cannot reuse this: attention chooses their owner.
+fn project_fingerprint(entries: &[Entry]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = rustc_hash::FxHasher::default();
+    entries.len().hash(&mut hash);
+    for &(machine, s) in entries {
+        (
+            machine,
+            &s.id,
+            listing::project_id(s),
+            s.parent.as_ref().map(|p| (&p.session, &p.machine)),
+        )
+            .hash(&mut hash);
+    }
+    hash.finish()
 }
 
 /// Project keys derived from the full listing, shared with the machine
@@ -348,8 +374,13 @@ mod tests {
             first.key(entries[0]).unwrap(),
             first.key(entries[1]).unwrap()
         ));
+        let root = &mut machines[0].sessions_mut().unwrap()[0];
+        root.status = "running".into();
+        root.updated = fixture::at(20);
+        let updated = cache.projects(1, &machines, &activity, &seen);
+        assert!(Rc::ptr_eq(&first, &updated));
         machines[0].sessions_mut().unwrap()[0].project_id = Some("moved".into());
-        let moved = cache.projects(1, &machines, &activity, &seen);
+        let moved = cache.projects(2, &machines, &activity, &seen);
         let entry = listing::all(&machines)
             .find(|(_, s)| s.id == "child")
             .unwrap();
@@ -362,12 +393,48 @@ mod tests {
             .as_ref()
             .clone()
             .into());
-        let copied = cache.projects(1, &machines, &activity, &seen);
-        assert!(!Rc::ptr_eq(&moved, &copied));
+        let copied = cache.projects(2, &machines, &activity, &seen);
+        assert!(Rc::ptr_eq(&moved, &copied));
         let entry = listing::all(&machines)
             .find(|(_, s)| s.id == "child")
             .unwrap();
         assert_eq!(copied.key(entry).unwrap().as_ref(), "\0project:moved");
+        machines[0].sessions_mut().unwrap().reverse();
+        assert!(Rc::ptr_eq(
+            &copied,
+            &cache.projects(3, &machines, &activity, &seen)
+        ));
+        let child = machines[0]
+            .sessions_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s.id == "child")
+            .unwrap();
+        child.parent = None;
+        let detached = cache.projects(4, &machines, &activity, &seen);
+        let entry = listing::all(&machines)
+            .find(|(_, s)| s.id == "child")
+            .unwrap();
+        assert_eq!(detached.key(entry).unwrap().as_ref(), listing::GENERAL_KEY);
+        assert_eq!(copied.key(entry).unwrap().as_ref(), "\0project:moved");
+        machines[0].server.machine = "renamed".into();
+        machines[0].sessions_mut().unwrap()[0].id = "renamed-child".into();
+        let renamed = cache.projects(5, &machines, &activity, &seen);
+        for entry in listing::all(&machines) {
+            assert!(renamed.key(entry).is_some());
+        }
+        machines[0]
+            .sessions_mut()
+            .unwrap()
+            .push(session("added", "new", None));
+        let added = cache.projects(6, &machines, &activity, &seen);
+        let entry = listing::all(&machines)
+            .find(|(_, s)| s.id == "added")
+            .unwrap();
+        assert_eq!(added.key(entry).unwrap().as_ref(), "\0project:new");
+        machines[0].sessions_mut().unwrap().pop();
+        let removed = cache.projects(7, &machines, &activity, &seen);
+        assert!(!Rc::ptr_eq(&added, &removed));
     }
 }
 
