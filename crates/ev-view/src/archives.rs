@@ -1,5 +1,8 @@
 //! A library of retained session records, independent of their workspaces.
 
+#[cfg(feature = "perf")]
+pub(crate) mod perf;
+
 use std::collections::HashSet;
 
 use ev_client::SessionInfo;
@@ -139,6 +142,7 @@ pub(crate) struct Library {
     records: Vec<Record>,
     visible: Vec<usize>,
     search: Entity<Editor>,
+    query: String,
     selected: Option<SessionKey>,
     checked: Checked,
     /// where a shift-click range starts.
@@ -172,13 +176,14 @@ impl Library {
             editor
         });
         let subscription = cx.observe(&search, |this: &mut Self, _, cx| {
-            this.filter(true, cx);
+            this.search_changed(cx);
         });
         let mut this = Self {
             machines: several_machines(&records),
             records,
             visible: Vec::new(),
             search,
+            query: String::new(),
             selected,
             checked: Checked::default(),
             anchor: None,
@@ -227,13 +232,21 @@ impl Library {
         self.filter(true, cx);
     }
 
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        // editor focus and caret notifications must not rescan or reset the list.
+        if self.search.read(cx).text().to_lowercase() != self.query {
+            self.filter(true, cx);
+        }
+    }
+
     fn filter(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).text().to_lowercase();
+        self.query = self.search.read(cx).text().to_lowercase();
+        let query = &self.query;
         let visible: Vec<_> = self
             .records
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| r.matches(&query).then_some(i))
+            .filter_map(|(i, r)| r.matches(query).then_some(i))
             .collect();
         if reset || visible != self.visible {
             let top = self.list.logical_scroll_top();
@@ -1189,5 +1202,26 @@ mod tests {
             row_meta(&record, true),
             format!("{} · Reviewed", record.machine)
         );
+    }
+    #[ev_gui::test]
+    fn unchanged_search_notification_preserves_list_scroll(cx: &mut ev_gui::TestAppContext) {
+        let records = (0..100).map(|i| named(&format!("record-{i}"))).collect();
+        let library = cx.new(|cx| Library::new(records, None, cx));
+        library.update(cx, |library, cx| {
+            library.list.scroll_to(ev_gui::ListOffset {
+                item_ix: 40,
+                offset_in_item: px(7.),
+            });
+            library.search.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        library.read_with(cx, |library, _| {
+            let top = library.list.logical_scroll_top();
+            assert_eq!(
+                top.item_ix, 40,
+                "non-text notifications must not reset archive navigation"
+            );
+            assert_eq!(top.offset_in_item, px(7.));
+        });
     }
 }
