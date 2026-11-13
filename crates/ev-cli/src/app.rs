@@ -3,8 +3,8 @@ use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
@@ -13,7 +13,9 @@ use ev_protocol::{
     TYPE_QUESTION, TYPE_TURN_END,
 };
 
-use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_line, terminal};
+use crate::{
+    BUILD, Error, Result, args::Args, paths::Paths, selection::single_line, terminal, turn::Outcome,
+};
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
@@ -276,7 +278,7 @@ impl App {
     }
 
     fn ask(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &[])?;
+        let args = Args::parse(input, &[], &["json"])?;
         if args.continues() {
             keeps_permissions(&args)?;
             if args.has("cwd") {
@@ -297,21 +299,42 @@ impl App {
             let session = self.create(&client, &args)?;
             (client, session)
         };
+        if !args.flag("json") {
+            return self.ask_session(&client, &args, &session, &prompt);
+        }
+        // a script is owed the session from here on, whatever fails.
+        *owed() = Some(Outcome::new(&session.id));
+        let result = self.ask_session(&client, &args, &session, &prompt);
+        let reported = report(&result);
+        result.and(reported)
+    }
+
+    /// Runs `prompt` in the session `ev ask` made or found.
+    fn ask_session(
+        &self,
+        client: &Client,
+        args: &Args,
+        session: &SessionInfo,
+        prompt: &str,
+    ) -> Result<()> {
         if args.continues() {
             // queued behind a turn, this input would take the control that
             // turn's own approval needs, and both would wait for good. the
             // claim refuses a closed session, which no resume brings back.
             if !matches!(session.status.as_str(), "idle" | "closed") {
-                return Err(Error::Message(format!(
-                    "the session's status is {}; ev ask --id needs it idle; {} shows it",
-                    session.status,
-                    resume_command(&args, &session.id)
-                )));
+                return Err(Error::Turn(
+                    "busy".into(),
+                    format!(
+                        "the session's status is {}; ev ask --id needs it idle; {} shows it",
+                        session.status,
+                        resume_command(args, &session.id)
+                    ),
+                ));
             }
-            configure(&client, &session.id, &args)?;
+            configure(client, &session.id, args)?;
         }
         say!("ev: session {}", session.id);
-        run_ask(self, &client, &args, &session.id, &prompt)
+        run_ask(self, client, args, &session.id, prompt)
     }
 
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
@@ -710,25 +733,47 @@ impl App {
     }
 }
 
+/// Runs `prompt` and prints each answer as it comes, or with `--json`
+/// keeps them for the object `ask` prints.
 fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
+    let json = args.flag("json");
     run_turn(app, client, args, session, prompt, |event| {
-        if let Some(message) = event.message.as_ref()
-            && message.role == "assistant"
-            && message.tool_calls.is_empty()
-            && !message.text.is_empty()
-        {
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                terminal::unmark(&message.text, &message.marks).trim()
-            )?;
+        if json {
+            if let Some(outcome) = owed().as_mut() {
+                outcome.record(event);
+            }
+        } else if let Some(text) = crate::turn::final_text(event) {
+            writeln!(std::io::stdout(), "{text}")?;
         }
         Ok(())
     })
 }
 
+/// The object `ev ask --json` owes stdout, until it is printed.
+static OWED: Mutex<Option<Outcome>> = Mutex::new(None);
+
+fn owed() -> MutexGuard<'static, Option<Outcome>> {
+    // a panic elsewhere leaves the object as whole as it was.
+    OWED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Prints the owed object, if any, with how the ask ended.
+fn report(result: &Result<()>) -> Result<()> {
+    let Some(mut outcome) = owed().take() else {
+        return Ok(());
+    };
+    match result {
+        Ok(()) => {}
+        Err(Error::Turn(status, message)) => outcome.fail(status, message.clone()),
+        Err(error) => outcome.fail("failed", error.to_string()),
+    }
+    let mut object = serde_json::to_string(&outcome)?;
+    object.push('\n');
+    Ok(std::io::stdout().write_all(object.as_bytes())?)
+}
+
 /// Runs `prompt` as one input with no person attending, showing
-/// `observe` each message and code-mode call after it.
+/// `observe` each message and code-mode call after it, and each turn's end.
 fn run_turn(
     app: &App,
     client: &Client,
@@ -1133,9 +1178,9 @@ fn follow_turn(
             }
             // a rewound log: its replay would pass for this input's own events.
             Signal::Reset => {
-                return Err(Error::Message(format!(
-                    "the session's history was reset; {resume} continues the session"
-                )));
+                let why =
+                    format!("the session's history was reset; {resume} continues the session");
+                return Err(Error::Turn("reset".into(), why));
             }
             Signal::Event(event) => event,
             _ => return Ok(false),
@@ -1154,9 +1199,8 @@ fn follow_turn(
             }
             // its turn and answer are not for this script's stdout.
             _ if delivered => {
-                return Err(Error::Message(format!(
-                    "another input reached the session; {resume} shows it"
-                )));
+                let why = format!("another input reached the session; {resume} shows it");
+                return Err(Error::Turn("superseded".into(), why));
             }
             _ => {}
         }
@@ -1166,9 +1210,10 @@ fn follow_turn(
                 // the claim keeps other clients out, so work that got in
                 // before it shows here: fail closed, as ask's check would.
                 if occupied(&state) {
-                    return Err(Error::Message(format!(
+                    let why = format!(
                         "other work reached the session first; ev ask --id needs it idle; {resume} shows it"
-                    )));
+                    );
+                    return Err(Error::Turn("busy".into(), why));
                 }
                 let mut sent = Ok(());
                 SUBMIT.call_once(|| {
@@ -1190,26 +1235,24 @@ fn follow_turn(
                     .as_ref()
                     .is_some_and(|discard| discard.input == input.id) =>
             {
-                return Err(Error::Message("the input did not run".into()));
+                return Err(Error::Turn(
+                    "discarded".into(),
+                    "the input did not run".into(),
+                ));
             }
             TYPE_TURN_END if owned => {
-                if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
-                    let mut outcome = terminal::turn_outcome(end);
-                    // the person cannot tell what became of the session otherwise.
-                    if outage {
-                        outcome = format!("{outcome}; {resume} continues the session");
-                    }
-                    return Err(Error::Message(outcome));
-                }
-                return Ok(!state.can_stop());
+                observe(&event)?;
+                return match event.turn_end.as_ref().filter(|end| end.status != "done") {
+                    Some(end) => Err(unfinished(end, outage, resume)),
+                    None => Ok(!state.can_stop()),
+                };
             }
             _ => {}
         }
         Ok(false)
     };
-    let mut ended = Err(Error::Message(
-        "session closed before the input completed".into(),
-    ));
+    let closed = "session closed before the input completed";
+    let mut ended = Err(Error::Turn("closed".into(), closed.into()));
     client.follow(session, 0, |signal| match step(signal) {
         Ok(false) => ControlFlow::Continue(()),
         end => {
@@ -1218,6 +1261,16 @@ fn follow_turn(
         }
     })?;
     ended
+}
+
+/// The failure of a turn that ended, but not done.
+fn unfinished(end: &ev_protocol::TurnEnd, outage: bool, resume: &str) -> Error {
+    let mut outcome = terminal::turn_outcome(end);
+    // the person cannot tell what became of the session otherwise.
+    if outage {
+        outcome = format!("{outcome}; {resume} continues the session");
+    }
+    Error::Turn(end.status.clone(), outcome)
 }
 
 /// Says the first loss of the server, and fails once it has been gone for `bound`.
@@ -1235,10 +1288,13 @@ fn server_lost(
         Instant::now()
     });
     match bound {
-        Some(bound) if since.elapsed() >= bound => Err(Error::Message(format!(
-            "the server stayed unreachable for {}s: {reason}; {resume} reconnects to the session",
-            bound.as_secs()
-        ))),
+        Some(bound) if since.elapsed() >= bound => Err(Error::Turn(
+            "lost".into(),
+            format!(
+                "the server stayed unreachable for {}s: {reason}; {resume} reconnects to the session",
+                bound.as_secs()
+            ),
+        )),
         _ => Ok(()),
     }
 }
@@ -1487,18 +1543,21 @@ mod turn_tests {
         assert!(server_lost(&mut Some(long_ago), "cut", None, "resume").is_ok());
     }
 
-    fn follow(client: &Client) -> String {
+    /// The status and the message a followed turn fails with.
+    fn follow(client: &Client) -> (String, String) {
         let bound = Some(Duration::from_millis(300));
-        follow_turn(
+        let failed = follow_turn(
             client,
             "abc",
             &Input::default(),
             "ev resume abc",
             bound,
             |_| Ok(()),
-        )
-        .unwrap_err()
-        .to_string()
+        );
+        match failed.unwrap_err() {
+            Error::Turn(status, message) => (status, message),
+            error => panic!("no status: {error}"),
+        }
     }
 
     /// A rewound log replays requests this client already saw as its own.
@@ -1513,7 +1572,8 @@ mod turn_tests {
                 r#"{"code":"cursor","error":"the log is shorter"}"#,
             ),
         ]);
-        let error = follow(&client);
+        let (status, error) = follow(&client);
+        assert_eq!(status, "reset");
         assert!(error.contains("history was reset"), "{error}");
         assert!(error.contains("ev resume abc"), "{error}");
     }
@@ -1522,8 +1582,9 @@ mod turn_tests {
     fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
         // answers the claim, ends the stream, and then the port refuses.
         let (client, server) = scripted(vec![reply("200 OK", ""), reply("200 OK", "")]);
-        let error = follow(&client);
+        let (status, error) = follow(&client);
         server.join().unwrap();
+        assert_eq!(status, "lost");
         assert!(error.contains("ev resume abc"), "{error}");
         assert!(error.contains("unreachable"), "{error}");
     }

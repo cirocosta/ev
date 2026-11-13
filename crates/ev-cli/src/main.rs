@@ -20,6 +20,7 @@ mod remote;
 mod selection;
 mod terminal;
 mod time;
+mod turn;
 mod view;
 mod vm;
 mod volumes;
@@ -46,6 +47,9 @@ enum Error {
     /// A failure of a command whose exit status 1 is an answer, as no
     /// is for ev decide.
     Failed(String),
+    /// An unattended input that came to no finished turn: the word
+    /// `ev ask --json` gives as its status, then what went wrong.
+    Turn(String, String),
     Io(std::io::Error),
     Client(ev_client::Error),
 }
@@ -54,9 +58,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Help => f.write_str(USAGE),
-            Self::Usage(message) | Self::Message(message) | Self::Failed(message) => {
-                f.write_str(message)
-            }
+            Self::Usage(message)
+            | Self::Message(message)
+            | Self::Failed(message)
+            | Self::Turn(_, message) => f.write_str(message),
             Self::Child(code) => write!(f, "exit status {code}"),
             Self::Io(error) => error.fmt(f),
             // a person reading a refusal has no use for its HTTP status.
