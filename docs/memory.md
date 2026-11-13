@@ -103,15 +103,17 @@ The model writes memory through one tool:
 | Argument | Meaning |
 | --- | --- |
 | `action` | `add`, `update`, `forget`, or `search`. Required. |
-| `level` | `session` (default), `project`, or `machine`. |
+| `level` | `session`, `project`, or `machine`. `add`, `update`, and `forget` default to `session`; `search` without it reads every level. |
 | `id` | The fact to `update` or `forget`. |
 | `text` | The text to `add`, or the new text for `update`. |
 | `tags` | Tags for `add`. |
 | `query` | Words for `search`. |
 
-`search` matches the query's words against each fact's words and tags in
-one level, and returns up to 20 facts. `update` and `forget` must name the
-level that holds the fact.
+`search` matches the query's words against each fact's words and tags,
+and returns up to 20 facts. Without `level`, it reads every level the
+session sees: its own facts, its project's, and the machine's. With
+`level`, it reads that level alone. Each returned fact carries its `level`.
+`update` and `forget` must name the level that holds the fact.
 
 Search ignores words of fewer than 3 letters and common words such as
 `the`. An empty query lists the newest facts. A query that holds only
