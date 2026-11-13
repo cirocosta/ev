@@ -138,10 +138,11 @@ refresh in the background. The refresh asks the shell again, for at most
 10 seconds, and replaces the file. A change to your profile therefore
 takes effect on the launch after the next: the first launch after the
 change saves the new answer, and the second one uses it for what it
-starts. Only a launch that finds no saved answer, such as the first one,
-asks the shell itself and waits for at most 2 seconds; with no answer in
-that time, it keeps the launcher's `PATH`. To make the next launch ask
-again, delete the file.
+starts. A launch that finds no saved answer, such as the first one,
+waits for its own refresh for at most 2 seconds and uses the answer that
+it saves. With no answer in that time, the launch keeps the launcher's
+`PATH`, and the refresh carries on for the next launch. To make the next
+launch wait for the shell again, delete the file.
 
 `ev view` in a terminal already has your `PATH`: the `ev-view` wrapper
 passes it to the app with `EV_LOGIN_PATH=0`, and the shell is not asked.
