@@ -630,6 +630,21 @@ mod tests {
         let workspace = cx.debug_bounds("session-workspace").unwrap();
         cx.simulate_click(workspace.center(), ev_gui::Modifiers::default());
         assert_clipboard(cx, &path);
+        for (pod_path, expected) in [
+            ("/home/worker/work", "/home/worker/work"),
+            ("", path.as_str()),
+        ] {
+            view.update(cx, |v, _| {
+                v.transcript.state.session.pod = Some(ev_protocol::SessionPod {
+                    workspace: pod_path.into(),
+                    ..Default::default()
+                });
+            });
+            cx.redraw();
+            let workspace = cx.debug_bounds("session-workspace").unwrap();
+            cx.simulate_click(workspace.center(), ev_gui::Modifiers::default());
+            assert_clipboard(cx, expected);
+        }
         view.read_with(cx, |v, _| {
             assert!(v.naming.is_none());
         });

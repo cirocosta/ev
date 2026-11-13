@@ -343,6 +343,11 @@ here. A field you edited by hand is marked **Edited** and offers **Reset
 to auto**. **Inspect loaded context and prompt** opens the context the
 session loaded.
 
+The working directory below the machine row copies its full absolute path
+when clicked. Hover to see the copy action, full path, and machine. Pod
+sessions show and copy the pod workspace. An unavailable directory stays
+visible as a dimmed row with an explanation and cannot be copied.
+
 ## Timeline
 
 The timeline shows where a session's time went. It has two views:

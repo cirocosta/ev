@@ -98,6 +98,7 @@ session. Right-click a row, or a tab, for the context menu:
 | Item | Shown when |
 | --- | --- |
 | Open, Rename, Copy Session ID | Always. |
+| Copy Session Directory | The session is listed; dimmed if its directory is unavailable. |
 | Approve, Deny | An approval waits. |
 | Answer "..." | One single-choice question waits. |
 | Stop | A turn is active. |
@@ -112,6 +113,13 @@ session. Right-click a row, or a tab, for the context menu:
 An action that takes control from another client asks for a second click
 first: the item reads `click again to take control`. **Delete...** removes
 a closed session for good, after a confirmation.
+
+**Copy Session Directory** copies the absolute working directory unchanged,
+using the pod workspace for sessions that have one. The path belongs to the
+session's machine, which can differ from the viewer's. Copying an ID or
+directory does not take control. An unlisted restored tab's session actions
+are limited to **Copy Session ID**; its directory can still be copied from
+Details when recorded in its transcript.
 
 ## Projects
 
