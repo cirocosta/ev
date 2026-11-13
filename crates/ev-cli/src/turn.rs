@@ -108,7 +108,7 @@ impl Outcome {
             .then(|| self.answer.as_deref().unwrap_or_default())
     }
 
-    /// What kept the result from a turn that ended done; empty if nothing.
+    /// Why the result is not a turn that ended done; empty when it is.
     pub fn error(&self) -> &str {
         &self.error
     }
