@@ -68,6 +68,9 @@ pub struct ReadRequest {
     pub target: Target,
     pub after: u64,
     pub limit: usize,
+    /// Read the report the caller stored for this child, from byte
+    /// `after`, rather than the child's records.
+    pub report: bool,
 }
 
 /// A public record to share as frozen evidence.
@@ -114,6 +117,7 @@ struct PageArgs {
     section: String,
     after: u64,
     limit: Option<usize>,
+    report: bool,
 }
 
 fn check_machine(machine: &str) -> Result<()> {
@@ -151,7 +155,7 @@ pub fn parse_empty(value: &Value) -> Result<()> {
 
 pub fn parse_list(value: &Value) -> Result<ListRequest> {
     let args = page(value)?;
-    if !args.session.is_empty() || !args.section.is_empty() {
+    if !args.session.is_empty() || !args.section.is_empty() || args.report {
         return Err(ToolError(
             "session_list accepts scope, machine, after, and limit".into(),
         ));
@@ -179,7 +183,7 @@ pub fn parse_read(value: &Value) -> Result<ReadRequest> {
     let args = page(value)?;
     if !args.scope.is_empty() || !args.section.is_empty() {
         return Err(ToolError(
-            "session_read accepts session, machine, after, and limit".into(),
+            "session_read accepts session, machine, after, limit, and report".into(),
         ));
     }
     let target = Target {
@@ -191,6 +195,7 @@ pub fn parse_read(value: &Value) -> Result<ReadRequest> {
         target,
         after: args.after,
         limit: limit(args.limit)?,
+        report: args.report,
     })
 }
 
@@ -241,7 +246,8 @@ pub fn parse_send(value: &Value) -> Result<SendRequest> {
 
 pub fn parse_context(value: &Value) -> Result<ContextRequest> {
     let args = page(value)?;
-    if !args.scope.is_empty() || !args.machine.is_empty() || !args.session.is_empty() {
+    if !args.scope.is_empty() || !args.machine.is_empty() || !args.session.is_empty() || args.report
+    {
         return Err(ToolError(
             "session_context accepts section, after, and limit".into(),
         ));
@@ -286,8 +292,8 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             READ,
-            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Outside-tree reads follow approvals.sessions.read_outside_tree (default allow; ask requires human approval; deny blocks it). Each record's seq and digest can be shared as evidence with session_send.",
-            json!({"session":session,"machine":target,"after":after,"limit":limit}),
+            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Outside-tree reads follow approvals.sessions.read_outside_tree (default allow; ask requires human approval; deny blocks it). Each record's seq and digest can be shared as evidence with session_send. With report=true, session names a child you started: returns the report you stored for it, 16 KiB from byte offset after, which is how to read past a clipped result.",
+            json!({"session":session,"machine":target,"after":after,"limit":limit,"report":{"type":"boolean","description":"read your stored report of this child from byte offset after, not the child's records"}}),
             &["session"],
         ),
         spec(
@@ -345,6 +351,14 @@ mod tests {
         let request = parse_read(&json!({"session":id('a'),"after":3})).unwrap();
         assert_eq!(request.after, 3);
         assert_eq!(request.target.session, id('a'));
+        assert!(!request.report);
+        // a report read is a read; the tools that page other things refuse it.
+        let request = parse_read(&json!({"session":id('a'),"report":true,"after":8191})).unwrap();
+        assert!(request.report);
+        assert_eq!(request.after, 8191);
+        assert!(parse_read(&json!({"session":id('a'),"report":"yes"})).is_err());
+        assert!(parse_list(&json!({"report":true})).is_err());
+        assert!(parse_context(&json!({"report":true})).is_err());
     }
 
     #[test]

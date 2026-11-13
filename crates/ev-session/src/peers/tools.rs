@@ -14,6 +14,9 @@ use std::sync::atomic::Ordering;
 
 /// Bytes of an instructions page.
 const INSTRUCTION_PAGE: usize = 16 << 10;
+/// Bytes of a page of a child's stored report: a 64 KiB report clipped
+/// to 8 KiB for the model is read back in four.
+const REPORT_PAGE: usize = 16 << 10;
 /// Bytes of one item in a context page.
 const CONTEXT_ITEM: usize = 4 << 10;
 /// Items `session_attention` shows per kind.
@@ -320,6 +323,9 @@ impl Session {
         request: &args::ReadRequest,
         cancel: &AtomicBool,
     ) -> Result<Value> {
+        if request.report {
+            return self.read_report(&request.target.session, request.after);
+        }
         let target = self.normalize(request.target.address());
         let related = self.tree(cancel).contains(&target);
         if !related
@@ -344,6 +350,27 @@ impl Session {
         let mut value = json!(page);
         value["related"] = json!(related);
         Ok(value)
+    }
+
+    /// A page of the report this session stored for its `child`, from
+    /// byte `after`. The model reads a result clipped; this is the rest.
+    /// It reads this session's own state, so a child on another machine,
+    /// or one since deleted, is read the same way.
+    fn read_report(&self, child: &str, after: u64) -> Result<Value> {
+        let owner = lock(&self.inner);
+        let delegation = owner
+            .state
+            .view
+            .delegations
+            .iter()
+            .find(|d| d.child == child)
+            .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
+        let report = delegation.text.as_str();
+        let start = report.floor_char_boundary(usize::try_from(after).unwrap_or(usize::MAX));
+        let end = report.floor_char_boundary(start.saturating_add(REPORT_PAGE));
+        Ok(
+            json!({"session":child,"machine":delegation.machine,"status":delegation.status,"offset":start,"text":&report[start..end],"next_after":end,"has_more":end < report.len(),"total_bytes":report.len()}),
+        )
     }
 
     fn send_peers(

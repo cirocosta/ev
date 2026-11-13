@@ -62,19 +62,30 @@ cut between characters, so that many children do not fill the parent's
 context. A report that was cut ends with one line:
 
 ```text
-[report clipped: 8192 of 44167 bytes delivered; the full report is the final answer of session ID: read it with the session tools]
+[report clipped: 8192 of 44167 bytes delivered; the full report is the final answer of session ID: read the rest with session_read, report true, after 8192]
 ```
 
 The report of a child that did not end `done` closes with the error
 that ended its turn. Its message keeps the last 1 KiB of the report as
 well, after a line `[N bytes omitted]`, within the same 8 KiB.
 
-The child's ID is the handle: the child's journal keeps its whole
-answer, and the cut adds no other store. The parent can read that
-session with `session_read`, which returns at most 4 KiB of one record:
-the start and the end of a longer answer. A child is told to lead its
-report with the outcome, decisions, blockers, and verification. A report
-of 8 KiB or less arrives whole.
+The child's ID is the handle to the rest, and the cut adds no other
+store: the parent already holds the report in its journal. The model
+reads on with `session_read`, giving the child's ID, `report: true`, and
+`after`, the byte offset the line names:
+
+```json
+{"session": "ID", "report": true, "after": 8192}
+```
+
+Each call returns up to 16 KiB of the report as `text`, with
+`next_after`, `has_more`, and `total_bytes`. The read uses the parent's
+own record, so it works alike for a child on this machine, on another,
+or since deleted, and only the session that started the child can make
+it. A report of more than 64 KiB was stored with its middle left out,
+as before; the child's journal alone has all of it. A child is told to
+lead its report with the outcome, decisions, blockers, and
+verification. A report of 8 KiB or less arrives whole.
 
 | Status | Meaning |
 | --- | --- |
@@ -234,7 +245,7 @@ lets ev run the tools.
 | --- | --- |
 | `session_self` | Reports the session's ID, machine, parent, directory, permissions, model settings, offered tools, active children, and the tree budget |
 | `session_list` | Lists the sessions of its tree on every machine, or with `scope: "machine"`, all sessions of one machine |
-| `session_read` | Reads a page of another session's public records |
+| `session_read` | Reads a page of another session's public records, or with `report: true`, of the report this session holds for its own child |
 | `session_send` | Sends one message to 1 to 20 sessions |
 | `session_attention` | Shows what waits on this session: mail, children and their results, background processes, a forwarded approval |
 | `session_context` | Shows the latest model request of this session: instructions, tools, messages |

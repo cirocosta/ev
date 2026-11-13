@@ -300,7 +300,7 @@ fn a_delegation_result_is_retained_clipped_for_the_model() {
     assert_eq!(
         read[0].text,
         format!(
-            "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read it with the session tools]",
+            "Subagent {long} on this machine (done):\na{}\n\n[report clipped: 8191 of 10001 bytes delivered; the full report is the final answer of session {long}: read the rest with session_read, report true, after 8191]",
             "é".repeat(4095)
         )
     );

@@ -1767,13 +1767,15 @@ impl DelegationState {
                 &report[tail..]
             );
         }
-        // the child's journal keeps the report, so its id is the handle.
+        // the parent stored the report, so the child's id is the handle
+        // and the offset is where this copy stops.
         let _ = write!(
             text,
-            "\n\n[report clipped: {} of {} bytes delivered; the full report is the final answer of session {}: read it with the session tools]",
+            "\n\n[report clipped: {} of {} bytes delivered; the full report is the final answer of session {}: read the rest with session_read, report true, after {}]",
             head.len() + report.len() - tail,
             report.len(),
-            self.child
+            self.child,
+            head.len()
         );
         Some(text)
     }
