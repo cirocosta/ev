@@ -462,6 +462,23 @@ impl Editor {
         cx.notify();
     }
 
+    /// Removes an accepted mention without discarding the other identities.
+    pub fn remove_mention(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.refuses("") || self.provisional_range().is_some() {
+            return false;
+        }
+        let Some(mention) = self.mentions.iter().find(|m| m.key == key) else {
+            return false;
+        };
+        let mut range = mention.range.clone();
+        if self.text[range.end..].starts_with(' ') {
+            range.end += 1;
+        }
+        self.splice(&range, "");
+        cx.notify();
+        true
+    }
+
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = text.to_string();
