@@ -444,8 +444,8 @@ fn event_limits(source: &str) -> Result<(), &'static str> {
                         diagrams += 1;
                         diagram_bytes = 0;
                         diagram_marks = 0;
-                        if diagrams > 8 {
-                            return Err("more than 8 Mermaid diagrams");
+                        if diagrams > 50 {
+                            return Err("more than 50 Mermaid diagrams");
                         }
                     }
                 }
