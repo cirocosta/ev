@@ -65,6 +65,7 @@ write_recording_cli() {
 #!/bin/sh
 printf '%s\n' "$@" > "$TEST_ROOT/cli-args"
 printf '%s\n' "$PATH" > "$TEST_ROOT/path"
+printf '%s\n' "${EV_LOGIN_PATH-unset}" > "$TEST_ROOT/login-path"
 EOF
     chmod +x "$BINDIR/ev"
 }
@@ -171,6 +172,7 @@ test_gui_wrapper() {
     grep -Fx "EV_STATE=$PWD/relative-state" "$work/open-args"
     grep -Fx "$APPDIR/ev.app" "$work/open-args"
     grep -Fx 'a b' "$work/open-args"
+    grep -Fx 'EV_LOGIN_PATH=0' "$work/open-args"
     echo 'PASS GUI wrapper forwards arguments and absolute environment through exact app'
 }
 
@@ -195,7 +197,12 @@ test_bundle_launcher() {
     printf 'view\n--exec\na b\n' >"$work/expected"
     cmp "$work/expected" "$work/cli-args"
     grep -F '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:' "$work/path"
+    grep -Fx 1 "$work/login-path"
     echo 'PASS bundle uses standalone CLI and appends conventional tool paths'
+    # the wrapper's launch, and a person who turned it off, keep their PATH.
+    PATH=/usr/bin:/bin EV_LOGIN_PATH=0 "$APPDIR/ev.app/Contents/MacOS/ev-launch"
+    grep -Fx 0 "$work/login-path"
+    echo 'PASS bundle asks for the login PATH unless the launch already decided'
 }
 
 previous_install_intact() {
