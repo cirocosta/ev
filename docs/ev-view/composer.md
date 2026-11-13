@@ -180,9 +180,12 @@ to draw on, which becomes another attachment; see [Canvas](canvas.md).
 
 ## Mentions in a new session
 
-On the new-session screen the composer holds the first message. Choose
-**Add context** or type `@` to open a
-picker, and keep typing to filter it. Up and Down move the highlight,
+On the new-session screen the composer holds the first message. Its
+footer names the machine the session will run on after the model and
+effort; with several machines, buttons below the context choose one.
+Choose **Add context** or type `@` to open a picker, and keep typing to
+filter it. Each entry is one line: its icon tells the kind, and a muted
+detail, such as a project's description, follows the name. Up and Down move the highlight,
 Tab or Enter accepts the highlighted entry as a mention in the text, such as
 `@project:Research`, and Esc dismisses the picker.
 Actions also match what you type: `@git` offers Git setup. When no entry
@@ -283,7 +286,10 @@ the session, under the feed. Drag the divider to resize it.
 ## Voice
 
 Voice is a spoken conversation with one session: you talk, and the
-replies are spoken back. Start it with `/voice`; it has no default key.
+replies are spoken back. Start it with `/voice` or the microphone in the
+footer; it has no default key. The microphone is accented while voice is
+on the session, and pressing it again ends voice. The new-session screen
+has no microphone, because voice needs a session that exists.
 A bar above the field shows **Connecting**, **Listening**, **Speaking**,
 **Muted**, or **Voice stopped**. `/voice mute`, `/voice unmute`, and
 `/voice off` control it. You can still type and send messages while

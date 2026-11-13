@@ -40,12 +40,13 @@ impl Reference {
             Self::Folder(path) => path.rsplit('/').next().unwrap_or(path),
         }
     }
-    fn detail(&self) -> &str {
+    /// What a picker row adds to its label; the icon already tells the kind.
+    fn detail(&self) -> Option<&str> {
         match self {
-            Self::Project(p) => p.description.as_deref().unwrap_or("Project"),
-            Self::Git { repository, .. } => repository,
-            Self::Directory(_) => "Uses your existing files directly",
-            Self::Folder(path) => path,
+            Self::Project(p) => p.description.as_deref().filter(|d| !d.trim().is_empty()),
+            Self::Git { repository, .. } => Some(repository),
+            Self::Directory(_) => Some("Uses your existing files directly"),
+            Self::Folder(path) => Some(path),
         }
     }
     fn display_label(&self) -> String {
@@ -728,7 +729,7 @@ impl NewSession {
                     ("repository-suggestion", index),
                     Icon::GitFork,
                     format!("{} · {}", repository.name, repository.branch),
-                    repository.endpoint.clone(),
+                    Some(repository.endpoint.clone()),
                     self.git.highlighted == index,
                     false,
                 )
@@ -981,6 +982,7 @@ impl NewSession {
             let label = reference.display_label();
             row = row.child(
                 div()
+                    .debug_selector(|| "new-session-context-chip".into())
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -993,6 +995,7 @@ impl NewSession {
                         quiet_button(ev_gui::ElementId::Name(
                             format!("edit-context/{key}").into(),
                         ))
+                        .py_0p5()
                         .child(div().min_w_0().truncate().child(label))
                         .child(icons::icon(Icon::Pencil, 11., theme::muted()))
                         .on_click(cx.listener(move |this, _, _, cx| this.edit_reference(&key, cx)))
@@ -1000,7 +1003,7 @@ impl NewSession {
                     } else {
                         div()
                             .px_2()
-                            .py_1p5()
+                            .py_0p5()
                             .text_xs()
                             .text_color(theme::muted())
                             .truncate()
@@ -1011,7 +1014,9 @@ impl NewSession {
                         quiet_button(ev_gui::ElementId::Name(
                             format!("remove-context/{remove}").into(),
                         ))
-                        .child(icons::icon(Icon::X, 12., theme::muted()))
+                        .px_1p5()
+                        .py_0p5()
+                        .child(icons::icon(Icon::X, 11., theme::muted()))
                         .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("Remove context")).into())
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.remove_reference(&remove, cx)),
@@ -1608,7 +1613,7 @@ impl NewSession {
                 Reference::Git { .. } => Icon::GitFork,
                 _ => Icon::Folder,
             };
-            let detail = reason.unwrap_or(reference.detail()).to_owned();
+            let detail = reason.or(reference.detail()).map(str::to_owned);
             picker = picker.child(
                 menu_row(
                     ("mention", index),
@@ -1618,6 +1623,7 @@ impl NewSession {
                     self.highlighted == index,
                     reason.is_some(),
                 )
+                .debug_selector(move || format!("new-session-mention-{index}"))
                 .when(reason.is_none(), |d| {
                     d.on_mouse_down(
                         ev_gui::MouseButton::Left,
@@ -1635,7 +1641,7 @@ impl NewSession {
                     ("context-action", offset),
                     action.icon(),
                     action.label().into(),
-                    reason.unwrap_or(action.detail()).into(),
+                    Some(reason.unwrap_or(action.detail()).into()),
                     self.highlighted == count + offset,
                     reason.is_some(),
                 )
@@ -1954,14 +1960,6 @@ impl Render for NewSession {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(
-                        div()
-                            .debug_selector(|| "new-session-heading".into())
-                            .px(px(theme::READING_INSET))
-                            .mb_2()
-                            .text_2xl()
-                            .child("What would you like to do?"),
-                    )
                     .child(prompt)
                     .child(self.context_controls(cx))
                     .when(self.directory.open, |d| {
@@ -1983,20 +1981,12 @@ impl Render for NewSession {
                             div().px(px(theme::READING_INSET)).child(validation(error))
                         }),
                     )
+                    // the composer footer names the machine; only a choice needs a row.
                     .when(self.places.len() > 1, |d| {
                         d.child(
                             div()
                                 .px(px(theme::READING_INSET))
                                 .child(self.machine_controls(cx)),
-                        )
-                    })
-                    .when(self.places.len() == 1, |d| {
-                        d.child(
-                            div()
-                                .px(px(theme::READING_INSET))
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child(format!("Runs on {}", self.places[0].machine)),
                         )
                     }),
             )
@@ -2083,47 +2073,44 @@ fn menu_row(
     id: impl Into<ev_gui::ElementId>,
     icon: Icon,
     title: String,
-    detail: String,
+    detail: Option<String>,
     selected: bool,
     disabled: bool,
 ) -> ev_gui::Stateful<ev_gui::Div> {
+    // one line per row: the detail yields its width to the title first.
     crate::cards::clickable(id)
         .flex_none()
         .flex()
         .items_center()
-        .gap_3()
-        .px_2p5()
-        .py_2()
+        .gap_2()
+        .px_2()
+        .py_1()
         .rounded_md()
         .when(selected, |d| d.bg(theme::selected()))
         .when(!disabled, |d| d.hover(|d| d.bg(theme::hover())))
-        .child(icons::icon(icon, 15., theme::muted()).flex_none())
+        .child(icons::icon(icon, 14., theme::muted()).flex_none())
         .child(
             div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(if disabled {
-                            theme::muted()
-                        } else {
-                            theme::text()
-                        })
-                        .truncate()
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::muted())
-                        .truncate()
-                        .child(detail),
-                ),
+                .flex_shrink_0()
+                .max_w(ev_gui::relative(0.75))
+                .text_sm()
+                .text_color(if disabled {
+                    theme::muted()
+                } else {
+                    theme::text()
+                })
+                .truncate()
+                .child(title),
         )
+        .children(detail.map(|detail| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(theme::muted())
+                .truncate()
+                .child(detail)
+        }))
 }
 
 #[cfg(test)]
@@ -2996,6 +2983,42 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn picker_rows_take_one_line_and_footer_names_the_machine(cx: &mut ev_gui::TestAppContext) {
+        let hub = cx.new(crate::voice::Voice::offline);
+        cx.update(|cx| cx.set_global(crate::voice::VoiceHub(hub)));
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(places(&["local"], true), cx));
+        let described = Reference::Project(WorkProject {
+            archived: false,
+            id: ev_client::new_input_id(),
+            name: "ev".into(),
+            description: Some("the agent".into()),
+        });
+        assert_eq!(project("agi").detail(), None);
+        assert_eq!(described.detail(), Some("the agent"));
+        draft.update(cx, |draft, cx| {
+            draft.catalog = vec![project("agi"), described];
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        for row in ["new-session-mention-0", "new-session-mention-1"] {
+            let bounds = cx.debug_bounds(row).unwrap();
+            assert!(bounds.size.height < px(34.), "{row}: {bounds:?}");
+        }
+
+        let machine = cx.debug_bounds("composer-machine").unwrap();
+        let effort = cx.debug_bounds("composer-picker-Effort").unwrap();
+        assert!(machine.left() > effort.right());
+        assert!(machine.top() < effort.bottom() && effort.top() < machine.bottom());
+        assert!(
+            cx.debug_bounds("composer-voice").is_none(),
+            "a draft has no session for the voice yet"
+        );
+    }
+
+    #[ev_gui::test]
     fn repository_refresh_preserves_endpoint_or_requires_new_selection(
         cx: &mut ev_gui::TestAppContext,
     ) {
@@ -3108,14 +3131,14 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn setup_keeps_heading_stable_and_menu_inside_compact_window(cx: &mut ev_gui::TestAppContext) {
+    fn setup_keeps_composer_stable_and_menu_inside_compact_window(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.simulate_resize(ev_gui::size(px(900.), px(750.)));
         cx.update(|window, cx| {
             window.draw(cx).clear();
             window.draw(cx).clear();
         });
-        let before = cx.debug_bounds("new-session-heading").unwrap();
+        let before = cx.debug_bounds("session-composer").unwrap();
         draft.update(cx, |draft, cx| {
             draft
                 .editor
@@ -3127,7 +3150,7 @@ mod tests {
             window.draw(cx).clear();
         });
         assert_eq!(
-            cx.debug_bounds("new-session-heading").unwrap().top(),
+            cx.debug_bounds("session-composer").unwrap().top(),
             before.top()
         );
         draft.update(cx, |draft, cx| {

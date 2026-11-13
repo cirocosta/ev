@@ -304,6 +304,11 @@ pub struct Composer<'a> {
     pub send_disabled: bool,
     /// Opens an empty canvas to draw on, from the pencil in the footer.
     pub draw: Option<OnClick>,
+    /// Starts or ends the voice from the microphone in the footer; the flag
+    /// says whether the voice is on this session.
+    pub voice_toggle: Option<(bool, OnClick)>,
+    /// The machine a session being set up will run on, beside its settings.
+    pub machine: Option<&'a str>,
 }
 
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
@@ -331,6 +336,7 @@ impl Composer<'_> {
     fn metadata(
         &self,
         draw: Option<OnClick>,
+        mic: Option<(bool, OnClick)>,
         cx: &ev_gui::App,
         actions: ev_gui::Div,
         destination: Option<AnyElement>,
@@ -349,10 +355,17 @@ impl Composer<'_> {
                 .text_color(theme::muted())
                 .child("Inherited session settings")
         } else {
-            pickers(&self.choice, self.initial)
+            pickers(&self.choice, self.initial).children(self.machine.map(|machine| {
+                div()
+                    .debug_selector(|| "composer-machine".into())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::muted())
+                    .child(machine.to_owned())
+            }))
         };
         let indicator = destination.or_else(|| mode.footer_indicator());
-        metadata(&self.control, settings, hint, draw, actions, indicator)
+        metadata(&self.control, settings, hint, draw, mic, actions, indicator)
     }
 
     pub fn render(mut self, send: OnClick, window: &Window, cx: &ev_gui::App) -> AnyElement {
@@ -387,9 +400,11 @@ impl Composer<'_> {
         let mode = if forking { Mode::Fork } else { self.mode };
         let stop = self.stop.take();
         let draw = self.draw.take();
+        let mic = self.voice_toggle.take();
         let destination = self.destination.take();
         let footer = self.metadata(
             draw,
+            mic,
             cx,
             action_row(
                 stop,
@@ -961,6 +976,7 @@ pub fn search_footer(
             .child(format!("{model}  {effort}")),
         hint.to_owned().into(),
         None,
+        None,
         div().flex().items_center().children(stop),
         Mode::Search.footer_indicator(),
     )
@@ -1003,12 +1019,17 @@ fn metadata(
     pickers: ev_gui::Div,
     hint: SharedString,
     draw: Option<OnClick>,
+    mic: Option<(bool, OnClick)>,
     actions: ev_gui::Div,
     indicator: Option<AnyElement>,
 ) -> ev_gui::Div {
     let has_indicator = indicator.is_some();
     let draw =
         draw.map(|draw| footer_action("composer-draw", Icon::Pencil, "Draw a canvas", false, draw));
+    let mic = mic.map(|(live, toggle)| {
+        let tip = if live { "End voice" } else { "Start voice" };
+        footer_action("composer-voice", Icon::Mic, tip, live, toggle)
+    });
     div()
         .debug_selector(|| "composer-footer".into())
         .min_h(px(28.))
@@ -1045,6 +1066,7 @@ fn metadata(
                 .text_color(theme::faint())
                 .child(hint),
         )
+        .children(mic)
         .children(draw)
         .child(actions.flex_none().ml_auto())
 }
@@ -1117,6 +1139,7 @@ mod tests {
             control,
             pickers,
             hint,
+            None,
             None,
             action_row(None, submit_button(control, send_disabled, send, None)),
             None,

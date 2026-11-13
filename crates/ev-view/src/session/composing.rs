@@ -1102,6 +1102,28 @@ impl SessionView {
         ))
     }
 
+    /// The footer microphone. A session being set up has no voice target
+    /// yet, and a fork draft speaks for the source, so neither offers it.
+    fn composer_voice(
+        &self,
+        view: &Entity<Self>,
+        cx: &ev_gui::App,
+    ) -> Option<(bool, crate::composer::OnClick)> {
+        if self.initial.is_some() || self.fork_composer.is_some() || self.hub().is_none() {
+            return None;
+        }
+        let live = self.voice_here(cx) != super::voicing::Here::Off;
+        let view = view.clone();
+        Some((
+            live,
+            Box::new(
+                move |_: &ev_gui::ClickEvent, _: &mut ev_gui::Window, cx: &mut ev_gui::App| {
+                    view.update(cx, Self::toggle_voice);
+                },
+            ),
+        ))
+    }
+
     /// The box and what sits around it.
     pub(super) fn composer(
         &self,
@@ -1173,6 +1195,12 @@ impl SessionView {
             context: self.context_dock(view, surface_height, cx),
             surface_height,
             draw: self.composer_draw(view),
+            voice_toggle: self.composer_voice(view, cx),
+            machine: self
+                .initial
+                .as_ref()
+                .filter(|_| !self.machine.is_empty())
+                .map(|_| self.machine.as_str()),
             closed: self.transcript.state.closed,
             send_disabled: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()
@@ -1790,5 +1818,37 @@ mod tests {
             );
             view
         });
+    }
+
+    #[ev_gui::test]
+    fn footer_microphone_follows_the_voice_on_this_session(cx: &mut ev_gui::TestAppContext) {
+        use crate::voice::{Voice, VoiceHub};
+        use ev_client::{VOICE_LIVE, VoiceFrame, VoiceSignal, VoiceState};
+        let hub = cx.new(Voice::offline);
+        cx.update(|cx| cx.set_global(VoiceHub(hub.clone())));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = crate::session::closed_view("air", "s1", cx);
+            view.replayed = true;
+            view
+        });
+        let live = |view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.composer_voice(&cx.entity(), cx).map(|(live, _)| live)
+            })
+        };
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("composer-voice").is_some());
+        assert_eq!(live(&view, cx), Some(false));
+
+        let state = VoiceState {
+            status: VOICE_LIVE.into(),
+            machine: "air".into(),
+            session: "s1".into(),
+            ..VoiceState::default()
+        };
+        hub.update(cx, |v, cx| {
+            v.signal(VoiceSignal::Frame(VoiceFrame::State(state)), cx);
+        });
+        assert_eq!(live(&view, cx), Some(true));
     }
 }

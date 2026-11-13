@@ -163,7 +163,7 @@ To create a session:
 
 | Start from | What you get |
 | --- | --- |
-| Cmd-N, **New**, or **Go > Home** | The new session page: a message box that asks "What would you like to do?". Type `@` to add a project, a directory, or working copies. Opening the page creates nothing on a server; the session is created when you send. |
+| Cmd-N, **New**, or **Go > Home** | The new session page: a message box for the first message. Type `@` to add a project, a directory, or working copies. Opening the page creates nothing on a server; the session is created when you send. |
 | Cmd-Shift-N, or **More > New in directory...** | The new directory session page. Choose the machine, then **Start without a project** (the session gets its own persistent folder on that machine) or enter an absolute path, or one under `~`, and choose **Start in directory**. |
 | `/new` in a session's message box | A session in the same directory as the current one. |
 | `ev view DIR` in a terminal | A session on the local server in `DIR`. |
