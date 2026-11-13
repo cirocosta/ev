@@ -4,10 +4,11 @@
 //!
 //! A launch does not wait for a profile: it uses the answer that the launch
 //! before it cached, and leaves a refresh behind for the launch after it.
+//! Only the refresh runs the shell.
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, PipeReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -21,10 +22,11 @@ use rustix::process::{Pid, Signal, kill_process_group};
 pub const REFRESH: &str = "__login-path";
 /// The file in the state directory that holds the last answer.
 const CACHE: &str = "login-path";
-/// How long a launch with no cached answer waits for the shell.
+/// How long a launch with no cached answer waits for its refresh.
 const LAUNCH: Duration = Duration::from_secs(2);
-/// How long the refresh waits. No launch waits for it, so a slow profile,
-/// which would never answer a launch in time, still gets cached.
+/// How long the refresh waits for the shell. No launch waits that long, so
+/// a slow profile, which would never answer a launch in time, still gets
+/// cached.
 const BEHIND: Duration = Duration::from_secs(10);
 /// The longest `PATH` accepted, in bytes.
 const LIMIT: usize = 16 * 1024;
@@ -35,28 +37,31 @@ const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
 
 /// The `PATH` for what an app launch starts, or `None` to leave the one of
 /// this process: the launch did not ask, `$SHELL` is unknown, or there is
-/// no cached answer and the shell gave no usable one in time.
+/// no cached answer and the refresh brought no usable one in time.
 pub fn launch(state: &Path) -> Option<String> {
     if std::env::var_os("EV_LOGIN_PATH")? != "1" {
         return None;
     }
-    let shell = std::env::var_os("SHELL")?;
-    let shell = known(&shell)?;
+    known(&std::env::var_os("SHELL")?)?;
     let current = match std::env::var("PATH") {
         Ok(current) => current,
         Err(std::env::VarError::NotPresent) => String::new(),
         // sessions take their environment as text; leave such a PATH alone.
         Err(std::env::VarError::NotUnicode(_)) => return None,
     };
-    let path = resolve(shell, &state.join(CACHE), &current, LAUNCH);
-    // after the answer: a first launch then has the shell to itself.
-    start_refresh();
-    path
-}
-
-fn resolve(shell: &Path, cache: &Path, current: &str, deadline: Duration) -> Option<String> {
-    let login = cached(cache).or_else(|| capture(shell, deadline))?;
-    Some(merge(&login, current))
+    let cache = state.join(CACHE);
+    let login = if let Some(login) = cached(&cache) {
+        start_refresh(Stdio::null());
+        login
+    } else {
+        // nothing cached, as on a first launch: the refresh holds this pipe
+        // until it is done, and what it cached is then this launch's too.
+        let (done, held) = io::pipe().ok()?;
+        start_refresh(held.into());
+        finished(done, LAUNCH);
+        cached(&cache)?
+    };
+    Some(merge(&login, &current))
 }
 
 /// The answer in `cache`, when the file holds a valid one.
@@ -68,9 +73,10 @@ fn cached(cache: &Path) -> Option<String> {
     valid(&path).then_some(path)
 }
 
-/// Starts the hidden command as the child of no process. This one becomes
-/// the viewer, which would never reap a child it did not start.
-fn start_refresh() {
+/// Starts the hidden command, with `stdout` as its output, as the child of
+/// no process. This one becomes the viewer, which would never reap a child
+/// it did not start.
+fn start_refresh(stdout: Stdio) {
     let Ok(ev) = std::env::current_exe() else {
         return;
     };
@@ -80,9 +86,20 @@ fn start_refresh() {
         .arg(ev)
         .arg(REFRESH)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(Stdio::null())
         .status();
+}
+
+/// Waits at most `wait` for the refresh that holds the other end of `done`
+/// to end. A refresh that takes longer carries on for the next launch.
+fn finished(mut done: PipeReader, wait: Duration) {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut done, &mut io::sink());
+        let _ = sender.send(());
+    });
+    let _ = receiver.recv_timeout(wait);
 }
 
 /// Asks the shell again and caches its answer for the next launch.
@@ -402,13 +419,10 @@ mod tests {
             answer("/go/bin:/usr/bin")
         );
         let shell = shell(dir.path(), &body);
-        let cache = dir.path().join("login-path");
         assert_eq!(
-            resolve(&shell, &cache, "/usr/bin:/bin", Duration::from_secs(30)).as_deref(),
-            Some("/go/bin:/usr/bin:/bin")
+            capture(&shell, Duration::from_secs(30)).as_deref(),
+            Some("/go/bin:/usr/bin")
         );
-        // the launch only reads the cache; the refresh writes it.
-        assert!(!cache.exists());
     }
 
     #[test]
@@ -424,8 +438,7 @@ mod tests {
         // long enough for the shell to start on a busy machine.
         let deadline = Duration::from_secs(1);
         let started = Instant::now();
-        let cache = dir.path().join("login-path");
-        assert_eq!(resolve(&shell, &cache, "/usr/bin:/bin", deadline), None);
+        assert_eq!(capture(&shell, deadline), None);
         assert!(started.elapsed() >= deadline);
         assert_eq!(
             gone.recv_timeout(Duration::from_secs(10)).unwrap(),
@@ -434,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_that_stays_after_its_answer_does_not_hold_the_launch() {
+    fn a_shell_that_stays_after_its_answer_does_not_hold_the_refresh() {
         let dir = tempfile::tempdir().unwrap();
         let (pipe, gone) = held(dir.path());
         let body = format!(
@@ -480,23 +493,36 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_answer_is_used_without_the_shell() {
+    fn only_a_valid_cached_answer_is_used() {
         let dir = tempfile::tempdir().unwrap();
-        let ran = dir.path().join("ran");
-        let body = format!("echo ran >'{}'\n{}", ran.display(), answer("/go/bin"));
-        let shell = shell(dir.path(), &body);
         let cache = dir.path().join("login-path");
+        assert_eq!(cached(&cache), None);
         fs::write(&cache, "/cached/bin:/usr/bin").unwrap();
-        let resolve = || resolve(&shell, &cache, "/usr/bin:/bin", Duration::from_secs(30));
-        assert_eq!(resolve().as_deref(), Some("/cached/bin:/usr/bin:/bin"));
-        assert!(!ran.exists());
+        assert_eq!(cached(&cache).as_deref(), Some("/cached/bin:/usr/bin"));
         // a cache that holds no valid answer is as good as none.
         let oversized = format!("/{}", "a".repeat(LIMIT));
         for damaged in ["", "cached/bin", &oversized] {
             fs::write(&cache, damaged).unwrap();
-            assert_eq!(resolve().as_deref(), Some("/go/bin:/usr/bin:/bin"));
+            assert_eq!(cached(&cache), None);
         }
-        assert!(ran.exists());
+    }
+
+    #[test]
+    fn a_launch_waits_for_its_refresh_only_so_long() {
+        // a refresh that is still at work holds its end of the pipe.
+        let (done, held) = io::pipe().unwrap();
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        finished(done, wait);
+        assert!(started.elapsed() >= wait);
+        // one that ended has let go of it.
+        let (done, held_by_ended) = io::pipe().unwrap();
+        drop(held_by_ended);
+        let wait = Duration::from_secs(30);
+        let started = Instant::now();
+        finished(done, wait);
+        assert!(started.elapsed() < wait);
+        drop(held);
     }
 
     #[test]

@@ -46,7 +46,7 @@ impl Fixture {
         // a banner before the answer, as a profile prints one.
         script(
             &fixture.shell(),
-            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
+            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\n[ ! -f \"$0.delay\" ] || sleep \"$(cat \"$0.delay\")\"\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
         );
         fixture.report(login);
         fixture
@@ -114,8 +114,28 @@ fn an_app_launch_gives_the_viewer_the_login_path() {
         fixture.launch(Some("1")),
         "/login/bin:/usr/bin:/login/tools:/bin"
     );
-    // the launch asked, and so did the refresh it left behind.
-    fixture.cached("/login/bin:/usr/bin:/login/tools");
+    // the launch waited for its refresh, which asked the shell once.
+    assert_eq!(
+        fs::read_to_string(fixture.cache()).unwrap(),
+        "/login/bin:/usr/bin:/login/tools"
+    );
+    assert_eq!(fixture.runs(), 1);
+}
+
+#[test]
+fn a_launch_does_not_wait_for_a_slow_shell() {
+    let fixture = Fixture::new("/login/bin");
+    // longer than a launch waits, shorter than the refresh does.
+    fs::write(fixture.shell().with_extension("delay"), "3").unwrap();
+    let started = Instant::now();
+    assert_eq!(fixture.launch(Some("1")), BARE);
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    // the refresh carries on, so the next launch has the answer.
+    fixture.cached("/login/bin");
+    fs::remove_file(fixture.shell().with_extension("delay")).unwrap();
+    fixture.report("/login/next");
+    assert_eq!(fixture.launch(Some("1")), "/login/bin:/usr/bin:/bin");
+    fixture.cached("/login/next");
     assert_eq!(fixture.runs(), 2);
 }
 
