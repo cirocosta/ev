@@ -3270,3 +3270,70 @@ fn show_transcript_lists_each_turn_with_its_tool_calls() {
         "reading the session wrote to it"
     );
 }
+
+/// A subagent's result starts another turn, so between the two the session
+/// still works though no turn runs.
+#[test]
+fn show_counts_a_subagents_coming_result_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ask = ask_waiting_on_a_subagent(root, &[]);
+    assert_eq!(listed(&ask.server.0, &ask.session).turn, "");
+    let result = json_result(&checked(show(root, &["--json", &ask.session])).stdout);
+    assert_eq!(result["answer"], "parent answer");
+    assert_eq!(result["running"], true);
+    rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
+    ask.finish();
+}
+
+/// `--remote` names the server that holds the session, as for other verbs.
+#[test]
+fn show_reads_a_session_on_a_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "fixture answer", 1);
+    let address = {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap()
+    };
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", &address.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the server to listen", || {
+        TcpStream::connect(address).is_ok()
+    });
+    let token = fs::read_to_string(root.join("state/server-token")).unwrap();
+    let url = format!("http://{address}");
+    let mut add = command(root)
+        .args(["remote", "add", "r1", "--url", &url, "--token-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .take()
+        .unwrap()
+        .write_all(token.as_bytes())
+        .unwrap();
+    checked(add.wait_with_output().unwrap());
+
+    let asked = checked(run(root, &["ask", "--remote", "r1", "test prompt"]));
+    provider.join().unwrap();
+    let id = server.0.list().unwrap().remove(0).id;
+    let shown = checked(show(root, &["--remote", "r1", &id[..8]]));
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
+    assert_eq!(shown.stdout, asked.stdout);
+    // a remote that is not configured is not this machine by default.
+    let unknown = show(root, &["--remote", "r2", &id]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&unknown.stdout), "");
+    server.0.shutdown().unwrap();
+    serve.wait().unwrap();
+}
