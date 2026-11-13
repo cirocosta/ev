@@ -1,4 +1,5 @@
 use super::{Fact, Recall, words};
+use crate::{Result, invalid};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write as _,
@@ -20,8 +21,18 @@ fn score(fact: &Fact, query: &HashSet<String>) -> usize {
     let matched = terms.filter(|term| query.contains(*term));
     matched.collect::<HashSet<_>>().len()
 }
-pub fn search(facts: &[Fact], query: &str, limit: usize) -> Vec<Fact> {
+/// The facts that share a word or a tag with the query, best first. An
+/// empty query lists the newest facts.
+pub fn search(facts: &[Fact], query: &str, limit: usize) -> Result<Vec<Fact>> {
+    let asked = query.trim();
     let query = words(query).into_iter().take(64).collect::<HashSet<_>>();
+    // listing here, as an empty query does, would pass the newest facts off
+    // as matches.
+    if query.is_empty() && !asked.is_empty() {
+        return Err(invalid(format!(
+            "query {asked:?} has no searchable word: words under 3 letters and common words are ignored; use a longer word, or leave query empty to list the newest facts"
+        )));
+    }
     let mut found = facts
         .iter()
         .map(|fact| (fact, score(fact, &query)))
@@ -33,11 +44,11 @@ pub fn search(facts: &[Fact], query: &str, limit: usize) -> Vec<Fact> {
             .then_with(|| b.updated.cmp(&a.updated))
             .then_with(|| a.id.cmp(&b.id))
     });
-    found
+    Ok(found
         .into_iter()
         .take(limit)
         .map(|(fact, _)| fact.clone())
-        .collect()
+        .collect())
 }
 /// Already-seen changes and tombstones must be delivered even when the ordinary
 /// selection budget is exhausted; the model must stop relying on obsolete notes.

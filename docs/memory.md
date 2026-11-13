@@ -113,6 +113,14 @@ The model writes memory through one tool:
 one level, and returns up to 20 facts. `update` and `forget` must name the
 level that holds the fact.
 
+Search ignores words of fewer than 3 letters and common words such as
+`the`. An empty query lists the newest facts. A query that holds only
+ignored words is refused, so that a list of the newest facts does not pass
+for matches. For `CI`, the refusal reads
+`query "CI" has no searchable word: words under 3 letters and common words
+are ignored; use a longer word, or leave query empty to list the newest
+facts`.
+
 `add` refuses a fact that is close to an existing one in the same scope,
 so the model updates instead of piling up variants. Two texts are close
 when the words they share are at least 60 percent of all their distinct

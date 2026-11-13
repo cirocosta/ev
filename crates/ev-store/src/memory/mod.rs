@@ -295,7 +295,7 @@ impl Store {
         Ok(versions)
     }
     pub fn search(&self, level: &str, scope: &str, query: &str, limit: usize) -> Result<Vec<Fact>> {
-        Ok(search(&self.facts(level, scope, false)?, query, limit))
+        search(&self.facts(level, scope, false)?, query, limit)
     }
     pub fn watch(&self, after: u64) -> Result<Watcher> {
         let mut inner = self.lock()?;
