@@ -35,7 +35,9 @@ impl AuthoritativeState {
     }
 
     pub(super) fn retain_turn_notice(&mut self, start: &crate::TurnStart) {
-        self.turn_settings = self.view.session.settings.clone();
+        if self.turn_settings != self.view.session.settings {
+            self.turn_settings = self.view.session.settings.clone();
+        }
         self.pending_fork = None;
         // only explicit new records add messages: legacy compaction offsets stay valid.
         if !start.notice.is_empty() {
