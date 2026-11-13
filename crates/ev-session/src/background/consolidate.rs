@@ -53,6 +53,8 @@ struct Summary {
     rewritten: usize,
     proposed: usize,
     skipped: usize,
+    /// What the run's model call spent.
+    usage: model::Usage,
 }
 struct Scope {
     target: String,
@@ -238,10 +240,13 @@ impl Background {
         }
         let plan = parse_plan(&message.text)?;
         self.check_cancel(cancel)?;
-        if !self.policy("background")?.0 {
-            return Ok(json!(Summary::default()));
-        }
-        let summary = apply_plan(store, scope, plan)?;
+        let mut summary = if self.policy("background")?.0 {
+            apply_plan(store, scope, plan)?
+        } else {
+            Summary::default()
+        };
+        // the call is paid for whether or not its plan applies.
+        summary.usage = response.usage;
         Ok(json!(summary))
     }
 }
