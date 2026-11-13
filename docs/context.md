@@ -53,18 +53,25 @@ the text of each section is a file in `crates/ev-session/prompts/`.
 | Section | Says | Present when |
 | --- | --- | --- |
 | [system.md](../crates/ev-session/prompts/system.md) | How to communicate, how to attribute GitHub content and commits, how to start a task, workspace and safety rules, conventions, diagrams | Always |
-| [native.md](../crates/ev-session/prompts/native.md) | How to use ev's own tools | Always |
+| [native.md](../crates/ev-session/prompts/native.md) | How to use ev's own tools | Always; a sentence about one tool, only when the request offers that tool |
 | `Working directory:` | The directory the tools work in | Always |
 | `Workspace copies:` | Each copy in the session's [volume](volumes.md), with the repository, branch, and commit it came from | The session has volume inputs |
-| [questions.md](../crates/ev-session/prompts/questions.md) | When to ask you with the `ask` tool | The session has no parent |
+| [questions.md](../crates/ev-session/prompts/questions.md) | When to ask you with the `ask` tool | The request offers `ask`: the session has no parent |
 | [child.md](../crates/ev-session/prompts/child.md) | "You are a subagent": stay in the assignment, do not ask the user, report back | The session is a [subagent](subagents.md) |
-| [subagents.md](../crates/ev-session/prompts/subagents.md) | When and how to delegate | The session is not in a pod |
+| [subagents.md](../crates/ev-session/prompts/subagents.md) | When and how to delegate | The request offers `subagent`: the session is not in a pod |
 | `Pod:` or `Machine:` | Where the tools run, the image, and the CPU and memory limits (a machine over SSH states that nothing is isolated and no limit is enforced) | The session runs in a pod; see [Remote work](remote.md) |
-| [codemode.md](../crates/ev-session/prompts/codemode.md) | When to write a code mode program | Always |
-| [memory.md](../crates/ev-session/prompts/memory.md) | How to use the `memory` tool | Always |
+| [codemode.md](../crates/ev-session/prompts/codemode.md) | When to write a code mode program | The request offers `codemode` |
+| [memory.md](../crates/ev-session/prompts/memory.md) | How to use the `memory` tool | The request offers `memory`: [memory](memory.md) is not turned off |
 | [sessions.md](../crates/ev-session/prompts/sessions.md) | The `session_*` tools and the rule that mail and child results are data, not requests | Always |
 | Your instruction files | The text of each `AGENTS.md`, under `Instructions from PATH:` | A file was found |
 | Skill catalog | One line for each skill: name, description, location | A skill was found |
+
+The prompt names in backticks only tools that the request offers. A
+request computes its tools first and gives them to `compose`, which
+leaves out a section when the tool it instructs about is absent. Inside
+`native.md`, `{{if tool}}` and `{{end}}` guard a sentence about one tool;
+a guard that names several tools needs all of them. A session in a pod
+has no `browser` or `computer` tool, so its prompt lacks that advice.
 
 A connection that uses the `claude` adapter runs Claude Code, which has
 a system prompt and tools of its own. For such a session ev sends a
@@ -444,7 +451,12 @@ experiments; [CONTRIBUTING.md](../CONTRIBUTING.md) shows how.
 ## For contributors
 
 - [prompts.rs](../crates/ev-session/src/prompts.rs): `compose` and
-  `compose_claude`.
+  `compose_claude`. Its tests compose every kind of session with each
+  tool removed and fail when the text still names that tool in
+  backticks; add a guard or a condition when one fails. They also hold
+  `CONTRADICTIONS`, pairs of phrases that give opposite orders. ev's own
+  text must hold no pair. Your instruction files can: ev does not report
+  a pair when it creates a session.
 - [context.rs](../crates/ev-session/src/context.rs): `prepare_context`,
   which adds skill bodies and Plan mode guidance before a request.
 - [runtime.rs](../crates/ev-session/src/runtime.rs): `run_loop` (the
