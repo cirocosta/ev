@@ -220,12 +220,80 @@ fn result_text_matches_go_delegation_text() {
         ..Default::default()
     };
     // event.DelegationText names this machine when the child names none.
+    assert_eq!(
+        d.result_text(),
+        "Subagent c1 on this machine (done):\nout\nmore"
+    );
     assert!(d.is_result_text("Subagent c1 on this machine (done):\nout\nmore"));
     assert!(!d.is_result_text("Subagent c1 on  (done):\nout\nmore"));
     assert!(!d.is_result_text("Subagent c1 on this machine (done):\nout"));
     d.machine = "xps".into();
     assert!(d.is_result_text("Subagent c1 on xps (done):\nout\nmore"));
     assert!(!d.is_result_text("Subagent c1 on this machine (done):\nout\nmore"));
+    // a report of exactly the bound is delivered whole.
+    d.text = "x".repeat(ev_protocol::DELEGATION_REPORT_BOUND);
+    assert_eq!(
+        d.result_text(),
+        format!("Subagent c1 on xps (done):\n{}", d.text)
+    );
+    // one byte more is clipped to the bound, and the delivery says so.
+    d.text.push('y');
+    assert_eq!(
+        d.result_text(),
+        format!(
+            "Subagent c1 on xps (done):\n{}\n\n[report clipped: 8192 of 8193 bytes delivered; the full report is the final answer of session c1: read it with the session tools]",
+            "x".repeat(8192)
+        )
+    );
+    assert!(d.is_result_text(&d.result_text()));
+}
+
+/// A delivery of `child`'s result with `report` for its body.
+fn delivery(child: &str, report: &str) -> String {
+    format!("Subagent {child} on this machine (done):\n{report}")
+}
+
+#[test]
+fn a_clipped_delivery_is_accepted_beside_the_whole_one_of_an_older_journal() {
+    // 10001 bytes; the bound of 8192 falls inside a two-byte character.
+    let report = format!("a{}", "é".repeat(5000));
+    let head = format!("a{}", "é".repeat(4095));
+    let notice = |child: &str, bytes: usize| {
+        format!(
+            "\n\n[report clipped: {bytes} of 10001 bytes delivered; the full report is the final answer of session {child}: read it with the session tools]"
+        )
+    };
+    let deliver = |text: &dyn Fn(&str) -> String| {
+        let (mut t, child) = setup();
+        apply(
+            &mut t,
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":report}),
+        );
+        apply(&mut t, "turn.start", json!({"id":"next"}));
+        apply(
+            &mut t,
+            "message",
+            json!({"role":"user","delegation":child,"text":text(&child)}),
+        );
+        t.state.delegations[0].delivered
+    };
+    assert!(deliver(&|child| delivery(
+        child,
+        &format!("{head}{}", notice(child, 8191))
+    )));
+    // a journal written before reports were clipped delivers the whole text.
+    assert!(deliver(&|child| delivery(child, &report)));
+    // a clip that is unmarked, cut elsewhere, or miscounted is not the result.
+    assert!(!deliver(&|child| delivery(child, &head)));
+    assert!(!deliver(&|child| delivery(
+        child,
+        &format!("{}{}", &head[..8189], notice(child, 8189))
+    )));
+    assert!(!deliver(&|child| delivery(
+        child,
+        &format!("{head}{}", notice(child, 8192))
+    )));
 }
 
 #[test]

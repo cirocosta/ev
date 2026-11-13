@@ -1694,6 +1694,11 @@ pub const DELEGATION_UNREACHABLE: &str = "unreachable";
 
 /// Who runs a child that names no machine, in the result the model reads.
 const DELEGATION_HERE: &str = "this machine";
+/// The most of a child's report that its delivery to the parent carries:
+/// 8 KiB, the room a peer message gets. It holds a report that leads with
+/// its outcome, and bounds ten results at 80 KiB of the parent's context
+/// where the stored cap of 64 KiB each allows 640 KiB.
+pub const DELEGATION_REPORT_BOUND: usize = 8 << 10;
 /// What follows the status of a paused delegation in its call's result.
 const DELEGATION_PAUSED: &str = " (paused)";
 
@@ -1705,23 +1710,65 @@ impl DelegationState {
         )
     }
 
-    /// Whether `text` is the result the server delivers to the model, as
-    /// `event.DelegationText` writes it, compared without building it.
-    pub fn is_result_text(&self, text: &str) -> bool {
-        let machine = if self.machine.is_empty() {
+    fn machine_name(&self) -> &str {
+        if self.machine.is_empty() {
             DELEGATION_HERE
         } else {
             &self.machine
-        };
-        let rest = text
+        }
+    }
+
+    /// The part of the report a delivery carries, and the line that says
+    /// what it left out: empty for a report within the bound.
+    fn delivered_report(&self) -> (&str, String) {
+        if self.text.len() <= DELEGATION_REPORT_BOUND {
+            return (&self.text, String::new());
+        }
+        let head = &self.text[..self.text.floor_char_boundary(DELEGATION_REPORT_BOUND)];
+        // the child's journal keeps the report, so its id is the handle.
+        let notice = format!(
+            "\n\n[report clipped: {} of {} bytes delivered; the full report is the final answer of session {}: read it with the session tools]",
+            head.len(),
+            self.text.len(),
+            self.child
+        );
+        (head, notice)
+    }
+
+    /// The result the server delivers to the model: who ran the child and
+    /// how it ended, then its report, clipped to
+    /// [`DELEGATION_REPORT_BOUND`].
+    pub fn result_text(&self) -> String {
+        let (report, notice) = self.delivered_report();
+        format!(
+            "Subagent {} on {} ({}):\n{report}{notice}",
+            self.child,
+            self.machine_name(),
+            self.status
+        )
+    }
+
+    /// Whether `text` is what [`DelegationState::result_text`] writes,
+    /// compared without building it for a report within the bound.
+    pub fn is_result_text(&self, text: &str) -> bool {
+        let Some(rest) = text
             .strip_prefix("Subagent ")
             .and_then(|t| t.strip_prefix(self.child.as_str()))
             .and_then(|t| t.strip_prefix(" on "))
-            .and_then(|t| t.strip_prefix(machine))
+            .and_then(|t| t.strip_prefix(self.machine_name()))
             .and_then(|t| t.strip_prefix(" ("))
             .and_then(|t| t.strip_prefix(self.status.as_str()))
-            .and_then(|t| t.strip_prefix("):\n"));
-        rest == Some(self.text.as_str())
+            .and_then(|t| t.strip_prefix("):\n"))
+        else {
+            return false;
+        };
+        // a journal written before reports were clipped delivers the whole
+        // report, whatever its size.
+        if rest == self.text {
+            return true;
+        }
+        let (report, notice) = self.delivered_report();
+        !notice.is_empty() && rest.strip_prefix(report) == Some(notice.as_str())
     }
 
     /// The result its spawning call shows: the status, marked when the
