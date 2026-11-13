@@ -158,7 +158,9 @@ enabled and within the role's hourly budget; see
 - each loaded session that has facts.
 
 A scope is examined again only after its facts change, and at most once
-every 6 hours after a successful run.
+every 6 hours after a successful run. A run whose model call ends after
+the role was turned off applies nothing; its facts are examined again
+once the role is on and those 6 hours have passed.
 
 ```mermaid
 flowchart LR
