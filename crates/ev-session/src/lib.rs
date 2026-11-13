@@ -1523,6 +1523,19 @@ impl Session {
         let tools = self.tools.get().cloned();
         tools.map_or_else(Vec::new, |tools| tools.shells())
     }
+    /// The row of this session for a create request that asked for
+    /// `permissions` and made or found it. An existing id answers with the
+    /// session it names and the mode that one started in, so a caller that
+    /// asked for read-only must not be handed a session that can write.
+    pub fn created(&self, permissions: &str) -> Result<Value> {
+        let info = self.info();
+        if permissions == ev_protocol::PERMISSIONS_READ_ONLY && info["permissions"] != permissions {
+            return Err(SessionError::conflict(
+                "session id belongs to a session that is not read-only",
+            ));
+        }
+        Ok(info)
+    }
     pub fn info(&self) -> Value {
         // a listing or a client reads it: keep the summary current for
         // the next one.
