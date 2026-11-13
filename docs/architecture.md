@@ -283,8 +283,10 @@ sequenceDiagram
    after the buffer was last journaled, or when the buffer holds 4096
    bytes. No timer runs: text that arrives inside the window waits for
    the next reasoning delta or for the end of the segment, where it is
-   written with the segment's `end` record in one write. Until then
-   subscribers do not see that text, and a crash loses it.
+   journaled before the segment's `end` record. Until then subscribers
+   do not see that text, and a crash loses it. Buffered text that the
+   journal's size limit refuses is cut, and the `end` record says
+   `truncated`.
 6. **Tools.** For each tool call in the reply, `calls` asks the tool for
    its effect. In the `ask` permission mode an effect appends an
    `approval` event and waits for a `decision`; `full-access` skips the
