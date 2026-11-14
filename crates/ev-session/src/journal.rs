@@ -1094,8 +1094,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// Storage whose syncs take the given times, the last one first; a
-    /// sync after them fails.
-    struct Timed(Vec<Duration>);
+    /// none, or a sync after them, fails.
+    struct Timed(Vec<Option<Duration>>);
     impl Write for Timed {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             Ok(bytes.len())
@@ -1111,13 +1111,20 @@ mod tests {
         fn sync(&mut self) -> io::Result<Duration> {
             self.0
                 .pop()
+                .flatten()
                 .ok_or_else(|| io::Error::other("injected sync failure"))
         }
     }
     #[test]
     fn the_worst_sync_is_the_longest_sync_of_written_records() {
         let ms = Duration::from_millis;
-        let storage = Timed(vec![ms(2), ms(7), ms(3)]);
+        let storage = Timed(vec![
+            Some(ms(9)),
+            None,
+            Some(ms(2)),
+            Some(ms(7)),
+            Some(ms(3)),
+        ]);
         let mut journal = Journal::from_parts(Box::new(storage), 0, Vec::new(), Vec::new());
         let worst = journal.worst_sync();
         assert_eq!(worst.load(Relaxed), 0);
@@ -1127,9 +1134,11 @@ mod tests {
         journal.append(&event, AppendClass::Normal).unwrap();
         journal.append(&event, AppendClass::Normal).unwrap();
         assert_eq!(worst.load(Relaxed), 7_000_000);
-        // a failed sync is no sync of a written record.
+        // a failed sync is no sync of a written record; its retry is.
         assert!(journal.append(&event, AppendClass::Normal).is_err());
         assert_eq!(worst.load(Relaxed), 7_000_000);
+        assert_eq!(journal.retry().unwrap().len(), 1);
+        assert_eq!(worst.load(Relaxed), 9_000_000);
     }
     #[test]
     fn appended_lines_are_kept_as_written_and_decode_on_read() {
