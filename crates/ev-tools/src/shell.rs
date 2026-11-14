@@ -893,7 +893,7 @@ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex
                     break;
                 }
                 // rounded up, so the grace ends in the wait and not in a spin.
-                Some(u16::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u16::MAX))
+                Some(u16::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u16::MAX))
             }
         };
         let mut descriptors = [
