@@ -182,6 +182,8 @@ fn write_png(path: &std::path::Path, capture: &ev_ui::Capture) -> std::io::Resul
 /// The scripted run: the real stack with an offscreen Metal target, driven
 /// by the scripted host.
 #[cfg(target_os = "macos")]
+// one script, top to bottom
+#[allow(clippy::too_many_lines)]
 fn auto(shot: Option<std::path::PathBuf>) -> Result<(), String> {
     use std::sync::Arc;
 
