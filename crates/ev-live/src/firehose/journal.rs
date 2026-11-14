@@ -141,6 +141,9 @@ pub(crate) struct Journal {
     turn_id: String,
     call_id: String,
     rounds_left: u32,
+    /// Rounds per turn and most output lines per result, when a case
+    /// wants long turns instead of the usual few.
+    shape: Option<(u32, usize)>,
     /// The text streamed since the last assistant message.
     streamed: String,
     /// Persisted events whose turn has started, for tests.
@@ -163,10 +166,19 @@ impl Journal {
             turn_id: String::new(),
             call_id: String::new(),
             rounds_left: 0,
+            shape: None,
             streamed: String::new(),
             turns: 0,
             calls: 0,
         }
+    }
+
+    /// Makes every turn `rounds` rounds long, with results of at most
+    /// `lines` lines.
+    #[cfg(feature = "perf")]
+    pub(crate) fn shaped(mut self, rounds: u32, lines: usize) -> Self {
+        self.shape = Some((rounds.max(1), lines.max(1)));
+        self
     }
 
     /// The sequence number of the last persisted event made.
@@ -255,7 +267,8 @@ impl Journal {
         let mut event = self.templates.result.clone();
         if let Some(message) = event.message.as_mut() {
             message.tool_call_id.clone_from(&self.call_id);
-            for line in 0..=self.rng.below(200) {
+            let most = self.shape.map_or(200, |(_, lines)| lines);
+            for line in 0..=self.rng.below(most) {
                 message.text.push_str(LINES[self.rng.below(LINES.len())]);
                 let _ = writeln!(message.text, " [{line}]");
             }
@@ -279,7 +292,10 @@ impl Journal {
                 self.input_id = self.rng.hex();
                 self.turn_id = self.rng.hex();
                 self.turns += 1;
-                self.rounds_left = 1 + u32::try_from(self.rng.below(4)).unwrap_or(0);
+                self.rounds_left = self.shape.map_or_else(
+                    || 1 + u32::try_from(self.rng.below(4)).unwrap_or(0),
+                    |(rounds, _)| rounds,
+                );
                 let mut event = self.templates.input.clone();
                 if let Some(input) = event.input.as_mut() {
                     input.id.clone_from(&self.input_id);
