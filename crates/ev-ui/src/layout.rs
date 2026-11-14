@@ -472,17 +472,20 @@ fn position_children(t: &mut Table, i: usize, scale: f32) {
         pms + align(align_m, avail_m - total)
     };
 
-    let mut cursor = start;
+    // each child starts where the one before ends, computed the way the
+    // rounding computes that end, so that without a gap two siblings
+    // round to the same device pixel line
+    let mut edge = at[m] + start;
     let mut kids = Kids::of(t, i);
     while let Some(k) = kids.advance(t) {
-        t.pos[k][m] = at[m] + cursor;
+        t.pos[k][m] = edge;
         t.pos[k][c] = at[c] + pcs + align(align_c, avail_c - t.size[k][c]);
         t.clip[k] = if t.hot[k].flags & flag::CLIP != 0 {
             clip.intersect(t.rect(k))
         } else {
             clip
         };
-        cursor += t.size[k][m] + gap;
+        edge = (edge + t.size[k][m]) + gap;
     }
 }
 
