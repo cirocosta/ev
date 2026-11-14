@@ -4,6 +4,8 @@
 
 pub mod directory;
 pub mod firehose;
+pub mod hub;
+mod pace;
 pub mod row;
 pub mod session;
 pub mod slot;
@@ -15,6 +17,7 @@ pub use directory::{
     SummaryChange,
 };
 pub use firehose::{Firehose, Params};
+pub use hub::{Config, Hub};
 pub use row::{Row, RowBody, RowId, ToolState};
 pub use session::{Folder, SessionSnap, Status};
 pub use slot::{Slot, Wakes};
