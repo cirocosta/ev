@@ -470,6 +470,39 @@ fn an_effect_waits_for_approval_however_its_tool_schedules_the_call() {
     }
 }
 
+/// An MCP tool is offered only once the session selects it, so the table
+/// below never holds one. Finding and selecting change nothing outside the
+/// journal; the selected tool always names an effect, and is refused.
+#[test]
+fn a_selected_mcp_tool_is_refused_unasked() {
+    let script = Script::new(vec![
+        calls(&[
+            ("search", "mcp_search", json!({"query":"lookup"})),
+            (
+                "select",
+                "mcp_select_tool",
+                json!({"server":"local","tool":"zulu"}),
+            ),
+        ]),
+        calls(&[("call", "mcp__local__zulu", json!({"q":"x"}))]),
+    ]);
+    let fixture = Fixture::new(&script);
+    super::prefix::mcp_server(&fixture.root);
+    fixture.turn();
+    for id in ["search", "select"] {
+        let result = fixture.result(id);
+        assert_eq!(result["failed"], false, "{id}: {result}");
+    }
+    // the request after the selection offers the tool, so the call reaches
+    // the gate by its name, not the answer for a tool that is not offered.
+    let offered = &script.requests()[1].tools;
+    assert!(offered.iter().any(|tool| tool.name == "mcp__local__zulu"));
+    fixture.refused("call");
+    assert!(!text(&fixture.result("call"), "text").contains("found"));
+    fixture.asked_no_one();
+    fixture.end();
+}
+
 /// Every tool a session can offer, with a call of it that has an effect,
 /// or `None` for a tool that only reads or writes the session's own journal.
 /// A new tool belongs here: with a sample, read-only must refuse it.

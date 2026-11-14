@@ -92,7 +92,7 @@ impl ev_tools::ToolExtension for Camera {
 
 /// A trusted stdio MCP server with two tools, named so that the one
 /// selected second sorts first.
-fn mcp_server(root: &Path) {
+pub(super) fn mcp_server(root: &Path) {
     let script = root.join("mcp.sh");
     fs::write(&script, r#"
 while IFS= read -r line; do
