@@ -41,6 +41,9 @@ fn style(size: f32) -> TextStyle {
         size,
         line_height: size * 1.4,
         paint: Paint::indexed(3),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 

@@ -182,6 +182,9 @@ impl Prepare for TextPrepare {
             size: 10.0,
             line_height: LINE,
             paint: Paint::indexed(2),
+            underline: false,
+            strike: false,
+            background: None,
         };
         let runs = [StyleRun {
             len: u32::try_from(text.len()).unwrap(),

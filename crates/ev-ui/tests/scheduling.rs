@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use common::Rig;
 use common::events::{
-    key_down, pointer_down, pointer_left, pointer_move, pointer_up, resized, scroll,
+    at, key_down, pointer_down, pointer_left, pointer_move, pointer_up, resized, scroll,
 };
-use ev_host::{Appearance, Command, Event, Host, Key};
+use ev_host::{Appearance, Command, Event, Host, Key, Time};
 use ev_ui::{Id, Response, Role, Sizing, Style, Ui};
 
 const BUTTON: Id = Id::new("button");
@@ -258,4 +258,34 @@ fn a_press_on_nothing_draws_no_frame() {
     assert_eq!(rig.settle(), 0);
     rig.send(pointer_up(300.0, 200.0));
     assert_eq!(rig.settle(), 0);
+}
+
+#[test]
+fn opening_a_window_draws_one_frame_however_many_resizes_arrive() {
+    // the host asks for a frame on `Resized`; the open's own `Resized` and
+    // the one the rig sends coalesce into one request, delivered as an
+    // `Immediate` frame that leaves the clock where it was
+    let rig = one_button();
+    assert_eq!(rig.frames(), 1);
+    assert!(!rig.wants_frame(), "the clock stops after one frame");
+}
+
+#[test]
+fn the_oldest_input_of_a_frame_is_its_event_time() {
+    let mut rig = one_button();
+    assert_eq!(rig.stats().oldest_input, None);
+    rig.send(at(pointer_move(50.0, 20.0), 5_000));
+    // a second event that also changes interaction state is newer
+    rig.send(at(pointer_down(50.0, 20.0), 9_000));
+    assert_eq!(rig.settle(), 1);
+    assert_eq!(rig.stats().oldest_input, Some(Time::from_nanos(5_000)));
+    rig.send(pointer_up(50.0, 20.0));
+    assert_eq!(rig.settle(), 1);
+    // a move that changes nothing asks for no frame, so its time is
+    // not the next frame's input
+    rig.send(at(pointer_move(55.0, 22.0), 20_000));
+    assert_eq!(rig.settle(), 0);
+    rig.send(at(pointer_move(300.0, 200.0), 30_000));
+    assert_eq!(rig.settle(), 1);
+    assert_eq!(rig.stats().oldest_input, Some(Time::from_nanos(30_000)));
 }

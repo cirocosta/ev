@@ -235,13 +235,6 @@ pub struct Driver<A: App, R: Renderer> {
     oldest_input: Option<ev_host::Time>,
 }
 
-/// The host's timestamp of an input event. This is the one place that
-/// reads it: the events carry no timestamp yet, so latency is not
-/// measured; when they do, return it here.
-fn event_time(_event: &Event) -> Option<ev_host::Time> {
-    None
-}
-
 fn nanos(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
@@ -438,12 +431,19 @@ impl<A: App, R: Renderer> Driver<A, R> {
         }
     }
 
-    fn input(&mut self, host: &mut dyn Host, event: &Event) {
-        let started = Instant::now();
-        if let Some(t) = event_time(event) {
+    /// Keeps the time of the oldest input a frame will show.
+    fn note_input(&mut self, event: &Event) {
+        if let Some(t) = event.time() {
             self.oldest_input = Some(self.oldest_input.map_or(t, |oldest| oldest.min(t)));
         }
+    }
+
+    fn input(&mut self, host: &mut dyn Host, event: &Event) {
+        let started = Instant::now();
         let core = &mut self.core;
+        // whether this event asks for a frame: only then is its time the
+        // start of an input-to-present measurement
+        let mut wanted = false;
         match event {
             Event::Pointer(p) => {
                 let hover = core.inter.hover;
@@ -460,7 +460,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
                 if changed || outside {
                     // moves that change nothing are not worth queueing
                     self.queue(event, target, false);
-                    self.want(host);
+                    wanted = true;
                 }
                 if hover_changed {
                     let cursor = self.cursor_for(self.core.inter.hover);
@@ -480,12 +480,12 @@ impl<A: App, R: Renderer> Driver<A, R> {
                     Routed::Consumed { changed } => {
                         self.queue(event, target, true);
                         if changed {
-                            self.want(host);
+                            wanted = true;
                         }
                     }
                     Routed::ToApp { target } => {
                         self.queue(event, target, false);
-                        self.want(host);
+                        wanted = true;
                     }
                 }
             }
@@ -496,16 +496,20 @@ impl<A: App, R: Renderer> Driver<A, R> {
                         let focus = self.core.inter.focus;
                         self.queue(event, focus, true);
                         if changed || self.core.inter.dismissed.is_some() {
-                            self.want(host);
+                            wanted = true;
                         }
                     }
                     Routed::ToApp { target } => {
                         self.queue(event, target, false);
-                        self.want(host);
+                        wanted = true;
                     }
                 }
             }
             _ => {}
+        }
+        if wanted {
+            self.want(host);
+            self.note_input(event);
         }
         self.input_nanos += nanos(started);
     }
@@ -674,9 +678,10 @@ impl<A: App, R: Renderer> Handler for Driver<A, R> {
                 self.queue(&event, target, false);
                 self.want(host);
             }
-            Event::Text(_) => {
+            Event::Text(..) => {
                 let target = self.core.inter.focus;
                 self.queue(&event, target, false);
+                self.note_input(&event);
                 self.want(host);
             }
             Event::FilesLeft | Event::Appearance(_) => {

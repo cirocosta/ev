@@ -3,7 +3,7 @@
 
 use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Scroll, ScrollPhase,
-    ScrollUnit,
+    ScrollUnit, Time,
 };
 
 fn pointer(kind: PointerKind, x: f32, y: f32, button: Option<Button>, clicks: u8) -> Event {
@@ -13,7 +13,20 @@ fn pointer(kind: PointerKind, x: f32, y: f32, button: Option<Button>, clicks: u8
         button,
         clicks,
         modifiers: Modifiers::NONE,
+        time: Time::default(),
     })
+}
+
+/// The same event stamped with `nanos`, for latency tests.
+pub fn at(event: Event, nanos: u64) -> Event {
+    let time = Time::from_nanos(nanos);
+    match event {
+        Event::Pointer(p) => Event::Pointer(p.with_time(time)),
+        Event::Scroll(s) => Event::Scroll(s.with_time(time)),
+        Event::Key(k) => Event::Key(k.with_time(time)),
+        Event::Text(t, _) => Event::Text(t, time),
+        other => other,
+    }
 }
 
 pub fn resized(width: f32, height: f32, scale: f32) -> Event {
@@ -61,8 +74,10 @@ fn key(state: KeyState, key: Key, modifiers: Modifiers) -> Event {
         state,
         key,
         modifiers,
+        code: ev_host::code::UNKNOWN,
         repeat: false,
         text: None,
+        time: Time::default(),
     })
 }
 
@@ -86,6 +101,8 @@ pub fn scroll(x: f32, y: f32, dx: f32, dy: f32) -> Event {
         phase: ScrollPhase::None,
         position: (x, y),
         modifiers: Modifiers::NONE,
+        inverted: false,
+        time: Time::default(),
     })
 }
 
@@ -97,10 +114,15 @@ pub fn scroll_lines(x: f32, y: f32, dy: f32) -> Event {
         phase: ScrollPhase::None,
         position: (x, y),
         modifiers: Modifiers::NONE,
+        inverted: false,
+        time: Time::default(),
     })
 }
 
 /// Text from the input method, committed.
 pub fn text_commit(text: &str) -> Event {
-    Event::Text(ev_host::TextEvent::Commit(text.to_string()))
+    Event::Text(
+        ev_host::TextEvent::Commit(text.to_string()),
+        Time::default(),
+    )
 }

@@ -50,7 +50,7 @@ fn events_arrive_in_order_and_a_consumed_key_reaches_nobody_else() {
                     line.push("x".to_string());
                 }
                 Event::Key(k) => line.push(format!("{:?}", k.key)),
-                Event::Text(_) => line.push("text".to_string()),
+                Event::Text(..) => line.push("text".to_string()),
                 _ => {}
             }
         }
@@ -78,7 +78,7 @@ fn events_arrive_in_order_and_a_consumed_key_reaches_nobody_else() {
     let got: Vec<_> = rig.app().events.iter().map(|(_, e)| e.clone()).collect();
     assert_eq!(got.len(), 3, "{got:?}");
     assert!(matches!(got[0], Event::Key(_)));
-    assert!(matches!(got[1], Event::Text(_)));
+    assert!(matches!(got[1], Event::Text(..)));
     assert!(matches!(got[2], Event::Key(_)));
 }
 

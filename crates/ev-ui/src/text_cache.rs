@@ -216,6 +216,9 @@ impl TextCache {
                 size: f32::NAN,
                 line_height: f32::NAN,
                 paint: ev_draw::color::Paint::indexed(0),
+                underline: false,
+                strike: false,
+                background: None,
             },
             wrap: false,
             shaped: Arc::new(shape(&NoShaper, "", &[])),
@@ -408,6 +411,9 @@ mod tests {
             size: 10.0,
             line_height: 12.0,
             paint: Paint::indexed(3),
+            underline: false,
+            strike: false,
+            background: None,
         }
     }
 
