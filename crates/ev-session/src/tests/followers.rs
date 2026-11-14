@@ -739,8 +739,11 @@ fn a_relaunch_after_a_restart_does_not_duplicate_the_child() {
     let f = Fixture::new();
     let parent = f.parent("gate:relaunch", 1);
     let (parent_id, id) = (text(&parent.info(), "id").to_owned(), child(&parent, 0));
+    // the parent's own turn must be over before the shutdown: one that the
+    // shutdown interrupts pauses the delegation, and the result that the
+    // child reports after the reopen is then recorded but never delivered.
     until(Duration::from_secs(10), "child followed", || {
-        recorded(&parent, &id, "running").is_some()
+        recorded(&parent, &id, "running").is_some() && text(&parent.info(), "status") == "idle"
     });
     drop(parent);
     f.manager.shutdown().unwrap();
