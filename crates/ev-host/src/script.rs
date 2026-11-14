@@ -125,6 +125,17 @@ impl Window for ScriptWindow {
         title.clone_into(&mut self.title);
     }
 
+    fn set_size(&mut self, width: f32, height: f32) {
+        // the real window reports what the system made of the size; the
+        // script takes it as it is
+        self.size = (width.max(0.0), height.max(0.0));
+        self.frame_requested = true;
+        self.outbox.push(Event::Resized {
+            size: self.size,
+            scale: self.scale,
+        });
+    }
+
     fn request_frame(&mut self) {
         self.frame_requested = true;
     }

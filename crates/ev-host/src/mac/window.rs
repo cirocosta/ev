@@ -320,6 +320,13 @@ impl Window for MacWindow {
         self.window.setTitle(&NSString::from_str(title));
     }
 
+    fn set_size(&mut self, width: f32, height: f32) {
+        // the delegate's resize callback reports the new size to the
+        // handler, queued until the running callback returns
+        self.window
+            .setContentSize(NSSize::new(f64::from(width), f64::from(height)));
+    }
+
     fn request_frame(&mut self) {
         self.shared.request_frame();
     }
