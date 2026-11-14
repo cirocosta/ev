@@ -1,169 +1,90 @@
-//! One cancellable stream worker follows the selected session across switches.
+//! Each followed session has a thread of its own, which a switch stops.
 use super::{Completion, Envelope, Failure, Update};
-use ev_client::{Client, ConnectionStatus, Signal};
+use ev_client::{Client, Stop};
 use std::{ops::ControlFlow, sync::mpsc};
-use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 
-#[derive(Clone)]
-struct Target {
-    client: Client,
-    session: String,
-    generation: u64,
-    cancel: CancellationToken,
-}
 pub(super) struct Stream {
-    target: watch::Sender<Option<Target>>,
-    stop: CancellationToken,
+    updates: mpsc::SyncSender<Envelope>,
+    /// Stops the follow of the selected session.
+    current: Option<Stop>,
 }
 impl Stream {
     pub fn new(updates: mpsc::SyncSender<Envelope>) -> Self {
-        let (target, receive) = watch::channel(None);
-        let stop = CancellationToken::new();
-        let stopped = stop.clone();
-        std::thread::spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime.block_on(run(receive, updates, stopped)),
-                Err(error) => {
-                    let _ = updates.send(Envelope {
-                        generation: 0,
-                        update: Update::Finished(Completion {
-                            result: Err(error.into()),
-                            failure: Failure::Report,
-                        }),
-                    });
-                }
-            }
-        });
-        Self { target, stop }
-    }
-    pub fn set(&self, client: Client, session: String, generation: u64) {
-        if let Some(previous) = self.target.borrow().as_ref() {
-            previous.cancel.cancel();
+        Self {
+            updates,
+            current: None,
         }
-        self.target.send_replace(Some(Target {
-            client,
-            session,
-            generation,
-            cancel: CancellationToken::new(),
-        }));
+    }
+    /// Follows `session` in place of the session before, whose follow
+    /// ends at once: a switch waits for neither its next frame nor its
+    /// thread.
+    pub fn set(&mut self, client: Client, session: String, generation: u64) {
+        let stop = Stop::new();
+        if let Some(previous) = self.current.replace(stop.clone()) {
+            previous.stop();
+        }
+        let updates = self.updates.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ev-follow".into())
+            .spawn(move || {
+                if let Err(error) = follow(&client, &session, generation, &stop, &updates) {
+                    let _ = send(&updates, failed(generation, error.into()), &stop);
+                }
+            });
+        if let Err(error) = spawned {
+            // the loop calls this, so it cannot wait for its own queue.
+            let _ = self.updates.try_send(failed(generation, error.into()));
+        }
+    }
+}
+
+fn failed(generation: u64, error: crate::Error) -> Envelope {
+    Envelope {
+        generation,
+        update: Update::Finished(Completion {
+            result: Err(error),
+            failure: Failure::Report,
+        }),
     }
 }
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.stop.cancel();
-    }
-}
-
-async fn run(
-    mut targets: watch::Receiver<Option<Target>>,
-    updates: mpsc::SyncSender<Envelope>,
-    stop: CancellationToken,
-) {
-    loop {
-        let target = targets.borrow_and_update().clone();
-        let Some(target) = target else {
-            tokio::select! {()=stop.cancelled()=>return,result=targets.changed()=>if result.is_err(){return}};
-            continue;
-        };
-        let result = tokio::select! {
-            ()=stop.cancelled()=>return,
-            result=targets.changed()=>{target.cancel.cancel();if result.is_err(){return;}continue;},
-            result=follow(&target,&updates)=>result,
-        };
-        match result {
-            Err(error) if error.code() == Some("cursor") => {
-                if send(
-                    &updates,
-                    Envelope {
-                        generation: target.generation,
-                        update: Update::Follow(Signal::Reset),
-                    },
-                    &stop,
-                )
-                .is_break()
-                {
-                    return;
-                }
-            }
-            result => {
-                if let Err(error) = result {
-                    let _ = send(
-                        &updates,
-                        Envelope {
-                            generation: target.generation,
-                            update: Update::Finished(Completion {
-                                result: Err(error.into()),
-                                failure: Failure::Report,
-                            }),
-                        },
-                        &stop,
-                    );
-                }
-                tokio::select! {()=stop.cancelled()=>return,result=targets.changed()=>if result.is_err(){return}};
-            }
+        if let Some(stop) = &self.current {
+            stop.stop();
         }
     }
 }
 
-async fn follow(
-    target: &Target,
+/// Follows `session` until it closes, the server refuses it, or `stop`
+/// is set; a cursor past the log arrives as [`ev_client::Signal::Reset`]
+/// before the replay from the start.
+fn follow(
+    client: &Client,
+    session: &str,
+    generation: u64,
+    stop: &Stop,
     updates: &mpsc::SyncSender<Envelope>,
 ) -> Result<(), ev_client::Error> {
-    let events = updates.clone();
-    let status = updates.clone();
-    let generation = target.generation;
-    let cancel = target.cancel.clone();
-    target
-        .client
-        .follow_events_with_status(
-            &target.session,
-            0,
-            target.cancel.clone(),
-            move |signal| {
-                let sender = events.clone();
-                let cancel = cancel.clone();
-                async move {
-                    Ok(send(
-                        &sender,
-                        Envelope {
-                            generation,
-                            update: Update::Follow(signal),
-                        },
-                        &cancel,
-                    ))
-                }
+    client.follow_until(session, 0, stop, |signal| {
+        send(
+            updates,
+            Envelope {
+                generation,
+                update: Update::Follow(signal),
             },
-            move |connection| {
-                let signal = match connection {
-                    ConnectionStatus::Connected => Signal::Connected,
-                    ConnectionStatus::Lost(error) => Signal::Lost(error),
-                };
-                // transport status may coalesce; durable events use awaited admission.
-                let _ = status.try_send(Envelope {
-                    generation,
-                    update: Update::Follow(signal),
-                });
-            },
+            stop,
         )
-        .await
+    })
 }
 
-/// Hand `envelope` to the terminal loop, or stop once `cancel` is set.
+/// Hand `envelope` to the terminal loop, or stop once `stop` is set.
 /// A full queue blocks this thread until the loop reads from it, which
-/// wakes the send, or exits, which ends it. The thread's runtime runs only
-/// this worker, which has nothing else to do until the loop catches up; a
-/// cancel or a new target is seen once the send returns, and the loop
-/// drops the stale update by its generation.
-fn send(
-    sender: &mpsc::SyncSender<Envelope>,
-    envelope: Envelope,
-    cancel: &CancellationToken,
-) -> ControlFlow<()> {
-    if sender.send(envelope).is_err() || cancel.is_cancelled() {
+/// wakes the send, or exits, which ends it. The thread follows only this
+/// session and has nothing else to do until the loop catches up; a stop
+/// is seen once the send returns, and the loop drops the stale update by
+/// its generation.
+fn send(sender: &mpsc::SyncSender<Envelope>, envelope: Envelope, stop: &Stop) -> ControlFlow<()> {
+    if sender.send(envelope).is_err() || stop.is_stopped() {
         ControlFlow::Break(())
     } else {
         ControlFlow::Continue(())
@@ -173,10 +94,11 @@ fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ev_client::Signal;
     use std::io::{Read, Write};
 
-    #[tokio::test]
-    async fn unreadable_durable_event_is_reported_and_followed_past() {
+    #[test]
+    fn unreadable_durable_event_is_reported_and_followed_past() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -188,7 +110,7 @@ mod tests {
                 head.push(byte[0]);
             }
             let body = concat!(
-                "{\"type\":\"ping\"}\n",
+                "{\"type\":\"ping\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
                 "{\"seq\":1,\"type\":\"message\",\"time\":\"not a time\"}\n",
                 "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
             );
@@ -200,13 +122,8 @@ mod tests {
             .unwrap();
         });
         let (updates, received) = mpsc::sync_channel(16);
-        let target = Target {
-            client: Client::new(ev_client::Endpoint::Tcp(address.to_string()), "fixture"),
-            session: "s".into(),
-            generation: 7,
-            cancel: CancellationToken::new(),
-        };
-        follow(&target, &updates).await.unwrap();
+        let client = Client::new(ev_client::Endpoint::Tcp(address.to_string()), "fixture");
+        follow(&client, "s", 7, &Stop::new(), &updates).unwrap();
         server.join().unwrap();
         let signals: Vec<_> = received
             .try_iter()
@@ -302,7 +219,7 @@ mod tests {
     fn a_switch_ends_the_old_follow_before_its_next_frame() {
         let (listener, client) = fixture();
         let (updates, received) = mpsc::sync_channel(16);
-        let stream = Stream::new(updates);
+        let mut stream = Stream::new(updates);
         stream.set(client.clone(), "a".into(), 1);
         let (path, mut old) = accept(&listener);
         assert_eq!(path, "/v1/sessions/a/events?after=0");
@@ -331,7 +248,7 @@ mod tests {
     fn a_dropped_stream_reconnects_after_its_last_event() {
         let (listener, client) = fixture();
         let (updates, received) = mpsc::sync_channel(16);
-        let stream = Stream::new(updates);
+        let mut stream = Stream::new(updates);
         stream.set(client.clone(), "a".into(), 1);
         let (path, mut dropped) = accept(&listener);
         assert_eq!(path, "/v1/sessions/a/events?after=0");
@@ -360,7 +277,7 @@ mod tests {
     fn a_cursor_past_the_log_replays_from_the_start() {
         let (listener, client) = fixture();
         let (updates, received) = mpsc::sync_channel(16);
-        let stream = Stream::new(updates);
+        let mut stream = Stream::new(updates);
         stream.set(client, "a".into(), 1);
         let (_, mut dropped) = accept(&listener);
         open(&mut dropped, MESSAGE);
@@ -387,7 +304,7 @@ mod tests {
     fn a_refused_or_unreadable_stream_is_reported() {
         let (listener, client) = fixture();
         let (updates, received) = mpsc::sync_channel(16);
-        let stream = Stream::new(updates);
+        let mut stream = Stream::new(updates);
         stream.set(client.clone(), "a".into(), 1);
         let (_, missing) = accept(&listener);
         refuse(missing, "404 Not Found", "not_found");
@@ -420,7 +337,7 @@ mod tests {
             // only linux has the link; elsewhere no test reads the status.
             task.send(std::fs::read_link("/proc/thread-self").unwrap_or_default())
                 .unwrap();
-            send(&updates, envelope, &CancellationToken::new())
+            send(&updates, envelope, &Stop::new())
         });
         let status = std::path::Path::new("/proc")
             .join(named.recv().unwrap())
@@ -467,16 +384,13 @@ mod tests {
     #[test]
     fn a_cancelled_follow_stops_after_its_send() {
         let (updates, received) = mpsc::sync_channel(2);
-        let cancel = CancellationToken::new();
+        let stop = Stop::new();
         assert_eq!(
-            send(&updates, keep_alive(1), &cancel),
+            send(&updates, keep_alive(1), &stop),
             ControlFlow::Continue(())
         );
-        cancel.cancel();
-        assert_eq!(
-            send(&updates, keep_alive(2), &cancel),
-            ControlFlow::Break(())
-        );
+        stop.stop();
+        assert_eq!(send(&updates, keep_alive(2), &stop), ControlFlow::Break(()));
         drop(received);
     }
 }
