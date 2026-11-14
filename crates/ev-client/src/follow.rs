@@ -185,6 +185,9 @@ enum Decoded {
     Unreadable(Option<u64>, String),
     /// A `ping` this viewer cannot read, which is a keep-alive all the same.
     KeepAlive,
+    /// The stream's last line, cut before its end: the connection was
+    /// lost inside an event, which a replay sends whole.
+    Cut,
     TooLong,
 }
 
@@ -410,6 +413,8 @@ fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
         }
         out.push(match serde_json::from_slice::<Box<Event>>(line) {
             Ok(e) => Decoded::Event(e),
+            // only the stream's end leaves a line without its newline.
+            Err(_) if line.last() != Some(&b'\n') => Decoded::Cut,
             Err(err) => undecodable(line, err.to_string()),
         });
     }
@@ -436,6 +441,10 @@ fn deliver_decoded(
             Ok(handle(Signal::Unreadable(seq, error)).is_break())
         }
         Decoded::KeepAlive => Ok(handle(Signal::KeepAlive).is_break()),
+        Decoded::Cut => Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the event stream ended inside an event",
+        ))),
         Decoded::TooLong => Err(Error::Decode("event exceeds the maximum frame size".into())),
     }
 }
@@ -695,8 +704,9 @@ mod tests {
     }
 
     /// Lines decode alike wherever the buffer splits them: blank lines,
-    /// CRLF, a keep-alive, an unreadable event, a cut last line, and a
-    /// line with more than one value.
+    /// CRLF, a keep-alive, an unreadable event, a cut last line, which is
+    /// a lost connection, and a line with more than one value, which is
+    /// an error.
     #[test]
     fn events_decode_alike_through_any_buffer() {
         let lines = [
@@ -714,20 +724,20 @@ mod tests {
         assert!(seen[3].starts_with("Unreadable(3"), "{seen:?}");
         assert_eq!((seen[5].as_str(), ended.as_str()), ("4 close", "Ok(true)"));
 
+        // a stream cut inside its last line lost its connection there.
         let body = lines[..6].join("\n") + "\n" + &lines[6][..20];
         let (seen, ended) = alike(&body);
-        assert_eq!(
-            (seen.len(), ended.as_str()),
-            (
-                5,
-                "Err(Decode(\"EOF while parsing a string at line 1 column 20\"))"
-            )
-        );
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        assert!(ended.contains("ended inside an event"), "{ended}");
 
+        // a whole line that is not one event is not.
         let two = lines[0].to_string() + "\n" + lines[2] + r#" {"seq":3}"#;
-        let (seen, ended) = alike(&two);
+        let (seen, ended) = alike(&(two.clone() + "\n"));
         assert_eq!(seen, ["1 session"]);
         assert!(ended.contains("trailing characters"), "{ended}");
+        let (seen, ended) = alike(&two);
+        assert_eq!(seen, ["1 session"]);
+        assert!(ended.contains("ended inside an event"), "{ended}");
     }
 
     /// A keep-alive is one whatever else it holds: without a time, with
