@@ -20,5 +20,9 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 ev-gauge.workspace = true
 
+[[example]]
+name = "perf"
+required-features = ["perf"]
+
 [lints]
 workspace = true
