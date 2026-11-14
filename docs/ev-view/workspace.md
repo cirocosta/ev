@@ -254,8 +254,8 @@ session.
 
 | File | Holds |
 | --- | --- |
-| `view-layout.json` | Sidebar and inspector widths, and whether each shows. |
-| `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. |
+| `view-layout.json` | Sidebar and inspector widths, whether each shows, and whether Compact is on; see [Feed](feed.md#activity-groups). A record from before Compact loads with it off. |
+| `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. Group folds saved under the other Compact setting are dropped on restore, so those groups follow Compact. |
 | `view-workbench/recovery/` | Drafts that could not be stored inline. |
 | `view-seen.json` | What you last saw of each session, for unread marks. |
 | `view-placement.json` | The machine you last chose for each project. |
