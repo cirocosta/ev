@@ -49,8 +49,9 @@ pub struct Lines {
 
 impl Shaped {
     /// Breaks into lines for `width` (`None` does not wrap). Lines break
-    /// after whitespace and after `'-'`, between CJK characters, and inside
-    /// a word only when the word alone is wider than `width`. Spaces at a
+    /// after whitespace (not no-break spaces) and after `'-'` and U+200B,
+    /// between CJK characters, and inside a word only when the word alone
+    /// is wider than `width`, never inside a cluster. Spaces at a
     /// line's end hang: they do not count against the width. A line always
     /// has at least one glyph, however narrow `width` is.
     pub fn wrap(&self, width: Option<f32>, into: &mut Lines) {

@@ -94,6 +94,35 @@ fn a_line_always_has_a_glyph() {
 }
 
 #[test]
+fn no_break_spaces_keep_words_together() {
+    // with a plain space the second word wraps whole
+    assert_lines(
+        &wrap(&shaped("ab cd"), Some(24.0)),
+        &[(0..3, 12.0), (3..5, 12.0)],
+    );
+    // a no-break space is not an opportunity: the word is too wide, so it
+    // breaks inside, after four characters ('a', 'b', the space, 'c')
+    for space in ['\u{a0}', '\u{2007}', '\u{202f}'] {
+        let text = format!("ab{space}cd");
+        let s = shaped(&text);
+        let lines = wrap(&s, Some(24.0));
+        let end = u32::try_from(2 + space.len_utf8() + 1).unwrap();
+        assert_lines(&lines, &[(0..end, 24.0), (end..end + 1, 6.0)]);
+    }
+}
+
+#[test]
+fn a_zero_width_space_is_a_break_opportunity() {
+    // "ab" + ZWSP + "cdefg" at 24 px: without the opportunity the lines
+    // would be "abcd" and "efg"
+    let s = shaped("ab\u{200b}cdefg");
+    assert_lines(
+        &wrap(&s, Some(24.0)),
+        &[(0..5, 12.0), (5..9, 24.0), (9..10, 6.0)],
+    );
+}
+
+#[test]
 fn breaks_after_a_hyphen() {
     let s = shaped("well-known");
     // "well-" is 30 px; "known" would not fit after it in 36 px

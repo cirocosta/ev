@@ -18,9 +18,10 @@
 //! reordering. A shaper may give right-to-left glyphs in visual order
 //! (decreasing clusters): layout keeps that order and does not panic, but
 //! carets and clicks are only meaningful for left-to-right text. A
-//! paragraph ends at `'\n'`. Break opportunities are after
-//! whitespace and `'-'` and between CJK characters; there is no hyphenation
-//! and no dictionary-based word breaking.
+//! paragraph ends at `'\n'`. Break opportunities are after whitespace
+//! (but not after no-break spaces U+00A0, U+2007 and U+202F), after `'-'`
+//! and U+200B (zero width space), and between CJK characters; there is no
+//! hyphenation and no dictionary-based word breaking.
 
 mod chars;
 mod fixed;
