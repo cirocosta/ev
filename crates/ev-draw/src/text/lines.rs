@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
-use super::shaped::{BREAK_AFTER, Paragraph, SPACE};
-use super::{Shaped, ShapedGlyph};
+use super::Shaped;
+use super::shaped::{BREAK_AFTER, JOINED, Paragraph, SPACE, SPLIT};
 use crate::geom::{Point, Rect, Size};
 
 /// Pen positions that fit within this much of the limit still fit; it
@@ -72,15 +72,19 @@ impl Shaped {
             let flags = self.flags[i];
             if flags & SPACE == 0 && i > start && pen + advance > limit + EPSILON {
                 let next = match opening {
-                    Some(b) if b > start => b,
-                    // no opportunity: the word alone is too wide, so break inside it
-                    _ => i,
+                    Some(b) if b > start => Some(b),
+                    // no opportunity: the word alone is too wide, so break
+                    // inside it, but not inside a unit
+                    _ => self.unit_start(start, i),
                 };
-                self.push_line(p, start..next, top, out);
-                start = next;
-                pen = self.glyphs[start..i].iter().map(|g| g.advance).sum();
-                opening = None;
-                continue;
+                if let Some(next) = next {
+                    self.push_line(p, start..next, top, out);
+                    start = next;
+                    pen = self.glyphs[start..i].iter().map(|g| g.advance).sum();
+                    opening = None;
+                    continue;
+                }
+                // the unit is the whole line so far: it overflows alone
             }
             pen += advance;
             if flags & BREAK_AFTER != 0 {
@@ -89,6 +93,16 @@ impl Shaped {
             i += 1;
         }
         self.push_line(p, start..end, top, out);
+    }
+
+    /// The start of the unit that holds glyph `i`, if a line starting at
+    /// `start` may break there.
+    fn unit_start(&self, start: usize, i: usize) -> Option<usize> {
+        let mut j = i;
+        while j > start && self.flags[j] & JOINED != 0 {
+            j -= 1;
+        }
+        (j > start).then_some(j)
     }
 
     /// A line for a paragraph without glyphs: as tall as the run at its
@@ -158,6 +172,7 @@ impl Lines {
     /// below the text it clamps to the first or last line; on a line that
     /// wrapped, past its end it stays before the hanging space, so the
     /// caret does not jump to the next line.
+    #[allow(clippy::cast_precision_loss)] // a ligature covers a handful of graphemes
     pub fn index_at(&self, shaped: &Shaped, point: Point) -> u32 {
         let Some(last) = self.lines.len().checked_sub(1) else {
             return 0;
@@ -167,26 +182,28 @@ impl Lines {
             .partition_point(|l| l.top + l.height <= point.y)
             .min(last);
         let line = &self.lines[at];
-        let glyphs = line_glyphs(shaped, line);
-        let Some(final_glyph) = glyphs.last() else {
-            return line.bytes.start;
-        };
         let mut x = 0.0;
-        for g in glyphs {
-            if point.x < x + g.advance / 2.0 {
-                return g.cluster;
+        let mut final_start = line.bytes.start;
+        for unit in Units::new(shaped, line) {
+            // a ligature has a stop at each grapheme cluster it covers,
+            // spaced evenly; stop `k` owns the points up to the midpoint
+            // to stop `k + 1`
+            let bounds = unit.bounds(shaped);
+            let n = bounds.len() + 1;
+            for k in 0..n {
+                let upper = x + unit.advance * (2 * k + 1) as f32 / (2 * n) as f32;
+                if point.x < upper {
+                    return if k == 0 { unit.start } else { bounds[k - 1] };
+                }
             }
-            x += g.advance;
+            x += unit.advance;
+            final_start = unit.start;
         }
         let wrapped = self
             .lines
             .get(at + 1)
             .is_some_and(|next| next.bytes.start == line.bytes.end);
-        if wrapped {
-            final_glyph.cluster
-        } else {
-            line.bytes.end
-        }
+        if wrapped { final_start } else { line.bytes.end }
     }
 
     /// The caret rectangle before byte `index`. An index inside a cluster
@@ -238,21 +255,101 @@ impl Lines {
     }
 }
 
-fn line_glyphs<'a>(shaped: &'a Shaped, line: &Line) -> &'a [ShapedGlyph] {
-    &shaped.glyphs[line.glyphs.start as usize..line.glyphs.end as usize]
+/// A caret unit: glyphs that cannot be separated, because they share a
+/// cluster or one starts inside a grapheme cluster of the other. Its text
+/// runs from its first cluster to the next unit's first cluster.
+struct Unit {
+    /// Index of its first glyph.
+    first: usize,
+    start: u32,
+    end: u32,
+    advance: f32,
 }
 
-/// The pen x before byte `index` on `line`: the advance of every cluster
-/// that ends at or before it.
-fn x_at(shaped: &Shaped, line: &Line, index: u32) -> f32 {
-    let glyphs = line_glyphs(shaped, line);
-    let mut x = 0.0;
-    for (k, g) in glyphs.iter().enumerate() {
-        let end = glyphs.get(k + 1).map_or(line.bytes.end, |n| n.cluster);
-        if end > index {
-            break;
+impl Unit {
+    /// Byte offsets inside the unit that a caret may sit at (a ligature
+    /// covering several grapheme clusters), after its start.
+    fn bounds<'a>(&self, shaped: &'a Shaped) -> &'a [u32] {
+        if shaped.flags[self.first] & SPLIT == 0 {
+            return &[];
         }
-        x += g.advance;
+        let at = u32::try_from(self.first).unwrap_or(u32::MAX);
+        shaped
+            .splits
+            .binary_search_by_key(&at, |s| s.glyph)
+            .map_or(&[][..], |i| &shaped.splits[i].bounds)
+    }
+}
+
+/// The units of a line, in glyph order.
+struct Units<'a> {
+    shaped: &'a Shaped,
+    next: usize,
+    end: usize,
+    bytes_end: u32,
+}
+
+impl<'a> Units<'a> {
+    fn new(shaped: &'a Shaped, line: &Line) -> Self {
+        Self {
+            shaped,
+            next: line.glyphs.start as usize,
+            end: line.glyphs.end as usize,
+            bytes_end: line.bytes.end,
+        }
+    }
+}
+
+impl Iterator for Units<'_> {
+    type Item = Unit;
+
+    fn next(&mut self) -> Option<Unit> {
+        let first = self.next;
+        if first >= self.end {
+            return None;
+        }
+        let glyphs = &self.shaped.glyphs;
+        let mut j = first + 1;
+        while j < self.end && self.shaped.flags[j] & JOINED != 0 {
+            j += 1;
+        }
+        self.next = j;
+        let start = glyphs[first].cluster;
+        // clusters do not increase in right-to-left text: keep the unit
+        // empty then, so offsets stay ordered and nothing panics
+        let end = if j < self.end {
+            glyphs[j].cluster
+        } else {
+            self.bytes_end
+        };
+        Some(Unit {
+            first,
+            start,
+            end: end.max(start),
+            advance: glyphs[first..j].iter().map(|g| g.advance).sum(),
+        })
+    }
+}
+
+/// The pen x before byte `index` on `line`: the advance of every unit that
+/// ends at or before it. Inside a ligature the caret sits at the grapheme
+/// boundary at or before `index`, placed in proportion to the number of
+/// grapheme clusters the ligature covers; inside any other unit it snaps
+/// to the unit's start.
+#[allow(clippy::cast_precision_loss)] // a ligature covers a handful of graphemes
+fn x_at(shaped: &Shaped, line: &Line, index: u32) -> f32 {
+    let mut x = 0.0;
+    for unit in Units::new(shaped, line) {
+        if unit.end <= index {
+            x += unit.advance;
+            continue;
+        }
+        if unit.start < index {
+            let bounds = unit.bounds(shaped);
+            let before = bounds.iter().filter(|&&b| b <= index).count();
+            x += unit.advance * before as f32 / (bounds.len() + 1) as f32;
+        }
+        break;
     }
     x
 }

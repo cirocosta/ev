@@ -6,8 +6,19 @@
 //! A [`Shaper`] is the text backend: CoreText implements it later, and
 //! [`FixedShaper`] is the deterministic headless one.
 //!
+//! Glyphs and characters need not pair one to one. A glyph's `cluster` is
+//! the byte offset of the text it draws; a ligature covers several
+//! characters, and several glyphs may share a cluster or follow a base as
+//! marks with clusters of their own. Layout treats such glyphs as one
+//! unit: a line never breaks inside it, a caret never sits inside it, and
+//! a caret inside a ligature is placed in proportion among the grapheme
+//! clusters it covers.
+//!
 //! Limits: text is left to right only; there is no bidirectional
-//! reordering. A paragraph ends at `'\n'`. Break opportunities are after
+//! reordering. A shaper may give right-to-left glyphs in visual order
+//! (decreasing clusters): layout keeps that order and does not panic, but
+//! carets and clicks are only meaningful for left-to-right text. A
+//! paragraph ends at `'\n'`. Break opportunities are after
 //! whitespace and `'-'` and between CJK characters; there is no hyphenation
 //! and no dictionary-based word breaking.
 

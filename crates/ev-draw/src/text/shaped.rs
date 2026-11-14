@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::chars::is_cjk;
 use super::{ShapedGlyph, Shaper, StyleRun, TextStyle};
 
@@ -9,6 +11,14 @@ use super::{ShapedGlyph, Shaper, StyleRun, TextStyle};
 pub(super) const BREAK_AFTER: u8 = 1;
 /// The glyph is whitespace; at a line's end it hangs.
 pub(super) const SPACE: u8 = 2;
+/// The glyph shares its cluster with the glyph before it, or starts in
+/// the middle of a grapheme cluster (a mark with its own cluster). A line
+/// never breaks and a caret never sits before it, so the glyphs of one
+/// unit stay together.
+pub(super) const JOINED: u8 = 4;
+/// The glyph starts a unit that covers several grapheme clusters (a
+/// ligature): its entry in `Shaped::splits` has the inner boundaries.
+pub(super) const SPLIT: u8 = 8;
 
 /// A style run with the metrics of its font at its size, and where it
 /// starts, so line breaking needs no shaper.
@@ -27,12 +37,22 @@ pub(super) struct Paragraph {
     pub bytes: Range<u32>,
 }
 
+/// The byte offsets inside a unit, after its start, where a caret may sit
+/// because a grapheme cluster starts there: a ligature of "ffi" has two.
+pub(super) struct Split {
+    /// Index of the unit's first glyph.
+    pub glyph: u32,
+    pub bounds: Box<[u32]>,
+}
+
 /// The width-independent result of shaping a whole text. Immutable; share
 /// it with `Arc` and break lines for any width with [`Shaped::wrap`].
 pub struct Shaped {
     pub(super) glyphs: Vec<ShapedGlyph>,
-    /// Parallel to `glyphs`: `BREAK_AFTER` and `SPACE`.
+    /// Parallel to `glyphs`: `BREAK_AFTER`, `SPACE`, `JOINED` and `SPLIT`.
     pub(super) flags: Vec<u8>,
+    /// Sorted by glyph index.
+    pub(super) splits: Vec<Split>,
     pub(super) paragraphs: Vec<Paragraph>,
     pub(super) runs: Vec<RunInfo>,
     width: f32,
@@ -120,25 +140,20 @@ pub fn shape(shaper: &dyn Shaper, text: &str, runs: &[StyleRun]) -> Shaped {
     }
 
     let mut flags = Vec::with_capacity(glyphs.len());
+    let mut splits = Vec::new();
     let mut width = 0.0f32;
     for p in &paragraphs {
-        let mut line = 0.0;
-        for glyph in &glyphs[p.glyphs.start as usize..p.glyphs.end as usize] {
-            line += glyph.advance;
-            let c = text[glyph.cluster as usize..].chars().next().unwrap_or(' ');
-            let mut f = 0;
-            if c.is_whitespace() {
-                f |= SPACE | BREAK_AFTER;
-            } else if c == '-' || is_cjk(c) {
-                f |= BREAK_AFTER;
-            }
-            flags.push(f);
-        }
+        let line: f32 = glyphs[p.glyphs.start as usize..p.glyphs.end as usize]
+            .iter()
+            .map(|g| g.advance)
+            .sum();
         width = width.max(line);
+        classify(text, p, &glyphs, &mut flags, &mut splits);
     }
     Shaped {
         glyphs,
         flags,
+        splits,
         paragraphs,
         runs: infos,
         width,
@@ -160,5 +175,84 @@ fn clip_runs(runs: &[RunInfo], bytes: Range<u32>, out: &mut Vec<StyleRun>, ids: 
             });
             ids.push(u16::try_from(i).unwrap_or(u16::MAX));
         }
+    }
+}
+
+/// Appends the flags of a paragraph's glyphs, and its splits.
+///
+/// A unit is a glyph followed by the glyphs joined to it. Its text runs
+/// from its first cluster to the next unit's first cluster (or the
+/// paragraph's end); break opportunities come from that text, not from one
+/// character, so a ligature or a base with marks is never cut. When
+/// clusters do not increase (right-to-left runs) a unit's text is its
+/// first character only.
+#[allow(clippy::cast_possible_truncation)] // text offsets fit u32
+fn classify(
+    text: &str,
+    p: &Paragraph,
+    glyphs: &[ShapedGlyph],
+    flags: &mut Vec<u8>,
+    splits: &mut Vec<Split>,
+) {
+    let base = p.glyphs.start as usize;
+    let mine = &glyphs[base..p.glyphs.end as usize];
+    let body = text
+        .get(p.bytes.start as usize..p.bytes.end as usize)
+        .unwrap_or("");
+    // grapheme starts matter only where a mark can start its own cluster
+    let starts: Vec<u32> = if body.is_ascii() {
+        Vec::new()
+    } else {
+        body.grapheme_indices(true)
+            .map(|(i, _)| i as u32 + p.bytes.start)
+            .collect()
+    };
+    for (k, g) in mine.iter().enumerate() {
+        let same = k > 0 && mine[k - 1].cluster == g.cluster;
+        let inside = !starts.is_empty() && starts.binary_search(&g.cluster).is_err();
+        flags.push(if same || inside { JOINED } else { 0 });
+    }
+    let mut k = 0;
+    while k < mine.len() {
+        let mut j = k + 1;
+        while j < mine.len() && flags[base + j] & JOINED != 0 {
+            j += 1;
+        }
+        let start = mine[k].cluster as usize;
+        let next = mine.get(j).map_or(p.bytes.end, |g| g.cluster) as usize;
+        if let Some(first) = text.get(start..).and_then(|t| t.chars().next()) {
+            let end = if next > start {
+                next
+            } else {
+                start + first.len_utf8()
+            };
+            let unit = text.get(start..end).unwrap_or("");
+            let last = unit.chars().next_back().unwrap_or(first);
+            let mut f = 0;
+            if first.is_whitespace() {
+                f = SPACE | BREAK_AFTER;
+            } else if last == '-' || is_cjk(first) {
+                f = BREAK_AFTER;
+            }
+            for flag in &mut flags[base + k..base + j] {
+                *flag |= f & SPACE;
+            }
+            flags[base + j - 1] |= f & BREAK_AFTER;
+            if unit.len() > first.len_utf8() {
+                let bounds: Box<[u32]> = unit
+                    .grapheme_indices(true)
+                    .skip(1)
+                    .map(|(i, _)| (start + i) as u32)
+                    .collect();
+                if !bounds.is_empty() {
+                    flags[base + k] |= SPLIT;
+                    splits.push(Split {
+                        glyph: (base + k) as u32,
+                        bounds,
+                    });
+                }
+            }
+        }
+        k = j;
     }
 }
