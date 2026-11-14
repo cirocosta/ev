@@ -1698,6 +1698,7 @@ impl Session {
                 AppendClass::Finalization,
             )?;
         }
+        self.withdraw_unread(owner, &id)?;
         // input sent during the compaction would clear this pause had it
         // arrived a moment later, and nothing else would start it.
         let compaction =
@@ -1725,6 +1726,31 @@ impl Session {
         )
     }
 }
+impl Session {
+    /// Withdraw the input bound to `turn`, which is ending, that it did
+    /// not read: queued, it would start the next turn.
+    fn withdraw_unread(&self, owner: &mut Inner, turn: &str) -> Result<()> {
+        let unread: Vec<_> = owner
+            .state
+            .queue()
+            .iter()
+            .filter(|input| input.turn.as_deref() == Some(turn))
+            .map(|input| input.id.clone())
+            .collect();
+        for input in unread {
+            self.append(
+                owner,
+                "discard",
+                "discard",
+                json!({"input":input,"reason":TURN_ENDED_UNREAD}),
+                AppendClass::Finalization,
+            )?;
+        }
+        Ok(())
+    }
+}
+/// Why a turn's end withdraws input bound to it that it did not read.
+const TURN_ENDED_UNREAD: &str = "the turn this input steered ended before reading it";
 /// Whether steering input waits to interrupt the turn's current work.
 pub(crate) fn steering(owner: &Inner) -> bool {
     owner.state.queue().iter().any(|i| i.mode == "steer")

@@ -172,9 +172,10 @@ time, and is interrupted.
 
 `now: true` skips the request and interrupts at once. Use it for a child
 that must not run another step. Interrupting the parent's turn during
-the wait ends the wait and interrupts the child too. The server
-withdraws a request that the child has not read when it is interrupted,
-so the request does not start a new turn in the child.
+the wait ends the wait and interrupts the child too. The request is
+bound to the child's running turn: a turn that ends without reading it,
+for any reason, withdraws it, so it never starts a new turn in the
+child.
 
 The result of the stop call says which of these happened:
 
@@ -187,7 +188,8 @@ The result of the stop call says which of these happened:
 | `stop requested` | The child ran no turn to ask: it was idle, or its task had finished. Nothing is sent to it. |
 
 A child on another machine is stopped the same way. If its server
-refuses the request, the child is interrupted at once.
+refuses the request, as a server too old to bind input to a turn does,
+the child is interrupted at once.
 
 The tool is not offered in pod sessions or with providers that run their
 own tools; see [Session tools](tools.md).

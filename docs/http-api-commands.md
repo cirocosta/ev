@@ -104,6 +104,7 @@ been copied back can be claimed so that a client can close it again.
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
 | `voice` | No | Marks input that a voice conversation delegated. |
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
+| `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
 
 The server appends an `input` record and starts a turn if none runs.
 During a running turn, a `steer` input reaches the model at its next
@@ -118,6 +119,13 @@ recorded. A `mode` other than `steer` or `queue` answers `400` with
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
+
+An input with `turn` never starts a turn. If that turn ends before it
+reads the input, the server records a `discard` of it with the reason
+`the turn this input steered ended before reading it`, before the turn's
+`turn.end`. A parent session uses it to ask a child to stop; see [Stop a
+child](subagents.md#stop-a-child). A server older than the field answers
+`400` for it.
 
 A `compact` input waits in the queue like any other. Its turn records a
 `discard` of it with the reason `compaction requested`, compacts once,

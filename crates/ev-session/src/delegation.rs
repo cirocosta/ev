@@ -282,15 +282,20 @@ impl Session {
                 .request_stop(&remote_handle(machine, child), cancel);
         }
         let session = self.manager()?.get(child)?;
-        let running = lock(&session.inner).state.turn.is_some();
-        if running {
-            session.submit("parent", stop_request(child))?;
+        let Some(turn) = lock(&session.inner).state.turn.clone() else {
+            return Ok(false);
+        };
+        match session.submit("parent", stop_request(child, &turn)) {
+            Ok(()) => Ok(true),
+            // the turn ended meanwhile, and the request with it.
+            Err(_) if lock(&session.inner).state.turn.as_deref() != Some(turn.as_str()) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
         }
-        Ok(running)
     }
-    /// Interrupt the turn `child` runs, as a stop always did, after
-    /// withdrawing a stop request the turn has not read: left queued, it
-    /// would start a turn of its own once this one ends.
+    /// Interrupt the turn `child` runs, as a stop always did. Its end
+    /// withdraws a stop request it did not read.
     fn interrupt_child(&self, machine: &str, child: &str, cancel: &AtomicBool) -> Result<()> {
         if !machine.is_empty() {
             return self
@@ -298,8 +303,6 @@ impl Session {
                 .stop(&remote_handle(machine, child), cancel);
         }
         let session = self.manager()?.get(child)?;
-        // refused when no request was sent, which is as well.
-        let _ = session.discard("parent", &stop_id(child));
         let info = session.info();
         session.interrupt("parent", text(&info, "turn"))
     }
@@ -508,17 +511,20 @@ fn wait_result<'a>(
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
 }
-/// The id of the stop request of `child`: one for a child, so a stop sent
-/// again is the same input.
-pub(crate) fn stop_id(child: &str) -> String {
-    derive(&format!("{child}/stop"))
+/// The id of the stop request of `child`'s `turn`: one for a turn, so a
+/// stop sent again is the same input.
+pub(crate) fn stop_id(child: &str, turn: &str) -> String {
+    derive(&format!("{child}/stop/{turn}"))
 }
-/// The steering input that asks `child` to stop and report.
-pub(crate) fn stop_request(child: &str) -> Input {
+/// The steering input that asks `child` to end `turn` with a report. It is
+/// bound to that turn: refused once the turn ends, and withdrawn by its end
+/// if the turn did not read it, so it never starts a turn of its own.
+pub(crate) fn stop_request(child: &str, turn: &str) -> Input {
     Input {
-        id: stop_id(child),
+        id: stop_id(child, turn),
         text: STOP_REQUEST.into(),
         mode: "steer".into(),
+        turn: Some(turn.into()),
         ..Default::default()
     }
 }

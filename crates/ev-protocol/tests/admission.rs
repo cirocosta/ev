@@ -301,3 +301,29 @@ fn a_delegation_start_admits_each_permission_mode_and_no_other() {
         }
     }
 }
+
+#[test]
+fn input_bound_to_a_turn_steers_it_and_nothing_else() {
+    let mut active = State::default();
+    apply(&mut active, "session", json!({"id":"s","cwd":"/tmp"}));
+    apply(&mut active, "turn.start", json!({"id":"turn"}));
+    // an input without the field folds as it always did.
+    let plain = json!({"id":"plain","text":"go on","mode":"steer"});
+    let input: ev_protocol::Input = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!(input.turn, None);
+    assert_eq!(serde_json::to_value(&input).unwrap(), plain);
+    apply(&mut active, "input", plain);
+    let bound = json!({"id":"bound","text":"stop","mode":"steer","turn":"turn"});
+    apply(&mut active, "input", bound);
+    assert_eq!(active.queue()[1].turn.as_deref(), Some("turn"));
+    // it never starts a turn, so it carries no request that needs one.
+    for refused in [
+        json!({"id":"queued","text":"stop","mode":"queue","turn":"turn"}),
+        json!({"id":"empty","text":"stop","mode":"steer","turn":""}),
+        json!({"id":"compact","text":"","mode":"steer","turn":"turn","compact":true}),
+        json!({"id":"resume","text":"stop","mode":"steer","turn":"turn","resume":"turn"}),
+    ] {
+        let next = event(active.last_seq + 1, "input", refused.clone());
+        assert!(active.clone().apply(&next).is_err(), "{refused}");
+    }
+}

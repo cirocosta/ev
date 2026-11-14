@@ -1042,15 +1042,17 @@ impl crate::RemoteChildren for Machines {
             ));
         }
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
-        let running = lock(&session.inner).state.turn.is_some();
-        if running {
-            session.submit("parent", crate::delegation::stop_request(&handle.session))?;
-        }
-        Ok(running)
+        let Some(turn) = lock(&session.inner).state.turn.clone() else {
+            return Ok(false);
+        };
+        session.submit(
+            "parent",
+            crate::delegation::stop_request(&handle.session, &turn),
+        )?;
+        Ok(true)
     }
     fn stop(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
-        let _ = session.discard("parent", &crate::delegation::stop_id(&handle.session));
         session.interrupt("parent", "")
     }
     fn machines(&self, _: &AtomicBool) -> Result<Value> {

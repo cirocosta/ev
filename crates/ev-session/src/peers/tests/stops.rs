@@ -142,6 +142,77 @@ fn a_stopped_child_ends_its_turn_with_a_report_the_parent_receives() {
 }
 
 #[test]
+fn a_request_left_unread_by_a_turn_that_failed_starts_no_turn() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let worker = fixture.script("worker");
+    // the call in flight fails, so the turn ends before it reads the request.
+    *lock(&worker.failure) = Some("provider disconnected".into());
+    fixture
+        .script("stopper")
+        .reply(call("stop", "subagent", stop(&id)));
+    parent.submit("client", input("stop it")).unwrap();
+    wait(|| request(&child).is_some());
+    release(&worker);
+    wait(|| recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_some());
+    assert_eq!(
+        text(&result_of(&parent, "stop"), "text"),
+        format!(
+            "subagent {id}: its turn ended after the stop request; results are delivered automatically at a safe turn boundary; status error"
+        )
+    );
+    // the request went with the turn it was sent to, before that turn's end.
+    let withdrawn = recorded(&child, |e| {
+        e["discard"]["input"] == request(&child).unwrap()["id"]
+    });
+    let ended = recorded(&child, |e| text(e, "type") == "turn.end");
+    let types: Vec<_> = child
+        .events()
+        .iter()
+        .map(|e| text(e, "type").to_owned())
+        .collect();
+    assert!(withdrawn.is_some_and(|at| Some(at) < ended), "{types:?}");
+    idle_after_turns(&parent, 2);
+    wait(|| text(&child.info(), "status") == "idle");
+    assert_eq!(turn_ends(&child), ["error"]);
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+    assert_eq!(worker.requests().len(), 1);
+}
+
+#[test]
+fn a_request_for_a_turn_that_ended_is_refused_and_starts_no_turn() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let task = lock(&child.inner).state.turn.clone().unwrap();
+    // the task's turn ends before the request lands.
+    release(&fixture.script("worker"));
+    wait(|| turn_ends(&child) == ["done"] && text(&child.info(), "status") == "idle");
+    let late = crate::delegation::stop_request(&id, &task);
+    let refused = child.submit("parent", late.clone()).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused}");
+    assert!(!lock(&child.inner).state.seen(&late.id));
+    // nor does a request bound to a turn steer another one, or wait queued.
+    let queued = Input {
+        mode: "queue".into(),
+        ..late
+    };
+    let invalid = child.submit("parent", queued).unwrap_err();
+    assert_eq!(invalid.code, ErrorCode::Invalid, "{invalid}");
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+    assert_eq!(lock(&child.inner).state.queue(), []);
+    // a stop that finds the task finished sends nothing, as before.
+    wait(|| status_of(&parent, &id) == "done");
+    let result = delegate(&parent, "stop", stop(&id));
+    assert_eq!(
+        result.text,
+        format!("subagent {id}: stop requested; status interrupted")
+    );
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+}
+
+#[test]
 fn now_interrupts_at_once_and_sends_the_child_nothing() {
     let fixture = Fixture::new();
     let (parent, child) = working_child(&fixture);

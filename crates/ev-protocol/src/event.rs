@@ -663,6 +663,11 @@ pub struct Input {
     /// see [`Input::check_compact`] for the shape it requires.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
+    /// The running turn this steering input is for: refused unless that
+    /// turn runs, and withdrawn when it ends before reading it. See
+    /// [`Input::check_turn`] for the shape it requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Box<str>>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -2635,6 +2640,22 @@ impl Input {
             return Err(
                 "a compaction request requires queue mode, no text, and no other metadata".into(),
             );
+        }
+        Ok(())
+    }
+    /// Input bound to a turn steers it and nothing else: it never starts
+    /// a turn, so it carries no request that needs one.
+    pub fn check_turn(&self) -> Result<(), String> {
+        let Some(turn) = &self.turn else {
+            return Ok(());
+        };
+        if turn.is_empty()
+            || self.mode != STEER
+            || self.compact
+            || self.resume.is_some()
+            || self.implementation.is_some()
+        {
+            return Err("input bound to a turn requires steer mode and no other request".into());
         }
         Ok(())
     }

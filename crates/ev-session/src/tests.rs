@@ -37,6 +37,8 @@ pub(crate) struct Script {
     pub(crate) usage: Usage,
     /// Cleared as a reply is about to return.
     pub(crate) disable: Option<Arc<AtomicBool>>,
+    /// The error the next call returns in place of a reply, once.
+    pub(crate) failure: Arc<Mutex<Option<String>>>,
 }
 impl Default for Script {
     fn default() -> Self {
@@ -46,6 +48,7 @@ impl Default for Script {
             release: Arc::new(AtomicBool::new(true)),
             usage: Usage::default(),
             disable: None,
+            failure: Arc::default(),
         }
     }
 }
@@ -87,6 +90,9 @@ impl Provider for Script {
         }
         if let Some(disable) = &self.disable {
             disable.store(false, Ordering::Release);
+        }
+        if let Some(failure) = lock(&self.failure).take() {
+            return Err(Error::Transport(failure));
         }
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
