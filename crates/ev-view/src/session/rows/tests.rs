@@ -41,7 +41,7 @@ pub(in crate::session) fn shape(
 }
 
 /// The summary of a turn with no shells or children around it.
-fn lone_summary(turn: &Turn, start: usize) -> ActivitySummary<'_> {
+fn lone_summary(turn: &Turn, start: usize) -> ActivitySummary<Vec<&ev_protocol::ToolCallItem>> {
     let (t, folds) = (Transcript::default(), Folds::default());
     let context = ActivityContext {
         transcript: &t,
@@ -139,7 +139,7 @@ fn thinking_singleton_promotes_and_demotes_without_changing_source_key() {
         unreachable!()
     };
     turn.items.pop();
-    assert_eq!(activity_ranges(turn), [(0, 1)]);
+    assert_eq!(activity_ranges(turn).collect::<Vec<_>>(), [(0, 1)]);
     assert!(project(&t, &folds).contains(&Row::Item(0, 0)));
     assert!(folds.activities.contains(&Key::top(0, 0)));
 }
@@ -183,7 +183,7 @@ fn mode_notes_stay_visible_between_collapsed_activity_and_in_child_feeds() {
         panic!("turn");
     };
     turn.items.insert(2, Item::Note(note.clone()));
-    assert_eq!(activity_ranges(turn), [(0, 2), (3, 5)]);
+    assert_eq!(activity_ranges(turn).collect::<Vec<_>>(), [(0, 2), (3, 5)]);
     transcript.entries.push(Entry::Note(note));
     let mut folds = Folds::default();
     folds.open.insert(0);
@@ -422,7 +422,7 @@ fn activity_plan_updates_stay_transparent_to_nested_rows() {
     ];
     let mut folds = Folds::default();
     folds.open.insert(0);
-    assert_eq!(activity_ranges(turn), [(1, 6)]);
+    assert_eq!(activity_ranges(turn).collect::<Vec<_>>(), [(1, 6)]);
     let summary = lone_summary(turn, 1);
     assert_eq!(
         (summary.calls.len(), summary.thinking, summary.failed),
@@ -1486,7 +1486,7 @@ fn an_open_subagent_call_shows_its_child_under_it() {
     let Some(Entry::Turn(turn)) = child.entries.first() else {
         panic!("the child fixture starts with a turn")
     };
-    let (start, end) = activity_ranges(turn)[0];
+    let (start, end) = activity_ranges(turn).next().unwrap();
     assert_eq!(
         steps,
         (start..=end).map(|i| Step::Item(0, i)).collect::<Vec<_>>(),
