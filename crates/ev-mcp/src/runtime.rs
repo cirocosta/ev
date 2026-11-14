@@ -63,9 +63,10 @@ struct Peer {
     failure: Option<String>,
     last: Option<String>,
     tools: Option<Catalog>,
-    /// The last search, selection or call that used the server; it stays
-    /// started for [`crate::idle::IDLE`] after it.
-    used: Instant,
+    /// When an earlier turn that used the server ended, or `None` once
+    /// this turn used it; it stays started for [`crate::idle::IDLE`]
+    /// after the end of the last turn that used it.
+    used: Option<Instant>,
 }
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
@@ -152,7 +153,7 @@ impl Manager {
                         revived: false,
                         failure: None,
                         last: None,
-                        used: k.used,
+                        used: Some(k.used),
                     },
                     None => Peer {
                         entry,
@@ -162,7 +163,7 @@ impl Manager {
                         failure: None,
                         last: None,
                         tools: None,
-                        used: Instant::now(),
+                        used: None,
                     },
                 };
                 self.peers.insert(peer.entry.name.clone(), peer);
@@ -205,7 +206,7 @@ impl Manager {
             peer.tools = None;
             peer.attempted = false;
         }
-        peer.used = Instant::now();
+        peer.used = None;
         if !peer.attempted {
             peer.attempted = true;
             match Connection::connect(
@@ -234,6 +235,8 @@ impl Manager {
         let listing = peer.tools.is_none() || connection.dirty;
         if listing {
             connection.dirty = false;
+            // a failed listing leaves no list the server said is stale.
+            peer.tools = None;
             peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
         }
         peer.last = None;
@@ -507,7 +510,7 @@ impl Manager {
                     entry: peer.entry,
                     connection,
                     tools: peer.tools,
-                    used: peer.used,
+                    used: peer.used.unwrap_or_else(Instant::now),
                 },
             );
         }
@@ -1129,11 +1132,12 @@ done
         let mut manager = Manager::with_pool(config, BTreeMap::new(), pool);
         let spec = manager.select("local", "echo", &off).unwrap();
         manager.definitions();
-        let used = Instant::now();
+        let before = Instant::now();
         manager.pause();
-        // the clock is the test's: just short of the idle time, then past it.
-        assert!(pool.expire(used).is_empty());
-        let expired = pool.expire(used + crate::idle::IDLE + Duration::from_millis(1));
+        let ended = Instant::now();
+        // the clock is the test's: short of the idle time, then past it.
+        assert!(pool.expire(before).is_empty());
+        let expired = pool.expire(ended + crate::idle::IDLE);
         assert_eq!(expired.len(), 1);
         drop(expired);
         let pids = lines(&dir.path().join("pids"));
@@ -1168,7 +1172,7 @@ done
         late.pause();
         let kept = pool.claim(full.id);
         assert_eq!(kept.len(), crate::idle::MAX_IDLE - 1);
-        // the first server listed was used first.
+        // the turn parked s0 first.
         assert!(kept.iter().all(|k| k.entry.name != "s0"), "s0 was kept");
         assert_eq!(pool.claim(late.id).len(), 1);
     }
@@ -1221,6 +1225,39 @@ done
             assert!(Instant::now() < until, "the old server was not stopped");
             thread::sleep(Duration::from_millis(5));
         }
+        manager.close();
+    }
+    #[test]
+    fn a_failed_listing_after_a_change_does_not_leave_the_old_list() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // after its first call the tool changes, and the first listing
+        // after that gets no reply.
+        let body = fs::read_to_string(&script).unwrap()
+            .replace(
+                r#""isError":false}}\n' "$id" ;;"#,
+                r#""isError":false}}\n' "$id"; printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1 ;;"#,
+            )
+            .replace(
+                "*'\"method\":\"tools/list\"'*) echo >> ",
+                "*'\"method\":\"tools/list\"'*) if [ -n \"$changed\" ] && [ -z \"$hung\" ]; then hung=1; echo >> lists.hung; continue; fi; echo >> ",
+            )
+            .replace("Echo useful text", r#"Echo '"${changed:+changed }"'text"#);
+        assert!(body.contains("hung=1"));
+        fs::write(&script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.call(&spec.name, &json!({}), &off).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        // the list the server said changed is not trusted for the next call.
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("schema changed"), "{error}");
         manager.close();
     }
     #[test]

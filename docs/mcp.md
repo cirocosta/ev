@@ -98,20 +98,23 @@ redirects, or retry a request.
 
 ev starts a server, or opens its HTTP session, the first time a turn
 searches it, selects from it, or calls it. The server stays started after
-the turn ends, and the session's next turn uses it without starting,
-initializing, or listing it again. A turn's end never waits for a server
-to stop: ev stops servers on a thread of their own.
+the turn ends, and the session's next turn uses it without starting or
+initializing it again. A turn's end never waits for a server to stop: ev
+stops servers on a thread of their own. A kept server runs the program it
+started with: an edit to its script, which the definition does not
+cover, applies once the server stops.
 
 ev stops a session's server:
 
-- 5 minutes after its last search, selection, or call, when no turn is
-  using it;
+- 5 minutes after the end of the last turn that searched it, selected
+  from it, or called it;
 - when more than 32 servers wait between turns on the ev server, the one
   idle longest first;
 - at the next turn, when its definition or trust changed or it was
   removed or disabled;
 - when the session unloads, closes, or is archived, and when the ev
-  server shuts down. These wait for the processes to exit.
+  server shuts down. These stop the servers that the session keeps
+  before they return.
 
 ev reads the configuration again at the start of each turn, so a change
 applies to the next turn. A call that meets a change made during its turn

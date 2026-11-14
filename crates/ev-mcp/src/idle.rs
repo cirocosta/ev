@@ -8,7 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long a server stays started after its last use. A turn that
+/// How long a server stays started after the end of the last turn that
+/// used it. A turn that
 /// follows within minutes, as turns do while someone works, finds it
 /// started and listed; a session left alone releases its processes.
 pub(crate) const IDLE: Duration = Duration::from_mins(5);
@@ -21,6 +22,7 @@ pub(crate) struct Kept {
     pub entry: Entry,
     pub connection: Connection,
     pub tools: Option<Catalog>,
+    /// When the last turn that used it ended.
     pub used: Instant,
 }
 struct Parked {
@@ -116,11 +118,14 @@ impl Pool {
             self.wake.notify_one();
             return;
         }
-        let stopping = std::mem::take(&mut state.stopping);
-        let parked = std::mem::take(&mut state.parked);
+        let mut stopping = std::mem::take(&mut state.stopping);
+        stopping.extend(state.parked.drain(..).map(|parked| parked.kept.connection));
         drop(state);
+        // signal all first so their grace periods overlap.
+        for connection in &mut stopping {
+            connection.terminate();
+        }
         drop(stopping);
-        drop(parked);
     }
     fn run(&self) {
         let mut state = self.lock();
