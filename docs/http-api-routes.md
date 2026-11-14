@@ -49,6 +49,34 @@ requests wait.
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
 
+### Timing metrics
+
+`GET /v1/server/timing` reports the metrics below, since the server
+started. A histogram is an object: `counts` holds one count per bucket,
+`upper_ns` the exclusive upper edge of every bucket but the last,
+`count` their sum, and `sum_ns` the sum of the durations. Its 24 buckets
+double from 1 us; the last starts at 2^32 ns (about 4.3 s). The regime
+totals (`*_ns` counters) sit under `turn`, and the subscriber counts
+under `fanout`. Both appear for the whole server and in each row of
+`sessions`, which lists loaded sessions by `id`; each session row also
+lists its `subscribers` by `id`, with a `passive` flag and their own
+`fanout`, where `removed` is 1 once the session removed it. Clients
+ignore fields they do not know, and a missing field reads as empty.
+
+| Metric | Kind | Unit | Meaning |
+| --- | --- | --- | --- |
+| `journal_sync` | histogram | ns | The duration of each journal sync. |
+| `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
+| `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
+| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
+| `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
+| `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
+| `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
+| `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
+| `dropped` | counter | count | Transient frames a full subscriber queue could not take. |
+| `removed` | counter | count | Subscribers removed because their full queue could not take a record or a `live` frame. |
+| `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
+
 ## Providers and models
 
 See [Providers](providers.md) for what the settings mean.
