@@ -9,14 +9,21 @@ const ERROR: &str = "connection local has no API key; save one in the viewer's s
 
 /// A session on machine `mac` whose only turn ended with `end`.
 fn ended(cx: &mut ev_gui::TestAppContext, end: &Value) -> Entity<SessionView> {
-    cx.new(|cx| {
-        let mut view = crate::session::closed_view("mac", "s", cx);
-        let events = [
+    replayed(
+        cx,
+        vec![
             json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
             json!({"type":"turn.start","turn_start":{"id":"t"}}),
             json!({"type":"message","message":{"role":"user","text":"hello"}}),
             json!({"type":"turn.end","turn_end":end}),
-        ];
+        ],
+    )
+}
+
+/// A session on machine `mac` that replayed `events`.
+fn replayed(cx: &mut ev_gui::TestAppContext, events: Vec<Value>) -> Entity<SessionView> {
+    cx.new(|cx| {
+        let mut view = crate::session::closed_view("mac", "s", cx);
         let mut batch: Vec<_> = events
             .into_iter()
             .enumerate()
@@ -128,4 +135,50 @@ fn the_action_asks_for_the_settings_of_that_connection(cx: &mut ev_gui::TestAppC
             connection: "local".into(),
         }]
     );
+}
+
+/// `/compact` makes its provider first, so it meets the missing key too.
+#[ev_gui::test]
+fn a_compact_request_without_a_key_offers_the_settings(cx: &mut ev_gui::TestAppContext) {
+    let view = replayed(
+        cx,
+        vec![
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            json!({"type":"input","input":{"id":"c","mode":"queue","compact":true}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"discard","discard":{"input":"c","reason":ev_protocol::COMPACT_REQUESTED}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"error","reason":"credentials","connection":"local","error":ERROR}}),
+        ],
+    );
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let asked = asked.clone();
+        cx.subscribe(&view, move |_, request: &OpenConnectionSettings, _| {
+            asked.borrow_mut().push(request.clone());
+        })
+        .detach();
+    });
+    let cx = draw(&view, cx);
+    assert!(cx.debug_bounds("compact-requested").is_some());
+    // no compaction ran, so none failed: the end is the missing key's.
+    assert!(cx.debug_bounds("compaction-error").is_none());
+    assert!(cx.debug_bounds("missing-key-local").is_some());
+    let action = cx
+        .debug_bounds("open-connection-settings")
+        .expect("the end offers the settings");
+    cx.simulate_click(action.center(), ev_gui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        *asked.borrow(),
+        [OpenConnectionSettings {
+            machine: "mac".into(),
+            connection: "local".into(),
+        }]
+    );
+    view.read_with(cx, |view, _| {
+        let Some(ev_protocol::Entry::Turn(turn)) = view.transcript.entries.last() else {
+            panic!("the turn of the request");
+        };
+        assert_eq!(view.compaction_failure_shape(turn), 0);
+    });
 }

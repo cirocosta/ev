@@ -253,10 +253,15 @@ impl SessionView {
 
 /// Whether `turn` ended because its compaction failed: an automatic one
 /// that paused the session, or one the reader asked for with `/compact`.
+/// A request whose connection had no API key never compacted, so its end
+/// is the missing key's.
 pub(super) fn compaction_failed(turn: &ev_protocol::Turn) -> bool {
     turn.end.as_ref().is_some_and(|(_, end)| {
         end.reason == ev_protocol::EndReason::Compaction
-            || (turn.compact_requested() && !end.error.is_empty() && end.status != "interrupted")
+            || (turn.compact_requested()
+                && !end.error.is_empty()
+                && end.status != "interrupted"
+                && cards::missing_key(end).is_none())
     })
 }
 
