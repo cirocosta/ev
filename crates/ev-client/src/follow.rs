@@ -35,7 +35,7 @@ impl Backoff {
         }
     }
 
-    /// Starts again from the first wait, as a connection came up.
+    /// Starts again from the first wait, once the server has answered.
     pub(crate) fn reset(&mut self) {
         self.floor = self.first;
     }

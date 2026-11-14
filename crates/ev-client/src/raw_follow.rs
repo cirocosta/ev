@@ -449,8 +449,8 @@ mod tests {
         server.await.unwrap();
     }
     /// The waits before reconnects are what the follow's backoff draws:
-    /// they grow while attempts fail and start again once a stream came
-    /// up. No test clock moves: the waits are recorded, not slept.
+    /// they grow while attempts fail and start again after a stream that
+    /// ended without an error. The waits are recorded, not slept.
     #[tokio::test]
     async fn reconnects_wait_what_the_backoff_draws() {
         let cut =
