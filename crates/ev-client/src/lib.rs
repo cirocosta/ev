@@ -459,6 +459,11 @@ impl Client {
         self.get_json_with_timeout("/v1/info", timeout)
     }
 
+    /// The server's timing histograms and counts since it started.
+    pub fn timing(&self) -> Result<ev_protocol::timing::Timing, Error> {
+        self.get_json("/v1/server/timing")
+    }
+
     pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {
         // go encodes an empty list as null.
         let list: Option<Vec<SessionInfo>> = self.get_json(SESSIONS)?;

@@ -20,7 +20,8 @@ use crate::{
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
     "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
-    "restart", "resume", "serve", "sessions", "show", "stop", "version", "view", "vm", "volumes",
+    "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view", "vm",
+    "volumes",
 ];
 
 pub fn run(input: &[String]) -> Result<()> {
@@ -89,6 +90,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "compute" => app.compute(rest),
+        "top" => app.top(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
         "pod" => app.pod(rest),
@@ -1463,6 +1465,7 @@ mod prompt_tests {
             ("resmue", "resume"),
             ("mpc", "mcp"),
             ("shwo", "show"),
+            ("top", "top"),
             ("volumes", "volumes"),
         ] {
             assert_eq!(near_command(word), Some(command), "{word}");
@@ -1488,7 +1491,6 @@ mod prompt_tests {
             "server",
             "clone",
             "step",
-            "top",
             "pop",
             "map",
             "task",
