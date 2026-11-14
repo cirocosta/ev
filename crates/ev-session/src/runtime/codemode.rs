@@ -216,7 +216,8 @@ struct Host<'a> {
     /// effect is too narrow: a shell poll consumes output, and a selection
     /// changes the next request's tools.
     effects: bool,
-    /// Whether a call was refused at approval, which stops the program.
+    /// Whether a call was refused, by a person or by the permission mode,
+    /// which stops the program.
     declined: bool,
     /// Whether a call's result said the session's pod started again.
     restarted: bool,
