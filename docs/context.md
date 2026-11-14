@@ -372,6 +372,7 @@ Every model call reports usage, and ev records it in the journal.
 | `call.usage` of an assistant `message` event | One model call, with its model, start, duration, and retries |
 | `call.usage` of a finished `compact.attempt` event | One compaction attempt |
 | `usage` of a `turn.end` event | The sum for the turn: replies, compaction, and diagram repair |
+| `call` of an `observation` event | The model call that wrote a session label: its `model` and `usage` |
 
 ev does not hold a price list. `cost_usd` is the number the provider
 sends: the `cost` field of a Chat Completions usage object (OpenRouter
@@ -386,6 +387,26 @@ numbers do not include it.
 
 These are the provider's counts. The estimate that triggers compaction
 is ev's own and is usually different.
+
+### Companion usage
+
+The session labels routine of
+[the background role](providers.md#the-background-role) calls a model
+through the session's companion, outside any turn. The session's usage
+leaves those calls out. They form a figure of their own, the companion
+usage: the number of calls, their usage, and the same for each model.
+
+- Each `observation` event carries the `call` that produced it, and the
+  session sums them. The figure thus outlives the companion's journal.
+- The cost is the sum of the `cost_usd` values the provider reported for
+  those calls. When none reported a cost, the figure has no cost.
+- Only a call that led to a published label counts. A call that failed,
+  or a label from a server that did not record `call`, adds nothing.
+
+The inspector and `ev-view dump` show **Companion usage** after the
+session's totals, with a line for each model when there are several.
+The HTTP API's session entry holds it as
+[`companion_usage`](http-api.md#the-session-entry).
 
 ## Inspect the context
 
