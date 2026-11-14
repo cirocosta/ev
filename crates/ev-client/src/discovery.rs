@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Client, Endpoint, Error, Host, Machine};
+use crate::{Client, Endpoint, Error, Host, Info, Machine};
 
 /// The local socket: `$EV_STATE/ev.sock`, by default
 /// `~/.local/state/ev/ev.sock`.
@@ -63,6 +63,13 @@ pub fn discover_fresh(local: &Client) -> Result<Vec<Server>, Error> {
 
 fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
+    check_api(&info)?;
+    let machines = discovery_machines(local, fresh)?;
+    Ok(servers_from(local, info, machines))
+}
+
+/// Fails when the local server speaks another API than this client.
+pub(crate) fn check_api(info: &Info) -> Result<(), Error> {
     if info.api != ev_protocol::API {
         return Err(Error::Invalid(format!(
             "the local ev server speaks API {}, and this client speaks API {}; update one of them",
@@ -70,7 +77,12 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
             ev_protocol::API
         )));
     }
-    let machines = discovery_machines(local, fresh)?;
+    Ok(())
+}
+
+/// The servers that `info` and `machines`, both from `local`, describe:
+/// the local one first.
+pub(crate) fn servers_from(local: &Client, info: Info, machines: Vec<Machine>) -> Vec<Server> {
     let mut servers = Vec::new();
     for m in machines {
         if m.this {
@@ -112,7 +124,7 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
             },
         );
     }
-    Ok(servers)
+    servers
 }
 
 // periodic discovery keeps local sessions visible when the tailnet fails.

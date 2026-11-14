@@ -12,8 +12,10 @@ serde.workspace = true
 serde_json.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "stream"] }
 url = "2"
+# the open-file limit, through a safe wrapper (the workspace denies unsafe).
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 bytes = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "fs", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-channel.workspace = true
 futures-util = { version = "0.3", features = ["sink"] }
