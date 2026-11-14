@@ -71,7 +71,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.moving_down = scroll > self.prev_scroll;
             self.prev_scroll = scroll;
         }
-        let (placeholders, unready) = self.survey();
+        let (visible, placeholders, unready) = self.survey();
         self.schedule();
         self.plan_sweep();
         #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
@@ -80,6 +80,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             content_height: self.index.total() as f32,
             scroll: scroll as f32,
             rows_in_view: self.view.cursor.map_or(0..0, |c| c.index()..self.view.end),
+            visible_rows: visible,
             placeholders,
         };
         // rows that wait for a prepare are tried again on the next frame
@@ -230,24 +231,25 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         true
     }
 
-    /// Counts the rows in view that draw a placeholder and those that are
-    /// not ready.
-    fn survey(&self) -> (u32, u32) {
+    /// Counts the rows drawn in view, those that draw a placeholder and
+    /// those that are not ready.
+    fn survey(&self) -> (u32, u32, u32) {
         let (width, scale) = self.keys();
         let epoch = self.atlas_epoch();
-        let (mut placeholders, mut unready) = (0, 0);
+        let (mut visible, mut placeholders, mut unready) = (0, 0, 0);
         let Some(mut cursor) = self.view.cursor else {
-            return (0, 0);
+            return (0, 0, 0);
         };
         while cursor.index() < self.view.end {
             let row = self.index.row(&cursor);
+            visible += 1;
             placeholders += u32::from(row.data.held.is_none());
             unready += u32::from(!row.data.ready(width, scale, epoch));
             if !self.index.skip(&mut cursor) {
                 break;
             }
         }
-        (placeholders, unready)
+        (visible, placeholders, unready)
     }
 
     /// Appends the rows in view to the frame, clipped to the viewport: one

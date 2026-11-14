@@ -142,6 +142,9 @@ pub struct SurfaceLayout {
     /// The indices of the first and one past the last row in view; folded
     /// rows inside the range are not drawn.
     pub rows_in_view: Range<usize>,
+    /// How many rows that range draws: its length less the folded rows
+    /// inside it, which a folded group of thousands of rows makes large.
+    pub visible_rows: u32,
     /// Rows in view that draw a placeholder: those without any chunk.
     pub placeholders: u32,
 }

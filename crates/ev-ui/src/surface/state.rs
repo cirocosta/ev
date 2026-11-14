@@ -164,6 +164,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 content_height: 0.0,
                 scroll: 0.0,
                 rows_in_view: 0..0,
+                visible_rows: 0,
                 placeholders: 0,
             },
             dirty: true,
