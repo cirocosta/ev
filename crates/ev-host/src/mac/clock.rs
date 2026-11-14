@@ -1,0 +1,339 @@
+//! A window's frame clock: when frames are delivered and of which kind.
+//!
+//! Contract:
+//!
+//! - With no request the display link is paused and nothing runs. The
+//!   callback that delivers a frame pauses the link when the handler did
+//!   not ask for another, so there is no extra tick.
+//! - A request while the link is paused delivers an `Immediate` frame as
+//!   soon as the running callback and the events queued behind it are done,
+//!   and resumes the link only if the handler asks again.
+//! - A request while the link runs waits for its tick. With a frame lead
+//!   the tick arms a timer and the frame comes at `target - lead`.
+//! - A size change delivers a `Resize` frame at once, in the same turn,
+//!   with `presentsWithTransaction` set. During a live resize the link's
+//!   ticks deliver nothing, because every frame must go through the
+//!   transaction and the resize frames already do.
+//! - An immediate frame that came less than half an interval before a tick,
+//!   with no request since, makes that tick skip: both would be for the
+//!   same refresh.
+//!
+//! Nothing here allocates per frame: the frame is a `Copy` value, the link
+//! and the timer are made once.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSScreen, NSView, NSWindow};
+use objc2_quartz_core::CADisplayLink;
+
+use super::app::{Queued, post};
+use super::host::{media_time, now};
+use super::link::Link;
+use super::window::WindowShared;
+use crate::{Event, FrameKind, FrameTime, Time};
+
+/// 120 Hz, until the screen or a tick says otherwise.
+const DEFAULT_INTERVAL: u64 = 8_333_333;
+/// A tick spacing outside this range is not a refresh interval.
+const PLAUSIBLE: std::ops::RangeInclusive<u64> = 1_000_000..=100_000_000;
+/// A late-latch timer for a moment that has all but passed is not worth
+/// arming: deliver at once.
+const MIN_ARM: Duration = Duration::from_micros(100);
+
+/// The state of one window's frame clock. See the module contract.
+pub(super) struct Clock {
+    /// A frame was asked for and not yet started.
+    requested: Cell<bool>,
+    /// The link ticks.
+    running: Cell<bool>,
+    link: RefCell<Option<Link>>,
+    live_resize: Cell<bool>,
+    in_frame: Cell<bool>,
+    /// A request came after the last frame ended.
+    fresh_request: Cell<bool>,
+    /// When the last immediate frame began, until a tick has seen it.
+    last_immediate: Cell<Option<Time>>,
+    /// The last tick's target and the refresh interval in nanoseconds.
+    refresh: Cell<(Time, u64)>,
+    lead: Cell<Option<Duration>>,
+    /// The target and interval of the frame the timer will deliver.
+    armed: Cell<Option<(Time, u64)>>,
+}
+
+impl Clock {
+    pub(super) fn new() -> Self {
+        Self {
+            requested: Cell::new(false),
+            running: Cell::new(false),
+            link: RefCell::new(None),
+            live_resize: Cell::new(false),
+            in_frame: Cell::new(false),
+            fresh_request: Cell::new(false),
+            last_immediate: Cell::new(None),
+            refresh: Cell::new((Time::default(), DEFAULT_INTERVAL)),
+            lead: Cell::new(None),
+            armed: Cell::new(None),
+        }
+    }
+
+    pub(super) fn set_lead(&self, lead: Option<Duration>) {
+        self.lead.set(lead);
+        if lead.is_none() {
+            self.armed.set(None);
+            self.with_link(Link::disarm);
+        }
+    }
+
+    fn with_link(&self, f: impl FnOnce(&Link)) {
+        if let Some(link) = self.link.borrow().as_ref() {
+            f(link);
+        }
+    }
+
+    /// Stops the clock for good.
+    pub(super) fn teardown(&self) {
+        self.requested.set(false);
+        self.running.set(false);
+        self.armed.set(None);
+        if let Some(link) = self.link.borrow_mut().take() {
+            link.invalidate();
+        }
+    }
+}
+
+/// The screen's refresh interval in nanoseconds, if it reports one.
+fn screen_interval(window: Option<&NSWindow>) -> Option<u64> {
+    let seconds = window?.screen()?.minimumRefreshInterval();
+    // a refresh interval is a few milliseconds; the cast cannot overflow.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let nanos = (seconds * 1e9).round() as u64;
+    PLAUSIBLE.contains(&nanos).then_some(nanos)
+}
+
+/// The highest refresh rate of the window's screen, or of any screen.
+fn max_rate(mtm: MainThreadMarker, window: Option<&NSWindow>) -> f32 {
+    let own = window
+        .and_then(NSWindow::screen)
+        .map(|s| s.maximumFramesPerSecond());
+    let best = own.unwrap_or_else(|| {
+        NSScreen::screens(mtm)
+            .iter()
+            .map(|s| s.maximumFramesPerSecond())
+            .max()
+            .unwrap_or(0)
+    });
+    // refresh rates are small integers, so the conversion is exact.
+    #[allow(clippy::cast_precision_loss)]
+    if best > 0 { best as f32 } else { 120.0 }
+}
+
+impl WindowShared {
+    /// Makes the display link and the timer, paused. Call once, after the
+    /// view joined its window.
+    pub(super) fn install_clock(self: &Rc<Self>, mtm: MainThreadMarker, view: &NSView) {
+        let window = view.window();
+        let clock = &self.clock;
+        let rate = max_rate(mtm, window.as_deref());
+        if let Some(nanos) = screen_interval(window.as_deref()) {
+            clock.refresh.set((Time::default(), nanos));
+        }
+        *clock.link.borrow_mut() = Link::new(mtm, view, Rc::downgrade(self), rate);
+        if clock.link.borrow().is_none() {
+            eprintln!("ev-host: window {}: no frame clock (no timer)", self.id.0);
+        }
+    }
+
+    /// The window moved to another screen or changed scale: follow its
+    /// refresh interval and top rate.
+    pub(super) fn screen_changed(&self, window: Option<&NSWindow>) {
+        let clock = &self.clock;
+        if let Some(nanos) = screen_interval(window) {
+            let (target, _) = clock.refresh.get();
+            clock.refresh.set((target, nanos));
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            let rate = max_rate(mtm, window);
+            clock.with_link(|link| link.set_max_rate(rate));
+        }
+    }
+
+    /// Asks for one frame. See the module contract.
+    pub(super) fn request_frame(&self) {
+        let clock = &self.clock;
+        if clock.requested.replace(true) {
+            return;
+        }
+        if clock.in_frame.get() {
+            // asked from inside a frame: `end_frame` resumes the link.
+            return;
+        }
+        clock.fresh_request.set(true);
+        if clock.running.get() {
+            return;
+        }
+        if clock.live_resize.get() {
+            // resize frames drive the window; the link resumes for what
+            // follows the resize.
+            self.resume();
+            return;
+        }
+        self.post_frame(FrameKind::Immediate);
+    }
+
+    fn resume(&self) {
+        self.clock.running.set(true);
+        self.clock.with_link(|link| link.set_paused(false));
+    }
+
+    fn pause(&self) {
+        let clock = &self.clock;
+        clock.running.set(false);
+        clock.armed.set(None);
+        clock.with_link(|link| {
+            link.set_paused(true);
+            link.disarm();
+        });
+    }
+
+    /// The target of the next refresh after `now`: on the phase of the
+    /// last tick, or one interval away when no tick was seen.
+    fn estimate(&self, now: Time) -> (Time, u64) {
+        let (reference, interval) = self.clock.refresh.get();
+        if reference == Time::default() || interval == 0 {
+            return (now + Duration::from_nanos(interval), interval);
+        }
+        if now <= reference {
+            return (reference, interval);
+        }
+        let steps = now.since(reference).as_nanos() / u128::from(interval) + 1;
+        let ahead = u64::try_from(steps).unwrap_or(0).saturating_mul(interval);
+        (reference + Duration::from_nanos(ahead), interval)
+    }
+
+    /// Queues a frame whose target is estimated.
+    fn post_frame(&self, kind: FrameKind) {
+        let now = now();
+        let (target, interval) = self.estimate(now);
+        let frame = FrameTime {
+            now,
+            target,
+            interval,
+            kind,
+        };
+        post(Queued::Event(self.id, Event::Frame(frame)));
+    }
+
+    /// Queues the frame that follows a size or scale change.
+    pub(super) fn post_resize_frame(&self) {
+        self.post_frame(FrameKind::Resize);
+    }
+
+    /// Whether the frame about to run is still wanted; if so the clock is
+    /// in the frame. A resize frame is always wanted and answers any
+    /// request made before it.
+    pub(super) fn begin_frame(&self, kind: FrameKind) -> bool {
+        let clock = &self.clock;
+        match kind {
+            FrameKind::Resize => {
+                clock.requested.set(false);
+                self.layer.setPresentsWithTransaction(true);
+            }
+            FrameKind::Immediate | FrameKind::Clock => {
+                if !clock.requested.replace(false) {
+                    return false;
+                }
+            }
+        }
+        clock
+            .last_immediate
+            .set((kind == FrameKind::Immediate).then(now));
+        clock.in_frame.set(true);
+        true
+    }
+
+    /// The frame callback returned: keep the link running if the handler
+    /// asked for more, else pause it at once.
+    pub(super) fn end_frame(&self) {
+        let clock = &self.clock;
+        clock.in_frame.set(false);
+        clock.fresh_request.set(false);
+        if !clock.live_resize.get() {
+            self.layer.setPresentsWithTransaction(false);
+        }
+        match (clock.requested.get(), clock.running.get()) {
+            (true, false) => self.resume(),
+            (false, true) => self.pause(),
+            _ => {}
+        }
+    }
+
+    /// A live resize starts or ends.
+    pub(super) fn set_live_resize(&self, on: bool) {
+        self.clock.live_resize.set(on);
+        self.layer.setPresentsWithTransaction(on);
+    }
+
+    /// One tick of the display link, about one refresh before `target`.
+    pub(super) fn tick(&self, link: &CADisplayLink) {
+        let clock = &self.clock;
+        let now = now();
+        let (stamp, target_seconds) = (link.timestamp(), link.targetTimestamp());
+        let target = media_time(target_seconds);
+        // the gap between the last refresh and the next is the interval the
+        // link runs at, which a variable-rate display changes.
+        let measured = media_time(target_seconds - stamp).as_nanos();
+        let interval = if PLAUSIBLE.contains(&measured) {
+            measured
+        } else {
+            clock.refresh.get().1
+        };
+        clock.refresh.set((target, interval));
+        if clock.live_resize.get() {
+            return;
+        }
+        if !clock.requested.get() {
+            self.pause();
+            return;
+        }
+        // an immediate frame just went out for this refresh.
+        if let Some(at) = clock.last_immediate.take()
+            && !clock.fresh_request.get()
+            && now.since(at) < Duration::from_nanos(interval / 2)
+        {
+            return;
+        }
+        if let Some(lead) = clock.lead.get() {
+            let at = target.since(now).saturating_sub(lead);
+            if at > MIN_ARM {
+                clock.armed.set(Some((target, interval)));
+                clock.with_link(|link| link.arm(at));
+                return;
+            }
+        }
+        self.deliver_clock(target, interval);
+    }
+
+    /// The late-latch timer fired: deliver the frame the tick held back.
+    pub(super) fn late_fire(&self) {
+        let clock = &self.clock;
+        let Some((target, interval)) = clock.armed.take() else {
+            return;
+        };
+        if clock.requested.get() && !clock.live_resize.get() {
+            self.deliver_clock(target, interval);
+        }
+    }
+
+    fn deliver_clock(&self, target: Time, interval: u64) {
+        let frame = FrameTime {
+            now: now(),
+            target,
+            interval,
+            kind: FrameKind::Clock,
+        };
+        post(Queued::Event(self.id, Event::Frame(frame)));
+    }
+}

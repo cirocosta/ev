@@ -9,25 +9,34 @@
 //! the process rather than unwind through Objective-C frames.
 //!
 //! Rendering: a window's `CAMetalLayer` has no device until the renderer
-//! sets one. The renderer must call `layer.setDevice(..)` (see
-//! [`metal_layer`]) before the first `Window::request_frame`; the frame
-//! clock cannot produce drawables without it, so an earlier request prints
-//! an error and does nothing.
+//! sets one (see [`metal_layer`]). The frame clock delivers timing only;
+//! the renderer asks the layer for a drawable (`nextDrawable`) as late as
+//! it can, after its commands are encoded, and presents it. What a
+//! `FrameKind::Resize` frame must do differently is documented there.
 #![allow(unsafe_code)]
 
 mod app;
 mod clipboard;
+mod clock;
 mod cursor;
+mod guard;
 mod host;
+mod inbox;
 mod input;
 mod link;
 mod menu;
+mod pointer;
+mod present;
+mod probe;
+mod timers;
 mod usage;
 mod view;
 mod wake;
 mod window;
 
 pub use app::run;
-pub use link::frame_drawable;
+pub use present::on_presented;
+#[doc(hidden)]
+pub use probe::{input_client, set_marked_text};
 pub use usage::{ProcessUsage, process_usage};
 pub use window::{MacWindow, metal_layer};

@@ -45,8 +45,14 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "block2",
 ] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "CFDate",
+    "CFRunLoop",
+] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -70,7 +76,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURL",
     "NSValue",
 ] }
-objc2-metal = { version = "0.3", default-features = false, features = ["std"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "MTLDrawable"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
@@ -78,13 +84,16 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CABase",
     "CAFrameRateRange",
     "CALayer",
-    "CAMetalDisplayLink",
+    "CADisplayLink",
     "CAMetalLayer",
     "CATransaction",
 ] }
 
 # the example clears a drawable with a render pass: it needs more of
 # Metal than the host, which only names the drawable's type.
+[dev-dependencies]
+ev-gauge = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-metal = { version = "0.3", default-features = false, features = [
     "std",
