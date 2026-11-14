@@ -590,9 +590,36 @@ fn a_claude_run_ends_once_claude_code_exits() {
 }
 #[test]
 fn a_claude_run_takes_a_burst_beyond_its_channel_without_pauses() {
-    claude_burst(0);
-    let run = claude_burst(20_000);
-    assert!(run < Duration::from_millis(300), "{run:?}");
+    // a burst of 78 times the channel reaches the run whole.
+    claude_burst(20_000);
+    // a pause is a reader that sleeps while the channel has room. how long
+    // a burst takes says little about that on a busy machine, so show the
+    // wait itself: one thread runs both sides in order, and the frame the
+    // run takes hands its room to the waiting reader before anything else
+    // runs, with no clock involved.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        send.try_send(Ok(json!("first"))).unwrap();
+        let reader = tokio::spawn({
+            let send = send.clone();
+            async move { claude::queue_when_room(&send, Ok(json!("second"))).await }
+        });
+        // the reader runs until it waits.
+        tokio::task::yield_now().await;
+        assert!(!reader.is_finished(), "the reader queued without room");
+        assert_eq!(receive.try_recv().unwrap().unwrap(), "first");
+        assert_eq!(
+            send.capacity(),
+            0,
+            "the room the run made is free: the reader was not waiting for it"
+        );
+        assert_eq!(reader.await.unwrap(), Some(true));
+        assert_eq!(receive.try_recv().unwrap().unwrap(), "second");
+    });
 }
 #[test]
 fn a_cancel_stops_a_reader_waiting_for_room_in_the_channel() {
