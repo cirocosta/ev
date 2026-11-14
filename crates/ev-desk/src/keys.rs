@@ -1,0 +1,404 @@
+//! Key bindings and menus: bridges the window system's keys to the
+//! `shortcuts` table and names what the application does about them.
+//!
+//! A key press becomes a [`Action`] in one of two ways: the catalog's
+//! commands (the product's table, with the user's overrides) through
+//! [`Keymap::lookup`], and the keys the product fixes (tab navigation,
+//! which the table reserves and does not list). A menu item sends its
+//! action's number as `Command::Menu`; [`Action::from_menu`] reads it back.
+//! Menu key equivalents come from the same table, so a rebound key shows
+//! in the menu.
+
+use ev_host::{Key, KeyEvent, KeyState, Menu, MenuItem, Modifiers, Shortcut, code};
+
+use crate::shortcuts::chord::{Key as ChordKey, Modifiers as ChordModifiers, Named, Physical};
+use crate::shortcuts::{Chord, Focus, KeyEvent as ChordEvent, Keymap};
+
+/// What the application does for a key or a menu item.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Quit the application.
+    Quit,
+    /// Show or hide the sidebar.
+    ToggleSidebar,
+    /// Close the active tab.
+    CloseTab,
+    /// Reopen the tab closed last.
+    ReopenTab,
+    /// The tab after the active one.
+    NextTab,
+    /// The tab before the active one.
+    PreviousTab,
+    /// The nth tab, from 1; 9 is the last tab.
+    GoTab(u8),
+    /// Open the Settings page.
+    Settings,
+}
+
+/// Menu command numbers: the action's index in this list plus one.
+const MENU: [Action; 11] = [
+    Action::Quit,
+    Action::ToggleSidebar,
+    Action::CloseTab,
+    Action::ReopenTab,
+    Action::NextTab,
+    Action::PreviousTab,
+    Action::Settings,
+    Action::GoTab(1),
+    Action::GoTab(2),
+    Action::GoTab(3),
+    Action::GoTab(9),
+];
+
+impl Action {
+    /// The command number of the action's menu item.
+    pub fn menu_id(self) -> u32 {
+        MENU.iter()
+            .position(|a| *a == self)
+            .map_or(0, |at| u32::try_from(at + 1).unwrap_or(0))
+    }
+
+    /// The action of a menu item's command number.
+    pub fn from_menu(id: u32) -> Option<Action> {
+        MENU.get(usize::try_from(id).ok()?.checked_sub(1)?).copied()
+    }
+
+    /// The catalog command of this action, when it has one.
+    fn command(self) -> Option<&'static str> {
+        Some(match self {
+            Action::Quit => "app.quit",
+            Action::ToggleSidebar => "app.sidebar",
+            Action::CloseTab => "app.close_tab",
+            Action::ReopenTab => "app.reopen_tab",
+            Action::Settings => "app.settings",
+            Action::NextTab | Action::PreviousTab | Action::GoTab(_) => return None,
+        })
+    }
+}
+
+/// The keys the product fixes: tab navigation. The table reserves them,
+/// so no command can take them.
+const FIXED: [(&str, Action); 12] = [
+    ("cmd-shift-]", Action::NextTab),
+    ("cmd-}", Action::NextTab),
+    ("cmd-shift-[", Action::PreviousTab),
+    ("cmd-{", Action::PreviousTab),
+    ("cmd-1", Action::GoTab(1)),
+    ("cmd-2", Action::GoTab(2)),
+    ("cmd-3", Action::GoTab(3)),
+    ("cmd-4", Action::GoTab(4)),
+    ("cmd-5", Action::GoTab(5)),
+    ("cmd-6", Action::GoTab(6)),
+    ("cmd-7", Action::GoTab(7)),
+    ("cmd-8", Action::GoTab(8)),
+];
+
+/// The key bindings in force.
+pub struct Keys {
+    keymap: Keymap,
+    fixed: Vec<(Chord, Action)>,
+}
+
+impl Keys {
+    /// Bindings from a keymap.
+    pub fn new(keymap: Keymap) -> Self {
+        let mut fixed: Vec<(Chord, Action)> = FIXED
+            .iter()
+            .filter_map(|(text, action)| Some((Chord::parse(text).ok()?, *action)))
+            .collect();
+        if let Ok(chord) = Chord::parse("cmd-9") {
+            fixed.push((chord, Action::GoTab(9)));
+        }
+        Self { keymap, fixed }
+    }
+
+    /// The product's defaults.
+    pub fn defaults() -> Self {
+        Self::new(Keymap::defaults())
+    }
+
+    /// What a key press does; `None` for releases and keys that are not
+    /// shortcuts.
+    pub fn action(&self, key: &KeyEvent) -> Option<Action> {
+        if key.state != KeyState::Down {
+            return None;
+        }
+        let event = chord_event(key);
+        if let Some(entry) = self.keymap.lookup(&event, Focus::default()) {
+            return [
+                Action::Quit,
+                Action::ToggleSidebar,
+                Action::CloseTab,
+                Action::ReopenTab,
+                Action::Settings,
+            ]
+            .into_iter()
+            .find(|a| a.command() == Some(entry.id));
+        }
+        let candidates = event.candidates();
+        self.fixed
+            .iter()
+            .find(|(chord, _)| candidates.contains(chord))
+            .map(|(_, action)| *action)
+    }
+
+    /// The menus: File, View and Window, with the keys of the table. The
+    /// host adds its own application menu (with Quit) before them.
+    pub fn menus(&self) -> Vec<Menu> {
+        let item = |title: &str, action: Action| MenuItem::Item {
+            title: title.to_owned(),
+            command: action.menu_id(),
+            shortcut: self.shortcut(action),
+        };
+        vec![
+            Menu {
+                title: "File".to_owned(),
+                items: vec![
+                    item("Close Tab", Action::CloseTab),
+                    item("Reopen Closed Tab", Action::ReopenTab),
+                    MenuItem::Separator,
+                    item("Open Settings", Action::Settings),
+                ],
+            },
+            Menu {
+                title: "View".to_owned(),
+                items: vec![item("Toggle Sidebar", Action::ToggleSidebar)],
+            },
+            Menu {
+                title: "Window".to_owned(),
+                items: vec![
+                    item("Next Tab", Action::NextTab),
+                    item("Previous Tab", Action::PreviousTab),
+                ],
+            },
+        ]
+    }
+
+    /// The menu key equivalent of an action.
+    fn shortcut(&self, action: Action) -> Option<Shortcut> {
+        let chord = if let Some(id) = action.command() {
+            self.keymap.binding(id)?.chord?
+        } else {
+            let (chord, _) = self
+                .fixed
+                .iter()
+                .find(|(c, a)| *a == action && c.modifiers.shift)?;
+            *chord
+        };
+        let ChordKey::Char(key) = chord.key else {
+            return None;
+        };
+        let m = chord.modifiers;
+        let mut modifiers = Modifiers::NONE;
+        for (on, flag) in [
+            (m.cmd, Modifiers::META),
+            (m.alt, Modifiers::ALT),
+            (m.ctrl, Modifiers::CTRL),
+            (m.shift, Modifiers::SHIFT),
+        ] {
+            if on {
+                modifiers |= flag;
+            }
+        }
+        Some(Shortcut { key, modifiers })
+    }
+}
+
+/// The table's view of a key press from the host.
+fn chord_event(key: &KeyEvent) -> ChordEvent {
+    let m = key.modifiers;
+    let modifiers = ChordModifiers {
+        function: false,
+        ctrl: m.ctrl(),
+        alt: m.alt(),
+        cmd: m.meta(),
+        shift: m.shift(),
+    };
+    let (character, named) = match key.key {
+        Key::Char { typed, .. } => (Some(typed), None),
+        Key::Enter => (None, Some(Named::Enter)),
+        Key::Escape => (None, Some(Named::Escape)),
+        Key::Tab => (None, Some(Named::Tab)),
+        Key::Space => (None, Some(Named::Space)),
+        _ => (None, None),
+    };
+    ChordEvent {
+        modifiers,
+        character,
+        named,
+        physical: physical(key.code),
+    }
+}
+
+/// The key at a hardware code, for bindings that must work on any layout.
+fn physical(hardware: u16) -> Option<Physical> {
+    let letters = [
+        (code::A, 'a'),
+        (code::B, 'b'),
+        (code::C, 'c'),
+        (code::D, 'd'),
+        (code::E, 'e'),
+        (code::F, 'f'),
+        (code::G, 'g'),
+        (code::H, 'h'),
+        (code::I, 'i'),
+        (code::J, 'j'),
+        (code::K, 'k'),
+        (code::L, 'l'),
+        (code::M, 'm'),
+        (code::N, 'n'),
+        (code::O, 'o'),
+        (code::P, 'p'),
+        (code::Q, 'q'),
+        (code::R, 'r'),
+        (code::S, 's'),
+        (code::T, 't'),
+        (code::U, 'u'),
+        (code::V, 'v'),
+        (code::W, 'w'),
+        (code::X, 'x'),
+        (code::Y, 'y'),
+        (code::Z, 'z'),
+    ];
+    if let Some((_, c)) = letters.iter().find(|(h, _)| *h == hardware) {
+        return Some(Physical::Letter(*c));
+    }
+    let digits = [
+        (code::DIGIT_0, 0),
+        (code::DIGIT_1, 1),
+        (code::DIGIT_2, 2),
+        (code::DIGIT_3, 3),
+        (code::DIGIT_4, 4),
+        (code::DIGIT_5, 5),
+        (code::DIGIT_6, 6),
+        (code::DIGIT_7, 7),
+        (code::DIGIT_8, 8),
+        (code::DIGIT_9, 9),
+    ];
+    if let Some((_, d)) = digits.iter().find(|(h, _)| *h == hardware) {
+        return Some(Physical::Digit(*d));
+    }
+    Some(match hardware {
+        code::MINUS => Physical::Minus,
+        code::EQUAL => Physical::Equal,
+        code::LEFT_BRACKET => Physical::BracketLeft,
+        code::RIGHT_BRACKET => Physical::BracketRight,
+        code::BACKSLASH => Physical::Backslash,
+        code::SEMICOLON => Physical::Semicolon,
+        code::QUOTE => Physical::Quote,
+        code::BACKQUOTE => Physical::Backquote,
+        code::COMMA => Physical::Comma,
+        code::PERIOD => Physical::Period,
+        code::SLASH => Physical::Slash,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: Key, modifiers: Modifiers, hardware: u16) -> KeyEvent {
+        KeyEvent::new(KeyState::Down, key)
+            .with_modifiers(modifiers)
+            .with_code(hardware)
+    }
+
+    fn cmd() -> Modifiers {
+        Modifiers::META
+    }
+
+    #[test]
+    fn the_products_keys_run_the_products_actions() {
+        let keys = Keys::defaults();
+        let w = press(Key::char('w'), cmd(), code::W);
+        assert_eq!(keys.action(&w), Some(Action::CloseTab));
+        let b = press(Key::char('b'), cmd(), code::B);
+        assert_eq!(keys.action(&b), Some(Action::ToggleSidebar));
+        let reopen = press(Key::char('t'), cmd() | Modifiers::SHIFT, code::T);
+        assert_eq!(keys.action(&reopen), Some(Action::ReopenTab));
+        let one = press(Key::char('1'), cmd(), code::DIGIT_1);
+        assert_eq!(keys.action(&one), Some(Action::GoTab(1)));
+        let nine = press(Key::char('9'), cmd(), code::DIGIT_9);
+        assert_eq!(keys.action(&nine), Some(Action::GoTab(9)));
+    }
+
+    #[test]
+    fn next_and_previous_tab_work_as_the_typed_brace_or_the_bracket_key() {
+        let keys = Keys::defaults();
+        let shifted = cmd() | Modifiers::SHIFT;
+        // the layout types `}` for Shift-]; a non-Latin layout types
+        // something else and the hardware code decides
+        let typed = press(
+            Key::Char {
+                base: ']',
+                typed: '}',
+            },
+            shifted,
+            code::RIGHT_BRACKET,
+        );
+        assert_eq!(keys.action(&typed), Some(Action::NextTab));
+        let cyrillic = press(Key::char('\u{44a}'), shifted, code::RIGHT_BRACKET);
+        assert_eq!(keys.action(&cyrillic), Some(Action::NextTab));
+        let previous = press(Key::char('['), shifted, code::LEFT_BRACKET);
+        assert_eq!(keys.action(&previous), Some(Action::PreviousTab));
+    }
+
+    #[test]
+    fn plain_typing_releases_and_other_chords_are_not_shortcuts() {
+        let keys = Keys::defaults();
+        assert_eq!(
+            keys.action(&press(Key::char('w'), Modifiers::NONE, code::W)),
+            None
+        );
+        let up = KeyEvent::new(KeyState::Up, Key::char('w'))
+            .with_modifiers(cmd())
+            .with_code(code::W);
+        assert_eq!(keys.action(&up), None);
+        assert_eq!(
+            keys.action(&press(Key::char('9'), Modifiers::ALT, code::DIGIT_9)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_rebound_key_runs_the_action_and_shows_in_the_menu() {
+        let map = Keymap::defaults()
+            .with(
+                "app.close_tab",
+                Some(Chord::parse("cmd-shift-w").expect("chord")),
+            )
+            .expect("valid");
+        let keys = Keys::new(map);
+        let old = press(Key::char('w'), cmd(), code::W);
+        assert_eq!(keys.action(&old), None);
+        let new = press(Key::char('w'), cmd() | Modifiers::SHIFT, code::W);
+        assert_eq!(keys.action(&new), Some(Action::CloseTab));
+        let menus = keys.menus();
+        let MenuItem::Item { shortcut, .. } = &menus[0].items[0] else {
+            panic!("an item");
+        };
+        let shortcut = shortcut.expect("a key equivalent");
+        assert_eq!(shortcut.key, 'w');
+        assert!(shortcut.modifiers.contains(Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn menu_numbers_round_trip() {
+        for action in MENU {
+            assert_eq!(Action::from_menu(action.menu_id()), Some(action));
+        }
+        assert_eq!(Action::from_menu(0), None);
+        assert_eq!(Action::from_menu(999), None);
+    }
+
+    #[test]
+    fn tab_navigation_has_menu_key_equivalents() {
+        let menus = Keys::defaults().menus();
+        let window = &menus[2];
+        let MenuItem::Item { shortcut, .. } = &window.items[0] else {
+            panic!("an item");
+        };
+        assert_eq!(shortcut.map(|s| s.key), Some(']'));
+    }
+}

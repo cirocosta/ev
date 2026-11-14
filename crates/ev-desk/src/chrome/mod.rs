@@ -1,0 +1,60 @@
+//! The chrome around the surfaces: the tab bar, the session's status
+//! line, the composer, the status bar, and the sidebar's header. Each
+//! function declares nodes for one frame and reports what the user did;
+//! none of them keeps state of its own beyond cached text.
+
+pub mod composer;
+pub mod header;
+pub mod statusbar;
+pub mod titlebar;
+
+use ev_live::{SessionSnap, Status};
+
+use crate::theme::slots;
+
+/// The palette slot of the dot that shows how a session stands: waiting
+/// for you, running, failed (lost), or at rest.
+pub fn snapshot_dot(snap: &SessionSnap) -> u8 {
+    if snap.approval.is_some() {
+        slots::WAITING
+    } else if snap.question.is_some() {
+        slots::QUESTION
+    } else if matches!(snap.status, Status::Lost(_) | Status::Missing) {
+        slots::FAILED
+    } else if snap.running {
+        slots::RUNNING
+    } else {
+        slots::IDLE
+    }
+}
+
+/// `1234567` as `1,234,567`, written into `out`.
+pub fn thousands(n: u64, out: &mut String) {
+    out.clear();
+    let digits = n.to_string();
+    for (at, c) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thousands_groups_digits() {
+        let mut out = String::new();
+        for (n, want) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (1_234_567, "1,234,567"),
+        ] {
+            thousands(n, &mut out);
+            assert_eq!(out, want);
+        }
+    }
+}

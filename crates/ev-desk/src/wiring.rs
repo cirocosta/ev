@@ -1,0 +1,148 @@
+//! The data plane's handle in the window: the hub, the slots the window
+//! shows, and how wakes reach the UI thread.
+//!
+//! A published slot wakes the UI only while it is watched, and then with
+//! one coalesced wake into the host's `Waker`. The window watches exactly
+//! the slots on screen: the directory, the active tab's session, and the
+//! commands' outcomes. `Wiring::take_wake` clears the pending flag first
+//! in `App::wake` (without it a second wake would never be signalled).
+//!
+//! Second launches arrive on a thread of the instance listener; they are
+//! queued in an [`Inbox`] and the UI thread is woken, so the request is
+//! handled with the window's own state and never from another thread.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use ev_host::Waker;
+use ev_live::{Config, DirectorySnap, Hub, Requests, SessionKey, Slot, Source, Wakes};
+
+use crate::instance::Request;
+
+/// The hub and the slots of the window.
+pub struct Wiring {
+    hub: Hub,
+    wakes: Wakes,
+    directory: Slot<DirectorySnap>,
+    requests: Slot<Requests>,
+}
+
+impl Wiring {
+    /// Starts a hub over `source`. Its slots wake the UI through `waker`.
+    pub fn new(source: Arc<dyn Source>, waker: Waker, config: Config) -> Self {
+        let signal = Wakes::new(move || waker.wake());
+        let hub = Hub::new(source, signal.clone(), config);
+        let directory = hub.directory();
+        let requests = hub.requests();
+        // the directory and the outcomes are on screen from the start
+        directory.watch(true);
+        requests.watch(true);
+        Self {
+            hub,
+            wakes: signal,
+            directory,
+            requests,
+        }
+    }
+
+    /// The hub.
+    pub fn hub(&self) -> &Hub {
+        &self.hub
+    }
+
+    /// The directory's slot.
+    pub fn directory(&self) -> &Slot<DirectorySnap> {
+        &self.directory
+    }
+
+    /// The outcomes of commands.
+    pub fn requests(&self) -> &Slot<Requests> {
+        &self.requests
+    }
+
+    /// Clears the wake flag: the first thing `App::wake` does, so the
+    /// next publish signals again.
+    pub fn take_wake(&self) -> bool {
+        self.wakes.take()
+    }
+}
+
+/// What waits for the UI thread besides slots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mail {
+    /// A second launch asked for something.
+    Request(Request),
+    /// A search of the directory (made off the UI thread) found these
+    /// sessions for the ids a second launch named.
+    Found(Vec<SessionKey>),
+}
+
+/// Mail for the UI thread, from any thread.
+#[derive(Default)]
+pub struct Inbox {
+    queue: Mutex<VecDeque<Mail>>,
+    any: AtomicBool,
+}
+
+impl Inbox {
+    /// Queues mail and wakes the UI thread.
+    pub fn push(&self, mail: Mail, waker: &Waker) {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(mail);
+        self.any.store(true, Ordering::Release);
+        waker.wake();
+    }
+
+    /// Whether mail waits; a flag read, no lock.
+    pub fn waiting(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+
+    /// The oldest mail.
+    pub fn pop(&self) -> Option<Mail> {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mail = queue.pop_front();
+        if queue.is_empty() {
+            self.any.store(false, Ordering::Release);
+        }
+        mail
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    #[test]
+    fn the_inbox_keeps_order_and_wakes_the_ui() {
+        let signals = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&signals);
+        let waker = Waker::new(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let inbox = Inbox::default();
+        assert!(!inbox.waiting());
+        inbox.push(Mail::Request(Request::Activate), &waker);
+        inbox.push(Mail::Request(Request::Settings), &waker);
+        assert!(inbox.waiting());
+        assert_eq!(
+            signals.load(Ordering::SeqCst),
+            1,
+            "the waker coalesces until the UI takes the wake"
+        );
+        assert_eq!(inbox.pop(), Some(Mail::Request(Request::Activate)));
+        assert!(inbox.waiting());
+        assert_eq!(inbox.pop(), Some(Mail::Request(Request::Settings)));
+        assert!(!inbox.waiting());
+        assert_eq!(inbox.pop(), None);
+    }
+}

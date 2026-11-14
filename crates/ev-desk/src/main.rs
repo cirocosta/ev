@@ -2,12 +2,12 @@
 
 use std::process::ExitCode;
 
-// perf builds count allocations per sample.
-#[cfg(feature = "perf")]
+// the counting allocator reports allocations per frame in the scripted
+// run and in the perf cases; counting is a thread-local increment.
 #[global_allocator]
 static ALLOCATOR: ev_gauge::alloc::Counting = ev_gauge::alloc::Counting;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    ExitCode::from(ev_desk::app::run(&args))
+    ExitCode::from(ev_desk::entry::run(&args))
 }

@@ -125,18 +125,6 @@ fn sessions_without_a_server_fails_cleanly_and_quickly() {
 }
 
 #[test]
-fn the_window_is_not_built_yet() {
-    let scratch = Scratch::new();
-    let output = scratch.run(&[]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(text(&output.stderr).contains("the window is not built yet"));
-    // the instance is released: the state holds no live owner.
-    let Role::Owner(_) = Instance::acquire(&scratch.identity()).expect("acquire") else {
-        panic!("the exited viewer still owns the instance");
-    };
-}
-
-#[test]
 fn a_second_launch_hands_its_request_to_the_owner_and_exits_0() {
     let scratch = Scratch::new();
     let Role::Owner(mut owner) = Instance::acquire(&scratch.identity()).expect("acquire") else {

@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-desk [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase | perf ...]";
+pub const USAGE: &str = "usage: ev-desk [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-desk dump [--full] FILE\n       ev-desk dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -38,13 +38,52 @@ pub enum Source {
     Live(String),
 }
 
+/// What `showcase` generates and whether it runs by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Showcase {
+    /// Sessions in the directory.
+    pub sessions: usize,
+    /// Summary changes a second, over all sessions.
+    pub summary_changes: f64,
+    /// Tabs opened at start, each following a streaming session.
+    pub follows: usize,
+    /// Events a second for each followed session.
+    pub events: f64,
+    /// Events of history a followed session replays.
+    pub replay: usize,
+    /// Run the scripted phases, print the report and exit.
+    pub auto: bool,
+    /// With `auto`: where the screenshots go.
+    pub screenshot: Option<String>,
+}
+
+impl Default for Showcase {
+    fn default() -> Self {
+        Self {
+            sessions: 5_000,
+            summary_changes: 2_000.0,
+            follows: 4,
+            events: 2_000.0,
+            replay: 20_000,
+            auto: false,
+            screenshot: None,
+        }
+    }
+}
+
 /// A parsed command line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// A command that opens the window.
     Window(Launch),
-    /// The feed showcase window; it needs no server.
-    Showcase,
+    /// The same window on generated sessions; it needs no server.
+    Showcase(Showcase),
+    /// Hidden: open the window on the server, show the first listed
+    /// session, take a screenshot into the directory and exit.
+    AutoReal {
+        /// Where the screenshot goes.
+        screenshot: String,
+    },
     /// Print the sessions of every machine.
     Sessions,
     /// Print a session as text.
@@ -102,7 +141,10 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
         }
         ["settings"] => Ok(Command::Window(Launch::Settings)),
         ["sessions"] => Ok(Command::Sessions),
-        ["showcase"] => Ok(Command::Showcase),
+        ["showcase", rest @ ..] => showcase(rest),
+        ["--auto-real", "--screenshot", dir] if !dir.is_empty() => Ok(Command::AutoReal {
+            screenshot: (*dir).to_owned(),
+        }),
         ["sound-test"] => Ok(Command::SoundTest),
         ["dictation-preview"] => Ok(Command::DictationPreview),
         ["perf", rest @ ..] => Ok(Command::Perf(
@@ -111,6 +153,44 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
         ["dump", rest @ ..] => dump(rest),
         _ => Err(Error::Usage),
     }
+}
+
+/// `showcase` takes its numbers as `--flag N` or `--flag=N`.
+fn showcase(args: &[&str]) -> Result<Command, Error> {
+    let mut out = Showcase::default();
+    let mut words = args.iter().copied();
+    while let Some(word) = words.next() {
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (word, None),
+        };
+        if flag == "--auto" && inline.is_none() {
+            out.auto = true;
+            continue;
+        }
+        let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
+        match flag {
+            "--sessions" => out.sessions = value.parse().map_err(|_| Error::Usage)?,
+            "--follows" => out.follows = value.parse().map_err(|_| Error::Usage)?,
+            "--replay" => out.replay = value.parse().map_err(|_| Error::Usage)?,
+            "--summary-changes" => out.summary_changes = rate(value)?,
+            "--events" => out.events = rate(value)?,
+            "--screenshot" if !value.is_empty() => out.screenshot = Some(value.to_owned()),
+            _ => return Err(Error::Usage),
+        }
+    }
+    if out.screenshot.is_some() && !out.auto {
+        return Err(Error::Usage);
+    }
+    Ok(Command::Showcase(out))
+}
+
+/// A rate: a number of events a second, not negative.
+fn rate(text: &str) -> Result<f64, Error> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or(Error::Usage)
 }
 
 /// `dump` takes `--full`, `--live`, and one target, in any order; `--`
@@ -176,9 +256,41 @@ mod tests {
     #[test]
     fn simple_commands() {
         assert_eq!(ok(&["sessions"]), Command::Sessions);
-        assert_eq!(ok(&["showcase"]), Command::Showcase);
+        assert_eq!(ok(&["showcase"]), Command::Showcase(Showcase::default()));
         assert_eq!(ok(&["sound-test"]), Command::SoundTest);
         assert_eq!(ok(&["dictation-preview"]), Command::DictationPreview);
+    }
+
+    #[test]
+    fn showcase_takes_its_numbers_and_the_scripted_run() {
+        let Command::Showcase(show) = ok(&[
+            "showcase",
+            "--sessions",
+            "50",
+            "--summary-changes=10.5",
+            "--follows",
+            "2",
+            "--events",
+            "300",
+            "--replay",
+            "7",
+            "--auto",
+            "--screenshot",
+            "/tmp/shots",
+        ]) else {
+            panic!("showcase");
+        };
+        assert_eq!((show.sessions, show.follows, show.replay), (50, 2, 7));
+        assert!((show.summary_changes - 10.5).abs() < f64::EPSILON);
+        assert!((show.events - 300.0).abs() < f64::EPSILON);
+        assert!(show.auto);
+        assert_eq!(show.screenshot.as_deref(), Some("/tmp/shots"));
+        assert_eq!(
+            ok(&["--auto-real", "--screenshot", "/tmp/real"]),
+            Command::AutoReal {
+                screenshot: "/tmp/real".into()
+            }
+        );
     }
 
     #[test]
@@ -217,6 +329,11 @@ mod tests {
             vec!["settings", "x"],
             vec!["sessions", "--all"],
             vec!["showcase", "x"],
+            vec!["showcase", "--sessions"],
+            vec!["showcase", "--sessions", "many"],
+            vec!["showcase", "--events", "-3"],
+            vec!["showcase", "--screenshot", "/tmp/x"],
+            vec!["--auto-real"],
             vec![""],
             vec!["--help"],
             vec!["/tmp"],

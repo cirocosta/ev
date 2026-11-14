@@ -1,0 +1,308 @@
+//! What `main` does: parse the command line, read the environment once,
+//! install the panic log, and run the command.
+//!
+//! Exit statuses: 0 done (or the request was handed to the running
+//! viewer), 1 the command failed (the message is on stderr), 2 a bad
+//! command line or a command this build cannot run, 70 after a panic on
+//! the UI thread (see [`crate::log`]).
+//!
+//! Window commands acquire the instance first (see [`crate::instance`]):
+//! a second launch hands its request to the running viewer and exits 0.
+//! The window is `app::Desk`; this module only builds its [`Setup`] for
+//! each command and runs it (`window`, macOS only).
+
+use std::io::Write as _;
+use std::path::PathBuf;
+
+use crate::cli::{self, Command, DUMP_USAGE, Launch, Source};
+use crate::instance::{Identity, Instance, Owner, Role};
+use crate::paths::{Env, Paths};
+use crate::sessions::{self, LocalDirectory};
+use crate::{dump, log};
+
+/// The baseline of the perf cases, relative to the repository root.
+pub const DEFAULT_BASELINE: &str = "perf/desk-baseline.json";
+
+/// Runs the viewer with the arguments after the program name and returns
+/// the exit status.
+pub fn run(args: &[String]) -> u8 {
+    let command = match cli::parse(args) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    if command == Command::DumpHelp {
+        write_out(&format!("{DUMP_USAGE}\n"));
+        return 0;
+    }
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => return fail(&error),
+    };
+    let paths = env.paths();
+    // before any work, so that every later panic leaves a record.
+    log::install(paths.panic_log());
+    match command {
+        Command::Window(launch) => window(&env, &paths, launch),
+        Command::Sessions => sessions_command(&paths),
+        Command::Dump { source, full } => dump_command(&paths, &source, full),
+        Command::Perf(rest) => perf(&rest),
+        Command::DumpHelp => 0,
+        Command::Showcase(args) => showcase_command(&args),
+        Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
+        Command::SoundTest | Command::DictationPreview => not_built("this window"),
+    }
+}
+
+fn fail(error: &dyn std::fmt::Display) -> u8 {
+    eprintln!("ev-desk: {error}");
+    1
+}
+
+fn not_built(what: &str) -> u8 {
+    eprintln!("ev-desk: the window is not built yet ({what})");
+    2
+}
+
+/// Writes to stdout and ignores a closed pipe, as `| head` closes it.
+fn write_out(text: &str) {
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
+}
+
+fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
+    let identity = match Identity::from_env(env) {
+        Ok(identity) => identity,
+        Err(error) => return fail(&format!("{}: {error}", paths.state.display())),
+    };
+    match Instance::acquire(&identity) {
+        Err(error) => fail(&error),
+        Ok(Role::Other(other)) => match other.send(launch.into()) {
+            Ok(()) => 0,
+            Err(error) => fail(&error),
+        },
+        Ok(Role::Owner(owner)) => run_window(owner, env, launch),
+    }
+}
+
+/// Opens the window on the server of `$EV_STATE` and runs it until the
+/// user quits. A second launch's requests reach the window through the
+/// instance owner. Dropping `owner` removes the instance's socket and
+/// releases its lock.
+#[cfg(target_os = "macos")]
+fn run_window(owner: Owner, env: &Env, launch: Launch) -> u8 {
+    let setup = real_setup(env, Some(owner), launch);
+    crate::window::run(setup, None, None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_window(owner: Owner, _env: &Env, _launch: Launch) -> u8 {
+    drop(owner);
+    eprintln!("ev-desk: the window needs macOS");
+    2
+}
+
+/// The setup of the window on the real server: the client source over
+/// the server's socket, the records, and the viewer's own settings.
+#[cfg(target_os = "macos")]
+fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Setup {
+    use std::sync::Arc;
+
+    use ev_live::{ClientConfig, ClientSource, Config};
+
+    use crate::app::Setup;
+    use crate::keys::Keys;
+    use crate::paths::Theme;
+    use crate::persist::{Persist, Restored};
+    use crate::record::Records;
+    use crate::shortcuts::Keymap;
+
+    let paths = env.paths();
+    let client = ev_client::new_client_id("ev-desk");
+    let source = ClientSource::new(ClientConfig::new(client.clone()).socket(paths.socket.clone()));
+    let mut setup = Setup::new(Arc::new(source));
+    setup.config = Config {
+        client: client.into(),
+        ..Config::default()
+    };
+    let records = Records::new(paths.state.clone());
+    match Persist::open(records.clone()) {
+        Ok((persist, restored)) => {
+            setup.persist = Some(persist);
+            setup.restored = restored;
+        }
+        Err(error) => {
+            eprintln!(
+                "ev-desk: cannot keep records in {}: {error}",
+                paths.state.display()
+            );
+            setup.restored = Restored::empty();
+        }
+    }
+    // a bad shortcuts file keeps the defaults; the settings page will
+    // show why when it exists
+    let bytes = std::fs::read(records.shortcuts()).ok();
+    let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
+        eprintln!("ev-desk: {}: {error}", records.shortcuts().display());
+        Keymap::defaults()
+    });
+    setup.keys = Keys::new(keymap);
+    setup.forced_dark = env.theme.map(|theme| theme == Theme::Dark);
+    setup.trace = env.trace.is_some();
+    setup.owner = owner;
+    setup.launch = launch;
+    setup.exit_on_quit = true;
+    setup
+}
+
+/// `showcase`: the window on the firehose, or its scripted run.
+#[cfg(target_os = "macos")]
+fn showcase_command(args: &cli::Showcase) -> u8 {
+    if args.auto {
+        return crate::auto::run(args);
+    }
+    let (setup, _firehose) = crate::showcase::setup(crate::showcase::params(args), args.follows);
+    crate::window::run(setup, None, None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn showcase_command(_: &cli::Showcase) -> u8 {
+    eprintln!("ev-desk: the window needs macOS");
+    2
+}
+
+/// The hidden `--auto-real`: opens the first session the server lists,
+/// waits for it to be live, takes a screenshot and exits.
+#[cfg(target_os = "macos")]
+fn auto_real(env: &Env, paths: &Paths, screenshot: &str) -> u8 {
+    let identity = match Identity::from_env(env) {
+        Ok(identity) => identity,
+        Err(error) => return fail(&format!("{}: {error}", paths.state.display())),
+    };
+    match Instance::acquire(&identity) {
+        Err(error) => fail(&error),
+        Ok(Role::Other(_)) => fail(&"another viewer owns this EV_STATE"),
+        Ok(Role::Owner(owner)) => {
+            let setup = real_setup(env, Some(owner), Launch::Activate);
+            crate::auto::run_real(setup, screenshot)
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn auto_real(_: &Env, _: &Paths, _: &str) -> u8 {
+    eprintln!("ev-desk: the window needs macOS");
+    2
+}
+
+fn sessions_command(paths: &Paths) -> u8 {
+    let directory = LocalDirectory::new(paths.socket.clone());
+    match sessions::render(&directory, &sessions::local_time) {
+        Ok(text) => {
+            write_out(&text);
+            0
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn dump_command(paths: &Paths, source: &Source, full: bool) -> u8 {
+    let result = match source {
+        Source::File(path) => dump::file(std::path::Path::new(path), full),
+        Source::Live(session) => {
+            let directory = LocalDirectory::new(paths.socket.clone());
+            dump::live(&directory, session, full)
+        }
+    };
+    match result {
+        Ok(text) => {
+            write_out(&text);
+            0
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+/// Takes `--baseline=PATH` out of the perf arguments; the rest go to the
+/// harness as they are. The last `--baseline` wins.
+pub fn split_baseline(args: &[String]) -> (PathBuf, Vec<String>) {
+    let mut baseline = PathBuf::from(DEFAULT_BASELINE);
+    let mut rest = Vec::with_capacity(args.len());
+    for arg in args {
+        match arg.strip_prefix("--baseline=") {
+            Some(path) => baseline = PathBuf::from(path),
+            None => rest.push(arg.clone()),
+        }
+    }
+    (baseline, rest)
+}
+
+#[cfg(feature = "perf")]
+fn perf(args: &[String]) -> u8 {
+    use ev_gauge::Case;
+
+    let (baseline, rest) = split_baseline(args);
+    let sets: [&[Case]; 6] = [
+        ev_draw::perf::CASES,
+        ev_ui::perf::CASES,
+        ev_ui::perf_surface::CASES,
+        #[cfg(target_os = "macos")]
+        ev_ui::perf_window::CASES,
+        #[cfg(not(target_os = "macos"))]
+        &[],
+        ev_live::perf::CASES,
+        crate::perf::CASES,
+    ];
+    // `Case` is plain data: the harness takes one slice, so the sets are
+    // joined by copying their fields
+    let cases: Vec<Case> = sets
+        .iter()
+        .flat_map(|set| set.iter())
+        .map(|c| Case {
+            name: c.name,
+            budget: c.budget,
+            run: c.run,
+            zero_alloc: c.zero_alloc,
+        })
+        .collect();
+    ev_gauge::main(&cases, &baseline, &rest)
+}
+
+#[cfg(not(feature = "perf"))]
+fn perf(_: &[String]) -> u8 {
+    eprintln!("ev-desk: no perf cases are registered: build with --features perf");
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_baseline_defaults_to_the_repository_file() {
+        let (path, rest) = split_baseline(&args(&["live.", "--rounds=2"]));
+        assert_eq!(path, PathBuf::from("perf/desk-baseline.json"));
+        assert_eq!(rest, args(&["live.", "--rounds=2"]));
+    }
+
+    #[test]
+    fn a_baseline_argument_is_taken_out() {
+        let (path, rest) =
+            split_baseline(&args(&["--baseline=/tmp/b.json", "x", "--write-baseline"]));
+        assert_eq!(path, PathBuf::from("/tmp/b.json"));
+        assert_eq!(rest, args(&["x", "--write-baseline"]));
+        let (path, _) = split_baseline(&args(&["--baseline=a", "--baseline=b"]));
+        assert_eq!(path, PathBuf::from("b"));
+    }
+
+    #[test]
+    fn a_bad_command_line_is_status_2() {
+        assert_eq!(run(&args(&["bogus"])), 2);
+        assert_eq!(run(&args(&["dump"])), 2);
+    }
+}

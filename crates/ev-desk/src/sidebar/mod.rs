@@ -1,0 +1,144 @@
+//! The sidebar: a surface over the directory of every session on every
+//! machine, in the directory's order (attention first, then running, then
+//! recency; children under their parents).
+//!
+//! The directory changes all the time, so each new snapshot reaches the
+//! surface as `Tree::diff` changes: the surface is told only what moved.
+//! The reader keeps their place by row id (the surface's anchor); a reader
+//! at the very top stays at the top, so a session that needs attention
+//! appears under their eyes instead of pushing them down.
+
+mod model;
+mod paint;
+
+use std::sync::Arc;
+
+use ev_live::{DirectorySnap, Hub, SessionKey};
+use ev_ui::surface::{Change, RowList, Surface};
+use ev_ui::{Context, Id, SurfaceView};
+
+pub use model::{SidebarList, SidebarRow, age, diff, row_id};
+pub use paint::{SidebarPrepare, dot_slot, status_word};
+
+use crate::theme::{Styles, size};
+
+/// How many rows around the view get a fresh age when the minute turns.
+const RETIME_MARGIN: usize = 60;
+
+/// The sidebar's view of the directory.
+pub struct Sidebar {
+    view: SurfaceView<SidebarList, SidebarPrepare>,
+    list: SidebarList,
+    snap: Arc<DirectorySnap>,
+    seen: u64,
+    changes: Vec<Change>,
+}
+
+impl Sidebar {
+    /// An empty sidebar whose ages are measured to `now_ms`.
+    pub fn new(cx: &Context, styles: Styles, now_ms: i64) -> Self {
+        let prepare = Arc::new(SidebarPrepare {
+            styles,
+            shapes: Arc::clone(&cx.shapes),
+        });
+        let snap = Arc::new(DirectorySnap::empty());
+        let list = SidebarList::new(snap.rows.clone(), now_ms, false);
+        let mut surface = Surface::new(prepare, &cx.pool);
+        surface.set_rows(
+            list.clone(),
+            &[Change {
+                old: 0..0,
+                new: 0..0,
+            }],
+        );
+        let mut view = SurfaceView::new(Id::new("sidebar-list"), surface);
+        view.set_line_height(size::ROW);
+        Self {
+            view,
+            list,
+            snap,
+            seen: 0,
+            changes: Vec::with_capacity(16),
+        }
+    }
+
+    /// The surface's view, to declare and paint.
+    pub fn view(&mut self) -> &mut SurfaceView<SidebarList, SidebarPrepare> {
+        &mut self.view
+    }
+
+    /// The generation of the directory snapshot shown.
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
+
+    /// The snapshot shown.
+    pub fn snapshot(&self) -> &Arc<DirectorySnap> {
+        &self.snap
+    }
+
+    /// The summary at `index`, for a click.
+    pub fn key_at(&self, index: usize) -> Option<SessionKey> {
+        self.list.summary(index).map(|s| s.key.clone())
+    }
+
+    /// Shows `next`, which the slot published at `generation`, and hands
+    /// the snapshot it replaces back to the hub.
+    pub fn apply(&mut self, next: Arc<DirectorySnap>, generation: u64, hub: &Hub) {
+        self.seen = generation;
+        if Arc::ptr_eq(&next, &self.snap) {
+            return;
+        }
+        let multi = next.machines.len() > 1;
+        // ages move on their own clock (`retime`), not with snapshots
+        let list = SidebarList::new(next.rows.clone(), self.list.now_ms(), multi);
+        diff(&self.list, &list, &mut self.changes);
+        let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
+        if !self.changes.is_empty() {
+            self.view
+                .surface_mut()
+                .set_rows(list.clone(), &self.changes);
+            if pinned {
+                self.view.surface_mut().scroll_to_top();
+            }
+        }
+        self.list = list;
+        let old = std::mem::replace(&mut self.snap, next);
+        hub.retire(old);
+    }
+
+    /// Moves the clock the ages are measured to. Only the rows near the
+    /// view are painted again; the others keep the label they were
+    /// painted with until they change or come back into reach.
+    pub fn retime(&mut self, now_ms: i64) {
+        if now_ms / 60_000 == self.list.now_ms() / 60_000 {
+            return;
+        }
+        let len = self.list.len();
+        let view = self
+            .view
+            .layout()
+            .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
+        let range = view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len);
+        let list = SidebarList::new(self.list.rows().clone(), now_ms, self.list.multi());
+        self.changes.clear();
+        self.changes.push(Change {
+            old: range.clone(),
+            new: range,
+        });
+        self.view
+            .surface_mut()
+            .set_rows(list.clone(), &self.changes);
+        self.list = list;
+    }
+
+    /// The rows of the surface, for tests and counters.
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Whether the directory is empty.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}

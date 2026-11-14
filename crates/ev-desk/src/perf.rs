@@ -1,0 +1,670 @@
+//! The design's cases for the whole window (`docs/ev-desk/README.md`),
+//! run by `ev-desk perf` through `ev-gauge` together with the other
+//! crates' cases.
+//!
+//! A sample is one frame of the real [`Desk`] as the UI thread pays for
+//! it: the scripted host delivers the frame, the driver builds, lays out,
+//! paints and encodes it. With a Metal device the frame is rendered with
+//! Metal and CoreText into an offscreen 2400 x 1600 target (the GPU is
+//! awaited after the sample, outside the timing); without one, with the
+//! null presenter and the fixed-metrics shaper, and the numbers say less.
+//! The data plane runs for real on its own threads: a firehose per case,
+//! with the case's load. Prepared rows come from an inline pool that runs
+//! between samples, so a sample never waits for a worker.
+//!
+//! Every world is built inside the case, once per round, so a case does
+//! not inherit another's rows or tabs.
+
+// fixture arithmetic on counts far below any precision limit
+#![allow(clippy::cast_precision_loss)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use ev_draw::arena::{Arena, HeapBlocks};
+use ev_draw::atlas::Atlas;
+use ev_draw::render::NullRenderer;
+use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
+use ev_gauge::{Case, Run};
+use ev_host::{Appearance, Event, Host, Script, Waker, WindowId, WindowOptions};
+use ev_live::{Firehose, Params, Status};
+use ev_ui::surface::Pool;
+use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presenter};
+
+use crate::app::Desk;
+use crate::showcase;
+
+/// The window's cases, with p95 budgets in microseconds.
+pub const CASES: &[Case] = &[
+    Case::new("desk.firehose", 1500, firehose),
+    Case::new("desk.scroll", 150, scroll).zero_alloc(),
+    Case::new("desk.stream", 600, stream),
+    Case::new("desk.directory_50k", 20_000, directory_50k),
+    Case::new("desk.open_300k", 8000, open_300k),
+    Case::new("desk.tab_switch", 400, tab_switch),
+    Case::new("desk.resize", 500, resize),
+    Case::new("desk.idle", 30, idle).zero_alloc(),
+];
+
+const WIDTH: f32 = 1200.0;
+const HEIGHT: f32 = 800.0;
+const SAMPLES: usize = 300;
+/// Wheel steps of 40 px in the scroll case: 4,800 px, under the ten
+/// screens a surface keeps prepared.
+const STEPS: usize = 120;
+
+/// What a world is made of.
+#[derive(Copy, Clone)]
+struct Spec {
+    sessions: usize,
+    summary: f64,
+    follows: usize,
+    events: f64,
+    replay: usize,
+    paused: bool,
+}
+
+const CALM: Spec = Spec {
+    sessions: 5000,
+    summary: 0.0,
+    follows: 4,
+    events: 2000.0,
+    replay: 20_000,
+    paused: true,
+};
+
+impl Spec {
+    fn params(self) -> Params {
+        Params {
+            seed: 11,
+            sessions: self.sessions,
+            summary_changes_per_sec: self.summary,
+            replay_events: self.replay,
+            events_per_sec: self.events,
+            approval_every: 0,
+            question_every: 0,
+            client: "firehose".into(),
+        }
+    }
+}
+
+/// A presenter the world can wait on after a sample.
+trait Present: Presenter + 'static {
+    /// Waits until the GPU has finished what was submitted.
+    fn idle(&self) {}
+}
+
+impl Present for NullPresenter {}
+
+#[cfg(target_os = "macos")]
+impl Present for ev_ui::MetalPresenter {
+    fn idle(&self) {
+        self.wait_idle();
+    }
+}
+
+/// The world, with its presenter hidden: what a case body drives.
+trait Bench {
+    fn desk(&mut self) -> &mut Desk;
+    /// Delivers wakes, runs the pool, draws frames until none is asked.
+    fn settle(&mut self, done: &mut dyn FnMut(&mut Desk) -> bool);
+    /// One frame, sampled; wakes and the pool run before it.
+    fn sample(&mut self, run: &mut Run, sums: &mut Sums);
+    /// One frame, not sampled.
+    fn frame(&mut self) -> bool;
+    /// Asks for a frame without changing anything.
+    fn nudge(&mut self);
+    /// A live resize step, sampled.
+    fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32);
+    fn stats(&self) -> FrameStats;
+    fn frames(&self) -> u64;
+    fn wake(&mut self) -> bool;
+}
+
+struct World<P: Present> {
+    script: Script<Driver<Desk, P>>,
+    window: WindowId,
+    pool: Arc<Pool>,
+    pending: Arc<AtomicBool>,
+    // the firehose stops with the world
+    _firehose: Arc<Firehose>,
+}
+
+/// The pieces of the stack that do not depend on the presenter.
+struct Parts {
+    shaper: Arc<dyn Shaper>,
+    atlas: Atlas,
+    arena: Arena,
+    pool: Arc<Pool>,
+}
+
+fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> World<P> {
+    let (mut setup, firehose) = showcase::setup(spec.params(), spec.follows);
+    setup.persist = None;
+    if spec.paused {
+        firehose.pause_live();
+    }
+    let late: Arc<OnceLock<Waker>> = Arc::new(OnceLock::new());
+    let pending = Arc::new(AtomicBool::new(false));
+    let forward = Arc::clone(&late);
+    let waker = Waker::new(
+        Arc::clone(&pending),
+        Arc::new(move || {
+            if let Some(host) = forward.get() {
+                host.wake();
+            }
+        }),
+    );
+    let context = Context {
+        shaper: Arc::clone(&parts.shaper),
+        shapes: Arc::new(ShapeCache::new(ev_draw::text::DEFAULT_CACHE_BYTES)),
+        atlas: parts.atlas.clone(),
+        arena: parts.arena.clone(),
+        pool: Arc::clone(&parts.pool),
+        scale,
+        waker,
+        appearance: Appearance::Dark,
+    };
+    let desk = Desk::new(&context, setup);
+    let theme = desk.theme();
+    let options = WindowOptions {
+        size: (WIDTH, HEIGHT),
+        ..WindowOptions::default()
+    };
+    let driver = Driver::new(
+        desk,
+        presenter,
+        Arc::clone(&parts.shaper),
+        parts.atlas.clone(),
+        parts.arena.clone(),
+        options,
+        theme,
+    );
+    let mut script = Script::new(driver);
+    let window = script.windows()[0];
+    let _ = late.set(script.host().waker());
+    pending.store(false, Ordering::SeqCst);
+    script.host().waker().wake();
+    script.send(
+        window,
+        Event::Resized {
+            size: (WIDTH, HEIGHT),
+            scale,
+        },
+    );
+    World {
+        script,
+        window,
+        pool: Arc::clone(&parts.pool),
+        pending,
+        _firehose: firehose,
+    }
+}
+
+/// The phases of the sampled frames, summed.
+#[derive(Default)]
+struct Sums {
+    frames: f64,
+    phases: [f64; 6],
+    allocs: f64,
+    worst_allocs: u64,
+}
+
+impl Sums {
+    fn add(&mut self, stats: &FrameStats, allocs: u64) {
+        let p = &stats.phases;
+        let all = [p.input, p.build, p.layout, p.hash, p.paint, p.render];
+        for (sum, v) in self.phases.iter_mut().zip(all) {
+            *sum += v as f64;
+        }
+        self.frames += 1.0;
+        self.allocs += allocs as f64;
+        self.worst_allocs = self.worst_allocs.max(allocs);
+    }
+
+    fn note(&self, run: &mut Run, stats: &FrameStats) {
+        let names = [
+            "input_us",
+            "build_us",
+            "layout_us",
+            "hash_us",
+            "paint_us",
+            "render_us",
+        ];
+        for (name, sum) in names.into_iter().zip(self.phases) {
+            run.note(name, sum / self.frames.max(1.0) / 1000.0);
+        }
+        run.note("allocs_per_frame", self.allocs / self.frames.max(1.0));
+        run.note("allocs_worst_frame", self.worst_allocs as f64);
+        run.note("draw_calls", f64::from(stats.render.draw_calls));
+        run.note("instances", f64::from(stats.render.instances));
+        if let Some(gpu) = stats.gpu_time {
+            run.note("gpu_us", gpu.as_secs_f64() * 1e6);
+        }
+    }
+}
+
+impl<P: Present> World<P> {
+    fn deliver(&mut self) {
+        self.pending.store(false, Ordering::SeqCst);
+        self.script.wake_pending();
+        self.pool.run_pending(usize::MAX);
+    }
+}
+
+impl<P: Present> Bench for World<P> {
+    fn desk(&mut self) -> &mut Desk {
+        self.script.handler_mut().app_mut()
+    }
+
+    fn settle(&mut self, done: &mut dyn FnMut(&mut Desk) -> bool) {
+        let started = Instant::now();
+        loop {
+            for _ in 0..400 {
+                self.deliver();
+                if !self.script.frame(self.window) {
+                    break;
+                }
+            }
+            if done(self.desk()) || started.elapsed() > Duration::from_secs(60) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn sample(&mut self, run: &mut Run, sums: &mut Sums) {
+        self.deliver();
+        let window = self.window;
+        // counted inside the sample: the harness's own bookkeeping, which
+        // grows its vectors between samples, is not the frame's
+        let mut allocs = 0;
+        run.sample(|| {
+            let before = ev_gauge::alloc::thread_counts().0;
+            self.script.frame(window);
+            allocs = ev_gauge::alloc::thread_counts().0 - before;
+        });
+        sums.add(self.script.handler().stats(), allocs);
+        self.script.handler().presenter().idle();
+    }
+
+    fn frame(&mut self) -> bool {
+        self.deliver();
+        self.script.frame(self.window)
+    }
+
+    fn nudge(&mut self) {
+        self.script.send(self.window, Event::Visibility(true));
+    }
+
+    fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32) {
+        self.deliver();
+        let window = self.window;
+        let before = ev_gauge::alloc::thread_counts().0;
+        run.sample(|| self.script.resize(window, (width, HEIGHT), 2.0));
+        let allocs = ev_gauge::alloc::thread_counts().0 - before;
+        sums.add(self.script.handler().stats(), allocs);
+        self.script.handler().presenter().idle();
+    }
+
+    fn stats(&self) -> FrameStats {
+        *self.script.handler().stats()
+    }
+
+    fn frames(&self) -> u64 {
+        self.script.frames_delivered(self.window)
+    }
+
+    fn wake(&mut self) -> bool {
+        self.pending.store(false, Ordering::SeqCst);
+        self.script.wake_pending()
+    }
+}
+
+/// A world of `spec`: Metal when there is a device, else the null
+/// presenter.
+fn make(spec: Spec) -> Box<dyn Bench> {
+    #[cfg(target_os = "macos")]
+    if let Some(world) = metal(spec) {
+        return Box::new(world);
+    }
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 20);
+    let atlas = Atlas::default();
+    let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+    let pool = Arc::new(Pool::inline(
+        Arc::clone(&shaper),
+        atlas.clone(),
+        arena.clone(),
+    ));
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let parts = Parts {
+        shaper,
+        atlas,
+        arena,
+        pool,
+    };
+    Box::new(build(spec, &parts, 2.0, NullPresenter(renderer)))
+}
+
+/// Runs `body` on a world of `spec`, built for this call.
+fn with_world(spec: Spec, run: &mut Run, body: impl FnOnce(&mut dyn Bench, &mut Run)) {
+    let mut world = make(spec);
+    body(&mut *world, run);
+}
+
+thread_local! {
+    // Metal objects stay on their thread, and a case that must not
+    // allocate measures best on one world that rounds share: the
+    // allocation of a second world's first frames is the setup's, not
+    // the frame's
+    static LONG: std::cell::RefCell<Option<Box<dyn Bench>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Like [`with_world`], on the world every round of the case shares.
+fn with_shared(
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn Bench>>>>,
+    spec: Spec,
+    run: &mut Run,
+    body: impl FnOnce(&mut dyn Bench, &mut Run),
+) {
+    slot.with(|cell| {
+        let mut held = cell.borrow_mut();
+        let world = held.get_or_insert_with(|| make(spec));
+        body(&mut **world, run);
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn metal(spec: Spec) -> Option<World<ev_ui::MetalPresenter>> {
+    use ev_draw::metal::{MetalBlocks, MetalRenderer};
+    use ev_draw::text::CoreTextShaper;
+
+    let device = MetalRenderer::system_device()?;
+    let blocks = Arc::new(MetalBlocks::new(device.clone()));
+    let arena = Arena::new(blocks.clone(), 1 << 22);
+    let atlas = Atlas::default();
+    let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
+    let pool = Arc::new(Pool::inline(
+        Arc::clone(&shaper),
+        atlas.clone(),
+        arena.clone(),
+    ));
+    let renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone()).ok()?;
+    let presenter = ev_ui::MetalPresenter::offscreen(device, renderer, 2400, 1600).ok()?;
+    let parts = Parts {
+        shaper,
+        atlas,
+        arena,
+        pool,
+    };
+    Some(build(spec, &parts, 2.0, presenter))
+}
+
+/// The tabs are live and their rows are in view and prepared.
+fn quiet(desk: &mut Desk) -> bool {
+    !desk.sidebar().is_empty()
+        && desk.feed().is_none_or(|f| {
+            matches!(f.snapshot().status, Status::Live)
+                && f.view().layout().is_some_and(|l| {
+                    !l.rows_in_view.is_empty() && !l.needs_frame && l.placeholders == 0
+                })
+        })
+}
+
+fn finish(bench: &mut dyn Bench, run: &mut Run, sums: &Sums) {
+    sums.note(run, &bench.stats());
+}
+
+/// `desk.firehose`: 5,000 sessions whose summaries change, 4 tabs
+/// streaming, 100,000 events a second. A sample is a frame drawn because
+/// something in view moved.
+fn firehose(run: &mut Run) {
+    let spec = Spec {
+        summary: 2000.0,
+        events: 25_000.0,
+        paused: false,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| quiet(d));
+        for _ in 0..SAMPLES {
+            // the traffic is real: wait for the next publish to show
+            std::thread::sleep(Duration::from_millis(2));
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        let events: u64 = bench
+            .desk()
+            .tabs()
+            .iter()
+            .map(|t| t.data.slot().load().events)
+            .sum();
+        run.note("events_folded", events as f64);
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.scroll`: a 300,000-event session, wheel steps.
+fn scroll(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 300_000,
+        ..CALM
+    };
+    with_shared(&LONG, spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| quiet(d));
+        // walk the path once so that every row on it is prepared; the
+        // walk is no longer than the surface retains (ten screens)
+        for _ in 0..STEPS {
+            scroll_by(bench, -40.0);
+            bench.nudge();
+            bench.settle(&mut |d| quiet(d));
+        }
+        for _ in 0..STEPS {
+            scroll_by(bench, 40.0);
+            bench.nudge();
+            bench.settle(&mut |d| quiet(d));
+        }
+        // frames of the measured kind, not sampled: the first ones after
+        // a settle build per-frame scratch that later frames reuse
+        for _ in 0..24 {
+            scroll_by(bench, -40.0);
+            bench.nudge();
+            bench.frame();
+        }
+        for _ in 0..STEPS - 24 {
+            scroll_by(bench, -40.0);
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+fn scroll_by(bench: &mut dyn Bench, dy: f32) {
+    if let Some(feed) = bench.desk().feed() {
+        feed.view().surface_mut().scroll_by(dy);
+    }
+}
+
+/// `desk.stream`: one streaming answer in view.
+fn stream(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        events: 500.0,
+        paused: false,
+        sessions: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| quiet(d));
+        for _ in 0..SAMPLES {
+            std::thread::sleep(Duration::from_millis(2));
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.directory_50k`: a new listing of 50,000 sessions; the samples
+/// are the frames from the first until the sidebar has the lot.
+fn directory_50k(run: &mut Run) {
+    let spec = Spec {
+        sessions: 50_000,
+        follows: 0,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        let started = Instant::now();
+        let mut shown = false;
+        while started.elapsed() < Duration::from_secs(30) {
+            bench.nudge();
+            bench.sample(run, &mut sums);
+            if bench.desk().sidebar().len() >= 50_000 {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..20 {
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        run.note("listed", f64::from(u8::from(shown)));
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.open_300k`: opening a 300,000-event session: every frame from
+/// the open until it is live, so the worst of them and the time to the
+/// first frame with rows in view are in the notes.
+fn open_300k(run: &mut Run) {
+    let spec = Spec {
+        follows: 0,
+        replay: 300_000,
+        sessions: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| !d.sidebar().is_empty());
+        let key = bench.desk().sidebar().key_at(0).expect("a session");
+        let started = Instant::now();
+        bench.desk().open_session(&key);
+        let mut first = None;
+        while started.elapsed() < Duration::from_secs(30) {
+            bench.nudge();
+            bench.sample(run, &mut sums);
+            if first.is_none()
+                && bench
+                    .desk()
+                    .feed()
+                    .and_then(|f| f.view().layout().map(|l| !l.rows_in_view.is_empty()))
+                    .unwrap_or(false)
+            {
+                first = Some(started.elapsed());
+            }
+            if bench
+                .desk()
+                .feed()
+                .is_some_and(|f| matches!(f.snapshot().status, Status::Live))
+            {
+                break;
+            }
+        }
+        run.note(
+            "first_frame_ms",
+            first.map_or(-1.0, |d| d.as_secs_f64() * 1e3),
+        );
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.tab_switch`: switching between open tabs.
+fn tab_switch(run: &mut Run) {
+    with_world(CALM, run, |bench, run| {
+        let mut sums = Sums::default();
+        // every tab at its tail, prepared
+        for tab in (0..4).rev() {
+            bench.desk().activate_tab(tab);
+            bench.settle(&mut |d| quiet(d));
+        }
+        let mut tab = 0;
+        for _ in 0..SAMPLES {
+            tab = (tab + 1) % 4;
+            bench.desk().activate_tab(tab);
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.resize`: a live resize of a long session.
+fn resize(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 100_000,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| quiet(d));
+        for n in 0..SAMPLES {
+            let width = 1100.0 + 4.0 * (n % 50) as f32;
+            bench.resize(run, &mut sums, width);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.idle`: background traffic and nothing in view changes: the
+/// frames drawn are zero, and what a sample costs is what a wake costs.
+fn idle(run: &mut Run) {
+    let spec = Spec {
+        summary: 2000.0,
+        events: 2000.0,
+        paused: false,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        bench.settle(&mut |d| quiet(d));
+        // Settings covers the feed and the sidebar is hidden: every slot
+        // is off screen
+        bench.desk().set_settings_open(true);
+        bench.desk().set_sidebar_open(false);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(30));
+            bench.frame();
+        }
+        let before = bench.frames();
+        let mut sums = Sums::default();
+        for _ in 0..SAMPLES {
+            std::thread::sleep(Duration::from_millis(1));
+            // a wake is delivered when traffic published; whether or not
+            // one came, no frame may follow
+            let before_wake = ev_gauge::alloc::thread_counts().0;
+            run.sample(|| {
+                let woke = bench.wake();
+                let drawn = bench.stats().frames;
+                (woke, drawn)
+            });
+            let allocs = ev_gauge::alloc::thread_counts().0 - before_wake;
+            sums.add(&bench.stats(), allocs);
+            // not sampled: if the wake asked for a frame, it is drawn here
+            // and counted below
+            bench.frame();
+        }
+        let drawn = bench.frames() - before;
+        run.note("frames_drawn", drawn as f64);
+        assert_eq!(drawn, 0, "an idle window drew frames");
+        sums.note(run, &bench.stats());
+    });
+}
