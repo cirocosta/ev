@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::auth::{Admission, authenticate};
 use crate::routes::{self, Call, Handler, Pending, Reply, Route, done, json_response};
 use crate::{App, error::ServerError};
+use ev_session::timing::Histogram;
 
 /// How many blocking handlers run at once. Slow ones, such as an archive
 /// that removes a workspace, would otherwise take every thread of the
@@ -25,25 +26,18 @@ pub(crate) const LONG_WORKERS: usize = 64;
 const MAX_CLIENT: usize = 256;
 
 pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
-    // timed from the request head to the response head: a stream counts
-    // once, when its head is ready.
+    // timed from the request head to the handler's response, before
+    // compression and any write, so a stream counts once. only the
+    // start waits here: each request allocates what its future holds.
     let start = Instant::now();
-    let requests = app.requests;
-    let mut matched = None;
-    let response = match execute(app, request, &mut matched).await {
-        Ok(response) => response,
-        Err(error) => error.into_response(),
-    };
-    requests.record(matched, start.elapsed());
+    let (response, histogram) = execute(app, request).await;
+    histogram.record(start.elapsed());
     response
 }
 
-/// Answers `request`, setting `matched` once a route matches it.
-async fn execute(
-    app: App,
-    request: Request<Body>,
-    matched: &mut Option<&'static Route>,
-) -> Result<Response, ServerError> {
+/// Answers `request`, with the histogram that times it: its route's, or
+/// `other`'s when no route matched.
+async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histogram) {
     let admission = if app.trusted {
         Admission::TrustedUnix
     } else {
@@ -51,30 +45,32 @@ async fn execute(
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|info| info.0);
-        authenticate(&app, request.headers(), remote).await?
+        match authenticate(&app, request.headers(), remote).await {
+            Ok(admission) => admission,
+            Err(error) => return refused(&app, None, error),
+        }
     };
     let (mut head, body) = request.into_parts();
-    let (route, params) = routes::find(&head.method, head.uri.path())?;
-    *matched = Some(route);
-    // sessions record the client's name and send it to every follower.
-    let client = match head.headers.get("X-Ev-Client") {
-        None => String::new(),
-        Some(name) => name
-            .to_str()
-            .ok()
-            .filter(|name| name.len() <= MAX_CLIENT)
-            .ok_or_else(|| {
-                ServerError::invalid("X-Ev-Client takes at most 256 visible ASCII characters")
-            })?
-            .to_owned(),
+    let (route, params) = match routes::find(&head.method, head.uri.path()) {
+        Ok(found) => found,
+        Err(error) => return refused(&app, None, error),
     };
-    routes::admit(&app, admission, route, &client)?;
+    let client = match client(&head.headers) {
+        Ok(client) => client,
+        Err(error) => return refused(&app, Some(route), error),
+    };
+    if let Err(error) = routes::admit(&app, admission, route, &client) {
+        return refused(&app, Some(route), error);
+    }
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
         url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect()
     });
-    let (body, stream) = routes::body(route, body).await?;
+    let (body, stream) = match routes::body(route, body).await {
+        Ok(read) => read,
+        Err(error) => return refused(&app, Some(route), error),
+    };
     let call = Call {
         app,
         params,
@@ -85,20 +81,51 @@ async fn execute(
         body,
         stream,
     };
-    match route.handler {
+    // the histogram is named after the waits that hold the most: what the
+    // future keeps across them is what each request allocates.
+    let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
             // waiting here holds no thread, and a caller that leaves
             // while waiting never starts its work.
             let permit = call.app.handlers.clone().acquire_owned().await;
-            tokio::task::spawn_blocking(move || {
+            let histogram = call.app.requests.histogram(Some(route));
+            let reply = tokio::task::spawn_blocking(move || {
                 // held until the work ends, even if the caller has left.
                 let _permit = permit;
                 handler(&call)
             })
-            .await?
+            .await
+            .map_err(ServerError::from)
+            .and_then(|reply| reply);
+            (reply, histogram)
         }
-        Handler::Async(handler) => handler(call).await,
-    }
+        Handler::Async(handler) => {
+            let histogram = call.app.requests.histogram(Some(route));
+            (handler(call).await, histogram)
+        }
+    };
+    (reply.unwrap_or_else(IntoResponse::into_response), histogram)
+}
+
+/// The answer to a request refused before its handler, timed under
+/// `route`, or `other` when none matched.
+fn refused(app: &App, route: Option<&Route>, error: ServerError) -> (Response, &'static Histogram) {
+    (error.into_response(), app.requests.histogram(route))
+}
+
+/// The client's name, which sessions record and send to every follower.
+fn client(headers: &axum::http::HeaderMap) -> Result<String, ServerError> {
+    Ok(match headers.get("X-Ev-Client") {
+        None => String::new(),
+        Some(name) => name
+            .to_str()
+            .ok()
+            .filter(|name| name.len() <= MAX_CLIENT)
+            .ok_or_else(|| {
+                ServerError::invalid("X-Ev-Client takes at most 256 visible ASCII characters")
+            })?
+            .to_owned(),
+    })
 }
 
 pub(crate) fn info(call: &Call) -> Reply {
