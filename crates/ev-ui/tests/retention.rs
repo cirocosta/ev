@@ -290,3 +290,28 @@ fn a_label_that_disappears_is_forgotten_and_shaped_again_when_it_returns() {
     again(&mut rig);
     assert_eq!(rig.stats().texts_shaped, 1);
 }
+
+#[test]
+fn a_color_change_repaints_the_text_without_shaping_it_again() {
+    let color = Rc::new(Cell::new(3u8));
+    let shared = color.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        let style = TextStyle {
+            paint: Paint::indexed(shared.get()),
+            ..text()
+        };
+        ui.label(Id::new("a"), "hello", &style, false);
+    });
+    color.set(9);
+    rig.send(Event::Visibility(true));
+    assert_eq!(rig.settle(), 1);
+    let s = rig.stats();
+    assert_eq!(s.texts_shaped, 0, "color is not part of the shaping key");
+    assert_eq!(s.layers_rebuilt, 1, "but the layer's pixels changed");
+    let all: Vec<_> = rig.driver().renderer().resolved().collect();
+    assert_eq!(all.len(), 5, "one glyph per letter");
+    assert!(
+        all.iter().all(|(i, _)| i.fill_paint() == Paint::indexed(9)),
+        "every glyph has the new color"
+    );
+}

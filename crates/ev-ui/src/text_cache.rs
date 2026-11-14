@@ -3,9 +3,17 @@
 //! A label's entry holds its string (compared byte for byte each frame,
 //! never hashed), the style it was shaped with, the shaped glyphs, and
 //! the lines for the width it was last wrapped to. Shaping reruns only
-//! when the string or the style differs. Wrapping reruns only when the
-//! width, clamped to the natural width, differs: a label that has room
-//! for its whole text breaks no line however wide its box gets.
+//! when the string, the font, the size or the line height differs; the
+//! color is not part of that key, so a color change only rebuilds the
+//! shaped text from the glyphs on hand (the backend is not asked again)
+//! and stamps a new revision, which changes the paint hash. Wrapping
+//! reruns only when the width, clamped to the natural width, differs: a
+//! label that has room for its whole text breaks no line however wide its
+//! box gets.
+//!
+//! A node's entry is found through a hint (the slot the node at the same
+//! index had last frame) before the id map, so a steady frame does no
+//! hashing.
 //!
 //! An entry that no label touched for a whole frame is dropped at commit.
 //! Every shape or wrap stamps the entry with a fresh revision number, the
@@ -16,7 +24,7 @@
 
 use std::sync::Arc;
 
-use ev_draw::text::{Lines, Shaped, Shaper, StyleRun, TextStyle, shape};
+use ev_draw::text::{Lines, Shaped, ShapedGlyph, Shaper, StyleRun, TextStyle, shape};
 use rustc_hash::FxHashMap;
 
 use crate::id::Id;
@@ -25,6 +33,7 @@ use crate::id::Id;
 const EPSILON: f32 = 1e-3;
 
 struct Entry {
+    id: Id,
     live: bool,
     seen: u64,
     text: String,
@@ -47,6 +56,13 @@ pub(crate) struct TextSizes {
     pub min_content: f32,
     pub height: f32,
     pub rev: u64,
+}
+
+/// Whether two styles shape to the same glyphs: everything but the paint.
+fn same_shape(a: &TextStyle, b: &TextStyle) -> bool {
+    a.font == b.font
+        && a.size.to_bits() == b.size.to_bits()
+        && a.line_height.to_bits() == b.line_height.to_bits()
 }
 
 /// All labels' shaped text.
@@ -121,30 +137,47 @@ impl TextCache {
         self.next_rev
     }
 
-    /// The entry of label `id`, shaped again only if `text` or `style`
-    /// differs from what it holds.
+    /// The entry of label `id`, shaped again only if `text` or the shape
+    /// of `style` differs from what it holds. `hint` is a slot to try
+    /// before the id map.
     pub fn label(
         &mut self,
         shaper: &dyn Shaper,
         id: Id,
+        hint: Option<u32>,
         text: &str,
         style: &TextStyle,
         wrap: bool,
     ) -> TextSizes {
-        let slot = match self.map.get(&id) {
-            Some(&slot) => slot,
-            None => self.insert(id),
+        let hinted = hint.filter(|&h| {
+            self.entries
+                .get(h as usize)
+                .is_some_and(|e| e.live && e.id == id)
+        });
+        let slot = match hinted {
+            Some(slot) => slot,
+            None => match self.map.get(&id) {
+                Some(&slot) => slot,
+                None => self.insert(id),
+            },
         };
         let epoch = self.epoch;
         let e = &mut self.entries[slot as usize];
         e.seen = epoch;
-        if e.text != text || e.style != *style {
+        if e.text != text || !same_shape(&e.style, style) {
             e.text.clear();
             e.text.push_str(text);
             e.style = *style;
             let rev = self.stamp();
             Self::reshape(shaper, &mut self.entries[slot as usize], wrap, rev);
             self.shaped += 1;
+        } else if e.style.paint != style.paint {
+            e.style = *style;
+            let rev = self.stamp();
+            let e = &mut self.entries[slot as usize];
+            // the glyphs do not change: the lines on hand stay valid
+            e.shaped = Arc::new(recolored(shaper, &e.text, &e.shaped, style));
+            e.rev = rev;
         } else if e.wrap != wrap {
             // the same glyphs under another line rule
             e.wrap = wrap;
@@ -169,6 +202,7 @@ impl TextCache {
 
     fn insert(&mut self, id: Id) -> u32 {
         let fresh = Entry {
+            id,
             live: true,
             seen: self.epoch,
             text: String::new(),
@@ -271,6 +305,62 @@ impl TextCache {
     }
 }
 
+/// A shaper that hands back glyphs it was given instead of shaping, to
+/// rebuild a `Shaped` under another paint. It serves the calls that
+/// `ev_draw::text::shape` makes for each paragraph of one text.
+struct Replay<'a> {
+    inner: &'a dyn Shaper,
+    glyphs: &'a [ShapedGlyph],
+    /// Where the whole text starts in memory: a paragraph is a slice of
+    /// it, so the difference of addresses is its byte offset.
+    base: usize,
+}
+
+impl Shaper for Replay<'_> {
+    fn font(&self, family: &str, weight: u16, italic: bool) -> ev_draw::text::FontId {
+        self.inner.font(family, weight, italic)
+    }
+
+    fn metrics(&self, font: ev_draw::text::FontId) -> ev_draw::text::FontMetrics {
+        self.inner.metrics(font)
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // texts are below 4 GiB
+    fn shape(&self, text: &str, _runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+        let start = text.as_ptr() as usize - self.base;
+        let range = start as u32..(start + text.len()) as u32;
+        out.extend(
+            self.glyphs
+                .iter()
+                .filter(|g| range.contains(&g.cluster))
+                .map(|g| ShapedGlyph {
+                    cluster: g.cluster - range.start,
+                    // one style run covers a label: the run is the first
+                    run: 0,
+                    ..*g
+                }),
+        );
+    }
+
+    fn rasterize(&self, key: ev_draw::atlas::GlyphKey, out: &mut ev_draw::atlas::Bitmap) {
+        self.inner.rasterize(key, out);
+    }
+}
+
+/// `old` with `style`'s paint: the same glyphs, no shaping.
+fn recolored(shaper: &dyn Shaper, text: &str, old: &Shaped, style: &TextStyle) -> Shaped {
+    let replay = Replay {
+        inner: shaper,
+        glyphs: old.glyphs(),
+        base: text.as_ptr() as usize,
+    };
+    let runs = [StyleRun {
+        len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        style: *style,
+    }];
+    shape(&replay, text, &runs)
+}
+
 /// A shaper for the empty placeholder text only.
 struct NoShaper;
 
@@ -313,28 +403,35 @@ mod tests {
         let mut cache = TextCache::new();
         let id = Id::new("a");
         cache.begin();
-        cache.label(&FixedShaper, id, "hello", &style(), false);
+        cache.label(&FixedShaper, id, None, "hello", &style(), false);
         assert_eq!(cache.shaped, 1);
         cache.begin();
-        let sizes = cache.label(&FixedShaper, id, "hello", &style(), false);
+        let sizes = cache.label(&FixedShaper, id, None, "hello", &style(), false);
         assert_eq!((cache.shaped, cache.wrapped), (0, 0));
         assert!((sizes.natural - 30.0).abs() < 1e-3 && (sizes.height - 12.0).abs() < 1e-3);
         cache.begin();
-        cache.label(&FixedShaper, id, "hello!", &style(), false);
+        cache.label(&FixedShaper, id, None, "hello!", &style(), false);
         assert_eq!(cache.shaped, 1);
         cache.begin();
         let bigger = TextStyle {
             size: 20.0,
             ..style()
         };
-        cache.label(&FixedShaper, id, "hello!", &bigger, false);
+        cache.label(&FixedShaper, id, None, "hello!", &bigger, false);
         assert_eq!(cache.shaped, 1);
     }
 
     #[test]
     fn the_minimum_width_is_the_longest_unbreakable_segment() {
         let mut cache = TextCache::new();
-        let sizes = cache.label(&FixedShaper, Id::new("a"), "aa bbbb-cc ddd", &style(), true);
+        let sizes = cache.label(
+            &FixedShaper,
+            Id::new("a"),
+            None,
+            "aa bbbb-cc ddd",
+            &style(),
+            true,
+        );
         // "bbbb-" is the longest segment: 5 glyphs of 6
         assert!(
             (sizes.min_content - 30.0).abs() < 1e-3,
@@ -342,9 +439,10 @@ mod tests {
             sizes.min_content
         );
         assert!((sizes.natural - 84.0).abs() < 1e-3);
-        let across_lines = cache.label(&FixedShaper, Id::new("b"), "abcd\nef", &style(), true);
+        let across_lines =
+            cache.label(&FixedShaper, Id::new("b"), None, "abcd\nef", &style(), true);
         assert!((across_lines.min_content - 24.0).abs() < 1e-3);
-        let fixed = cache.label(&FixedShaper, Id::new("c"), "aa bb", &style(), false);
+        let fixed = cache.label(&FixedShaper, Id::new("c"), None, "aa bb", &style(), false);
         assert!(
             (fixed.min_content - fixed.natural).abs() < 1e-3,
             "no wrap, no shrinking"
@@ -356,7 +454,14 @@ mod tests {
         let mut cache = TextCache::new();
         cache.begin();
         let slot = cache
-            .label(&FixedShaper, Id::new("a"), "aaaa bbbb cccc", &style(), true)
+            .label(
+                &FixedShaper,
+                Id::new("a"),
+                None,
+                "aaaa bbbb cccc",
+                &style(),
+                true,
+            )
             .slot;
         assert!(
             (cache.wrap_to(slot, 200.0) - 12.0).abs() < 1e-3,
@@ -382,19 +487,97 @@ mod tests {
         let mut cache = TextCache::new();
         cache.begin();
         let a = cache
-            .label(&FixedShaper, Id::new("a"), "x", &style(), false)
+            .label(&FixedShaper, Id::new("a"), None, "x", &style(), false)
             .slot;
-        cache.label(&FixedShaper, Id::new("b"), "y", &style(), false);
+        cache.label(&FixedShaper, Id::new("b"), None, "y", &style(), false);
         cache.sweep();
         cache.begin();
-        cache.label(&FixedShaper, Id::new("b"), "y", &style(), false);
+        cache.label(&FixedShaper, Id::new("b"), None, "y", &style(), false);
         assert_eq!(cache.shaped, 0);
         cache.sweep();
         cache.begin();
         let c = cache
-            .label(&FixedShaper, Id::new("c"), "z", &style(), false)
+            .label(&FixedShaper, Id::new("c"), None, "z", &style(), false)
             .slot;
         assert_eq!(c, a, "the freed slot is reused");
         assert_eq!(cache.shaped, 1);
+    }
+
+    /// Counts how often the backend shapes.
+    struct Counting(std::sync::atomic::AtomicU32);
+
+    impl Shaper for Counting {
+        fn font(&self, family: &str, weight: u16, italic: bool) -> FontId {
+            FixedShaper.font(family, weight, italic)
+        }
+
+        fn metrics(&self, font: FontId) -> ev_draw::text::FontMetrics {
+            FixedShaper.metrics(font)
+        }
+
+        fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            FixedShaper.shape(text, runs, out);
+        }
+
+        fn rasterize(&self, key: ev_draw::atlas::GlyphKey, out: &mut ev_draw::atlas::Bitmap) {
+            FixedShaper.rasterize(key, out);
+        }
+    }
+
+    #[test]
+    fn a_color_change_does_not_ask_the_backend_to_shape_again() {
+        let shaper = Counting(std::sync::atomic::AtomicU32::new(0));
+        let calls = || shaper.0.load(std::sync::atomic::Ordering::Relaxed);
+        let mut cache = TextCache::new();
+        let id = Id::new("a");
+        let text = "one two\n\nthree";
+        cache.begin();
+        let first = cache.label(&shaper, id, None, text, &style(), true);
+        let (shaped_calls, rev) = (calls(), first.rev);
+        assert!(shaped_calls > 0);
+        let before: Vec<_> = cache.parts(first.slot).0.glyphs().to_vec();
+
+        let red = TextStyle {
+            paint: Paint::indexed(7),
+            ..style()
+        };
+        cache.begin();
+        let again = cache.label(&shaper, id, None, text, &red, true);
+        assert_eq!(calls(), shaped_calls, "the backend was not asked");
+        assert_eq!(cache.shaped, 0, "not counted as a shaping");
+        assert_ne!(again.rev, rev, "the paint hash must change");
+        let (glyphs, _) = cache.parts(again.slot);
+        assert_eq!(glyphs.glyphs(), &before[..], "the same glyphs");
+        assert_eq!(glyphs.style(0).paint, Paint::indexed(7));
+        assert!((again.natural - first.natural).abs() < 1e-6);
+        assert!((again.height - first.height).abs() < 1e-6);
+
+        // a different size is a different shape
+        let bigger = TextStyle { size: 12.0, ..red };
+        cache.begin();
+        cache.label(&shaper, id, None, text, &bigger, true);
+        assert!(calls() > shaped_calls);
+        assert_eq!(cache.shaped, 1);
+    }
+
+    #[test]
+    fn a_hint_skips_the_map_when_it_names_the_label() {
+        let mut cache = TextCache::new();
+        let (a, b) = (Id::new("a"), Id::new("b"));
+        cache.begin();
+        let sa = cache
+            .label(&FixedShaper, a, None, "x", &style(), false)
+            .slot;
+        let sb = cache
+            .label(&FixedShaper, b, None, "y", &style(), false)
+            .slot;
+        cache.begin();
+        let again = cache.label(&FixedShaper, b, Some(sb), "y", &style(), false);
+        assert_eq!(again.slot, sb);
+        assert_eq!(cache.shaped, 0);
+        // a hint for another label is ignored
+        let other = cache.label(&FixedShaper, a, Some(sb), "x", &style(), false);
+        assert_eq!(other.slot, sa);
     }
 }
