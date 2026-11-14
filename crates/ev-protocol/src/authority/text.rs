@@ -102,7 +102,8 @@ pub(super) fn private_token(text: &str) -> bool {
 /// that a `Value` of the same text decodes as. Payloads of types without
 /// floats (which are `Eq`), raw JSON, or buffered content decode alike;
 /// a prompt's tool specifications do when written as `serde_json` writes
-/// them, and a goal does without a verdict, which holds floats. Text
+/// them, and a goal does without a verdict, which holds floats, as an
+/// observation does without its call, whose usage holds a cost. Text
 /// parses floats its own way, and raw JSON from a `Value` is its new
 /// encoding.
 fn decodes_alike(e: &Event) -> bool {
@@ -136,7 +137,7 @@ fn decodes_alike(e: &Event) -> bool {
         meta: _,
         fork_created: _,
         fork_origin: _,
-        observation: _,
+        observation,
         goal,
         planning: _,
         memory,
@@ -178,6 +179,7 @@ fn decodes_alike(e: &Event) -> bool {
             .as_ref()
             .is_none_or(|p| p.tools.iter().all(|tool| canonical(tool.get())))
         && goal.as_ref().is_none_or(|goal| goal.verdict.is_none())
+        && observation.as_ref().is_none_or(|o| o.call.is_none())
 }
 
 /// The payloads [`decodes_alike`] takes hold no floats. A `Value` in one
@@ -193,7 +195,6 @@ fn float_free() {
     eq::<crate::Decision>();
     eq::<crate::Answer>();
     eq::<crate::MetaChange>();
-    eq::<crate::Observation>();
     eq::<crate::Planning>();
     eq::<String>(); // a prompt's texts.
 }
@@ -463,6 +464,18 @@ mod tests {
         probes
     }
 
+    /// The next observation `state` admits, with the call that made it.
+    fn called_observation(state: &AuthoritativeState, time: &str) -> String {
+        let label = state.view.label.as_ref();
+        format!(
+            r#"{{"seq":{seq},"time":"{time}","type":"observation","observation":{{"companion":"{companion}","exchange":"call{seq}","base":{},"through":{},"label":{{"title":"t","state":"working"}},"call":{{"model":"m","usage":{{"input_tokens":9,"cost_usd":7.038531e-26}}}}}}}}"#,
+            label.map_or(0, |label| label.through),
+            state.view.source_seq(),
+            seq = state.last_seq + 1,
+            companion = crate::companion_id(super::super::text(&state.session, "id")),
+        )
+    }
+
     /// Delegation changes of session `session`: a start refused and one
     /// admitted, and a pause.
     fn delegations(session: &str) -> [Value; 3] {
@@ -594,6 +607,15 @@ mod tests {
                             *admitted.entry("goal audit".into()).or_default() += 1;
                         }
                     }
+                    // an observation with its call, the cost a float that
+                    // text and a `Value` could read apart.
+                    let observation = called_observation(&state, &time);
+                    let mut called = state.clone();
+                    assert!(!apply_both(&mut called, &observation), "decoded from text");
+                    if called.last_seq == seq {
+                        assert_eq!(called.view.companion_usage.calls, 1);
+                        *admitted.entry("observation call".into()).or_default() += 1;
+                    }
                 }
                 if EVENT_ONLY.contains(&kind.as_str()) {
                     for text in mutations(&record) {
@@ -616,6 +638,7 @@ mod tests {
             "\"meta\"",
             "\"goal\"",
             "\"observation\"",
+            "observation call",
             "\"close\"",
             "\"turn.start\"",
             "\"input\"",

@@ -399,3 +399,119 @@ fn observation_owner_guards_preserve_closed_retry_identity() {
         "event 6: invalid observation owner"
     );
 }
+
+fn called(mut observation: Value, model: &str, usage: Value) -> Value {
+    observation["call"] = json!({"model":model});
+    observation["call"]["usage"] = usage;
+    observation
+}
+
+#[test]
+fn companion_calls_fold_into_a_figure_apart_from_the_sessions_usage() {
+    let mut state = state();
+    let mut start = event(3, "turn.start", json!({}));
+    start.turn_start = Some(serde_json::from_value(json!({"id":"turn"})).unwrap());
+    state.apply(&start).unwrap();
+    let mut end = event(4, "turn.end", json!({}));
+    end.turn_end = Some(
+        serde_json::from_value(json!({"id":"turn","status":"done",
+            "usage":{"input_tokens":100,"output_tokens":10,"cost_usd":0.5}}))
+        .unwrap(),
+    );
+    state.apply(&end).unwrap();
+    let own = state.usage;
+    let first = called(
+        observation(0, 4, "first", "first:0"),
+        "small",
+        json!({"input_tokens":1000,"output_tokens":20,"cached_input_tokens":600,"cost_usd":0.002}),
+    );
+    state
+        .apply(&event(5, "observation", first.clone()))
+        .unwrap();
+    source(&mut state, 6);
+    state
+        .apply(&event(
+            7,
+            "observation",
+            called(
+                observation(4, 6, "second", "second:0"),
+                "small",
+                json!({"input_tokens":500,"output_tokens":5,"cost_usd":0.001}),
+            ),
+        ))
+        .unwrap();
+    source(&mut state, 8);
+    // a model without a reported cost adds its tokens alone.
+    state
+        .apply(&event(
+            9,
+            "observation",
+            called(
+                observation(6, 8, "third", "third:0"),
+                "other",
+                json!({"input_tokens":7,"output_tokens":3}),
+            ),
+        ))
+        .unwrap();
+    // a publication recorded again is the same call.
+    state.apply(&event(10, "observation", first)).unwrap();
+
+    assert_eq!(state.usage, own, "the session's usage is its turns'");
+    let figure = &state.companion_usage;
+    assert_eq!(figure.calls, 3);
+    assert_eq!(
+        (figure.usage.input_tokens, figure.usage.output_tokens),
+        (1507, 28)
+    );
+    assert_eq!(figure.usage.cached_input_tokens, 600);
+    assert!((figure.usage.cost_usd - 0.003).abs() < 1e-12);
+    let models: Vec<_> = figure
+        .models
+        .iter()
+        .map(|m| {
+            (
+                m.model.as_str(),
+                m.calls,
+                m.usage.input_tokens,
+                m.usage.output_tokens,
+            )
+        })
+        .collect();
+    assert_eq!(models, [("small", 2, 1500, 25), ("other", 1, 7, 3)]);
+    // an unreported cost is left out where the figure is written.
+    assert_eq!(
+        serde_json::to_value(&figure.models[1]).unwrap(),
+        json!({"model":"other","calls":1,"usage":{"input_tokens":7,"output_tokens":3}})
+    );
+}
+
+#[test]
+fn observations_without_a_call_fold_to_no_companion_usage() {
+    let mut state = state();
+    state
+        .apply(&event(
+            3,
+            "observation",
+            observation(0, 2, "first", "first:0"),
+        ))
+        .unwrap();
+    assert!(state.label.is_some());
+    assert!(state.companion_usage.is_empty());
+    assert_eq!(
+        state.companion_usage,
+        ev_protocol::CompanionUsage::default()
+    );
+}
+
+#[test]
+fn a_refused_observation_adds_no_companion_usage() {
+    let mut state = state();
+    let mut bad = called(
+        observation(0, 2, "first", "first:0"),
+        "small",
+        json!({"input_tokens":9}),
+    );
+    bad["base"] = json!(1);
+    assert!(state.apply(&event(3, "observation", bad)).is_err());
+    assert!(state.companion_usage.is_empty());
+}

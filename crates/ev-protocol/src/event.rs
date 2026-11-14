@@ -2608,7 +2608,7 @@ pub struct Companion {
 }
 
 /// One atomic publication; milestone identities are upserted, not replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Observation {
     pub companion: String,
     pub exchange: String,
@@ -2617,6 +2617,63 @@ pub struct Observation {
     pub label: Label,
     #[serde(default)]
     pub milestones: Vec<Milestone>,
+    /// The companion's model call that produced it; older servers record
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<ObservationCall>,
+}
+
+/// The model call behind a publication. The session's log keeps it, since
+/// the companion's own log, which holds the call, can be removed.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ObservationCall {
+    pub model: String,
+    pub usage: crate::model::Usage,
+}
+
+/// What the model calls of a session's companion used. It stands apart
+/// from the session's usage, which is the sum of its turns. The usage is
+/// kept as recorded, so a cost that no call reported is left out, not 0.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CompanionUsage {
+    /// The publications that recorded their call.
+    pub calls: u64,
+    pub usage: crate::model::Usage,
+    /// The same per model, in the order each was first used.
+    pub models: Vec<CompanionModelUsage>,
+}
+
+/// The share of one model in a [`CompanionUsage`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CompanionModelUsage {
+    pub model: String,
+    pub calls: u64,
+    pub usage: crate::model::Usage,
+}
+
+impl CompanionUsage {
+    pub fn is_empty(&self) -> bool {
+        self.calls == 0
+    }
+
+    pub(crate) fn add(&mut self, call: &ObservationCall) {
+        self.calls += 1;
+        self.usage.add(call.usage);
+        // a companion uses one model until its role is assigned another.
+        if let Some(model) = self.models.iter_mut().find(|m| m.model == call.model) {
+            model.calls += 1;
+            model.usage.add(call.usage);
+        } else {
+            self.models.push(CompanionModelUsage {
+                model: call.model.clone(),
+                calls: 1,
+                usage: call.usage,
+            });
+        }
+    }
 }
 
 /// The host-derived observer identity of a companion for `root`.
