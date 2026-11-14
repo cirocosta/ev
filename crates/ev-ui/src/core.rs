@@ -52,6 +52,8 @@ pub(crate) struct Core {
     open: Vec<Open>,
     unit_stack: Vec<u32>,
     scope: Id,
+    /// The ids of the open nodes and explicit scopes, outermost first.
+    pub chain: Vec<Id>,
     /// The events since the last frame, in arrival order.
     pub events: Vec<UiEvent>,
     /// An animation or a state change needs another frame.
@@ -83,6 +85,7 @@ impl Core {
             open: Vec::new(),
             unit_stack: Vec::new(),
             scope: ROOT,
+            chain: Vec::new(),
             events: Vec::new(),
             request: false,
             wake_at: None,
@@ -100,6 +103,7 @@ impl Core {
         self.table.clear();
         self.open.clear();
         self.unit_stack.clear();
+        self.chain.clear();
         self.scope = ROOT;
         self.texts.begin();
         self.states.begin();
@@ -154,10 +158,12 @@ impl Core {
     pub fn push_scope(&mut self, id: Id) -> Id {
         let saved = self.scope;
         self.scope = Id::within(self.scope, id);
+        self.chain.push(self.scope);
         saved
     }
 
     pub fn pop_scope(&mut self, saved: Id) {
+        self.chain.pop();
         self.scope = saved;
     }
 
@@ -232,26 +238,7 @@ impl Core {
         };
         self.table.decl[at].unit = unit;
         if let Some(anchor) = spec.anchor {
-            let anchor = match anchor {
-                // the anchor names a node in the scope of the call
-                Anchor::Node {
-                    id,
-                    side,
-                    align,
-                    offset,
-                } => Anchor::Node {
-                    id: self.scoped(id),
-                    side,
-                    align,
-                    offset,
-                },
-                other => other,
-            };
-            self.table.floats.push(Float {
-                node: index,
-                anchor,
-                modal: spec.modal,
-            });
+            self.add_float(index, anchor, spec.modal);
         }
         if flags & flag::SCROLL != 0 {
             self.table.scrolls.push(ScrollNode {
@@ -266,7 +253,32 @@ impl Core {
             scope: self.scope,
         });
         self.scope = id;
+        self.chain.push(id);
         at
+    }
+
+    /// Registers the float rooted at node `index`.
+    fn add_float(&mut self, index: u32, anchor: Anchor, modal: bool) {
+        let anchor = match anchor {
+            // the anchor names a node in the scope of the call
+            Anchor::Node {
+                id,
+                side,
+                align,
+                offset,
+            } => Anchor::Node {
+                id: self.scoped(id),
+                side,
+                align,
+                offset,
+            },
+            other => other,
+        };
+        self.table.floats.push(Float {
+            node: index,
+            anchor,
+            modal,
+        });
     }
 
     /// The node at `at` shares its id with the earlier node `first`: a
@@ -304,6 +316,7 @@ impl Core {
         self.table.hot[open.index as usize].end =
             u32::try_from(self.table.len()).unwrap_or(u32::MAX);
         self.scope = open.scope;
+        self.chain.pop();
         if open.owns_unit {
             self.unit_stack.pop();
         }
@@ -328,7 +341,7 @@ impl Core {
 
     /// The retained scroll offset of a scroll container.
     pub fn scroll_offset(&mut self, id: Id) -> f32 {
-        self.states.get::<ScrollState>(id).offset
+        self.states.get::<ScrollState>(&self.chain, id).offset
     }
 
     /// Ends the frame's bookkeeping after layout and paint: writes back
@@ -337,7 +350,7 @@ impl Core {
     pub fn commit(&mut self) {
         for s in &self.table.scrolls {
             let id = self.table.decl[s.node as usize].id;
-            self.states.get::<ScrollState>(id).offset = s.offset;
+            self.states.get::<ScrollState>(&[], id).offset = s.offset;
         }
         self.texts.sweep();
         self.states.sweep();

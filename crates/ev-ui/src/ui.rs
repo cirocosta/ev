@@ -211,11 +211,39 @@ impl Ui<'_> {
         self.core.pop_scope(saved);
     }
 
-    /// Retained state for `id` and type `T`, created with `T::default()`
-    /// and dropped when no node or call touched it for a whole frame.
+    /// Retained state for `id` and type `T`, created with `T::default()`.
+    /// It is dropped when no call touched it for two frames (see
+    /// [`Ui::set_state_grace`]), unless a scope it lives in is retained
+    /// with [`Ui::retain_scope`].
     pub fn state<T: Default + 'static>(&mut self, id: Id) -> &mut T {
         let full = self.core.scoped(id);
-        self.core.states.get::<T>(full)
+        let core = &mut *self.core;
+        core.states.get::<T>(&core.chain, full)
+    }
+
+    /// Keeps the state of node `id` (of every type, scroll offset
+    /// included) alive for this frame without reading it, for a widget
+    /// that is hidden for a while.
+    pub fn keep(&mut self, id: Id) {
+        let full = self.core.scoped(id);
+        self.core.states.keep(full);
+    }
+
+    /// Keeps all state that lives under the scope `id` (a container or
+    /// `scope` of this frame's or an earlier frame's tree) alive for this
+    /// frame, whether or not its nodes are declared. Call it every frame
+    /// for each inactive tab: its scroll offsets and `state` values then
+    /// outlive the tab being hidden for any number of frames. When the
+    /// calls stop, the state is dropped after the usual grace period.
+    pub fn retain_scope(&mut self, id: Id) {
+        let full = self.core.scoped(id);
+        self.core.states.retain(full);
+    }
+
+    /// Sets how many frames state may go untouched before it is dropped
+    /// (default 2, at least 1).
+    pub fn set_state_grace(&mut self, frames: u32) {
+        self.core.states.set_grace(u64::from(frames));
     }
 
     /// The id that `id` names in the current scope, as `Response::id` and
