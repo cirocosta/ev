@@ -1115,12 +1115,11 @@ mod tests {
         send_disabled: bool,
         send: OnClick,
         pickers: ev_gui::Div,
-        hint: Option<SharedString>,
     ) -> ev_gui::Div {
         metadata(
             control,
             pickers,
-            hint,
+            None,
             None,
             action_row(None, submit_button(control, send_disabled, send, None)),
             None,
@@ -1331,7 +1330,6 @@ mod tests {
                 div()
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
-                None,
             )
         }
     }
@@ -1453,7 +1451,6 @@ mod tests {
                     },
                     false,
                 ),
-                None,
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()
