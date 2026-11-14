@@ -157,6 +157,7 @@ impl Templates {
 }
 
 /// The generator of one session's journal.
+#[allow(clippy::struct_excessive_bools)] // independent switches of the generator
 pub(crate) struct Journal {
     rng: Rng,
     templates: Templates,
@@ -177,6 +178,11 @@ pub(crate) struct Journal {
     rounds_made: u64,
     /// The next call is an `ask`.
     asking: bool,
+    /// Rich journals answer in Markdown, give shell results their facts,
+    /// and edit files with diffs.
+    rich: bool,
+    /// The next result is that of an `edit_file` call.
+    editing: bool,
     /// Once live, a wait blocks until it is resolved; before, history
     /// resolves it at once.
     live: bool,
@@ -215,6 +221,8 @@ impl Journal {
             waits: Waits::default(),
             rounds_made: 0,
             asking: false,
+            rich: false,
+            editing: false,
             live: false,
             waiting_on: String::new(),
             resolution: None,
@@ -232,6 +240,15 @@ impl Journal {
     #[cfg(feature = "perf")]
     pub(crate) fn shaped(mut self, rounds: u32, lines: usize) -> Self {
         self.shape = Some((rounds.max(1), lines.max(1)));
+        self
+    }
+
+    /// Makes the journal write what a real session does: Markdown
+    /// answers, shell results with facts, and edits with diffs. Off, the
+    /// journal is byte for byte what it was, so perf cases keep their
+    /// load.
+    pub(crate) fn rich(mut self, on: bool) -> Self {
+        self.rich = on;
         self
     }
 
@@ -400,6 +417,16 @@ impl Journal {
                     call.arguments = json!({});
                     return event;
                 }
+                if self.rich && self.rng.below(4) == 0 {
+                    self.editing = true;
+                    "edit_file".clone_into(&mut call.name);
+                    call.arguments = json!({
+                        "path": "src/lib.rs",
+                        "old_string": "    let total = items.len();",
+                        "new_string": "    let total = items.len() + 1;\n    debug_assert!(total > 0);",
+                    });
+                    return event;
+                }
                 let mut command = String::from("cargo test -p ");
                 let bytes = 45 + self.rng.below(50);
                 words(&mut self.rng, &mut command, bytes);
@@ -425,10 +452,38 @@ impl Journal {
                 "answered".clone_into(&mut message.text);
                 return event;
             }
+            if std::mem::take(&mut self.editing) {
+                "edited src/lib.rs".clone_into(&mut message.text);
+                message.facts = Some(Box::new(
+                    serde_json::from_value(json!({
+                        "edit": {"path": "src/lib.rs", "added": 2, "removed": 1},
+                        "diff": {"path": "src/lib.rs", "hunks": [{
+                            "old_start": 41, "old_lines": 3, "new_start": 41, "new_lines": 4,
+                            "section": "fn summarize(items: &[Item]) -> usize {",
+                            "lines": [
+                                " fn summarize(items: &[Item]) -> usize {",
+                                "-    let total = items.len();",
+                                "+    let total = items.len() + 1;",
+                                "+    debug_assert!(total > 0);",
+                                "     total",
+                            ]}]}
+                    }))
+                    .unwrap_or_default(),
+                ));
+                return event;
+            }
             let most = self.shape.map_or(200, |(_, lines)| lines);
-            for line in 0..=self.rng.below(most) {
+            let lines = self.rng.below(most) + 1;
+            for line in 0..lines {
                 message.text.push_str(LINES[self.rng.below(LINES.len())]);
                 let _ = writeln!(message.text, " [{line}]");
+            }
+            if self.rich {
+                message.facts = Some(Box::new(
+                    serde_json::from_value(json!({"shell": {"id": "sh", "exit_code": 0,
+                        "duration_ms": 1200, "output_lines": lines}}))
+                    .unwrap_or_default(),
+                ));
             }
         }
         event
@@ -570,7 +625,16 @@ impl Journal {
                 if let Some(message) = event.message.as_mut() {
                     "assistant".clone_into(&mut message.role);
                     message.input.clear();
-                    if self.streamed.is_empty() {
+                    if self.streamed.is_empty() && self.rich {
+                        let bytes = 100 + self.rng.below(300);
+                        message.text.push_str("## Result\n\n");
+                        words(&mut self.rng, &mut message.text, bytes);
+                        message.text.push_str(
+                            "\n\n- the **change** is in `src/lib.rs`\n- it passes the *tests*\n\n\
+                             ```rust\nfn main() {\n    println!(\"done\");\n}\n```\n\n\
+                             | file | lines |\n| --- | ---: |\n| src/lib.rs | 2 |\n",
+                        );
+                    } else if self.streamed.is_empty() {
                         let bytes = 100 + self.rng.below(400);
                         words(&mut self.rng, &mut message.text, bytes);
                     } else {

@@ -68,6 +68,9 @@ pub struct Params {
     pub question_every: u32,
     /// The client id a claim names as the controller.
     pub client: String,
+    /// Journals that read like real sessions: Markdown answers, shell
+    /// results with facts, file edits with diffs.
+    pub rich: bool,
 }
 
 impl Default for Params {
@@ -81,6 +84,7 @@ impl Default for Params {
             approval_every: 0,
             question_every: 0,
             client: "firehose".into(),
+            rich: false,
         }
     }
 }
@@ -326,10 +330,12 @@ async fn stream(
         .id
         .bytes()
         .fold(seed.next(), |h, b| h.rotate_left(5) ^ u64::from(b));
-    let mut journal = Journal::new(mix, &session.id, "/work/firehose").with_waits(Waits {
-        approval_every: params.approval_every,
-        question_every: params.question_every,
-    });
+    let mut journal = Journal::new(mix, &session.id, "/work/firehose")
+        .rich(params.rich)
+        .with_waits(Waits {
+            approval_every: params.approval_every,
+            question_every: params.question_every,
+        });
     let (calls, mut commands) = mpsc::unbounded_channel();
     shared.calls.lock().insert(session.clone(), calls);
     let _registered = Registered { shared, session };
