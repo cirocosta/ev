@@ -101,8 +101,8 @@ running program selected, such as application cursor keys.
 
 A paste is wrapped in bracketed-paste markers when the program asked for
 them, and the server removes escape characters from pasted text first.
-While a terminal has focus, `cmd-shift-c` copies and does not toggle the
-Changes pane.
+While a terminal has focus, `cmd-shift-c` copies and does not open the
+Changes tab.
 
 Text you compose with an input method (for example an accented letter or
 Japanese text) is sent when you commit it. The composition preview is not

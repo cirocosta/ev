@@ -56,7 +56,7 @@ const COMMANDS: [(Command, &str, &str); 18] = [
     (Command::Fold, "/fold", "Fold every turn"),
     (Command::Unfold, "/unfold", "Unfold every turn"),
     (Command::Timeline, "/timeline", "Show or hide the timeline"),
-    (Command::Changes, "/changes", "Show or hide Changes"),
+    (Command::Changes, "/changes", "Open Changes in a tab"),
     (Command::Files, "/files", "Browse the workspace files"),
     (Command::Search, "/search", "Search this chat"),
     (
