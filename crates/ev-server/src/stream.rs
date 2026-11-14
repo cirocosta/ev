@@ -14,8 +14,8 @@ const PING_EVERY: Duration = Duration::from_secs(15);
 /// The heartbeat of one stream: a tick every [`PING_EVERY`], the first
 /// after a wait drawn from the second half of it. Streams that attach in
 /// the same instant, as when their server restarts, would otherwise ping
-/// together for as long as they live. Only the phase is drawn, so a
-/// stream sends as many pings as before and none later than before.
+/// together for as long as they live. Only the phase is drawn: the
+/// period stays, so no gap between pings is longer than it.
 pub(crate) fn heartbeat(jitter: &mut Jitter) -> tokio::time::Interval {
     tokio::time::interval_at(
         tokio::time::Instant::now() + jitter.at_most(PING_EVERY),
