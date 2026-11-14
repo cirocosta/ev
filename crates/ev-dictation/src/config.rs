@@ -69,6 +69,7 @@ fn configure_at(
             ))),
             endpoint: None,
         },
+        ev_provider::dictation::Engine::Apple => Engine::Apple(ev_voice::dictate::Apple::system()),
     };
     Ok(Config {
         input: None,
@@ -111,6 +112,27 @@ mod tests {
             config.engine,
             Engine::Codex { endpoint: None, .. }
         ));
+        assert!(!codex.exists());
+    }
+
+    #[test]
+    fn the_apple_role_selects_the_apple_engine_without_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let codex = root.path().join("absent-codex");
+        let store =
+            ev_provider::config::Store::new(home.clone(), codex.clone(), BTreeMap::default());
+        let (mut config, revision) = store.config().unwrap();
+        config.connections.push(ev_provider::config::Connection {
+            id: "apple".into(),
+            name: "Apple Speech".into(),
+            adapter: "apple".into(),
+            ..Default::default()
+        });
+        config.defaults.dictation.connection = "apple".into();
+        store.save(&revision, config).unwrap();
+        let config = configure_at(home, codex.clone(), BTreeMap::default()).unwrap();
+        assert!(matches!(config.engine, Engine::Apple(_)));
         assert!(!codex.exists());
     }
 

@@ -20,6 +20,9 @@ fn engine(paths: &Paths) -> Result<ev_voice::dictate::Engine> {
             auth: Arc::new(Auth(ev_provider::dictation::Subscription::new(policy))),
             endpoint: None,
         },
+        ev_provider::dictation::Engine::Apple => {
+            ev_voice::dictate::Engine::Apple(ev_voice::dictate::Apple::system())
+        }
     })
 }
 
@@ -75,6 +78,35 @@ mod tests {
         store.save(&revision, config).unwrap();
         let error = engine(&paths).err().expect("disabled role must be refused");
         assert!(error.to_string().contains("disabled"));
+        assert!(!paths.codex.exists());
+    }
+    #[test]
+    fn the_apple_role_selects_the_apple_engine_without_login_files() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            state: root.path().join("state"),
+            config: root.path().join("home"),
+            codex: root.path().join("codex"),
+            path: None,
+        };
+        let store = Store::new(
+            paths.config.clone(),
+            paths.codex.clone(),
+            std::collections::BTreeMap::default(),
+        );
+        let (mut config, revision) = store.config().unwrap();
+        config.connections.push(ev_provider::config::Connection {
+            id: "apple".into(),
+            name: "Apple Speech".into(),
+            adapter: "apple".into(),
+            ..Default::default()
+        });
+        config.defaults.dictation.connection = "apple".into();
+        store.save(&revision, config).unwrap();
+        assert!(matches!(
+            engine(&paths).unwrap(),
+            ev_voice::dictate::Engine::Apple(_)
+        ));
         assert!(!paths.codex.exists());
     }
     #[test]

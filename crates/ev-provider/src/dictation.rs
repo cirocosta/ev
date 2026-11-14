@@ -17,11 +17,14 @@ use std::{
 pub enum Engine {
     /// Codex subscription transcription, signed in with the Codex CLI login.
     Codex,
+    /// On-device Apple speech recognition on macOS; no credentials.
+    Apple,
 }
 impl Engine {
     fn of(adapter: &str) -> Option<Self> {
         match adapter {
             "codex" => Some(Self::Codex),
+            "apple" => Some(Self::Apple),
             _ => None,
         }
     }
@@ -44,7 +47,7 @@ impl Policy {
         let providers = Store::new(home, codex_home, environment);
         let (connection, _) = providers.resolve("dictation")?;
         let engine = Engine::of(&connection.adapter).ok_or_else(|| {
-            Error::Protocol("dictation requires the configured Codex subscription".into())
+            Error::Protocol("dictation requires a codex or apple connection".into())
         })?;
         providers.session_enabled(&connection)?;
         Ok(Self {
@@ -158,6 +161,46 @@ mod tests {
         .unwrap();
         let policy = Policy::new(home, codex.clone(), BTreeMap::new()).unwrap();
         assert_eq!(policy.engine(), Engine::Codex);
+        assert!(!codex.exists());
+    }
+    #[test]
+    fn the_apple_connection_selects_the_apple_engine_without_login_files() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let codex = root.path().join("absent");
+        let store = Store::new(home.clone(), codex.clone(), BTreeMap::new());
+        let (mut config, revision) = store.config().unwrap();
+        config.connections.push(Connection {
+            id: "apple".into(),
+            name: "Apple Speech".into(),
+            adapter: "apple".into(),
+            ..Connection::default()
+        });
+        config.defaults.dictation.connection = "apple".into();
+        let snapshot = store.save(&revision, config).unwrap();
+        let policy = Policy::new(home.clone(), codex.clone(), BTreeMap::new()).unwrap();
+        assert_eq!(policy.engine(), Engine::Apple);
+        policy.check(&AtomicBool::new(false)).unwrap();
+        // the role's checks still apply to an engine without credentials.
+        let (mut config, _) = store.config().unwrap();
+        config.defaults.dictation.enabled = false;
+        store
+            .save(snapshot["revision"].as_str().unwrap(), config)
+            .unwrap();
+        assert!(
+            policy
+                .check(&AtomicBool::new(false))
+                .unwrap_err()
+                .to_string()
+                .contains("disabled")
+        );
+        assert!(
+            Policy::new(home, codex.clone(), BTreeMap::new())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("disabled")
+        );
         assert!(!codex.exists());
     }
     #[test]

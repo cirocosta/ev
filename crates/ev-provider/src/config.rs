@@ -288,6 +288,11 @@ impl Store {
                     "use the external subscription CLI login".into(),
                 ));
             }
+            "key" if conn.adapter == "apple" => {
+                return Err(Error::Credentials(
+                    "Apple speech runs on this Mac and needs no key".into(),
+                ));
+            }
             "key" if key.trim().is_empty() || key.len() > 32 << 10 => {
                 return Err(Error::Credentials(
                     "provide a nonempty API key within the size limit".into(),
@@ -378,6 +383,10 @@ impl Store {
                 "use claude auth status to check the external CLI login".into(),
             ));
         }
+        if c.adapter == "apple" {
+            // on-device speech: macOS permission, checked when dictation starts.
+            return Ok(("local".into(), String::new()));
+        }
         // only a built-in connection reads a key from the environment.
         let variable = match (c.adapter.as_str(), c.id.as_str()) {
             ("router", "ai-model-router") => "AI_MODEL_ROUTER_KEY",
@@ -456,6 +465,7 @@ pub fn capabilities(adapter: &str) -> Vec<&'static str> {
         "claude" => vec!["session"],
         "router" | "openrouter" | "chat" => vec!["session", "text"],
         "typesafe" => vec!["completion-audit"],
+        "apple" => vec!["transcription"],
         _ => vec![],
     }
 }
@@ -463,7 +473,7 @@ pub fn supports(adapter: &str, capability: &str) -> bool {
     capabilities(adapter).contains(&capability)
 }
 pub fn adapters() -> Value {
-    json!([("codex","Codex","subscription"),("claude","Claude Code","cli"),("router","Router","api-key"),("openrouter","OpenRouter","api-key"),("chat","Chat Completions","api-key"),("typesafe","Typesafe","api-key")].map(|(id,name,auth)|json!({"id":id,"name":name,"capabilities":capabilities(id),"auth":auth,"models":[]})))
+    json!([("codex","Codex","subscription"),("claude","Claude Code","cli"),("router","Router","api-key"),("openrouter","OpenRouter","api-key"),("chat","Chat Completions","api-key"),("typesafe","Typesafe","api-key"),("apple","Apple Speech","local")].map(|(id,name,auth)|json!({"id":id,"name":name,"capabilities":capabilities(id),"auth":auth,"models":[]})))
 }
 fn default_models(adapter: &str) -> Vec<String> {
     if adapter == "openrouter" {
@@ -756,6 +766,52 @@ mod tests {
             base_url: url.into(),
             models: vec!["m".into()],
         });
+    }
+    #[test]
+    fn apple_serves_only_dictation_and_reports_local_auth_without_a_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
+        let (mut config, revision) = store.config().unwrap();
+        // the built-in settings do not change: apple is added by choice.
+        assert!(config.connections.iter().all(|c| c.adapter != "apple"));
+        config.connections.push(Connection {
+            id: "apple".into(),
+            name: "Apple Speech".into(),
+            adapter: "apple".into(),
+            ..Connection::default()
+        });
+        config.defaults.dictation.connection = "apple".into();
+        let mut work = config.clone();
+        work.defaults.work.connection = "apple".into();
+        work.defaults.work.model = String::new();
+        assert!(validate(&work).unwrap_err().to_string().contains("work"));
+        let snapshot = store.save(&revision, config).unwrap();
+        let apple = snapshot["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "apple")
+            .unwrap()
+            .clone();
+        assert_eq!(apple["auth_configured"], true);
+        assert_eq!(apple["auth_source"], "local");
+        assert_eq!(apple["capabilities"], json!(["transcription"]));
+        let revision = snapshot["revision"].as_str().unwrap();
+        assert!(
+            store
+                .set_auth(revision, "apple", "key", "secret")
+                .unwrap_err()
+                .to_string()
+                .contains("needs no key")
+        );
+        assert!(!temp.path().join("provider-apple-auth.json").exists());
+        assert!(
+            adapters()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "apple" && a["auth"] == "local")
+        );
     }
     #[test]
     fn absent_settings_use_built_in_defaults_and_ignore_settings_json() {
