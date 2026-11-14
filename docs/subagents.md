@@ -301,7 +301,7 @@ is separate from the permission mode.
 | Value | Effect |
 | --- | --- |
 | `allow` | The call runs. This is the default for all three. |
-| `ask` | The call waits for your approval, even in `full-access` mode. The request shows what would be listed, read, or sent. |
+| `ask` | The call waits for your approval, even in `full-access` mode. The request shows what would be listed, read, or sent. A `read-only` session asks no one, so its call fails instead. |
 | `deny` | The call fails with "cross-session access denied by approvals.sessions.SETTING" |
 
 The server reads the file on each call, so a change applies without a

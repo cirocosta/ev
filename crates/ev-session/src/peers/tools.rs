@@ -10,7 +10,6 @@ use ev_protocol::peer::{
 use ev_tools::ToolResult;
 use ev_tools::sessions::{self as args, Scope, Section};
 use std::fmt::Write as _;
-use std::sync::atomic::Ordering;
 
 /// Bytes of an instructions page.
 const INSTRUCTION_PAGE: usize = 16 << 10;
@@ -183,20 +182,22 @@ impl Session {
         tree
     }
 
-    /// A person's decision that the permission mode cannot replace.
+    /// A person's decision that the permission mode cannot replace. A
+    /// read-only session asks no one, so it is refused instead.
     fn confirm(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<()> {
-        if self.approve_with(call, &ev_tools::cap_at(effect, 8 << 10), true, cancel)? {
-            Ok(())
-        } else if cancel.load(Ordering::Acquire) {
-            Err(SessionError::new(
-                ErrorCode::Cancelled,
-                crate::runtime::INTERRUPTED,
-            ))
-        } else {
-            Err(SessionError::new(
+        match self.approve_with(call, &ev_tools::cap_at(effect, 8 << 10), true, cancel)? {
+            Ok(()) => Ok(()),
+            Err(reason @ crate::runtime::INTERRUPTED) => {
+                Err(SessionError::new(ErrorCode::Cancelled, reason))
+            }
+            Err(reason @ crate::runtime::READ_ONLY) => {
+                Err(SessionError::new(ErrorCode::Forbidden, reason))
+            }
+            // a person's refusal of an effect is worded for ev's own tools.
+            Err(_) => Err(SessionError::new(
                 ErrorCode::Forbidden,
                 "the user did not approve this cross-session access; do not retry it unchanged",
-            ))
+            )),
         }
     }
 
