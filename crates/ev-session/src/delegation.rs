@@ -24,6 +24,12 @@ const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 /// How long a wait holds a turn before it reports that no child finished;
 /// the model may wait again.
 const WAIT_CAP: Duration = Duration::from_secs(60);
+/// How long a stop waits for the child's report before it interrupts. The
+/// request reaches the child at its next step, so the grace covers a model
+/// call in flight and the short one that writes the report; a child deep
+/// in a long command, or one that ignores the request, is not worth
+/// holding the parent's turn for longer.
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(30);
 /// The most of a child's report that its parent stores; a longer one
 /// loses its middle.
 pub(crate) const REPORT_CAP: usize = 64 << 10;
@@ -88,6 +94,14 @@ impl Session {
                 }
             };
             let named = !child.is_empty() || !sessions.is_empty();
+            let now = match request.get("now") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(now)) => *now,
+                Some(_) => return Err(SessionError::invalid("now must be true or false")),
+            };
+            if now && action != "stop" {
+                return Err(SessionError::invalid("now requires action=stop"));
+            }
 
             let limit = match request.get("max_active_subagents") {
                 None => None,
@@ -190,32 +204,138 @@ impl Session {
                 }
             };
             if stop {
-                let machine = lock(&self.inner)
-                    .state
-                    .view
-                    .delegations
-                    .iter()
-                    .find(|d| d.child == child)
-                    .map(|d| d.machine.clone())
-                    .ok_or_else(|| SessionError::invalid(NOT_OWNED))?;
-                if !machine.is_empty() {
-                    self.config
-                        .remote_children
-                        .as_ref()
-                        .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))?
-                        .stop(&remote_handle(&machine, child), cancel)?;
-                    return Ok(delegation_result(child, "interrupted", "stop requested"));
-                }
-                let manager = self.manager()?;
-                let child_session = manager.get(child)?;
-                let info = child_session.info();
-                child_session.interrupt("parent", text(&info, "turn"))?;
-                return Ok(delegation_result(child, "interrupted", "stop requested"));
+                return self.stop_child(child, now, cancel, &Instant::now);
             }
             let awaited = awaited(&lock(&self.inner).state.view.delegations, child, sessions)?;
             Ok(self.wait_for_children(&awaited, cancel))
         })();
         result.unwrap_or_else(ev_tools::ToolResult::failure)
+    }
+    /// Stop the owned `child`. Unless `now`, a child in a turn is first
+    /// asked to end it with a report, and the stop holds the turn for
+    /// that: until `STOP_GRACE` passes on `clock`, or `cancel` is set.
+    /// Then, as with no turn to ask, the child is interrupted.
+    pub(crate) fn stop_child(
+        &self,
+        child: &str,
+        now: bool,
+        cancel: &AtomicBool,
+        clock: &dyn Fn() -> Instant,
+    ) -> Result<ev_tools::ToolResult> {
+        let (place, machine, finished) = {
+            let owner = lock(&self.inner);
+            let delegations = &owner.state.view.delegations;
+            let place = delegations
+                .iter()
+                .position(|d| d.child == child)
+                .ok_or_else(|| SessionError::invalid(NOT_OWNED))?;
+            let delegation = &delegations[place];
+            (place, delegation.machine.clone(), delegation.terminal())
+        };
+        let interrupted = |how: &str, cancel: &AtomicBool| {
+            self.interrupt_child(&machine, child, cancel)?;
+            Ok(delegation_result(child, "interrupted", how))
+        };
+        if now {
+            return interrupted("interrupted at once", cancel);
+        }
+        // a finished child has no turn to ask.
+        let asked = if finished {
+            Ok(false)
+        } else {
+            self.ask_to_stop(&machine, child, cancel)
+        };
+        match asked {
+            Ok(true) => {}
+            Ok(false) => return interrupted("stop requested", cancel),
+            // refused, as by a server that cannot take the request or for
+            // a child another client controls.
+            Err(_) => return interrupted("interrupted at once", cancel),
+        }
+        if let Some(status) = self.stopped_status(place, cancel, clock) {
+            return Ok(delegation_result(
+                child,
+                &status,
+                &format!("its turn ended after the stop request; {DELIVERY}"),
+            ));
+        }
+        // the turn's flag may be set: the interrupt must still be sent.
+        let lasting = self.observer_cancel.flag();
+        if cancel.load(Ordering::Acquire) {
+            return interrupted("interrupted with this turn, before it reported", lasting);
+        }
+        interrupted(
+            &format!(
+                "sent no report within {} s of the stop request; interrupted",
+                STOP_GRACE.as_secs()
+            ),
+            lasting,
+        )
+    }
+    /// Send `child` the stop request, as steering input for the turn it
+    /// runs. False, with nothing sent, when it runs none: the request
+    /// would start one.
+    fn ask_to_stop(&self, machine: &str, child: &str, cancel: &AtomicBool) -> Result<bool> {
+        if !machine.is_empty() {
+            return self
+                .remote_children()?
+                .request_stop(&remote_handle(machine, child), cancel);
+        }
+        let session = self.manager()?.get(child)?;
+        let running = lock(&session.inner).state.turn.is_some();
+        if running {
+            session.submit("parent", stop_request(child))?;
+        }
+        Ok(running)
+    }
+    /// Interrupt the turn `child` runs, as a stop always did, after
+    /// withdrawing a stop request the turn has not read: left queued, it
+    /// would start a turn of its own once this one ends.
+    fn interrupt_child(&self, machine: &str, child: &str, cancel: &AtomicBool) -> Result<()> {
+        if !machine.is_empty() {
+            return self
+                .remote_children()?
+                .stop(&remote_handle(machine, child), cancel);
+        }
+        let session = self.manager()?.get(child)?;
+        // refused when no request was sent, which is as well.
+        let _ = session.discard("parent", &stop_id(child));
+        let info = session.info();
+        session.interrupt("parent", text(&info, "turn"))
+    }
+    fn remote_children(&self) -> Result<&dyn crate::RemoteChildren> {
+        self.config
+            .remote_children
+            .as_deref()
+            .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))
+    }
+    /// Wait for the child at `place` among the delegations, asked to stop,
+    /// to finish: its status then. `None` when `STOP_GRACE` passes on
+    /// `clock` first, or `cancel` is set. Each record wakes the wait, and
+    /// it reads the state again.
+    fn stopped_status(
+        &self,
+        place: usize,
+        cancel: &AtomicBool,
+        clock: &dyn Fn() -> Instant,
+    ) -> Option<String> {
+        let until = clock() + STOP_GRACE;
+        let mut owner = lock(&self.inner);
+        loop {
+            let delegation = owner.state.view.delegations.get(place)?;
+            if delegation.terminal() {
+                return Some(delegation.status.clone());
+            }
+            let remaining = until.saturating_duration_since(clock());
+            if remaining.is_zero() || cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            owner = self
+                .changed
+                .wait_timeout(owner, remaining.min(crate::RECHECK))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
     }
     /// Hold the turn until a child among `awaited`, places among the
     /// delegations, has a result to deliver, or none of them still runs.
@@ -410,7 +530,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop asks an owned child to end its turn with a report, waits up to 30 seconds for it, then interrupts the child; now=true interrupts at once. Its result says which happened. action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
 impl Manager {

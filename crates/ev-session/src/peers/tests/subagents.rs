@@ -8,12 +8,12 @@ fn steer(text: &str) -> Input {
         ..input(text)
     }
 }
-fn child_of(parent: &Session, call: &str) -> String {
+pub(super) fn child_of(parent: &Session, call: &str) -> String {
     ev_protocol::child_id(&id_of(parent), call)
 }
 /// A reply that starts one child per model, each under its model's name
 /// and on its machine.
-fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
+pub(super) fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
     Message {
         role: "assistant".into(),
         tool_calls: models
@@ -27,13 +27,13 @@ fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
         ..Message::default()
     }
 }
-fn hold(script: &Script) {
+pub(super) fn hold(script: &Script) {
     script.release.store(false, Ordering::Release);
 }
-fn release(script: &Script) {
+pub(super) fn release(script: &Script) {
     script.release.store(true, Ordering::Release);
 }
-fn recorded(session: &Session, found: impl Fn(&Value) -> bool) -> Option<usize> {
+pub(super) fn recorded(session: &Session, found: impl Fn(&Value) -> bool) -> Option<usize> {
     session.events().iter().position(found)
 }
 fn finished(child: &str) -> impl Fn(&Value) -> bool {
