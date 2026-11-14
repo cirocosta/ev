@@ -18,6 +18,7 @@ use crate::session::SessionSnap;
 use crate::slot::{Slot, Wakes};
 use crate::tree::Tree;
 
+mod client;
 mod stream;
 
 /// Every case, with its p95 budget in microseconds.
@@ -39,6 +40,8 @@ pub const CASES: &[Case] = &[
     ),
     Case::new("live.directory.cycle", 5000, directory_cycle),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
+    Case::new("live.client.decode_batch", 400, client::decode_batch),
+    Case::new("live.client.listing_50k", 30_000, client::listing_50k),
 ];
 
 fn row(n: u64) -> Row {

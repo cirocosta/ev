@@ -1,0 +1,187 @@
+//! The production source: sessions and the directory of real ev servers,
+//! through `ev-client`.
+//!
+//! Contract: everything runs on the runtime that polls the futures the
+//! [`Source`] methods return. A follow is one async task over a shared
+//! HTTP client (one per machine, so 500 follows are 500 connections and
+//! one client); a machine's listing is one task. Nothing blocks a worker
+//! and no thread belongs to a follow or a machine: the only blocking-pool
+//! work is decoding a replay of more than 256 KiB, and converting a
+//! listing of more than 1,000 sessions, which would stall the other
+//! follows.
+//!
+//! Machines: the local server (the Unix socket) names the others. It is
+//! asked at start, every `discover_interval`, when a machine fails, and
+//! when a follow names a machine that is not known yet. A machine that
+//! discovery stops finding keeps its last listing and is marked lost
+//! (`not found on the tailnet`); once it has stayed missing for
+//! `forget_after` its sessions are dropped (an empty listing) and the
+//! machine is forgotten, so it can come back as a new one. A listing
+//! task asks for its machine's sessions every `list_interval` with the
+//! entity tag, so an unchanged directory costs a `304` and sends nothing.
+//! [`ClientSource::refresh`] lists now, such as after a command.
+//!
+//! Commands: a request is accepted when the server says so; whether it
+//! ran shows in the events of the follow. A refused control claim is
+//! taken and the command sent once more; see `requests`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_client::{Client, Endpoint, Transport};
+use tokio::sync::mpsc::Sender;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use super::{Batch, BoxFuture, Source};
+use crate::directory::{DirectoryUpdate, SessionKey};
+use crate::request::{Command, RequestError};
+
+mod directory;
+mod follow;
+mod registry;
+mod requests;
+
+#[cfg(feature = "perf")]
+pub(crate) use directory::summarize;
+use registry::Registry;
+
+/// How a [`ClientSource`] reaches servers and how often it asks.
+#[derive(Clone, Debug)]
+pub struct ClientConfig {
+    /// The local server; it names the machines of the tailnet.
+    pub local: Endpoint,
+    /// The id sent as `X-Ev-Client`: a `control` frame names it when this
+    /// client controls a session.
+    pub client_id: String,
+    /// How often each machine's sessions are listed.
+    pub list_interval: Duration,
+    /// How often the local server is asked for machines.
+    pub discover_interval: Duration,
+    /// How long a machine discovery does not find is kept, as lost, with
+    /// its last sessions.
+    pub forget_after: Duration,
+}
+
+impl ClientConfig {
+    /// The defaults, for the local server at `ev_client::default_socket()`.
+    pub fn new(client_id: impl Into<String>) -> Self {
+        Self {
+            local: Endpoint::Socket(ev_client::default_socket()),
+            client_id: client_id.into(),
+            list_interval: Duration::from_secs(5),
+            discover_interval: Duration::from_secs(60),
+            forget_after: Duration::from_mins(15),
+        }
+    }
+
+    /// Reaches the local server through the socket at `path`.
+    #[must_use]
+    pub fn socket(mut self, path: impl Into<PathBuf>) -> Self {
+        self.local = Endpoint::Socket(path.into());
+        self
+    }
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self::new(ev_client::new_client_id("ev-desk"))
+    }
+}
+
+struct Inner {
+    config: ClientConfig,
+    local: Client,
+    /// The local server's transport, or why one cannot be made.
+    local_transport: Result<Transport, Arc<str>>,
+    registry: Registry,
+    /// Counts the requests to list now; a listing task waits on it.
+    refresh: watch::Sender<u64>,
+}
+
+/// The source over real ev servers.
+pub struct ClientSource {
+    inner: Arc<Inner>,
+    open_files: Option<u64>,
+}
+
+impl ClientSource {
+    /// A source for `config`. It raises the process's open-file soft limit
+    /// toward the hard one first (see [`ClientSource::open_files`]): each
+    /// follow over the socket is a descriptor. It connects when the hub
+    /// polls its futures, never here.
+    pub fn new(config: ClientConfig) -> Self {
+        let open_files = ev_client::raise_open_files();
+        let local = Client::new(config.local.clone(), config.client_id.clone());
+        let local_transport = local
+            .transport()
+            .map_err(|error| Arc::<str>::from(format!("local ev server: {error}")));
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                local,
+                local_transport,
+                registry: Registry::new(),
+                refresh: watch::channel(0).0,
+            }),
+            open_files,
+        }
+    }
+
+    /// The process's open-file soft limit after `new` raised it.
+    pub fn open_files(&self) -> Option<u64> {
+        self.open_files
+    }
+
+    /// Lists every machine now, instead of at the next interval. It does
+    /// not wait: a machine whose listing has not changed answers `304` and
+    /// sends nothing.
+    pub fn refresh(&self) {
+        self.inner.wake_listings();
+    }
+}
+
+impl Inner {
+    fn wake_listings(&self) {
+        self.refresh.send_modify(|n| *n += 1);
+    }
+
+    fn listing_wake(&self) -> watch::Receiver<u64> {
+        self.refresh.subscribe()
+    }
+}
+
+impl Source for ClientSource {
+    fn follow(
+        &self,
+        session: SessionKey,
+        after: u64,
+        cancel: CancellationToken,
+        out: Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(follow::run(
+            Arc::clone(&self.inner),
+            session,
+            after,
+            cancel,
+            out,
+        ))
+    }
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(requests::run(Arc::clone(&self.inner), session, command))
+    }
+
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(directory::run(Arc::clone(&self.inner), cancel, out))
+    }
+}

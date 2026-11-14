@@ -28,3 +28,5 @@ pub use session::{Controller, Folder, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, Tree};
+
+pub use source::{ClientConfig, ClientSource};

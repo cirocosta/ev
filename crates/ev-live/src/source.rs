@@ -117,3 +117,8 @@ pub trait Source: Send + Sync + 'static {
         out: Sender<DirectoryUpdate>,
     ) -> BoxFuture<'static, ()>;
 }
+
+mod client;
+#[cfg(feature = "perf")]
+pub(crate) use client::summarize;
+pub use client::{ClientConfig, ClientSource};
