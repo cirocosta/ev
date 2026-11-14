@@ -20,6 +20,13 @@
 //! that made unpublished state to the publish that shows it. A keep-alive
 //! changes nothing and starts no clock.
 //!
+//! A snapshot holds what a frame needs, so the UI never reads a
+//! transcript: the pending approval and question, the plan, totals, the
+//! controller, the stream gap, the live activity line, the model and
+//! effort, the parent session, and `reset_epoch`. Each is an `Arc` or a
+//! small `Copy` value that consecutive snapshots share while it does not
+//! change; building a snapshot clones no string.
+//!
 //! A `Reset` (the server no longer has the events after our last
 //! sequence) does not blank the feed: the previous rows stay, with status
 //! `Replaying`, until the replay's first publish that holds events or its
@@ -31,11 +38,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_protocol::{Entry, Event, Item, Streamed, Touched, Transcript};
+use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::directory::SessionKey;
 use crate::pace::Pace;
 use crate::row::{EntryIndex, Row, derive};
 use crate::slot::Slot;
@@ -60,6 +68,28 @@ pub enum Status {
     Missing,
 }
 
+/// What a session has cost and done, for a header: small and `Copy`.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Totals {
+    /// Turns started.
+    pub turns: u32,
+    /// Tokens of the turns that ended.
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// What the turns cost, when the journal records it.
+    pub cost_usd: Option<f64>,
+}
+
+/// Who controls a session: the client that sends its input and decides
+/// its approvals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Controller {
+    /// The client's id, empty when none controls the session.
+    pub client: Arc<str>,
+    /// This client is the controller.
+    pub ours: bool,
+}
+
 /// Everything a frame needs of one session, immutable.
 #[derive(Clone, Debug)]
 pub struct SessionSnap {
@@ -77,11 +107,31 @@ pub struct SessionSnap {
     /// Time from the arrival of the oldest event that made this
     /// snapshot's news to this publish.
     pub lag: Duration,
+    /// The tool call that waits for a decision.
+    pub approval: Option<Arc<Approval>>,
+    /// The questions that wait for an answer, with their options.
+    pub question: Option<Arc<Question>>,
+    /// What the last successful `plan` call wrote.
+    pub plan: Option<Arc<Plan>>,
+    pub totals: Totals,
+    pub controller: Controller,
+    /// A streamed frame was missed: the text stays as it was until the
+    /// message replaces it.
+    pub gap: bool,
+    /// What the server says the session is doing now (a `status` frame).
+    pub activity: Arc<str>,
+    pub model: Arc<str>,
+    pub effort: Arc<str>,
+    /// The session that started this one, for a subagent.
+    pub parent: Option<Arc<SessionKey>>,
+    /// Rises by one on every `Reset`: rows and ids may all be new.
+    pub reset_epoch: u64,
 }
 
 impl SessionSnap {
     /// What `open` returns before the first publish.
     pub fn connecting(id: Arc<str>) -> Self {
+        let empty: Arc<str> = "".into();
         Self {
             id,
             rows: Tree::new(),
@@ -89,9 +139,23 @@ impl SessionSnap {
             closed: false,
             seq: 0,
             running: false,
-            title: "".into(),
+            title: Arc::clone(&empty),
             events: 0,
             lag: Duration::ZERO,
+            approval: None,
+            question: None,
+            plan: None,
+            totals: Totals::default(),
+            controller: Controller {
+                client: Arc::clone(&empty),
+                ours: false,
+            },
+            gap: false,
+            activity: Arc::clone(&empty),
+            model: Arc::clone(&empty),
+            effort: empty,
+            parent: None,
+            reset_epoch: 0,
         }
     }
 }
@@ -128,13 +192,34 @@ pub struct Folder {
     /// A reset happened and its replay has not produced its first
     /// publish: `rows` and `shown` are still the previous session state.
     stale: bool,
-    /// The last snapshot built, what a stale snapshot repeats.
+    /// The last snapshot built, what a stale snapshot repeats and what
+    /// the shared fields of the next one are compared with.
     shown: Option<SessionSnap>,
+    /// The machine of the session, for a parent that names none.
+    machine: Arc<str>,
+    /// This client's id, to tell whether it controls the session.
+    client: Arc<str>,
+    controller: Arc<str>,
+    activity: Arc<str>,
+    reset_epoch: u64,
 }
 
 impl Folder {
     /// A folder of an empty session.
     pub fn new(id: Arc<str>) -> Self {
+        Self::for_session(
+            &SessionKey {
+                machine: "".into(),
+                id,
+            },
+            "".into(),
+        )
+    }
+
+    /// A folder of the session `key` that `client` follows; `client` is
+    /// the id this client sends as `X-Ev-Client`.
+    pub fn for_session(key: &SessionKey, client: Arc<str>) -> Self {
+        let id = Arc::clone(&key.id);
         let mut transcript = Transcript::default();
         transcript.track_changes(true);
         Self {
@@ -152,6 +237,11 @@ impl Folder {
             touched: Vec::new(),
             stale: false,
             shown: None,
+            machine: Arc::clone(&key.machine),
+            client,
+            controller: "".into(),
+            activity: "".into(),
+            reset_epoch: 0,
         }
     }
 
@@ -225,6 +315,9 @@ impl Folder {
         self.seq = 0;
         self.events = 0;
         self.title = None;
+        self.reset_epoch += 1;
+        self.controller = "".into();
+        self.activity = "".into();
         // the previous rows stay until the replay shows something.
         self.stale = true;
         self.pending.urgent = true;
@@ -241,6 +334,20 @@ impl Folder {
                 self.status = Status::Live;
                 self.pending.urgent = true;
                 self.pending.news = true;
+                if let Some(live) = &event.live {
+                    self.set_activity(&live.status.activity);
+                    self.set_controller(&live.controller);
+                }
+            }
+            ev_protocol::TYPE_STATUS => {
+                if let Some(status) = &event.status {
+                    self.set_activity(&status.activity);
+                }
+            }
+            ev_protocol::TYPE_CONTROL => {
+                if let Some(control) = &event.control {
+                    self.set_controller(&control.client);
+                }
             }
             ev_protocol::TYPE_CLOSE if event.persisted() => {
                 // inside a replay the live frame that ends it publishes.
@@ -254,6 +361,39 @@ impl Folder {
             self.events += 1;
             self.pending.news = true;
             drop(self.transcript.fold_owned(event));
+        }
+    }
+
+    fn set_activity(&mut self, text: &str) {
+        if *self.activity != *text {
+            self.activity = text.into();
+            self.pending.news = true;
+        }
+    }
+
+    fn set_controller(&mut self, client: &str) {
+        if *self.controller != *client {
+            self.controller = client.into();
+            self.pending.news = true;
+        }
+    }
+
+    /// The session that started this one, shared with `prev` while equal.
+    fn parent(&self, prev: Option<&Arc<SessionKey>>) -> Option<Arc<SessionKey>> {
+        let parent = self.transcript.state.session.parent.as_ref()?;
+        let machine = if parent.machine.is_empty() {
+            &*self.machine
+        } else {
+            &*parent.machine
+        };
+        match prev {
+            Some(prev) if *prev.machine == *machine && *prev.id == *parent.session => {
+                Some(Arc::clone(prev))
+            }
+            _ => Some(Arc::new(SessionKey {
+                machine: machine.into(),
+                id: parent.session.as_str().into(),
+            })),
         }
     }
 
@@ -275,6 +415,7 @@ impl Folder {
                 .unwrap_or_else(|| SessionSnap::connecting(Arc::clone(&self.id)));
             snap.status = self.status.clone();
             snap.lag = lag;
+            snap.reset_epoch = self.reset_epoch;
             self.pending.news = false;
             return snap;
         }
@@ -301,6 +442,10 @@ impl Folder {
             self.transcript.entries.last(),
             Some(Entry::Turn(turn)) if turn.end.is_none()
         );
+        let prev = self.shown.as_ref();
+        let state = &self.transcript.state;
+        let settings = &state.session.settings;
+        let usage = state.usage;
         let snap = SessionSnap {
             id: Arc::clone(&self.id),
             rows: self.rows.clone(),
@@ -311,9 +456,52 @@ impl Folder {
             title: self.title.clone().unwrap_or_else(|| "".into()),
             events: self.events,
             lag,
+            approval: shared(
+                state.approval.as_ref(),
+                prev.and_then(|p| p.approval.as_ref()),
+            ),
+            question: shared(
+                state.question.as_ref(),
+                prev.and_then(|p| p.question.as_ref()),
+            ),
+            plan: shared(state.plan.as_ref(), prev.and_then(|p| p.plan.as_ref())),
+            totals: Totals {
+                turns: u32::try_from(self.transcript.turn_count()).unwrap_or(u32::MAX),
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cost_usd: (usage.cost_usd > 0.0).then_some(usage.cost_usd),
+            },
+            controller: Controller {
+                client: Arc::clone(&self.controller),
+                ours: !self.client.is_empty() && *self.controller == *self.client,
+            },
+            gap: self.streamed.gap,
+            activity: Arc::clone(&self.activity),
+            model: shared_str(&settings.model, prev.map(|p| &p.model)),
+            effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
+            parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
+            reset_epoch: self.reset_epoch,
         };
         self.shown = Some(snap.clone());
         snap
+    }
+}
+
+/// The `Arc` of `now`: the previous one when it holds an equal value, so
+/// consecutive snapshots share it and nothing is cloned.
+fn shared<T: PartialEq + Clone>(now: Option<&T>, prev: Option<&Arc<T>>) -> Option<Arc<T>> {
+    let now = now?;
+    match prev {
+        Some(prev) if **prev == *now => Some(Arc::clone(prev)),
+        _ => Some(Arc::new(now.clone())),
+    }
+}
+
+/// The same for a string.
+fn shared_str(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
+    match prev {
+        Some(prev) if **prev == *now => Arc::clone(prev),
+        _ => now.into(),
     }
 }
 
@@ -374,14 +562,14 @@ impl Publisher {
 /// The publishing half of a follow: reads batches until the source ends
 /// or `cancel` fires.
 pub async fn follow(
-    id: Arc<str>,
+    folder: Folder,
     mut batches: Receiver<Batch>,
     slot: Slot<SessionSnap>,
     cancel: CancellationToken,
     interval: Duration,
 ) {
     let mut state = Publisher {
-        folder: Folder::new(id),
+        folder,
         slot,
         pace: Pace::new(),
         interval,
