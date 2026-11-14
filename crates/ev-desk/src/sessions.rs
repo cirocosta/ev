@@ -139,6 +139,7 @@ pub fn find<'a>(
 /// The servers `ev-client` finds from the local server's socket.
 pub struct LocalDirectory {
     client: Client,
+    socket: std::path::PathBuf,
 }
 
 impl LocalDirectory {
@@ -146,9 +147,10 @@ impl LocalDirectory {
     pub fn new(socket: std::path::PathBuf) -> Self {
         Self {
             client: Client::new(
-                Endpoint::Socket(socket),
+                Endpoint::Socket(socket.clone()),
                 ev_client::new_client_id("ev-desk"),
             ),
+            socket,
         }
     }
 }
@@ -157,8 +159,12 @@ struct Server(ev_client::Server);
 
 impl Directory for LocalDirectory {
     fn machines(&self) -> Result<Vec<Box<dyn Machine>>, String> {
-        let servers = ev_client::discover(&self.client)
-            .map_err(|error| format!("local ev server: {error}"))?;
+        let servers = ev_client::discover(&self.client).map_err(|error| {
+            format!(
+                "local ev server: cannot reach {}: {error}; start it with `ev serve`",
+                self.socket.display()
+            )
+        })?;
         Ok(servers
             .into_iter()
             .map(|server| Box::new(Server(server)) as Box<dyn Machine>)
