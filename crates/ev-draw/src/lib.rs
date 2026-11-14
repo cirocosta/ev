@@ -1,9 +1,22 @@
 //! Drawing for ev-desk: geometry, color, text, the glyph atlas, display
 //! chunks, frames, and the renderers. See docs/ev-desk/README.md.
 //!
-//! Everything here is platform independent and safe code, except the
-//! macOS-only `metal` module, the one place that allows unsafe code. The
-//! CoreText and Metal backends plug into the `Shaper`, `Blocks`, and `Renderer` traits.
+//! Everything here is platform independent and safe code, except two
+//! macOS-only modules that allow unsafe code, each for one reason:
+//!
+//! - `metal` (the Metal renderer): calls into Metal through `objc2`, whose
+//!   encoder and buffer methods are `unsafe` because Metal checks nothing,
+//!   and raw reads and writes of shared-storage buffers, which the arena
+//!   and the frame ring keep from overlapping with frames in flight.
+//! - `text::coretext` (the CoreText backend): CoreText and CoreGraphics are
+//!   C APIs reached through `objc2`'s bindings (shaping a `CTLine`,
+//!   drawing a glyph into a bitmap context), and the shaper's `Send` and
+//!   `Sync` impls rest on CoreText fonts being immutable.
+//!
+//! Every unsafe block states why it is sound. The workspace lints deny
+//! unsafe code everywhere else, and the headless `NullRenderer` and
+//! `FixedShaper` need none. The CoreText and Metal backends plug into the
+//! `Shaper`, `Blocks`, and `Renderer` traits.
 
 pub mod arena;
 pub mod atlas;
