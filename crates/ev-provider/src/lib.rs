@@ -87,6 +87,12 @@ pub enum Error {
     CompactionUnsupported,
     ContextLimit(String),
     Credentials(String),
+    /// The connection has no API key to send. `variable` names the
+    /// environment variable that also supplies one, when one does.
+    MissingKey {
+        connection: String,
+        variable: &'static str,
+    },
     Protocol(String),
     Transport(String),
     /// No connection formed, so nothing was sent.
@@ -117,6 +123,20 @@ impl fmt::Display for Error {
             | Self::Protocol(s)
             | Self::Transport(s)
             | Self::Connect(s) => f.write_str(s),
+            Self::MissingKey {
+                connection,
+                variable,
+            } => {
+                // the repair, in the words of docs/providers.md.
+                write!(
+                    f,
+                    "connection {connection} has no API key; save one in the viewer's settings or with PUT /v1/providers/{connection}/credentials"
+                )?;
+                if !variable.is_empty() {
+                    write!(f, ", or set {variable} in the server's environment")?;
+                }
+                Ok(())
+            }
             Self::Provider {
                 status,
                 code,
