@@ -3,5 +3,7 @@
 //! draws. See docs/ev-desk/README.md.
 
 pub mod slot;
+pub mod tree;
 
 pub use slot::{Slot, Wakes};
+pub use tree::{Change, Tree};
