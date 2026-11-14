@@ -106,6 +106,15 @@ fn a_stopped_child_ends_its_turn_with_a_report_the_parent_receives() {
     wait(|| request(&child).is_some());
     // the stop waits for the child: it has not answered, nor interrupted.
     assert!(recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_none());
+    // it recorded the request first, which a restart resumes, and changed
+    // no status with it.
+    assert!(recorded(&parent, |e| e["delegation"]["stop"] == true).is_some());
+    assert_eq!(status_of(&parent, &id), "running");
+    {
+        let owner = lock(&parent.inner);
+        let delegation = &owner.state.view.delegations[0];
+        assert!(delegation.stop_requested.is_some());
+    }
     assert_eq!(turn_ends(&child), [""; 0]);
     release(&worker);
     wait(|| recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_some());
@@ -394,6 +403,21 @@ fn a_request_the_child_never_read_is_withdrawn_when_the_grace_passes() {
 
 /// Two servers, and a parent on `near`, idle again, whose child `worker`
 /// on `far` is held in the first model call of its task.
+/// The server `name` of `directory`, which reaches the others through
+/// `machines`.
+fn open_server(
+    directory: &std::path::Path,
+    router: &Arc<Router>,
+    machines: &Arc<Machines>,
+    name: &'static str,
+) -> Manager {
+    let mut config = config(&directory.join(name), router.clone());
+    config.machine = Some(Arc::new(move || name.into()));
+    config.remote_children = Some(machines.clone());
+    let manager = Manager::open(config).unwrap();
+    lock(&machines.0).insert(name.into(), manager.clone());
+    manager
+}
 struct TwoServers {
     directory: PathBuf,
     router: Arc<Router>,
@@ -410,14 +434,8 @@ impl TwoServers {
         let router = Arc::new(Router::default());
         let machines = Arc::new(Machines::default());
         let open = |name: &'static str| {
-            let root = directory.join(name);
-            fs::create_dir(&root).unwrap();
-            let mut config = config(&root, router.clone());
-            config.machine = Some(Arc::new(move || name.into()));
-            config.remote_children = Some(machines.clone());
-            let manager = Manager::open(config).unwrap();
-            lock(&machines.0).insert(name.into(), manager.clone());
-            manager
+            fs::create_dir(directory.join(name)).unwrap();
+            open_server(&directory, &router, &machines, name)
         };
         let (near, far) = (open("near"), open("far"));
         let script = |model: &str| lock(&router.0).entry(model.into()).or_default().clone();
@@ -442,6 +460,45 @@ impl TwoServers {
         wait(|| script("worker").requests().len() == 1);
         idle_after_turns(&parent, 1);
         let child = far.get(&child_of(&parent, "worker")).unwrap();
+        Self {
+            directory,
+            router,
+            machines,
+            near,
+            far,
+            parent,
+            child,
+        }
+    }
+    /// Stop the parent's server and open it again, as a restart does,
+    /// with `edit` applied to each record of the parent's journal between.
+    fn restart_near(self, edit: impl Fn(&mut Value)) -> Self {
+        let Self {
+            directory,
+            router,
+            machines,
+            near,
+            far,
+            parent,
+            child,
+        } = self;
+        let id = id_of(&parent);
+        let path = near.path(&id);
+        near.shutdown().unwrap();
+        // the journal has one writer: the first session lets go of it.
+        drop((parent, near));
+        let lines: Vec<String> = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut record: Value = serde_json::from_str(line).unwrap();
+                edit(&mut record);
+                record.to_string() + "\n"
+            })
+            .collect();
+        fs::write(&path, lines.concat()).unwrap();
+        let near = open_server(&directory, &router, &machines, "near");
+        let parent = near.get(&id).unwrap();
         Self {
             directory,
             router,
@@ -566,5 +623,46 @@ fn now_interrupts_a_remote_child_whatever_the_turn_flag_says() {
         format!("subagent {id}: interrupted at once; status interrupted")
     );
     wait(|| turn_ends(child) == ["interrupted"]);
+    remote.close();
+}
+
+#[test]
+fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
+    let remote = TwoServers::new();
+    let id = id_of(&remote.child);
+    // what a stop does before the request reaches the child, and then the
+    // parent's server goes down, with nothing left to end the grace.
+    let status = status_of(&remote.parent, &id);
+    remote
+        .parent
+        .append(
+            &mut lock(&remote.parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":id,"status":status,"text":"","stop":true}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let turn = lock(&remote.child.inner).state.turn.clone().unwrap();
+    let asked = crate::delegation::stop_request(&id, &turn);
+    remote.child.submit("parent", asked).unwrap();
+    // the grace passed while the server was down.
+    let past = (chrono::Utc::now() - chrono::TimeDelta::minutes(5)).to_rfc3339();
+    let remote = remote.restart_near(|record| {
+        if record["delegation"]["stop"] == true {
+            record["time"] = json!(past);
+        }
+    });
+    let (parent, child) = (&remote.parent, &remote.child);
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    assert_eq!(remote.worker().requests().len(), 1);
+    // the request went with the turn, and starts no other.
+    let withdrawn = recorded(child, |e| {
+        e["discard"]["input"] == request(child).unwrap()["id"]
+    });
+    let ended = recorded(child, |e| text(e, "type") == "turn.end");
+    assert!(withdrawn.is_some_and(|at| Some(at) < ended));
+    assert_eq!(kinds(child, "turn.start").len(), 1);
     remote.close();
 }

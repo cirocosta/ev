@@ -982,6 +982,19 @@ impl crate::RemoteChildren for Machines {
         cancel: &AtomicBool,
     ) -> Result<crate::RemoteHandle> {
         let parent: Parent = serde_json::from_value(description["parent"].clone()).unwrap();
+        // a parent that loads again launches again; as the transport does,
+        // the child and the task it accepted are kept.
+        if self
+            .manager(machine)?
+            .path(text(&description, "id"))
+            .exists()
+        {
+            return Ok(crate::RemoteHandle {
+                machine: machine.into(),
+                session: text(&description, "id").into(),
+                client: "parent".into(),
+            });
+        }
         let parent_session = self.manager(&parent.machine)?.get(&parent.session)?;
         let budget = parent_session.reconciled_subagent_budget(cancel)?;
         assert!(

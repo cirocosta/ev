@@ -1709,6 +1709,12 @@ pub struct DelegationChange {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    /// On an `update`: the parent asked the child to stop now, and holds
+    /// it to a grace from this record's time. The update repeats the
+    /// current status and text, so a reader older than the field folds it
+    /// as no change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stop: bool,
 }
 
 /// The ordered fold of one child launch and its result.
@@ -1726,6 +1732,10 @@ pub struct DelegationState {
     pub text: String,
     pub paused: bool,
     pub delivered: bool,
+    /// When the parent asked the child to stop, which bounds the time it
+    /// may run on after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_requested: Option<Time>,
 }
 // the statuses of a delegation before its child ends, which then takes
 // the status of a turn: TURN_DONE, TURN_FAILED, or TURN_INTERRUPTED.
