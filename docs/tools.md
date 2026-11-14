@@ -156,9 +156,20 @@ reports instead of retrying.
 | With the `claude` adapter, every Claude Code tool but the three reads | `Read`, `Glob`, `Grep` |
 
 No shell command runs, because ev cannot tell a command that only reads
-from one that writes. `plan`, `ask`, `present_plan`, and the Decisions
-tools work as in other modes; they change only the session's journal. A
-plan draft is a file, so a read-only session cannot save one.
+from one that writes. `plan`, `ask`, and `present_plan` work as in other
+modes; they change only the session's journal. A plan draft is a file,
+so a read-only session cannot save one.
+
+Some allowed calls change no file but still reach outside the session.
+They stay allowed because they act only through configuration you
+trusted:
+
+- The Decisions tools send text from the session to the Decisions
+  provider and spend its shared hourly budget.
+- `mcp_search` starts every configured MCP server, or contacts it over
+  HTTP, to list its tools. `mcp_select_tool` does the same for the server
+  it names. A tool selected this way is still refused when called.
+- `subagent` starts a child session, which is read-only too.
 
 The mode is fixed when the session starts. No command changes it,
 `ev ask --id` and `ev resume` keep it, and a fork is read-only too.
