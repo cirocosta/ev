@@ -243,7 +243,8 @@ impl SessionView {
 
     pub fn toggle_activity(&mut self, key: Key, cx: &mut Context<Self>) {
         let collapsed = self.folds.activity_collapsed(key);
-        // a search shows every section open, so a click there only folds.
+        // a search draws every section open, so a click there is no
+        // expansion by hand; it flips the saved choice as before.
         if collapsed && self.folds.compact && self.feed_search.is_none() {
             // opening one by hand ends the mode; the others stay as they show.
             let keys = self.activity_keys();
