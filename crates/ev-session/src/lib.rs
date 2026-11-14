@@ -1202,7 +1202,6 @@ impl Manager {
     /// lock is taken.
     pub fn timing(&self) -> ev_protocol::timing::Timing {
         let mut timing = timing::snapshot();
-        let total = &mut timing.fanout;
         // an id is cloned only for a session that has charged time or
         // published to a subscriber.
         timing.sessions = lock(&self.sessions)
@@ -1210,7 +1209,6 @@ impl Manager {
             .filter_map(|(id, session)| {
                 let turn = session.timing.read();
                 let fanout = session.fanout.read();
-                timing::add(total, &fanout);
                 (turn != ev_protocol::timing::Regimes::default()
                     || fanout != ev_protocol::timing::Fanout::default())
                 .then(|| ev_protocol::timing::SessionTiming {
@@ -1353,9 +1351,10 @@ pub struct Session {
     changed: Condvar,
     /// The turn thread's time by regime, readable without `inner`.
     timing: Arc<timing::Slots>,
-    /// Subscriber counts, readable without `inner`; shared with each
-    /// subscription's stream.
+    /// Subscriber counts, readable without `inner`.
     fanout: Arc<timing::Fanout>,
+    /// Keeps them in the process total; each subscription holds it too.
+    counted: Arc<timing::Counted>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1404,13 +1403,6 @@ fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool, dropped: &mut u6
     timing::bump(&fanout.dropped, 1);
     *dropped += 1;
     true
-}
-impl Drop for Session {
-    fn drop(&mut self) {
-        // a stream may hold the counters a while longer; the total
-        // should not lose them meanwhile.
-        self.fanout.retire();
-    }
 }
 /// A durable record or live frame as subscribers receive it.
 #[derive(Debug, Clone)]
@@ -1472,7 +1464,7 @@ pub struct Subscription {
     passive: bool,
     session: std::sync::Weak<Session>,
     lag: Arc<Lag>,
-    fanout: Arc<timing::Fanout>,
+    counted: Arc<timing::Counted>,
 }
 impl Subscription {
     /// Decode and take the replayed records.
@@ -1501,12 +1493,13 @@ impl Subscription {
     /// Count `depth` frames taken from the queue at once toward the
     /// deepest seen.
     pub fn note_depth(&self, depth: u64) {
-        self.fanout.deepest(depth);
+        self.counted.fanout().deepest(depth);
     }
     /// Count this subscription as a stream attaching again after its
     /// previous one ended.
     pub fn note_reattach(&self) {
-        self.fanout
+        self.counted
+            .fanout()
             .streams
             .reattached
             .fetch_add(1, Ordering::Relaxed);
@@ -1538,6 +1531,7 @@ impl Session {
         journal: Journal,
         environment: Arc<Environment>,
     ) -> Arc<Self> {
+        let fanout = Arc::new(timing::Fanout::default());
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             inner: Mutex::new(Inner {
@@ -1570,7 +1564,8 @@ impl Session {
             }),
             changed: Condvar::new(),
             timing: Arc::default(),
-            fanout: Arc::default(),
+            fanout: fanout.clone(),
+            counted: Arc::new(timing::Counted::new(fanout)),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -1783,7 +1778,7 @@ impl Session {
             passive,
             session: Arc::downgrade(self),
             lag,
-            fanout: self.fanout.clone(),
+            counted: self.counted.clone(),
         })
     }
     pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
