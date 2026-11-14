@@ -14,12 +14,33 @@ pub struct Timing {
     pub turn: Regimes,
     /// The same for each loaded session that has spent any, by id.
     pub sessions: Vec<SessionTiming>,
+    /// Subscriber counts since the server started, all sessions.
+    pub fanout: Fanout,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionTiming {
     pub id: String,
     pub turn: Regimes,
+    pub fanout: Fanout,
+}
+/// What a session's subscribers' queues took and could not take.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fanout {
+    /// Records and frames queued, one for each subscriber that took one.
+    pub sent: u64,
+    /// Transient frames a full queue could not take.
+    pub dropped: u64,
+    /// Subscribers removed because their full queue could not take a
+    /// record or a `live` frame.
+    pub removed: u64,
+    /// Event streams that attached again to a loaded session after their
+    /// subscription ended, within the same response.
+    pub reattached: u64,
+    /// The most frames a subscriber's queue held when its stream took
+    /// one; for the server, the most of any session.
+    pub deepest: u64,
 }
 /// How a turn thread's wall time splits. Work a turn hands to other
 /// threads stays in the regime the turn thread waits in.

@@ -216,6 +216,16 @@ request handlers: that time goes to the regime the turn thread is in
 while it waits. A subagent wait inside a tool call counts as tools. Model
 time includes the hosted Claude Code runtime's run.
 
+The route also counts, per loaded session and in total, what the
+session's subscribers took (see [The life of a
+turn](#the-life-of-a-turn)): `sent`, records and frames queued, one per
+subscriber; `dropped`, transient frames a full queue could not take;
+`removed`, subscribers removed because a full queue could not take a
+record or `live` frame; `reattached`, event streams that attached again
+to a loaded session within their response; and `deepest`, the most
+frames a queue held when its stream took one. The total keeps the counts
+of sessions that have unloaded.
+
 ## The life of a turn
 
 ```mermaid

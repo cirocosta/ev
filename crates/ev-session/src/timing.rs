@@ -3,7 +3,7 @@
 //! including each session's own, read through `GET /v1/server/timing`.
 //! The same route splits each turn thread's time into `Regime`s; the
 //! model regime covers provider calls and the hosted Claude Code
-//! runtime's run.
+//! runtime's run. It also serves each session's subscriber counts.
 //!
 //! A record costs two relaxed atomic adds. A sync adds one clock pair
 //! around the fsync. An uncontended lock reads no clock; only a lock that
@@ -11,7 +11,7 @@
 //! `wait_timeout` does not go through `lock`, and syncs made outside the
 //! journal code, such as blobs and stores, do not pass the journal's
 //! `sync`.
-use ev_protocol::timing::{Histogram as Wire, Regimes, Timing};
+use ev_protocol::timing::{Fanout as FanoutWire, Histogram as Wire, Regimes, Timing};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -191,6 +191,91 @@ impl Drop for Entered {
     }
 }
 
+/// One session's subscriber counts. The session's lock serializes the
+/// writes of `sent`, `dropped` and `removed`, so `bump` adds with a plain
+/// load and store, without a locked instruction; a reader without the
+/// lock still sees each value whole. Stream tasks write `streams` from
+/// their own threads.
+#[repr(align(128))]
+#[derive(Default)]
+pub(crate) struct Fanout {
+    pub(crate) sent: AtomicU64,
+    pub(crate) dropped: AtomicU64,
+    pub(crate) removed: AtomicU64,
+    /// On a line of its own, so a stream's read of `deepest` after each
+    /// frame does not take the line the publisher writes.
+    pub(crate) streams: Streams,
+}
+
+#[repr(align(128))]
+#[derive(Default)]
+pub(crate) struct Streams {
+    pub(crate) reattached: AtomicU64,
+    pub(crate) deepest: AtomicU64,
+}
+
+/// Add `n` to a counter that one thread at a time writes.
+pub(crate) fn bump(counter: &AtomicU64, n: u64) {
+    counter.store(counter.load(Relaxed).wrapping_add(n), Relaxed);
+}
+
+impl Fanout {
+    const fn new() -> Self {
+        Self {
+            sent: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            removed: AtomicU64::new(0),
+            streams: Streams {
+                reattached: AtomicU64::new(0),
+                deepest: AtomicU64::new(0),
+            },
+        }
+    }
+
+    /// Note a queue that held `depth` frames.
+    pub(crate) fn deepest(&self, depth: u64) {
+        // a read of the shared line, and a write only for a new maximum.
+        if depth > self.streams.deepest.load(Relaxed) {
+            self.streams.deepest.fetch_max(depth, Relaxed);
+        }
+    }
+
+    pub(crate) fn read(&self) -> FanoutWire {
+        FanoutWire {
+            sent: self.sent.load(Relaxed),
+            dropped: self.dropped.load(Relaxed),
+            removed: self.removed.load(Relaxed),
+            reattached: self.streams.reattached.load(Relaxed),
+            deepest: self.streams.deepest.load(Relaxed),
+        }
+    }
+}
+
+/// The counts of sessions that have gone. A session adds its own here
+/// when it goes, not as it counts: a shared total written for every frame
+/// would move its cache line between the sessions' threads.
+static GONE: Fanout = Fanout::new();
+
+impl Drop for Fanout {
+    fn drop(&mut self) {
+        let gone = self.read();
+        GONE.sent.fetch_add(gone.sent, Relaxed);
+        GONE.dropped.fetch_add(gone.dropped, Relaxed);
+        GONE.removed.fetch_add(gone.removed, Relaxed);
+        GONE.streams.reattached.fetch_add(gone.reattached, Relaxed);
+        GONE.deepest(gone.deepest);
+    }
+}
+
+/// Add `one` session's counts to `total`.
+pub(crate) fn add(total: &mut FanoutWire, one: &FanoutWire) {
+    total.sent = total.sent.wrapping_add(one.sent);
+    total.dropped = total.dropped.wrapping_add(one.dropped);
+    total.removed = total.removed.wrapping_add(one.removed);
+    total.reattached = total.reattached.wrapping_add(one.reattached);
+    total.deepest = total.deepest.max(one.deepest);
+}
+
 /// The histograms and process totals; the manager adds its sessions.
 pub(crate) fn snapshot() -> Timing {
     Timing {
@@ -198,6 +283,7 @@ pub(crate) fn snapshot() -> Timing {
         lock_wait: LOCK_WAIT.read(),
         turn: TOTAL.read(),
         sessions: Vec::new(),
+        fanout: GONE.read(),
     }
 }
 
