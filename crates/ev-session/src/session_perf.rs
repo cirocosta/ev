@@ -1013,6 +1013,79 @@ fn bench_server_shell_run() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Code-mode programs whose nested calls read a small file, from the
+/// program's start to its value; the outer result is recorded outside
+/// the clock, so each row's counts are per nested call.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_codemode_call() {
+    perf::header("a code-mode program's nested read_file calls, each journaled as it runs");
+    let root = perf::scratch("codemode");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 1);
+    fs::write(
+        root.join("file"),
+        "crates/ev-session/src/lib.rs\n".repeat(32),
+    )
+    .unwrap();
+    open_turn(&session);
+    let tools = session.toolset();
+    let offered = tools.specs();
+    let settings = lock(&session.inner).state.view.session.settings.clone();
+    let cancel = AtomicBool::new(false);
+    let read = r#"(call "read_file" {"path":"file"})"#;
+    let defer = r#"(defer "read_file" {"path":"file"})"#;
+    let cases = [
+        (
+            "read_file, 1 per program",
+            1,
+            format!("(len (list {read}))"),
+        ),
+        (
+            "read_file, 16 per program",
+            16,
+            format!("(len (list {}))", [read; 16].join(" ")),
+        ),
+        (
+            "deferred read_file, 4 at once",
+            4,
+            format!("(len (resolve [{}]))", [defer; 4].join(" ")),
+        ),
+    ];
+    for (case, calls, source) in cases {
+        let mut sample = || {
+            // the model's call is recorded before the program, outside the clock.
+            let outer = ToolCall {
+                id: new_id(),
+                name: ev_tools::codemode::TOOL.into(),
+                arguments: json!({ "source": source }),
+            };
+            session
+                .record(json!({"role":"assistant","tool_calls":[outer]}))
+                .unwrap();
+            let syncs = lock(&session.inner).journal.syncs;
+            let timer = Timer::start();
+            let result = session
+                .program(&tools, &outer, &offered, &settings, &cancel)
+                .unwrap();
+            let sample = timer.stop();
+            assert!(!result.failed, "{}", result.text);
+            // each nested call syncs its admission and its result.
+            assert_eq!(lock(&session.inner).journal.syncs - syncs, 2 * calls);
+            session
+                .record(json!({"role":"tool","tool_call_id":outer.id,"text":result.text}))
+                .unwrap();
+            sample
+        };
+        let samples = perf::repeat(2, 30, Duration::from_secs(2), &mut sample);
+        perf::report("codemode.call", case, calls as u64, 0, &samples);
+    }
+    drop(tools);
+    drop(session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Approve each approval `session` waits for, as a person's client does,
 /// until `done`.
 fn approve_each(session: &Session, done: &AtomicBool) {
