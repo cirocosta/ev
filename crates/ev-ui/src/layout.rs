@@ -15,8 +15,10 @@
 //! - `Fixed(v)`: `v`.
 //! - `Fit { min, max }`: the sum (main axis) or maximum (cross axis) of the
 //!   children's contributions, plus padding and gaps, clamped to
-//!   `min..=max`. A `Fixed` child contributes its size, a `Fit` child its
-//!   intrinsic size, a `Grow` child its `min`, a `Percent` child nothing.
+//!   `min..=max`. A `Fixed` child contributes its size, a `Fit` or `Grow`
+//!   child its intrinsic size (the content, clamped by its limits), a
+//!   `Percent` child nothing. A `Grow` child's `min` is only how far it
+//!   can shrink.
 //! - `Percent(p)`: `p` percent of the parent's content box.
 //! - `Grow { weight, min, max }`: on the main axis, a share of what the
 //!   other children leave, by weight. A share outside `min..=max` is
@@ -104,8 +106,7 @@ impl Kids {
 fn contribution(t: &Table, c: usize, a: usize) -> (f32, f32) {
     match t.style(c).sizing(a) {
         Sizing::Fixed(v) => (v, v),
-        Sizing::Fit { .. } => (t.intrinsic[c][a], t.min[c][a]),
-        Sizing::Grow { min, .. } => (min, min),
+        Sizing::Fit { .. } | Sizing::Grow { .. } => (t.intrinsic[c][a], t.min[c][a]),
         Sizing::Percent(_) => (0.0, 0.0),
     }
 }
@@ -276,12 +277,16 @@ fn shrink(t: &mut Table, i: usize, a: usize, excess: f32) -> f32 {
     total * share
 }
 
-/// Shares `space` among the grow children of `i` by weight. A share
-/// outside a child's limits freezes the child at the limit; the space it
-/// frees or takes goes back to the rest, until no share violates.
+/// Shares `space` among the grow children of `i` by weight, as CSS
+/// flexbox resolves flexible lengths. Each round gives every unfrozen
+/// child its share and clamps it; when the clamps add space (positive
+/// violation) only the children that hit their minimum freeze, when they
+/// take space only those that hit their maximum, and when they cancel
+/// all freeze. The space of frozen children leaves the pool and the
+/// rest share what remains, until none is left unfrozen.
 fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, mut weight: f32) {
     loop {
-        let (mut taken, mut gone, mut froze) = (0.0f32, 0.0f32, false);
+        let (mut violation, mut open) = (0.0f32, false);
         let mut kids = Kids::of(t, i);
         while let Some(c) = kids.advance(t) {
             let Sizing::Grow {
@@ -302,15 +307,44 @@ fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, 
             };
             let v = clamp(share, min, max);
             t.size[c][a] = v;
-            if (v - share).abs() > EPS {
+            violation += v - share;
+            open = true;
+        }
+        if !open {
+            return;
+        }
+        let (mut taken, mut gone) = (0.0f32, 0.0f32);
+        let mut kids = Kids::of(t, i);
+        while let Some(c) = kids.advance(t) {
+            let Sizing::Grow {
+                weight: w,
+                min,
+                max,
+            } = t.style(c).sizing(a)
+            else {
+                continue;
+            };
+            if frozen[c] {
+                continue;
+            }
+            let v = t.size[c][a];
+            let share = if weight > 0.0 {
+                space * w / weight
+            } else {
+                0.0
+            };
+            let freeze = if violation > EPS {
+                v > share && (v - min).abs() <= EPS
+            } else if violation < -EPS {
+                v < share && (v - max).abs() <= EPS
+            } else {
+                true
+            };
+            if freeze {
                 frozen[c] = true;
                 taken += v;
                 gone += w;
-                froze = true;
             }
-        }
-        if !froze {
-            return;
         }
         space = (space - taken).max(0.0);
         weight -= gone;
