@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ev_draw::arena::{Arena, HeapBlocks};
-use ev_draw::atlas::Atlas;
+use ev_draw::atlas::{Atlas, Bitmap, GlyphKey};
 use ev_draw::color::{Paint, Palette, Rgba};
 use ev_draw::frame::Frame;
 use ev_draw::geom::{Point, Rect, Scale, Size};
@@ -227,9 +227,12 @@ impl Rig {
     }
 
     pub fn with(prepare: TextPrepare) -> Self {
+        Self::with_atlas(prepare, Atlas::default())
+    }
+
+    pub fn with_atlas(prepare: TextPrepare, atlas: Atlas) -> Self {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
-        let atlas = Atlas::default();
         Self {
             renderer: NullRenderer::new(arena.clone(), heap, atlas.clone()),
             arena,
@@ -304,4 +307,27 @@ pub fn settle(rig: &mut Rig, surface: &mut TestSurface, pool: &Pool, view: Rect)
         }
     }
     panic!("the surface did not settle");
+}
+
+/// Fills `atlas` with glyphs of a font nothing uses until it starts a new
+/// epoch, which makes every chunk built before stale.
+pub fn bump_epoch(atlas: &Atlas) {
+    let before = atlas.epoch();
+    for glyph in 0..100_000 {
+        let key = GlyphKey {
+            font: FontId(9),
+            glyph,
+            size_q: 120,
+            subpixel: 0,
+        };
+        atlas.glyph(key, &mut |b: &mut Bitmap| {
+            b.width = 16;
+            b.height = 16;
+            b.data.resize(256, 0xFF);
+        });
+        if atlas.epoch() != before {
+            return;
+        }
+    }
+    panic!("the atlas never started a new epoch");
 }
