@@ -9,8 +9,13 @@
 //! - Arena instances live in [`MetalBlocks`] buffers and are never copied;
 //!   the frame writes an index list (instance, slot), the slot table, and
 //!   the transient `mid` and `over` instances.
-//! - The list for `back` and `fore` is rewritten only when
-//!   `Frame::spans_signature` changes. A pure scroll writes the slot table.
+//! - A frame is a list of layers, drawn bottom first; each draws its
+//!   `back` spans, `mid` transients, `fore` spans, then `over` transients
+//!   (empty segments are skipped, so a layer takes at most four draws, and
+//!   more where its spans switch arena blocks). The index list is laid out
+//!   `[L0 back][L0 fore][L1 back][L1 fore]...` and rewritten only when the
+//!   spans or the layer boundaries change (`Frame::spans_signature`, then
+//!   an exact comparison). A pure scroll writes the slot table.
 //! - `render_to` never waits for the GPU. A completion handler on each
 //!   command buffer records the finished serial; the next call hands it to
 //!   `Arena::collect`, and picks per-frame buffers whose last frame is done.
@@ -482,14 +487,13 @@ impl MetalRenderer {
         let list = self.lists.current();
         let list_buffer = list.map(|l| &l.buffer);
         let mut instances = 0;
-        self.draw_spans(&mut draws, list_buffer, &self.lists.back, &mut instances);
-        if !mid.is_empty() {
-            draw_transients(&mut draws, &frame_buffer, &layout, 0, mid.len());
-        }
-        self.draw_spans(&mut draws, list_buffer, &self.lists.fore, &mut instances);
-        if !over.is_empty() {
-            draw_transients(&mut draws, &frame_buffer, &layout, mid.len(), over.len());
-        }
+        self.draw_layers(
+            &mut draws,
+            frame,
+            list_buffer,
+            (&frame_buffer, &layout),
+            &mut instances,
+        );
         encoder.endEncoding();
         let draw_calls = draws.calls;
 
@@ -504,6 +508,30 @@ impl MetalRenderer {
             index_list_reused: reused,
             skipped: false,
         })
+    }
+
+    /// Draws every layer, bottom first: its back spans, mid transients,
+    /// fore spans, over transients. The transients sit in the frame buffer
+    /// in that order.
+    fn draw_layers(
+        &self,
+        draws: &mut Draws<'_>,
+        frame: &Frame,
+        list: Option<&Buffer>,
+        (buffer, layout): (&Buffer, &Layout),
+        instances: &mut u32,
+    ) {
+        let mut next = 0;
+        for (layer, runs) in frame.layers().zip(&self.lists.layers) {
+            let back = &self.lists.runs[runs.back.clone()];
+            self.draw_spans(draws, list, back, instances);
+            let mid = Transients::new(&mut next, layer.mid.len());
+            draw_transients(draws, buffer, layout, &mid);
+            let fore = &self.lists.runs[runs.fore.clone()];
+            self.draw_spans(draws, list, fore, instances);
+            let over = Transients::new(&mut next, layer.over.len());
+            draw_transients(draws, buffer, layout, &over);
+        }
     }
 
     fn draw_spans(
@@ -583,32 +611,45 @@ impl MetalRenderer {
 
 /// Writes the transient entries and instances after the slot table.
 fn fill_transients(buffer: &mut Mapped, layout: &Layout, frame: &Frame) {
-    let (mid, over) = (frame.mid_instances(), frame.over_instances());
-    let count = mid.len() + over.len();
+    let count = frame.mid_instances().len() + frame.over_instances().len();
     if count == 0 {
         return;
     }
-    for (n, (instance, _)) in mid.iter().chain(over).enumerate() {
+    // in draw order: each layer's mid, then its over
+    let ordered = || frame.layers().flat_map(|l| l.mid.iter().chain(l.over));
+    for (n, (instance, _)) in ordered().enumerate() {
         buffer.write(layout.instances + n * size_of::<Instance>(), &[*instance]);
     }
     let pairs = buffer.pairs_mut(layout.index, count);
-    for (n, (pair, (_, slot))) in pairs.iter_mut().zip(mid.iter().chain(over)).enumerate() {
+    for (n, (pair, (_, slot))) in pairs.iter_mut().zip(ordered()).enumerate() {
         *pair = [u32::try_from(n).unwrap_or(u32::MAX), slot.0];
     }
 }
 
-/// Draws `count` transient entries starting at entry `first`.
-fn draw_transients(
-    draws: &mut Draws<'_>,
-    buffer: &Buffer,
-    layout: &Layout,
+/// A run of the frame buffer's transient entries.
+struct Transients {
     first: usize,
     count: usize,
-) {
+}
+
+impl Transients {
+    /// The next `count` entries after `*next`, which moves past them.
+    fn new(next: &mut usize, count: usize) -> Self {
+        let first = *next;
+        *next += count;
+        Self { first, count }
+    }
+}
+
+/// Draws `entries`; nothing for none.
+fn draw_transients(draws: &mut Draws<'_>, buffer: &Buffer, layout: &Layout, entries: &Transients) {
+    if entries.count == 0 {
+        return;
+    }
     draws.bind(0, Source::Frame, buffer, layout.instances);
     draws.bind(1, Source::Frame, buffer, layout.index);
     draws.draw(
-        u32::try_from(first).unwrap_or(u32::MAX),
-        u32::try_from(count).unwrap_or(u32::MAX),
+        u32::try_from(entries.first).unwrap_or(u32::MAX),
+        u32::try_from(entries.count).unwrap_or(u32::MAX),
     );
 }

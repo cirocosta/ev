@@ -163,15 +163,24 @@ Instances name things indirectly, so retained chunks survive change:
 | A palette index | The palette | A theme switch |
 | A draw slot | The frame's slot table: offset, clip, opacity | Scrolling, clipping, fading |
 
-A **frame** is an index list and a slot table. For each chunk in view
-the UI thread appends its instance range and a slot. The order is: all
-`back` ranges, the transient `mid` instances (selection, hover), all
-`fore` ranges, the transient `over` instances (carets, focus rings).
-The renderer draws the whole window in one instanced draw call per layer
-(and per arena block the layer spans); every atlas page is bound at once,
-so paint order stays exact. Nothing is sorted or flattened, and when the same rows stay in
-view, a scroll step writes only the slot table. The scroll offset is
-latched into the slot table just before the frame is committed.
+A **frame** is an ordered list of layers, an index list, and a slot
+table. For each chunk in view the UI thread appends its instance range
+and a slot to the current layer; `Frame::layer` starts a new layer above
+all earlier ones, so a menu, a dialog, or a button can paint over
+content below it. Slots are frame-global. The order is, for each layer
+from the bottom: its `back` ranges, its transient `mid` instances
+(selection, hover), its `fore` ranges, its transient `over` instances
+(carets, focus rings). Rows of one list never overlap, so one layer is
+enough for them; everything in a higher layer is above everything in a
+lower one, whatever its segment, so a focus ring in the feed stays under
+a menu. The renderer draws each layer's non-empty segments in turn, one
+instanced draw call per segment (and per arena block it spans); every
+atlas page is bound at once, so paint order stays exact. Nothing is
+sorted or flattened. The index list is laid out layer by layer and kept
+while the span lists and the layer boundaries are the same, so when the
+same rows stay in view a scroll step writes only the slot table. The
+scroll offset is latched into the slot table just before the frame is
+committed.
 
 **Text** is shaped in two steps on the prepare pool: shaping, which does
 not depend on width and is cached with the row, and line breaking for a

@@ -122,6 +122,8 @@ struct Scene {
     slots: usize,
     /// Chunks the window advances by each frame.
     step: usize,
+    /// Layers the chunks are split over, evenly.
+    layers: usize,
 }
 
 fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: usize) {
@@ -134,7 +136,11 @@ fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: 
         let y = (i % SLOTS) as f32 * 20.0 - (tick % 20) as f32;
         *id = frame.slot(Slot::new(Point::new(x, y), clip, 1.0));
     }
+    let per_layer = scene.in_view / scene.layers;
     for i in 0..scene.in_view {
+        if i > 0 && i % per_layer == 0 && i / per_layer < scene.layers {
+            frame.layer();
+        }
         frame.draw(&chunks[first + i], ids[i % scene.slots]);
     }
     let marker = Instance::quad(Rect::new(0.0, 0.0, 100.0, 20.0), Paint::indexed(3));
@@ -214,6 +220,21 @@ pub fn steady(run: &mut Run) {
             in_view: IN_VIEW,
             slots: SLOTS,
             step: 0,
+            layers: 1,
+        },
+    );
+}
+
+/// The steady scene split over 4 layers: the same instances and index
+/// list reuse, with each layer's draws issued in turn.
+pub fn layers(run: &mut Run) {
+    render_case(
+        run,
+        &Scene {
+            in_view: IN_VIEW,
+            slots: SLOTS,
+            step: 0,
+            layers: 4,
         },
     );
 }
@@ -226,6 +247,7 @@ pub fn scroll(run: &mut Run) {
             in_view: IN_VIEW,
             slots: SLOTS,
             step: 3,
+            layers: 1,
         },
     );
 }
@@ -238,6 +260,7 @@ pub fn full(run: &mut Run) {
             in_view: FULL_IN_VIEW,
             slots: FULL_SLOTS,
             step: 0,
+            layers: 1,
         },
     );
 }

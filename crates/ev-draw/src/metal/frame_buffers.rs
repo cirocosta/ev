@@ -98,11 +98,20 @@ struct List {
     serial: u64,
 }
 
-/// The index list of `back` then `fore` instances, as (instance index in
-/// its block, slot) pairs, kept while the frame's spans signature stays
-/// the same. A rewrite goes to another buffer than the current one, and
-/// only to one whose last frame has completed, so a frame in flight keeps
-/// reading the list it started with.
+/// The runs of one layer's `back` and `fore` segments, as ranges of
+/// `IndexLists::runs`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct LayerRuns {
+    pub back: std::ops::Range<usize>,
+    pub fore: std::ops::Range<usize>,
+}
+
+/// The index list of every layer's `back` then `fore` instances (`[L0
+/// back][L0 fore][L1 back]...`), as (instance index in its block, slot)
+/// pairs, kept while the frame's spans signature, spans and layer
+/// boundaries stay the same. A rewrite goes to another buffer than the
+/// current one, and only to one whose last frame has completed, so a frame
+/// in flight keeps reading the list it started with.
 #[derive(Default)]
 pub(super) struct IndexLists {
     pool: Vec<List>,
@@ -112,16 +121,29 @@ pub(super) struct IndexLists {
     // proof, so a reuse compares these exactly
     built_back: Vec<Span>,
     built_fore: Vec<Span>,
-    pub back: Vec<Run>,
-    pub fore: Vec<Run>,
+    // and how many spans of each kind a layer held
+    built_layers: Vec<[u32; 2]>,
+    /// Every segment's runs, in list order; `layers` says which are whose.
+    pub runs: Vec<Run>,
+    pub layers: Vec<LayerRuns>,
 }
 
+fn layer_counts(layer: crate::frame::Layer<'_>) -> [u32; 2] {
+    [
+        u32::try_from(layer.back.len()).unwrap_or(u32::MAX),
+        u32::try_from(layer.fore.len()).unwrap_or(u32::MAX),
+    ]
+}
+
+/// Appends the runs of one segment; a run never spans two segments, which
+/// the transients of a layer may separate in draw order.
 fn push_runs(runs: &mut Vec<Run>, spans: &[Span], first: &mut u32) {
-    runs.clear();
+    let start = runs.len();
     for span in spans {
         let (block, count) = (span.range.block, span.range.len);
+        let open = runs.len() > start;
         match runs.last_mut() {
-            Some(run) if run.block == block => run.count += count,
+            Some(run) if open && run.block == block => run.count += count,
             _ => runs.push(Run {
                 block,
                 first: *first,
@@ -146,6 +168,11 @@ impl IndexLists {
         if self.signature == Some(signature)
             && self.built_back == frame.back()
             && self.built_fore == frame.fore()
+            && self
+                .built_layers
+                .iter()
+                .copied()
+                .eq(frame.layers().map(layer_counts))
         {
             if let Some(current) = self.current {
                 self.pool[current].serial = serial;
@@ -153,8 +180,20 @@ impl IndexLists {
             return Ok((true, 0));
         }
         let mut first = 0;
-        push_runs(&mut self.back, frame.back(), &mut first);
-        push_runs(&mut self.fore, frame.fore(), &mut first);
+        self.runs.clear();
+        self.layers.clear();
+        self.built_layers.clear();
+        for layer in frame.layers() {
+            let begin = self.runs.len();
+            push_runs(&mut self.runs, layer.back, &mut first);
+            let middle = self.runs.len();
+            push_runs(&mut self.runs, layer.fore, &mut first);
+            self.layers.push(LayerRuns {
+                back: begin..middle,
+                fore: middle..self.runs.len(),
+            });
+            self.built_layers.push(layer_counts(layer));
+        }
         self.signature = Some(signature);
         self.built_back.clear();
         self.built_back.extend_from_slice(frame.back());
@@ -183,7 +222,7 @@ impl IndexLists {
         }
         list.serial = serial;
         let mut pairs = list.mapped.pairs_mut(0, entries).iter_mut();
-        for span in frame.back().iter().chain(frame.fore()) {
+        for span in frame.layers().flat_map(|l| l.back.iter().chain(l.fore)) {
             let slot = span.slot.0;
             let range = span.range;
             // the range goes first: `zip` would drop a pair when it ends
