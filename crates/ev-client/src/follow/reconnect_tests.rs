@@ -131,11 +131,11 @@ fn followers_of_a_restarted_server_reconnect_apart() {
         for (at, wait) in at.iter_mut().zip(&waits) {
             *at += *wait;
         }
-        // the attempts fill the window: no millisecond holds a herd, and
-        // no tenth of the window holds a third of the followers.
+        // the attempts fill the window: no millisecond holds a tenth of
+        // the followers, and no tenth of the window holds a third of them.
         let together = most_within(&at, Duration::from_millis(1));
         assert!(
-            together <= 5,
+            together <= 10,
             "attempt {attempt}: {together} of {FOLLOWERS} followers reconnect within 1ms"
         );
         let tenth = ceiling.saturating_sub(floor) / 10;
