@@ -42,12 +42,8 @@ pub struct Panes {
     pub sidebar_open: bool,
     pub inspector: f32,
     pub inspector_open: bool,
-    /// activity groups start collapsed in every session.
-    pub compact: bool,
-    /// compact mode ended with a manual expansion, not the toggle: open
-    /// sessions keep the groups they show collapsed.
-    #[serde(skip)]
-    pub compact_released: bool,
+    /// whether activity groups start collapsed in every session.
+    pub compact: Compact,
     /// shared: every frame reads the panes through `of` several times.
     #[serde(skip)]
     path: Option<Rc<Path>>,
@@ -60,14 +56,43 @@ impl Default for Panes {
             sidebar_open: true,
             inspector: INSPECTOR,
             inspector_open: true,
-            compact: false,
-            compact_released: false,
+            compact: Compact::Off,
             path: None,
         }
     }
 }
 
 impl Global for Panes {}
+
+/// Compact mode, saved as whether it is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum Compact {
+    #[default]
+    Off,
+    On,
+    /// off by a manual expansion, not the toggle: open sessions keep the
+    /// groups they show collapsed.
+    Released,
+}
+
+impl Compact {
+    pub fn on(self) -> bool {
+        self == Self::On
+    }
+}
+
+impl From<bool> for Compact {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+impl From<Compact> for bool {
+    fn from(compact: Compact) -> Self {
+        compact.on()
+    }
+}
 
 impl Panes {
     /// The record in `$EV_STATE`, or the defaults.
@@ -188,19 +213,13 @@ impl Panes {
 
     /// Turns compact mode on or off with its toggle, and saves it.
     pub fn set_compact(compact: bool, cx: &mut App) {
-        Self::change(cx, |p| {
-            p.compact = compact;
-            p.compact_released = false;
-        });
+        Self::change(cx, |p| p.compact = compact.into());
         Self::save(cx);
     }
 
     /// Ends compact mode for a manual expansion, and saves it off.
     pub fn release_compact(cx: &mut App) {
-        Self::change(cx, |p| {
-            p.compact = false;
-            p.compact_released = true;
-        });
+        Self::change(cx, |p| p.compact = Compact::Released);
         Self::save(cx);
     }
 
@@ -304,7 +323,11 @@ mod tests {
         let path = dir.path().join("view-layout.json");
         std::fs::write(&path, br#"{"sidebar":320,"inspector_open":false}"#).unwrap();
         let load = || -> Panes { crate::record::load(Some(&path)).unwrap() };
-        assert!(!load().compact, "a record from before the mode");
+        assert_eq!(
+            load().compact,
+            Compact::Off,
+            "a record from before the mode"
+        );
         let cx = ev_gui::TestAppContext::single();
         cx.update(|cx| {
             cx.set_global(Panes {
@@ -314,20 +337,17 @@ mod tests {
             Panes::set_compact(true, cx);
         });
         let saved = load();
-        assert!(saved.compact && !saved.compact_released);
+        assert_eq!(saved.compact, Compact::On);
         assert_eq!((saved.sidebar, saved.inspector_open), (320., false));
         cx.update(|cx| {
             Panes::release_compact(cx);
-            assert!(Panes::of(cx).compact_released);
+            assert_eq!(Panes::of(cx).compact, Compact::Released);
         });
         let released = load();
-        assert!(
-            !released.compact && !released.compact_released,
-            "release is not saved"
-        );
+        assert_eq!(released.compact, Compact::Off, "saved as off");
         cx.update(|cx| {
             Panes::set_compact(true, cx);
-            assert!(!Panes::of(cx).compact_released);
+            assert_eq!(Panes::of(cx).compact, Compact::On);
         });
     }
 }
