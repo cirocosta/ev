@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -24,18 +23,14 @@ pub(crate) const LONG_WORKERS: usize = 64;
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;
 
-pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
-    // timed from the request head to the response head: a stream counts
-    // once, when its head is ready.
-    let start = Instant::now();
-    let requests = app.requests;
+/// Answers `request`, with the route that matched it, if one did.
+pub(crate) async fn handle(app: App, request: Request<Body>) -> (Response, Option<&'static Route>) {
     let mut matched = None;
     let response = match execute(app, request, &mut matched).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
     };
-    requests.record(matched, start.elapsed());
-    response
+    (response, matched)
 }
 
 /// Answers `request`, setting `matched` once a route matches it.

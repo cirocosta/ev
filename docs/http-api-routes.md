@@ -70,16 +70,18 @@ order, named by method and the router's pattern, such as
 The last, `other`, holds requests no route matched: an unknown path, a
 wrong method, or a caller refused before routing. Each time starts when
 the server has the request head, before it reads the body, and ends
-when the handler returns the response head, before the server writes
-it; network compression and the socket write are not in it. A stream,
-such as an event follow, counts once, at its head. A request whose
-caller leaves before the handler returns is not counted.
+when the server hands the response head to hyper, its HTTP library,
+which writes it in the same step. On the network listeners that is
+after compression, which can hold the head while it compresses a large
+body or a stream's first frame. The time does not include the write
+system call itself. A stream, such as an event follow, counts once, at
+its head. A request whose caller leaves before then is not counted.
 
 | Metric | Kind | Unit | Meaning |
 | --- | --- | --- | --- |
 | `journal_sync` | histogram | ns | The duration of each journal sync. |
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
-| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: from the server receiving the request head to the response head being ready to write. |
+| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: from the server receiving the request head until it hands the response head, after any compression, to the HTTP writer. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
 | `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |

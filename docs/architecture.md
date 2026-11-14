@@ -217,9 +217,10 @@ session's own; and `requests`, one per route. Each histogram has 24 buckets that
 every bucket but the last, which
 starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
 inside a timed wait, or syncs made outside the journal, such as blobs
-and stores. `handle` in [api.rs](../crates/ev-server/src/api.rs) times
-each HTTP request under its route pattern, from its head to the
-response head; a stream counts once, at its head.
+and stores. `Serve` in [lib.rs](../crates/ev-server/src/lib.rs) times
+each HTTP request under its route pattern, from its head until it
+hands hyper the response head, after any compression; a stream counts
+once, at its head.
 
 The same route splits each turn thread's time into model, tools, a person,
 journal, lock waits and the rest, per loaded session and in total since
