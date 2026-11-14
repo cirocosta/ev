@@ -1,0 +1,14 @@
+aaaaaaaaaaaa  add a settings page
+11 rows · 18 events
+
+-- turn 1
+you: add a settings page
+  tool ask [done]: {"questions":[{"hint":"The app has no front end yet.","options":[{"description":"hooks and a router","title":"React"},{"title":"Vue"}],"question":"Which framewo
+note: question: answered
+ev: Adding a React settings page.
+-- turn 1 ended: done
+-- turn 2
+you: and a profile page
+  tool ask [failed]: {"questions":[{"hint":"The app has no front end yet.","options":[{"description":"hooks and a router","title":"React"},{"title":"Vue"}],"question":"Which framewo
+note: question: answered
+-- turn 2 ended: interrupted

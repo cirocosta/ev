@@ -1,0 +1,16 @@
+0123456789ab  first
+11 rows · 17 events
+
+-- turn 1
+you: first
+  tool shell [done]: make test
+      output: ok
+note: approval: shell approved
+ev: Tests pass.
+-- turn 1 ended: done
+-- turn 2
+you: second
+  tool read_file [done]: /w/a.go
+      output: package a
+ev: Done.
+-- turn 2 ended: done

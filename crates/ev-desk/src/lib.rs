@@ -6,8 +6,10 @@
 //! See `docs/ev-desk/README.md` for where this crate sits.
 
 pub mod cli;
+pub mod dump;
 pub mod instance;
 pub mod log;
 pub mod paths;
 pub mod record;
+pub mod sessions;
 pub mod shortcuts;
