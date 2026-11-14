@@ -314,13 +314,23 @@ far in the running turn). `text` frames then carry `turn`, `offset`, and
 `delta` as the model writes; the finished text arrives as a `message`
 record. A `control` frame names the new controller in `client`. The
 server sends a `ping` frame every 15 seconds; the official client treats
-45 seconds of silence as a lost connection.
+45 seconds of silence as a lost connection. The first `ping` comes 7.5 to
+15 seconds after the stream opens, at a moment the server draws for each
+stream, so streams that open together do not ping together.
 
 To resume, keep the highest `seq` you have processed and reconnect with
 `after` set to it. The stream ends without an error line when the server
 shuts down or the connection drops, so reconnect whenever it ends. If
 `after` is greater than the log's length the server answers `409` with
 code `cursor`; discard what you hold and start again from `after=0`.
+
+Wait before you reconnect, and do not wait a fixed time: when a server
+restarts, every follower loses its stream in the same instant, and
+followers with equal waits all return in the same instant. The official
+clients draw each wait at random: 200 to 400 ms before the first
+reconnect, then twice that range after each failed attempt, up to 2.5 to
+5 seconds. A stream that opens starts the waits again. The first
+connection waits for nothing.
 
 ### Records of a turn
 
@@ -365,7 +375,7 @@ Every record and frame type, with all fields, is defined in
 ### Other streams
 
 Three other NDJSON streams follow the same pattern of a first frame, then
-changes, with a `ping` every 15 seconds:
+changes, with a `ping` every 15 seconds, its first drawn as above:
 
 | Route | First frames | Cursor |
 | --- | --- | --- |

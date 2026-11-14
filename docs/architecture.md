@@ -305,11 +305,15 @@ newline-delimited JSON: first the journal lines after cursor `N`, byte for
 byte as stored, then one `live` frame with the controller, activity, and
 partial text, then each new record as it is published. Live frames
 (`status`, `text`, `live`, `control`, `ping`, `child.activity`) have no
-`seq`, are never stored, and may be missed. A quiet stream carries a
-`ping` every 15 seconds. Each subscriber has a queue of 1024 frames. The
-session drops a subscriber whose queue cannot take a journal record, and
-the stream attaches again from the cursor after the last record it sent,
-so a follower never misses or repeats a record.
+`seq`, are never stored, and may be missed. A stream carries a `ping`
+every 15 seconds, the first after 7.5 to 15 seconds: `heartbeat` draws
+that wait for each stream, so the streams of followers that return
+together to a restarted server do not ping together. The clients spread
+that return too; see [Event streams](http-api.md#event-streams). Each
+subscriber has a queue of 1024 frames. The session drops a subscriber
+whose queue cannot take a journal record, and the stream attaches again
+from the cursor after the last record it sent, so a follower never
+misses or repeats a record.
 [HTTP API](http-api.md) describes the stream from the client's side.
 
 ### Compaction
