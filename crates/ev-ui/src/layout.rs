@@ -58,7 +58,7 @@
 use ev_draw::geom::{Point, Rect, Size};
 
 use crate::id::Id;
-use crate::node::{NONE, Table, flag};
+use crate::node::{NONE, Span, Table, flag};
 use crate::style::{Align, Anchor, Side, Sizing};
 use crate::text_cache::TextCache;
 
@@ -113,8 +113,18 @@ fn contribution(t: &Table, c: usize, a: usize) -> (f32, f32) {
 }
 
 /// Bottom-up: intrinsic and minimum size along axis `a` for every node.
-fn fit(t: &mut Table, a: usize) {
-    for i in (0..t.len()).rev() {
+fn fit(t: &mut Table, spans: &[Span], a: usize) {
+    let (mut i, mut k) = (t.len(), spans.len());
+    while i > 0 {
+        i -= 1;
+        // a copied range already has its results, when they still hold
+        while k > 0 && spans[k - 1].start as usize > i {
+            k -= 1;
+        }
+        if k > 0 && i < spans[k - 1].end as usize && (a == 0 || spans[k - 1].w_same) {
+            i = spans[k - 1].start as usize;
+            continue;
+        }
         let (mut ci, mut cm) = content(t, i, a);
         if t.hot[i].flags & (flag::CLIP | flag::SCROLL) != 0 {
             cm = 0.0;
@@ -175,15 +185,65 @@ fn root_size(t: &Table, i: usize, a: usize, window: f32) -> f32 {
 }
 
 /// Top-down: sizes along axis `a` for every node.
-fn size(t: &mut Table, frozen: &mut [bool], a: usize, window: [f32; 2]) {
-    for i in 0..t.len() {
+fn size(
+    t: &mut Table,
+    spans: &mut [Span],
+    prev: &Table,
+    frozen: &mut [bool],
+    a: usize,
+    window: [f32; 2],
+) {
+    let (mut i, mut k) = (0, 0);
+    while i < t.len() {
+        if k < spans.len() && spans[k].start as usize == i {
+            k += 1;
+            if skip_span(t, prev, &mut spans[k - 1], a, window) {
+                i = spans[k - 1].end as usize;
+                continue;
+            }
+        }
         if t.decl[i].parent == NONE || t.hot[i].flags & flag::FLOAT != 0 {
             t.size[i][a] = root_size(t, i, a, window[a]);
         }
         if t.hot[i].flags & flag::TEXT == 0 && t.hot[i].end as usize > i + 1 {
             place(t, frozen, i, a);
         }
+        i += 1;
     }
+}
+
+/// Takes the sizes of a copied range along axis `a` from the frame it
+/// came from when its roots got the same size as there: everything inside
+/// follows from that and from the content. Along y this also needs the
+/// widths to be the same, since texts wrap by width.
+fn skip_span(t: &mut Table, prev: &Table, s: &mut Span, a: usize, window: [f32; 2]) -> bool {
+    if a == 1 && !s.w_same {
+        return false;
+    }
+    let (start, end, from) = (s.start as usize, s.end as usize, s.from as usize);
+    let mut r = start;
+    while r < end {
+        if t.hot[r].flags & flag::FLOAT != 0 {
+            t.size[r][a] = root_size(t, r, a, window[a]);
+        }
+        if t.size[r][a].to_bits() != prev.xsize[from + (r - start)][a].to_bits() {
+            return false;
+        }
+        r = t.hot[r].end as usize;
+    }
+    for j in 0..end - start {
+        t.size[start + j][a] = prev.xsize[from + j][a];
+    }
+    if a == 0 {
+        s.w_same = true;
+        for j in 0..end - start {
+            t.intrinsic[start + j][1] = prev.intrinsic[from + j][1];
+            t.min[start + j][1] = prev.min[from + j][1];
+        }
+    } else {
+        s.same = true;
+    }
+    true
 }
 
 /// Sizes the children of `i` along axis `a`.
@@ -353,8 +413,16 @@ fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, 
 }
 
 /// Breaks every text at its resolved width and records its height.
-fn wrap(t: &mut Table, texts: &mut TextCache) {
+fn wrap(t: &mut Table, spans: &[Span], texts: &mut TextCache) {
+    let mut k = 0;
     for l in &mut t.labels {
+        while k < spans.len() && spans[k].end <= l.node {
+            k += 1;
+        }
+        // a copied range at the same widths has the heights it had
+        if k < spans.len() && spans[k].start <= l.node && spans[k].w_same {
+            continue;
+        }
         l.h = texts.wrap_to(l.slot, t.size[l.node as usize][0]);
     }
 }
@@ -442,6 +510,7 @@ fn snap(t: &mut Table, scale: f32) {
         (lo, hi - lo)
     };
     for i in 0..t.len() {
+        t.xsize[i] = t.size[i];
         let (x, w) = edges(t.pos[i][0], t.size[i][0]);
         let (y, h) = edges(t.pos[i][1], t.size[i][1]);
         t.pos[i] = [x, y];
@@ -450,6 +519,45 @@ fn snap(t: &mut Table, scale: f32) {
         let (cx, cw) = edges(c.x, c.w);
         let (cy, ch) = edges(c.y, c.h);
         t.clip[i] = Rect::new(cx, cy, cw, ch);
+    }
+}
+
+/// Lists the ranges `Ui::cached` copied, with the axis-0 results they
+/// carry (content only, so they hold whatever the constraints).
+fn copied_ranges(t: &mut Table, prev: &Table, spans: &mut Vec<Span>) {
+    spans.clear();
+    for r in t.cached.iter().filter(|r| r.copied) {
+        let (start, end, from) = (r.start as usize, r.end as usize, r.from as usize);
+        for j in 0..end - start {
+            t.intrinsic[start + j][0] = prev.intrinsic[from + j][0];
+            t.min[start + j][0] = prev.min[from + j][0];
+        }
+        spans.push(Span {
+            start: r.start,
+            end: r.end,
+            from: r.from,
+            w_same: false,
+            same: false,
+        });
+    }
+}
+
+/// A copied range's units keep the paint hash they had when the range
+/// has the same sizes and moved by whole device pixels, if at all: then
+/// every edge inside rounds the same way relative to the range.
+fn keep_hashes(t: &mut Table, spans: &[Span], scale: f32) {
+    let whole = |v: f32| ((v * scale) - (v * scale).round()).abs() < 1e-3;
+    let copied = t.cached.iter().filter(|r| r.copied);
+    for (r, s) in copied.zip(spans) {
+        let moved = [r.exact[0] - r.from_exact[0], r.exact[1] - r.from_exact[1]];
+        if s.same && whole(moved[0]) && whole(moved[1]) {
+            continue;
+        }
+        let first = t.units.partition_point(|u| u.root < r.start);
+        let last = t.units.partition_point(|u| u.root < r.end);
+        for u in &mut t.units[first..last] {
+            u.reuse = NONE;
+        }
     }
 }
 
@@ -543,14 +651,17 @@ pub(crate) fn run(
     table.intrinsic.resize(n, [0.0; 2]);
     table.min.resize(n, [0.0; 2]);
     table.size.resize(n, [0.0; 2]);
+    table.xsize.resize(n, [0.0; 2]);
     table.pos.resize(n, [0.0; 2]);
     table.clip.resize(n, Rect::default());
     frozen.resize(n, false);
-    fit(table, 0);
-    size(table, frozen, 0, window);
-    wrap(table, texts);
-    fit(table, 1);
-    size(table, frozen, 1, window);
+    let mut spans = std::mem::take(&mut table.spans);
+    copied_ranges(table, prev, &mut spans);
+    fit(table, &spans, 0);
+    size(table, &mut spans, prev, frozen, 0, window);
+    wrap(table, &spans, texts);
+    fit(table, &spans, 1);
+    size(table, &mut spans, prev, frozen, 1, window);
     let full = Rect::new(0.0, 0.0, env.window.w, env.window.h);
     table.pos[0] = [0.0, 0.0];
     table.clip[0] = full;
@@ -590,7 +701,12 @@ pub(crate) fn run(
         table.clip[at] = full;
         position_tree(table, at, env.scale);
     }
+    for r in &mut table.cached {
+        r.exact = table.pos[r.start as usize];
+    }
     snap(table, env.scale);
+    keep_hashes(table, &spans, env.scale);
+    table.spans = spans;
     used_prev.get()
 }
 

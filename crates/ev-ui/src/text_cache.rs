@@ -171,23 +171,27 @@ impl TextCache {
             let rev = self.stamp();
             Self::reshape(shaper, &mut self.entries[slot as usize], wrap, rev);
             self.shaped += 1;
-        } else if e.style.paint != style.paint {
-            e.style = *style;
-            let rev = self.stamp();
-            let e = &mut self.entries[slot as usize];
-            // the glyphs do not change: the lines on hand stay valid
-            e.shaped = Arc::new(recolored(shaper, &e.text, &e.shaped, style));
-            e.rev = rev;
-        } else if e.wrap != wrap {
-            // the same glyphs under another line rule
-            e.wrap = wrap;
-            if wrap {
-                // the lines on hand are the natural ones
-                e.key = e.natural;
-            } else {
+        } else {
+            if e.style.paint != style.paint {
+                e.style = *style;
                 let rev = self.stamp();
-                Self::break_lines(&mut self.entries[slot as usize], None, rev);
-                self.wrapped += 1;
+                let e = &mut self.entries[slot as usize];
+                // the glyphs do not change: the lines on hand stay valid
+                e.shaped = Arc::new(recolored(shaper, &e.text, &e.shaped, style));
+                e.rev = rev;
+            }
+            // a color change and a line rule change can come together
+            if self.entries[slot as usize].wrap != wrap {
+                self.entries[slot as usize].wrap = wrap;
+                if wrap {
+                    // the lines on hand are the natural ones
+                    let e = &mut self.entries[slot as usize];
+                    e.key = e.natural;
+                } else {
+                    let rev = self.stamp();
+                    Self::break_lines(&mut self.entries[slot as usize], None, rev);
+                    self.wrapped += 1;
+                }
             }
         }
         let e = &self.entries[slot as usize];
@@ -284,6 +288,15 @@ impl TextCache {
     pub fn parts(&self, slot: u32) -> (&Arc<Shaped>, &Arc<Lines>) {
         let e = &self.entries[slot as usize];
         (&e.shaped, &e.lines)
+    }
+
+    /// Marks an entry as used this frame, for a label that was copied
+    /// rather than declared.
+    pub fn touch(&mut self, slot: u32) {
+        let epoch = self.epoch;
+        if let Some(e) = self.entries.get_mut(slot as usize) {
+            e.seen = epoch;
+        }
     }
 
     /// Drops the entries no label touched this frame.
@@ -559,6 +572,25 @@ mod tests {
         cache.label(&shaper, id, None, text, &bigger, true);
         assert!(calls() > shaped_calls);
         assert_eq!(cache.shaped, 1);
+    }
+
+    #[test]
+    fn a_color_and_a_line_rule_change_together_both_apply() {
+        let mut cache = TextCache::new();
+        let id = Id::new("a");
+        cache.begin();
+        let text = "aaaa bbbb cccc";
+        let slot = cache
+            .label(&FixedShaper, id, None, text, &style(), false)
+            .slot;
+        cache.begin();
+        let red = TextStyle {
+            paint: Paint::indexed(7),
+            ..style()
+        };
+        let sizes = cache.label(&FixedShaper, id, None, text, &red, true);
+        assert!((sizes.min_content - 24.0).abs() < 1e-3, "it wraps now");
+        assert!((cache.wrap_to(slot, 60.0) - 24.0).abs() < 1e-3);
     }
 
     #[test]

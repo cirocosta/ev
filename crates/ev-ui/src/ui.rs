@@ -204,6 +204,31 @@ impl Ui<'_> {
         response
     }
 
+    /// A subtree that is declared again only when `key` changes. When
+    /// `key` equals the one the previous frame had for this `id`, and the
+    /// window and the scale are the same, `children` is not called: the
+    /// nodes it declared are copied from the frame on screen (their ids,
+    /// styles, texts, retained state, layout results and paint hashes
+    /// carry over), which is much cheaper than declaring them. The nodes
+    /// are declared in the current parent like any others; `id` only
+    /// names the subtree and adds no node or scope.
+    ///
+    /// Contract: `key` must change whenever anything `children` reads
+    /// changes (data, theme, anything of the application). The responses
+    /// of widgets inside a skipped closure are not observed in that
+    /// frame, so the owner folds [`Ui::interacted_within`] into the key
+    /// to rebuild the subtree when the user touches it. A cached subtree
+    /// should not depend on the window size except through layout.
+    pub fn cached(&mut self, id: Id, key: u64, children: impl FnOnce(&mut Ui)) {
+        let full = self.core.scoped(id);
+        if self.core.copy_cached(full, key) {
+            return;
+        }
+        let start = self.core.table.len();
+        children(self);
+        self.core.record_cached(full, key, start);
+    }
+
     /// An id namespace, for repeated groups.
     pub fn scope(&mut self, id: Id, children: impl FnOnce(&mut Ui)) {
         let saved = self.core.push_scope(id);
@@ -280,6 +305,11 @@ impl Ui<'_> {
         self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
     }
 
+    /// The node the pointer is over, as of the events since the last frame.
+    pub fn hovered(&self) -> Option<Id> {
+        self.core.inter.hover
+    }
+
     /// The node holding keyboard focus.
     pub fn focused(&self) -> Option<Id> {
         self.core.inter.focus
@@ -350,16 +380,23 @@ impl Ui<'_> {
         self.core.inter.set_payload(payload);
     }
 
-    /// Whether something happened to the node `id` or inside its subtree
-    /// (hover, press, focus, a click) according to the frame on screen.
+    /// Whether something happened to the node `id` or inside its subtree,
+    /// or inside the range of `Ui::cached` under `id` (hover, press,
+    /// focus, a click) according to the frame on screen. It is also true
+    /// for an `id` that frame did not have, since nothing is known then.
     /// A cached subtree is not rebuilt, so its widgets' responses are not
     /// seen: fold this into the cache key to rebuild it when the user
     /// touches it.
     pub fn interacted_within(&self, id: Id) -> bool {
         let id = self.core.scoped(id);
         let t = &self.core.prev;
-        t.find(id)
-            .is_some_and(|i| self.core.inter.touches(t, i..t.end(i)))
+        let range = match t.cached.iter().find(|r| r.id == id) {
+            Some(r) => Some(r.start as usize..r.end as usize),
+            None => t.find(id).map(|i| i..t.end(i)),
+        };
+        // a subtree the frame on screen lacks cannot be told apart from a
+        // touched one: assume the worst, so a key built from this rebuilds
+        range.is_none_or(|r| self.core.inter.touches(t, r))
     }
 
     /// Whether Escape asked to close the modal float `id` since the last

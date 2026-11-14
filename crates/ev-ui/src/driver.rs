@@ -307,6 +307,19 @@ impl<A: App, R: Renderer> Driver<A, R> {
         Geometry::new(&self.core.prev)
     }
 
+    /// Drops every cache the frame pipeline keeps to avoid work: shaped
+    /// text, retained chunks, reused layouts and paint hashes, and the
+    /// copies `Ui::cached` would make. Interaction, retained state and
+    /// the geometry table stay. The next frame is rendered from scratch,
+    /// which makes it the reference for tests that compare what the
+    /// retained path draws with what a rebuild draws.
+    pub fn clear_caches(&mut self) {
+        self.core.texts = crate::text_cache::TextCache::new();
+        self.core.prev.cached.clear();
+        self.painter = Painter::new();
+        self.laid = layout::Laid::default();
+    }
+
     /// The theme.
     pub fn theme(&self) -> &Theme {
         &self.core.theme
