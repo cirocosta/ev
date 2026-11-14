@@ -1,0 +1,19 @@
+[package]
+name = "ev-desk"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "ev's desktop viewer"
+
+[features]
+perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
+
+[dependencies]
+ev-draw.workspace = true
+ev-gauge = { workspace = true, optional = true }
+ev-host.workspace = true
+ev-live.workspace = true
+ev-ui.workspace = true
+
+[lints]
+workspace = true

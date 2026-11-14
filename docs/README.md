@@ -79,6 +79,7 @@ change must follow and the checks to run.
 | --- | --- |
 | [Architecture](architecture.md) | The crate map, the session model, the life of a turn, and recovery. |
 | [Diagrams](diagrams.md) | Which Mermaid and SVG render in a message, and the crates that do it. |
+| [ev-desk architecture](ev-desk/README.md) | The clean-slate viewer that replaces `ev-view` and `ev-gui`: design rules, crates, threads, and perf cases. |
 | [Viewer architecture](ev-view/architecture.md) | How server events reach a row and how requests go back. |
 | [Developing the viewer](ev-view/development.md) | Build, test, measure, package, and sign the viewer. |
 | [Feed showcase](ev-view/showcase.md) | A synthetic feed for styling work, with no server or model. |

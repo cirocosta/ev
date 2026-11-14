@@ -1,0 +1,18 @@
+[package]
+name = "ev-host"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "ev-desk's OS layer: run loop, windows, input, wakes"
+
+[lib]
+doctest = false
+
+[features]
+perf = ["dep:ev-gauge"]
+
+[dependencies]
+ev-gauge = { workspace = true, optional = true }
+
+[lints]
+workspace = true

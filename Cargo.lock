@@ -1733,6 +1733,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-desk"
+version = "0.1.0"
+dependencies = [
+ "ev-draw",
+ "ev-gauge",
+ "ev-host",
+ "ev-live",
+ "ev-ui",
+]
+
+[[package]]
 name = "ev-dictation"
 version = "0.1.0"
 dependencies = [
@@ -1750,6 +1761,17 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "ev-draw"
+version = "0.1.0"
+dependencies = [
+ "ev-gauge",
+]
+
+[[package]]
+name = "ev-gauge"
+version = "0.1.0"
 
 [[package]]
 name = "ev-gui"
@@ -1811,6 +1833,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "ev-host"
+version = "0.1.0"
+dependencies = [
+ "ev-gauge",
+]
+
+[[package]]
+name = "ev-live"
+version = "0.1.0"
+dependencies = [
+ "ev-client",
+ "ev-gauge",
+ "ev-protocol",
 ]
 
 [[package]]
@@ -2006,6 +2044,15 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tempfile",
+]
+
+[[package]]
+name = "ev-ui"
+version = "0.1.0"
+dependencies = [
+ "ev-draw",
+ "ev-gauge",
+ "ev-host",
 ]
 
 [[package]]

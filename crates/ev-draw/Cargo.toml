@@ -1,0 +1,18 @@
+[package]
+name = "ev-draw"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "ev-desk's drawing: text, display chunks, frames, renderers"
+
+[lib]
+doctest = false
+
+[features]
+perf = ["dep:ev-gauge"]
+
+[dependencies]
+ev-gauge = { workspace = true, optional = true }
+
+[lints]
+workspace = true

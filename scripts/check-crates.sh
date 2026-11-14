@@ -21,3 +21,9 @@ check_crate ev-view-terminal view-terminal 'ev-view-terminal|ev-view-ui|ev-merma
 check_crate ev-dictation dictation 'ev-dictation|ev-voice|ev-provider|ev-protocol'
 # the UI framework is a foundation: it depends on no other ev crate.
 check_crate ev-gui gui 'ev-gui.*'
+# ev-desk: the data plane never draws; drawing and the host do not know each other.
+check_crate ev-gauge gauge 'ev-gauge'
+check_crate ev-draw draw 'ev-draw|ev-gauge'
+check_crate ev-host host 'ev-host|ev-gauge'
+check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge'
+check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'

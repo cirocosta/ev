@@ -1,5 +1,6 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
+	desk desk-check desk-test desk-perf desk-perf-baseline \
 	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test dictation-e2e
 
@@ -118,6 +119,28 @@ view-perf:
 view-perf-baseline:
 	cargo build --release -p ev-view --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
+
+# ev-desk replaces the viewer crates; see docs/ev-desk/README.md.
+DESK_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge
+DESK_PACKAGES := $(addprefix -p ,$(DESK_CRATES))
+
+desk:
+	cargo build --release -p ev-desk
+
+desk-check:
+	cargo fmt --check $(DESK_PACKAGES)
+	cargo clippy $(DESK_PACKAGES) --all-targets --all-features -- -D warnings
+
+desk-test:
+	cargo test $(DESK_PACKAGES)
+
+desk-perf:
+	cargo build --release -p ev-desk --features perf
+	"$(CARGO_TARGET_DIR)/release/ev-desk" perf
+
+desk-perf-baseline:
+	cargo build --release -p ev-desk --features perf
+	"$(CARGO_TARGET_DIR)/release/ev-desk" perf --write-baseline
 
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.

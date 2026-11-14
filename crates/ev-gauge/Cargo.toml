@@ -1,0 +1,12 @@
+[package]
+name = "ev-gauge"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "ev-desk's measurement harness: perf cases, counters, baselines"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

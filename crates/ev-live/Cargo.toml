@@ -1,0 +1,20 @@
+[package]
+name = "ev-live"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "ev-desk's data plane: follows, folds, rows, snapshots"
+
+[lib]
+doctest = false
+
+[features]
+perf = ["dep:ev-gauge"]
+
+[dependencies]
+ev-client.workspace = true
+ev-gauge = { workspace = true, optional = true }
+ev-protocol.workspace = true
+
+[lints]
+workspace = true
