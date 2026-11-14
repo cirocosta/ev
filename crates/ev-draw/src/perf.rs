@@ -33,6 +33,7 @@ pub const CASES: &[Case] = &[
     Case::new("draw.text.shape", 500, text_shape),
     Case::new("draw.text.wrap", 100, text_wrap),
     Case::new("draw.atlas.hit", 20, atlas_hit),
+    Case::new("draw.atlas.hit_mt", 400, atlas_hit_mt),
     Case::new("draw.arena.churn", 5, arena_churn),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady),
@@ -283,6 +284,64 @@ fn atlas_hit(run: &mut Run) {
             std::hint::black_box(sum)
         });
     }
+}
+
+/// 1,000 hits on the sample thread while 8 other threads hit the same
+/// atlas as fast as they can: what shared cache lines between the shards
+/// cost.
+fn atlas_hit_mt(run: &mut Run) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const THREADS: usize = 8;
+    let atlas = Atlas::default();
+    let keys: Arc<Vec<GlyphKey>> = Arc::new(
+        (0..1000u32)
+            .map(|i| GlyphKey {
+                font: FontId(0),
+                glyph: 0x21 + i % 250,
+                size_q: 40 + u16::try_from(i / 250).unwrap_or(0) * 8,
+                subpixel: u8::try_from(i % 4).unwrap_or(0),
+            })
+            .collect(),
+    );
+    let mut rasterize = |bitmap: &mut crate::atlas::Bitmap| {
+        crate::text::Shaper::rasterize(&FixedShaper, keys[0], bitmap);
+    };
+    for key in keys.iter() {
+        atlas.glyph(*key, &mut rasterize);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let workers: Vec<_> = (0..THREADS)
+        .map(|t| {
+            let (atlas, keys, stop) = (atlas.clone(), Arc::clone(&keys), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut sum = 0u32;
+                let mut at = t * 97;
+                while !stop.load(Ordering::Relaxed) {
+                    for _ in 0..256 {
+                        at = (at + 1) % keys.len();
+                        let slot = atlas.glyph(keys[at], &mut |_| unreachable!("a hit"));
+                        sum = sum.wrapping_add(slot.0);
+                    }
+                }
+                sum
+            })
+        })
+        .collect();
+    for _ in 0..300 {
+        run.sample(|| {
+            let mut sum = 0u32;
+            for key in keys.iter() {
+                sum = sum.wrapping_add(atlas.glyph(*key, &mut rasterize).0);
+            }
+            std::hint::black_box(sum)
+        });
+    }
+    stop.store(true, Ordering::Relaxed);
+    for worker in workers {
+        std::hint::black_box(worker.join().ok());
+    }
+    run.note("threads", THREADS as f64);
 }
 
 /// Blocks that keep nothing, so a fixture can hold 100,000 chunks of

@@ -8,7 +8,8 @@
 //!
 //! Locking, so that nothing waits behind a rasterization:
 //!
-//! - the key map is split in 16 shards, each a read-mostly lock. A hit takes
+//! - the key map is split in 16 shards, each a read-mostly lock padded to
+//!   128 bytes so that shards never share a cache line. A hit takes
 //!   one shard's read lock for a lookup and nothing else.
 //! - a miss inserts an empty once-cell under the shard's write lock, drops
 //!   the lock, and rasterizes inside the cell. Threads that ask for the same
@@ -162,7 +163,11 @@ struct Resolved {
     entry: SlotEntry,
 }
 
-type Shard = RwLock<FxHashMap<GlyphKey, Arc<OnceLock<Resolved>>>>;
+/// One shard of the key map, padded to 128 bytes (a cache line pair on
+/// Apple silicon) so that threads hitting different shards do not
+/// contend on a shared line.
+#[repr(align(128))]
+struct Shard(RwLock<FxHashMap<GlyphKey, Arc<OnceLock<Resolved>>>>);
 
 struct Shelf {
     y: u32,
@@ -236,7 +241,7 @@ impl Atlas {
         Self {
             inner: Arc::new(Inner {
                 page_size,
-                shards: std::array::from_fn(|_| RwLock::new(FxHashMap::default())),
+                shards: std::array::from_fn(|_| Shard(RwLock::new(FxHashMap::default()))),
                 core: Mutex::new(Core::default()),
                 pool: Mutex::new(Vec::new()),
                 misses: AtomicU64::new(0),
@@ -260,7 +265,7 @@ impl Atlas {
     ) -> (GlyphSlot, SlotEntry) {
         let shard = &self.inner.shards[shard_of(&key)];
         let pending = {
-            let map = shard.read();
+            let map = shard.0.read();
             match map.get(&key) {
                 Some(cell) => match cell.get() {
                     Some(r) => return (r.slot, r.entry),
@@ -270,7 +275,7 @@ impl Atlas {
             }
         };
         let cell = pending.unwrap_or_else(|| {
-            let mut map = shard.write();
+            let mut map = shard.0.write();
             Arc::clone(map.entry(key).or_default())
         });
         let r = cell.get_or_init(|| self.inner.produce(rasterize));
@@ -566,6 +571,15 @@ mod tests {
             b.top = i16::try_from(h).unwrap_or(0);
             b.data.resize(usize::from(w) * usize::from(h), 255);
         }
+    }
+
+    #[test]
+    fn shards_do_not_share_cache_lines() {
+        assert_eq!(align_of::<Shard>(), 128);
+        assert_eq!(size_of::<Shard>() % 128, 0);
+        let atlas = Atlas::new(64);
+        let at = |i: usize| &raw const atlas.inner.shards[i] as usize;
+        assert!(at(1) - at(0) >= 128);
     }
 
     #[test]
