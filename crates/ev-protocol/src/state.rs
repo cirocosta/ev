@@ -55,7 +55,10 @@ pub struct State {
     /// The question that waits for an answer.
     pub question: Option<Question>,
     pub closed: bool,
+    /// The sum of the turns that ended.
     pub usage: Usage,
+    /// What the companion's calls used, which `usage` leaves out.
+    pub companion_usage: crate::CompanionUsage,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Plan>,
     /// Accepted companion publications own generated sidebar state.
@@ -332,6 +335,9 @@ impl State {
         }
         label.through = observation.through;
         self.label = Some(label);
+        if let Some(call) = &observation.call {
+            self.companion_usage.add(call);
+        }
         self.observation = Some(observation.clone());
         self.observation_seen
             .insert(observation.exchange.clone(), observation.clone());
