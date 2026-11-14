@@ -144,10 +144,27 @@ fn grow_clamps_redistribute_the_space() {
             ui.container(C, &grow(120.0, f32::INFINITY), |_| {});
         });
     });
-    // shares of 100 each: A is capped at 50, C needs 120, B gets the rest
+    // shares of 100 each: A is capped at 50 and freezes; the other two
+    // share the 250 left, 125 each, which satisfies C's minimum of 120
     assert_rect(&rig, A, [0.0, 0.0, 50.0, 10.0]);
-    assert_rect(&rig, B, [50.0, 0.0, 130.0, 10.0]);
-    assert_rect(&rig, C, [180.0, 0.0, 120.0, 10.0]);
+    assert_rect(&rig, B, [50.0, 0.0, 125.0, 10.0]);
+    assert_rect(&rig, C, [175.0, 0.0, 125.0, 10.0]);
+}
+
+#[test]
+fn a_cap_and_a_floor_do_not_freeze_in_the_same_round() {
+    let row =
+        |min: f32, max: f32| Style::row().size(Sizing::grow_between(min, max), Sizing::Fixed(10.0));
+    let rig = rig(move |ui| {
+        ui.container(BOX, &fixed(100.0, 10.0), |ui| {
+            ui.container(A, &row(0.0, 10.0), |_| {});
+            ui.container(B, &row(60.0, f32::INFINITY), |_| {});
+        });
+    });
+    // 50 each: A is over its cap by 40, B under its floor by 10. The caps
+    // freeze first, which hands A's unused 40 to B: 10 and 90, no gap
+    assert_rect(&rig, A, [0.0, 0.0, 10.0, 10.0]);
+    assert_rect(&rig, B, [10.0, 0.0, 90.0, 10.0]);
 }
 
 #[test]
@@ -626,4 +643,45 @@ fn positions_round_to_device_pixels() {
     // at 1.5, 33.5 * 1.5 = 50.25 -> 50 device pixels = 33.333... logical
     let at15 = Rig::new(400.0, 300.0, 1.5, build);
     assert_rect(&at15, A, [50.0 / 1.5, 31.0 / 1.5, 33.0, 10.0]);
+}
+
+#[test]
+fn a_grow_child_counts_its_content_in_a_fit_parent() {
+    // the usual menu: a float that fits its items, items that grow
+    let item = |ui: &mut Ui, id: Id, label: &str| {
+        let style = Style::row().size(Sizing::GROW, Sizing::FIT);
+        ui.container(id, &style, |ui| {
+            ui.label(Id::new("l"), label, &text(), false)
+        });
+    };
+    let rig = rig(move |ui| {
+        ui.floating(
+            BOX,
+            Anchor::Point(Point::new(0.0, 0.0)),
+            &Style::column().pad(4.0),
+            |ui| {
+                item(ui, A, "hello");
+                item(ui, B, "hi");
+            },
+        );
+    });
+    // the text is 6 per character: the widest item is 30, plus padding
+    assert_rect(&rig, BOX, [0.0, 0.0, 38.0, 32.0]);
+    assert_rect(&rig, A, [4.0, 4.0, 30.0, 12.0]);
+    assert_rect(&rig, B, [4.0, 16.0, 30.0, 12.0]);
+
+    // a Grow child with a limit still counts its clamped content
+    let rig = rig2(|ui| {
+        let style = Style::row().size(Sizing::grow_between(0.0, 20.0), Sizing::FIT);
+        ui.container(BOX, &Style::row(), |ui| {
+            ui.container(A, &style, |ui| {
+                ui.label(Id::new("l"), "hello", &text(), false);
+            });
+        });
+    });
+    assert_rect(&rig, BOX, [0.0, 0.0, 20.0, 12.0]);
+}
+
+fn rig2(build: impl FnMut(&mut Ui) + 'static) -> Rig {
+    rig(build)
 }
