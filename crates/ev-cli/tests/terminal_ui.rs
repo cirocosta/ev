@@ -704,3 +704,80 @@ finally:
     server.server_close()
     thread.join(timeout=5)
 "#;
+
+/// q and Ctrl-C end `ev top` while its timing request gets no answer:
+/// the keys must not wait behind the request, whose read waits 30 s.
+#[test]
+fn top_quits_while_a_reading_is_held() {
+    for key in ["q", "ctrl-c"] {
+        pty_script(TOP_HELD, &[key, &ev_protocol::API.to_string()]);
+    }
+}
+
+const TOP_HELD: &str = r"
+import fcntl, os, pty, select, socket, struct, subprocess, sys, termios, threading, time
+binary, root, key, api = sys.argv[1:]
+os.makedirs(root+'/state')
+os.makedirs(root+'/home', mode=0o700)
+private_json('settings.json', {'tailscale': False})
+# the build of this ev, or it would replace the server with its own.
+build = subprocess.run([binary, 'version'], capture_output=True, text=True, check=True).stdout.split()[1]
+info = json.dumps({'api': int(api), 'build': build}).encode()
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(root+'/state/ev.sock')
+listener.listen(8)
+held, kept = threading.Event(), []
+def serve():
+    readings = 0
+    while True:
+        connection, _ = listener.accept()
+        head = b''
+        while b'\r\n\r\n' not in head:
+            data = connection.recv(65536)
+            if not data: break
+            head += data
+        if head.startswith(b'GET /v1/server/timing '):
+            readings += 1
+            if readings > 1:
+                # the second reading gets no answer while ev top runs.
+                kept.append(connection)
+                held.set()
+                continue
+            body = b'{}'
+        else:
+            body = info
+        connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' % (len(body), body))
+        connection.close()
+threading.Thread(target=serve, daemon=True).start()
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
+before = termios.tcgetattr(slave)
+env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex', TERM='xterm-256color')
+process = subprocess.Popen([binary, 'top', '--interval', '0.1'], cwd=root, env=env,
+    stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+raw = bytearray()
+def drain(seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and process.poll() is None:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try: raw.extend(os.read(master, 65536))
+            except OSError: break
+try:
+    deadline = time.monotonic() + 15
+    while not held.is_set():
+        assert time.monotonic() < deadline and process.poll() is None, ('no held reading', bytes(raw))
+        drain(0.05)
+    os.write(master, b'q' if key == 'q' else b'\x03')
+    deadline = time.monotonic() + 3
+    while process.poll() is None and time.monotonic() < deadline:
+        drain(0.05)
+    assert process.poll() == 0, (key, process.poll(), bytes(raw))
+    drain(0.2)
+    assert b'\x1b[?1049l' in raw, ('the alternate screen was left', bytes(raw))
+    after = termios.tcgetattr(slave)
+    assert after[3] & termios.ICANON and after[3] & termios.ECHO, ('the terminal was restored', after)
+finally:
+    process.kill()
+    process.wait()
+";
