@@ -286,6 +286,8 @@ pub struct Event {
     pub control: Option<Control>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_activity: Option<Box<ChildActivity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ping: Option<Box<Ping>>,
 }
 
 /// A child tool's bounded completion summary. This frame carries no durable
@@ -300,6 +302,31 @@ pub struct ChildActivity {
     pub hint: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+}
+
+/// Why a stream attaches again, on the `ping` it sends before that
+/// attach's replay; a plain keep-alive has none. A client that skips it
+/// still receives every record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ping {
+    pub reason: AttachReason,
+    /// Transient frames the subscriber's queue could not take before.
+    pub missed: u64,
+}
+
+/// Why a stream attaches again; reasons from newer servers read as
+/// `Other`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachReason {
+    #[default]
+    None,
+    /// The subscriber's queue was full when a record or `live` frame was
+    /// due, so the session removed it.
+    Slow,
+    #[serde(other)]
+    Other,
 }
 
 // every decoded event moves this much, and a replay keeps one per event.
@@ -2381,6 +2408,28 @@ mod tests {
         ] {
             serde_json::from_str::<Event>(line).expect(line);
         }
+    }
+
+    #[test]
+    fn a_ping_may_say_why_its_stream_attaches_again() {
+        let ping = |raw: &str| serde_json::from_str::<Event>(raw).unwrap().ping;
+        let slow = ping(
+            r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"reason":"slow","missed":2}}"#,
+        );
+        assert_eq!(
+            slow.as_deref(),
+            Some(&Ping {
+                reason: AttachReason::Slow,
+                missed: 2,
+            })
+        );
+        let newer =
+            ping(r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"reason":"moved"}}"#);
+        assert_eq!(newer.unwrap().reason, AttachReason::Other);
+        assert_eq!(
+            ping(r#"{"time":"2026-11-13T10:00:00Z","type":"ping"}"#),
+            None
+        );
     }
 
     #[test]

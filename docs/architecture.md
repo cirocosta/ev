@@ -320,10 +320,17 @@ every 15 seconds, the first after 7.5 to 15 seconds: `heartbeat` draws
 that wait for each stream, so the streams of followers that return
 together to a restarted server do not ping together. The clients spread
 that return too; see [Event streams](http-api.md#event-streams). Each
-subscriber has a queue of 1024 frames. The session drops a subscriber
-whose queue cannot take a journal record, and the stream attaches again
-from the cursor after the last record it sent, so a follower never
-misses or repeats a record.
+subscriber has a queue of 1024 frames. A full queue drops transient
+frames. The session removes a subscriber whose queue cannot take a
+journal record or a `live` frame, and the stream attaches again from the
+cursor after the last record it sent, so a follower never misses or
+repeats a record. Before that attach the stream sends a `ping` that
+names the reason, `slow`, and the transient frames missed: a plain
+keep-alive to clients that predate it. `publish` in
+[lib.rs](../crates/ev-session/src/lib.rs) counts frames sent and dropped
+and subscribers removed as it queues, under the session lock it already
+holds; the stream counts the depth it finds and each attach again.
+`GET /v1/server/timing` serves the counts.
 [HTTP API](http-api.md) describes the stream from the client's side.
 
 ### Compaction

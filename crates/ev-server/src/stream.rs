@@ -182,6 +182,18 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                     }
                 },
             }
+            // a subscriber removed for a full queue has forwarded what the
+            // queue held; it learns why before the next attach's replay.
+            if let ev_session::Attached::Live(subscription) = &attached
+                && let Some(missed) = subscription.behind()
+            {
+                let Ok(bytes) = line(&slow(missed)) else {
+                    return;
+                };
+                if !send(&sender, bytes).await {
+                    return;
+                }
+            }
             drop(attached);
             // a subscription that ended at once, as while the session
             // stops, waits a moment before attaching again.
@@ -205,6 +217,14 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
     let mut response = ndjson(receiver);
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
+}
+/// The `ping` that tells a stream's client the session removed its
+/// subscriber for a full queue, after `missed` transient frames. Clients
+/// that know no reason in a ping take it as a keep-alive.
+fn slow(missed: u64) -> Value {
+    let mut ping = crate::ping();
+    ping["ping"] = json!({"reason":"slow","missed":missed});
+    ping
 }
 /// Send journaled `replay` pieces as they are, then the `live` frame.
 async fn send_replay(

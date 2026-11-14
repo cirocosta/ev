@@ -215,6 +215,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         live: None,
         control: None,
         child_activity: None,
+        ping: None,
     }
 }
 
