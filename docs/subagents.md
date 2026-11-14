@@ -121,6 +121,7 @@ are mutually exclusive, as are `task` and `sessions`.
 | `cwd` | Working directory of the new child |
 | `provider`, `model`, `effort` | Model settings of the new child |
 | `max_active_subagents` | Change the tree's limit, with a new task only |
+| `owns`, `excludes` | With a new task: what the child must answer, and what it must leave alone; see [Give a task a scope](#give-a-task-a-scope) |
 
 A wait covers the children that `session` and `sessions` name together.
 A call with no `task`, no `action`, and neither of them waits on every
@@ -146,6 +147,44 @@ start children that run in parallel.
 Wait, stop, and results belong to the session that started the child.
 Another session, including a grandparent, gets "session is not an owned
 delegation".
+
+### Give a task a scope
+
+A new task can name the questions or deliverables the child owns, in
+`owns`, and what it must leave alone, in `excludes`. Each is a list of at
+most 16 items; an item is one line of 1 to 200 bytes, trimmed. Any other
+call that names either list fails. The server adds the lists to the end
+of the task text in a fixed form:
+
+```text
+TASK
+
+You own these items: answer each one, or say why not.
+- question A
+- question B
+Leave these alone:
+- question E
+Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.
+```
+
+The parent's journal records this text as the task, so a child on this
+machine and one on another receive the same bytes. A task without either
+list reaches the child unchanged.
+
+The server does not parse the report. When the child's result arrives,
+the model's copy of it ends with one more line if the stored report does
+not contain the exact text of an owned item:
+
+```text
+[owned items the report does not mention: "question A"]
+```
+
+The check is a case-sensitive substring match, nothing more. A short
+item such as `A` occurs in almost any report, so give each item a
+distinct phrase. A mention does not prove an answer, and an item that
+occurs only in the middle of a report over 64 KiB, which the parent
+stores without its middle, counts as missing. The journal's delivery
+stays as before, without the line, so a client of any version folds it.
 
 ### Stop a child
 
