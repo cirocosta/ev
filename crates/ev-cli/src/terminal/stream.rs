@@ -174,7 +174,6 @@ fn send(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::time::Duration;
 
     #[tokio::test]
     async fn unreadable_durable_event_is_reported_and_followed_past() {
@@ -277,7 +276,7 @@ mod tests {
         let before = voluntary_switches(&status);
         // a measurement window, not a wait for an event: it spans many of
         // the old 5 ms retries. one switch is the send blocking.
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(std::time::Duration::from_millis(350));
         let woke = voluntary_switches(&status) - before;
         let order: Vec<_> = [received.recv(), received.recv()]
             .map(|envelope| envelope.unwrap().generation)

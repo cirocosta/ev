@@ -952,7 +952,11 @@ mod stream_tests {
     struct TracedReader {
         child: Child,
         receiver: mpsc::Receiver<Result<Value>>,
+        // the stop and its wake are read by the linux-only tests; elsewhere
+        // holding the writer still keeps the reader's wake pipe open.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         stop: Arc<AtomicBool>,
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         wake: PipeWriter,
         #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         status: PathBuf,
