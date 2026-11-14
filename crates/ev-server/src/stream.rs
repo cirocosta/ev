@@ -118,6 +118,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
         let mut heartbeat = heartbeat(&mut Jitter::new());
         let mut attached = attached;
         let mut first = true;
+        let mut reattaches = 0;
         loop {
             let (replay, live, next) = match &mut attached {
                 ev_session::Attached::Live(subscription) => (
@@ -207,7 +208,8 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                 _ => return,
             };
             if let ev_session::Attached::Live(subscription) = &attached {
-                subscription.note_reattach();
+                reattaches += 1;
+                subscription.note_reattach(reattaches);
             }
         }
     });
@@ -347,10 +349,12 @@ fn forward(
     let bytes = coalesce(first, || {
         subscription.receiver.try_recv().ok().and_then(&mut advance)
     });
-    if bytes.len() >= WRITE {
-        taken += subscription.receiver.len() as u64;
-    }
-    subscription.note_depth(taken);
+    let depth = if bytes.len() >= WRITE {
+        taken + subscription.receiver.len() as u64
+    } else {
+        taken
+    };
+    subscription.note_read(taken, depth);
     (bytes, in_order)
 }
 /// The bytes `coalesce` joins into one write before it stops.

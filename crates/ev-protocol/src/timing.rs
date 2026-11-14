@@ -23,6 +23,20 @@ pub struct SessionTiming {
     pub id: String,
     pub turn: Regimes,
     pub fanout: Fanout,
+    /// The session's subscriptions, by subscription id.
+    pub subscribers: Vec<SubscriberTiming>,
+}
+/// One subscription's own counts. `sent` counts the frames its event
+/// stream took from the queue, so a subscription no stream reads sends
+/// none; `removed` is 1 once the session removed it; `reattached` counts
+/// the stream's attaches again before this one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubscriberTiming {
+    pub id: u64,
+    /// Whether it lets the session unload, as a viewer's does.
+    pub passive: bool,
+    pub fanout: Fanout,
 }
 /// What a session's subscribers' queues took and could not take.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

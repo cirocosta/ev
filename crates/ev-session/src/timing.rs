@@ -214,6 +214,14 @@ pub(crate) struct Streams {
     pub(crate) deepest: AtomicU64,
 }
 
+/// Raise `counter` to `value`, with a read of the shared line and a write
+/// only for a new maximum.
+pub(crate) fn raise(counter: &AtomicU64, value: u64) {
+    if value > counter.load(Relaxed) {
+        counter.fetch_max(value, Relaxed);
+    }
+}
+
 /// Add `n` to a counter that one thread at a time writes.
 pub(crate) fn bump(counter: &AtomicU64, n: u64) {
     counter.store(counter.load(Relaxed).wrapping_add(n), Relaxed);
@@ -234,10 +242,7 @@ impl Fanout {
 
     /// Note a queue that held `depth` frames.
     pub(crate) fn deepest(&self, depth: u64) {
-        // a read of the shared line, and a write only for a new maximum.
-        if depth > self.streams.deepest.load(Relaxed) {
-            self.streams.deepest.fetch_max(depth, Relaxed);
-        }
+        raise(&self.streams.deepest, depth);
     }
 
     pub(crate) fn read(&self) -> FanoutWire {
