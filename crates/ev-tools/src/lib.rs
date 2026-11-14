@@ -2200,9 +2200,14 @@ mod tests {
             "shell",
             json!({"action":"run","command":"printf '%s:%s' \"$EV_TOOL_TEST\" \"$PWD\"","yield_ms":1000}),
         );
+        // bash sets $PWD from getcwd, which resolves a linked temp dir such
+        // as macOS's /var.
         assert_eq!(
             observation(&result)["output"],
-            format!("explicit:{}", directory.path().display())
+            format!(
+                "explicit:{}",
+                directory.path().canonicalize().unwrap().display()
+            )
         );
         assert_eq!(std::env::current_dir().unwrap(), before);
         assert!(std::env::var_os("EV_TOOL_TEST").is_none());
