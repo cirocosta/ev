@@ -133,7 +133,8 @@ server-perf:
 # each. Reports slower, warn, noisy, and faster rows, changed allocation
 # counts, and sync, system call, and context switch counts from one extra run
 # when both sides report them. A noisy row is one whose median rose but whose
-# minimum did not: rerun it before trusting either reading. Other settings:
+# minimum did not: rerun it before trusting either reading. A case only one
+# side has, such as a new one, is listed with its counts. Other settings:
 # CASE, CPUS, LOAD, WAIT, WARN, REGRESS, ALL.
 server-perf-compare:
 	python3 -B scripts/perf_compare.py

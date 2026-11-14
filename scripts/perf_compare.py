@@ -102,7 +102,9 @@ def compare(base, head, warn=5.0, regress=10.0):
             side = "base" if key in base else "head"
             side_row = (base if key in base else head)[key]
             ns = (side_row["ns"], None) if side == "base" else (None, side_row["ns"])
-            out.append((key, *ns, None, [f"only in {side}"], "only", False))
+            # a new case has nothing to compare against; its counts are its budget.
+            counts = [f"{n} {side_row[n]:g}" for n in COUNTS if n in side_row]
+            out.append((key, *ns, None, [f"only in {side}", *counts], "only", False))
             continue
         b, h = base[key], head[key]
         change = (h["ns"] - b["ns"]) / b["ns"] * 100 if b["ns"] else 0.0
@@ -313,10 +315,12 @@ def main():
                     wait,
                 )
             )
-    combined = {}
+    combined = {"base": {}, "head": {}}
     for side in ("base", "head"):
         if not combine(runs[side]):
-            sys.exit(f"{side} printed no EV_BENCH rows for CASE={case}")
+            # a case new on one side lists its rows as only on that side.
+            print(f"{side} printed no EV_BENCH rows for CASE={case}")
+            continue
         print(f"counts round: {side}")
         counted = bench(
             side,
@@ -329,9 +333,11 @@ def main():
             counts=True,
         )
         combined[side] = combine(runs[side], counted)
+    if not combined["base"] and not combined["head"]:
+        sys.exit(f"neither side printed EV_BENCH rows for CASE={case}")
     for side in ("base", "head"):
         missing = unreported(combined[side])
-        if missing:
+        if combined[side] and missing:
             print(f"{side} does not report {', '.join(missing)}: not compared")
     rows = compare(combined["base"], combined["head"], warn, regress)
     print(render(rows, bool(env("ALL"))))
