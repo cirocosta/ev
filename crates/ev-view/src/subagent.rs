@@ -39,6 +39,7 @@ pub struct Child {
     state: State,
     follow: Option<Task<()>>,
     endpoint: Option<ev_client::Endpoint>,
+    terminal_follow: bool,
 }
 
 /// What applying a child's batch writes; it can fold a long first replay
@@ -111,6 +112,7 @@ impl Child {
             state: State::Unlisted,
             follow: None,
             endpoint: None,
+            terminal_follow: false,
         }
     }
 
@@ -124,6 +126,11 @@ impl Child {
         self.follow.is_none() || matches!(self.state, State::Missing(at) if Instant::now() >= at)
     }
 
+    /// Whether the missing observation came from a follow started after completion.
+    pub fn final_missing(&self) -> bool {
+        self.missing() && self.terminal_follow
+    }
+
     pub fn follows_client(&self, client: &Client) -> bool {
         self.endpoint.as_ref() == Some(client.endpoint())
     }
@@ -134,7 +141,14 @@ impl Child {
 
     /// Follows the child from zero; the caller invalidates its derived cards.
     /// Dropping the old task stops its deliveries before the new replay.
-    pub fn start(&mut self, call: (usize, usize), client: Client, cx: &mut Context<SessionView>) {
+    pub fn start(
+        &mut self,
+        call: (usize, usize),
+        client: Client,
+        terminal: bool,
+        cx: &mut Context<SessionView>,
+    ) {
+        self.terminal_follow = terminal;
         self.endpoint = Some(client.endpoint().clone());
         self.transcript = Transcript::default();
         self.activity.clear();

@@ -766,13 +766,13 @@ impl SessionView {
             } else {
                 self.clients.borrow().get(&machine).cloned()
             };
-            // a retained 404 stops terminal retries only at the endpoint that returned it.
+            let terminal = self.child_delegation_terminal(call);
+            // only a 404 observed by a terminal follow is final at this endpoint.
             if client.as_ref().is_some_and(|client| {
                 self.children
                     .get(&call)
-                    .is_some_and(|child| child.missing() && child.follows_client(client))
-            }) && self.child_delegation_terminal(call)
-            {
+                    .is_some_and(|child| child.final_missing() && child.follows_client(client))
+            }) {
                 continue;
             }
             let child = self.children.entry(call).or_insert_with(|| {
@@ -780,10 +780,10 @@ impl SessionView {
                 Child::new(machine, link.session)
             });
             if let Some(client) = client
-                && child.needs_client(&client)
+                && (child.needs_client(&client) || (terminal && child.missing()))
             {
                 // starting only spawns the follow, which reads no cache.
-                child.start(call, client, cx);
+                child.start(call, client, terminal, cx);
                 self.retain_call_caches(|key| key.call != Some(call));
                 changed = true;
             }
@@ -863,7 +863,7 @@ impl SessionView {
             return;
         };
         self.strip.drop_model();
-        if child.missing() && !self.child_delegation_terminal(call) {
+        if child.missing() && !child.final_missing() {
             // its server did not know the child yet: follow it again soon,
             // even if nothing else happens in the meantime.
             cx.spawn(async move |this, cx| {
@@ -958,6 +958,89 @@ mod tests {
     }
 
     #[test]
+    fn provisional_missing_child_gets_one_terminal_follow() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let mut view = crate::session::closed_view("local", "parent", cx);
+            for event in [
+                json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"task":"go"}}]}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.strip.open = true;
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                call: "c".into(), child: ev_protocol::child_id("parent", "c"), status: "starting".into(),
+                ..Default::default()
+            }];
+            assert!(view.sync_children(cx));
+            let _held = view.children.get_mut(&(0, 0)).unwrap().hold_feed_for_test(cx);
+            view.child_changed((0, 0), vec![Followed::Missing("no such session (404)".into())], cx);
+            assert!(view.children[&(0, 0)].follows_client(&view.client));
+            view.transcript.state.delegations[0].status = "done".into();
+            view
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(crate::subagent::RETRY_AFTER);
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert!(
+                !view.children[&(0, 0)].missing(),
+                "the retry callback must start one final follow"
+            );
+            let _held = view
+                .children
+                .get_mut(&(0, 0))
+                .unwrap()
+                .hold_feed_for_test(cx);
+            view.child_changed(
+                (0, 0),
+                vec![Followed::Missing("no such session (404)".into())],
+                cx,
+            );
+            assert!(
+                !view.sync_children(cx),
+                "a final 404 must suppress another cycle"
+            );
+        });
+        cx.background_executor
+            .advance_clock(crate::subagent::RETRY_AFTER);
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert!(view.children[&(0, 0)].missing());
+            assert!(!view.sync_children(cx));
+        });
+    }
+
+    #[test]
+    fn terminal_first_follow_missing_is_final() {
+        let mut cx = ev_gui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut view = crate::session::closed_view("local", "parent", cx);
+            for event in [
+                json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"task":"go"}}]}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.strip.open = true;
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                call: "c".into(), child: ev_protocol::child_id("parent", "c"), status: "error".into(),
+                ..Default::default()
+            }];
+            assert!(view.sync_children(cx));
+            let _held = view.children.get_mut(&(0, 0)).unwrap().hold_feed_for_test(cx);
+            view.child_changed((0, 0), vec![Followed::Missing("no such session (404)".into())], cx);
+            assert!(view.children[&(0, 0)].missing());
+            assert!(!view.sync_children(cx), "capacity refusal must not cost another follow");
+            view
+        });
+    }
+
+    #[test]
     fn terminal_missing_child_is_not_restarted() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
@@ -976,7 +1059,7 @@ mod tests {
                     ..Default::default()
                 }];
                 let mut child = Child::new("local".into(), ev_protocol::child_id("parent", "c"));
-                child.start((0, 0), view.client.clone(), cx);
+                child.start((0, 0), view.client.clone(), true, cx);
                 child.apply(vec![Followed::Missing("no such session (404)".into())]);
                 view.children.insert((0, 0), child);
                 assert!(!view.sync_children(cx), "a terminal missing child must not restart: {status}");
