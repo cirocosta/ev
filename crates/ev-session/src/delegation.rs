@@ -14,7 +14,7 @@ use crate::{
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
-use std::{fmt::Write as _, sync::Weak, thread, time::Instant};
+use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
 
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
@@ -39,6 +39,18 @@ const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork
 /// What a stop sends the child, as steering input. It names no tool, so
 /// it holds whatever the child is offered.
 pub(crate) const STOP_REQUEST: &str = "Stop request from your parent session: stop now and start nothing new. End this turn with a short report of what is done, what is not, and where the work is.";
+/// The most items `owns` or `excludes` holds, and the longest item in
+/// bytes: a scope names questions, it does not restate the task.
+const SCOPE_ITEMS: usize = 16;
+const SCOPE_ITEM_BYTES: usize = 200;
+/// What follows a task given a scope, before the items it owns, before
+/// the items it excludes, and after both. They name no tool, so they hold
+/// whatever the child is offered.
+pub(crate) const SCOPE_OWNS: &str = "You own these items: answer each one, or say why not.";
+pub(crate) const SCOPE_EXCLUDES: &str = "Leave these alone:";
+/// The parent checks the report for each owned item's exact text, so the
+/// child is asked to repeat it.
+pub(crate) const SCOPE_REPORT: &str = "Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.";
 
 impl Session {
     pub(crate) fn manager(&self) -> Result<Manager> {
@@ -101,6 +113,13 @@ impl Session {
             };
             if now && action != "stop" {
                 return Err(SessionError::invalid("now requires action=stop"));
+            }
+            let owns = scope(request, "owns")?;
+            let excludes = scope(request, "excludes")?;
+            if task.is_empty() && !(owns.is_empty() && excludes.is_empty()) {
+                return Err(SessionError::invalid(
+                    "owns and excludes require a new task",
+                ));
             }
 
             let limit = match request.get("max_active_subagents") {
@@ -170,12 +189,17 @@ impl Session {
                         "this machine has no identity for remote delegation",
                     ));
                 }
+                let task = scoped_task(task, &owns, &excludes);
                 let mut owner = lock(&self.inner);
                 if owner.ending() {
                     return Err(SessionError::closed());
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
-                let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting","tree_budget":true,"max_active_subagents":limit});
+                let mut intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting","tree_budget":true,"max_active_subagents":limit});
+                // a start that owns nothing records what it always did.
+                if !owns.is_empty() {
+                    intent["owns"] = json!(owns);
+                }
                 self.append(
                     &mut owner,
                     "delegation",
@@ -480,6 +504,51 @@ impl Session {
         self.reconcile_approval_locked(&mut owner, id, approval);
     }
 }
+/// The `key` list of a new task's scope, each item trimmed: none when
+/// absent, else at most `SCOPE_ITEMS` one-line items of 1 to
+/// `SCOPE_ITEM_BYTES` bytes.
+fn scope<'a>(request: &'a Value, key: &str) -> Result<Vec<&'a str>> {
+    let invalid = || {
+        SessionError::invalid(format!(
+            "{key} must be a list of at most {SCOPE_ITEMS} one-line items of 1 to {SCOPE_ITEM_BYTES} bytes"
+        ))
+    };
+    let items = match request.get(key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) if items.len() <= SCOPE_ITEMS => items,
+        Some(_) => return Err(invalid()),
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .filter(|item| item.len() <= SCOPE_ITEM_BYTES && !item.contains(char::is_control))
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+/// `task` as its child receives it: unchanged without a scope, else
+/// followed by the items it owns and excludes in a fixed form.
+fn scoped_task<'a>(task: &'a str, owns: &[&str], excludes: &[&str]) -> Cow<'a, str> {
+    if owns.is_empty() && excludes.is_empty() {
+        return Cow::Borrowed(task);
+    }
+    let mut scoped = format!("{}\n", task.trim_end());
+    for (heading, items) in [(SCOPE_OWNS, owns), (SCOPE_EXCLUDES, excludes)] {
+        if !items.is_empty() {
+            let _ = write!(scoped, "\n{heading}");
+            for item in items {
+                let _ = write!(scoped, "\n- {item}");
+            }
+        }
+    }
+    if !owns.is_empty() {
+        let _ = write!(scoped, "\n{SCOPE_REPORT}");
+    }
+    Cow::Owned(scoped)
+}
 /// A finished delegation whose result the parent is still owed.
 fn undelivered_result(d: &ev_protocol::DelegationState) -> bool {
     d.terminal() && !d.delivered && !d.paused
@@ -572,7 +641,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop asks an owned child to end its turn with a report, waits up to 30 seconds for it, then interrupts the child; now=true interrupts at once. Its result says which happened. action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries; a report over 8 KiB arrives clipped, and session_read with report=true reads the rest. Omit task to wait: session names one owned child, sessions several, and neither means every owned child whose result is undelivered. A wait returns when any awaited child finishes, and names it. action=stop asks an owned child to end its turn with a report, waits up to 30 seconds for it, then interrupts the child; now=true interrupts at once. Its result says which happened. action=models lists provider choices. owns and excludes, with a new task, list up to 16 short items the child must answer and must leave alone; its report begins with a line per owned item, and the delivery names each owned item whose exact text the report lacks.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"owns":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: the questions or deliverables this child must answer, each a short distinct phrase."},"excludes":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: what this child must leave alone."},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
 impl Manager {
