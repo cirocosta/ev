@@ -237,6 +237,7 @@ where
             pool,
             scale,
             waker,
+            appearance: host.appearance(),
         };
         let app = (setup.app)(&cx);
         let theme = (setup.theme)(&cx);

@@ -584,6 +584,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let frame_start = t;
         self.core.begin(self.size, self.scale, now, window);
         self.core.stats = self.stats;
+        self.core.frame_time = *time;
         {
             let mut ui = Ui {
                 core: &mut self.core,
@@ -722,6 +723,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
     /// nobody consumed.
     fn after_frame(&mut self, host: &mut dyn Host, again: bool, paint_at: Option<Time>) {
         let core = &mut self.core;
+        if let Some((width, height)) = core.resize.take()
+            && let Some(w) = self.window.and_then(|id| host.window(id))
+        {
+            w.set_size(width, height);
+        }
         let wake_at = [core.wake_at.take(), paint_at].into_iter().flatten().min();
         let override_cursor = core.cursor.take();
         let published = core.text_input.take();

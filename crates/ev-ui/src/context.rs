@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
 use ev_draw::text::{ShapeCache, Shaper};
-use ev_host::Waker;
+use ev_host::{Appearance, Waker};
 
 use crate::surface::Pool;
 
@@ -39,4 +39,6 @@ pub struct Context {
     pub scale: f32,
     /// Wakes the UI thread from any thread.
     pub waker: Waker,
+    /// The system appearance when the stack started.
+    pub appearance: Appearance,
 }
