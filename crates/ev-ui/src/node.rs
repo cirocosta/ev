@@ -260,7 +260,9 @@ impl Table {
     /// scroll offsets of this table are what the other one applied.
     pub fn same_inputs(&self, other: &Table) -> bool {
         self.hot == other.hot
-            && self.decl == other.decl
+            // ids matter (anchors, unit ids); the rest of a declaration
+            // follows from the structure or does not reach layout or paint
+            && self.decl.iter().zip(&other.decl).all(|(a, b)| a.id == b.id)
             && self.styles == other.styles
             && self.labels == other.labels
             && self.floats == other.floats
