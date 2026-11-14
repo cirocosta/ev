@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -345,12 +344,12 @@ impl Requests {
         Self((0..=ROUTES.len()).map(|_| Histogram::new()).collect())
     }
 
-    /// Counts a request that `route` answered, or that none matched.
-    pub(crate) fn record(&self, route: Option<&Route>, elapsed: Duration) {
+    /// The histogram of `route`, or `other`'s when none matched.
+    pub(crate) fn histogram(&self, route: Option<&Route>) -> &Histogram {
         let other = self.0.len() - 1;
-        if let Some(histogram) = self.0.get(route.map_or(other, |route| route.index)) {
-            histogram.record(elapsed);
-        }
+        let at = route.map_or(other, |route| route.index);
+        // the table sized these, so `at` is in range
+        self.0.get(at).unwrap_or(&self.0[other])
     }
 
     /// The routes that have served a request, `other` last.
