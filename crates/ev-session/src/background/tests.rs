@@ -1349,3 +1349,79 @@ fn a_saved_reply_is_guarded_by_the_turn_that_ended_since() {
     assert!(lock(&script.requests).is_empty());
     cleanup(root, manager, background);
 }
+
+#[test]
+fn every_batch_carries_the_lifecycle_facts_of_its_session() {
+    let script = Script::default();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let live = |session: &Session| {
+        let batch = companion_batch(&lock(&session.inner)).unwrap();
+        json!(batch)["live"].clone()
+    };
+    let session = source_session(&manager, &root);
+    assert_eq!(
+        live(&session),
+        json!({"turn":"none","final_answer_seq":0,"behind":0})
+    );
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, value) in [
+            ("turn.start", "turn_start", json!({"id":"t"})),
+            (
+                "question",
+                "question",
+                json!({"id":"q","call_id":"c","questions":[{"question":"Which one?"}]}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, value, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        live(&session),
+        json!({"turn":"open","final_answer_seq":0,"open_question":"q","behind":0})
+    );
+    // a burst that ends in a finished turn: the first batch is behind it.
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 70);
+    let newest = lock(&session.inner).state.view.source_seq();
+    let id = text(&session.info(), "id").to_owned();
+    for _ in 0..3 {
+        script.reply(said(&finished_reply()));
+        background.observe(&id, &AtomicBool::new(false)).unwrap();
+    }
+    let requests = lock(&script.requests);
+    let batches: Vec<Value> = requests
+        .iter()
+        .map(|request| {
+            let input = &request.messages.last().unwrap().text;
+            assert!(input.len() <= BATCH_BYTES);
+            serde_json::from_str(input).unwrap()
+        })
+        .collect();
+    for batch in &batches {
+        let through = batch["through"].as_u64().unwrap();
+        assert_eq!(
+            batch["live"],
+            json!({"turn":"ended","final_answer_seq":answer,"behind":newest - through})
+        );
+    }
+    assert!(batches[0]["through"].as_u64().unwrap() < answer);
+    assert_eq!(batches[2]["live"]["behind"], 0);
+    // the instructions name each fact the model is told to trust.
+    for fact in [
+        "live",
+        "turn",
+        "final_answer_seq",
+        "open_question",
+        "behind",
+    ] {
+        assert!(
+            requests[0].instructions.contains(&format!("`{fact}`")),
+            "{fact}"
+        );
+    }
+    drop(requests);
+    cleanup(root, manager, background);
+}

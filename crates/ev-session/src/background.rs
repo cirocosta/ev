@@ -484,7 +484,7 @@ impl Background {
     fn observe_locked(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         self.check_cancel(cancel)?;
         let root = self.manager.get(id)?;
-        let (label, lines) = {
+        let (label, lines, live) = {
             let owner = lock(&root.inner);
             observation_eligible(&owner)?;
             let label = owner.state.view.label.clone();
@@ -492,10 +492,15 @@ impl Background {
             let base =
                 usize::try_from(label.as_ref().map_or(0, |l| l.through)).unwrap_or(usize::MAX);
             let lines = owner.journal.lines();
-            (label, lines[base.min(lines.len())..].to_vec())
+            (
+                label,
+                lines[base.min(lines.len())..].to_vec(),
+                lifecycle(&owner),
+            )
         };
         let batch = companion_batch_from_records(
             label.as_ref(),
+            live,
             lines.iter().map(|line| journal::decode(line)),
         )?;
         if batch.sources.is_empty() {
@@ -718,12 +723,50 @@ struct Source {
     #[serde(skip_serializing_if = "String::is_empty")]
     calls: String,
 }
+/// What the session's fold held when the batch was read, which can be
+/// later than the batch's last source: the companion reads the oldest
+/// unseen events. These steer the model; `publish_observation` is the guard.
+#[derive(Clone, Serialize)]
+struct Lifecycle {
+    /// `open`, `ended`, or `none` before the first turn.
+    turn: &'static str,
+    /// The seq of the last final answer of an ended turn; zero before one.
+    final_answer_seq: u64,
+    /// The id of the question that waits for the person.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    open_question: String,
+    /// How far the batch's `through` is behind the newest source event.
+    behind: u64,
+}
 #[derive(Clone, Serialize)]
 struct Batch {
     base: u64,
     through: u64,
+    live: Lifecycle,
     sources: Vec<Source>,
     milestones: Vec<Value>,
+}
+/// The lifecycle facts of `owner`, with `behind` counted from the label's
+/// cursor: where a batch starts.
+fn lifecycle(owner: &Inner) -> Lifecycle {
+    let state = &owner.state;
+    let base = state.view.label.as_ref().map_or(0, |l| l.through);
+    Lifecycle {
+        turn: if state.turn.is_some() {
+            "open"
+        } else if state.ended.is_some() {
+            "ended"
+        } else {
+            "none"
+        },
+        final_answer_seq: state.final_answer,
+        open_question: state
+            .view
+            .question
+            .as_ref()
+            .map_or_else(String::new, |q| q.id.clone()),
+        behind: state.view.source_seq().saturating_sub(base),
+    }
 }
 fn observation_eligible(owner: &Inner) -> Result<()> {
     let s = &owner.state;
@@ -746,15 +789,19 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
 fn companion_batch(owner: &Inner) -> Result<Batch> {
     let label = owner.state.view.label.as_ref();
     let base = usize::try_from(label.map_or(0, |l| l.through)).unwrap_or(usize::MAX);
-    companion_batch_from_records(label, owner.journal.records(base))
+    companion_batch_from_records(label, lifecycle(owner), owner.journal.records(base))
 }
 fn companion_batch_from_records(
     label: Option<&Label>,
+    live: Lifecycle,
     records: impl Iterator<Item = Value>,
 ) -> Result<Batch> {
     let mut batch = Batch {
         base: label.map_or(0, |l| l.through),
         through: 0,
+        // `behind` is at its widest while the sources are packed, so the
+        // final value cannot push the batch over its size.
+        live,
         sources: Vec::new(),
         milestones: acknowledgements(label),
     };
@@ -820,6 +867,9 @@ fn companion_batch_from_records(
         }
         batch.through = event["seq"].as_u64().unwrap_or(0);
     }
+    // the cursor moved from `base` to `through`; an empty batch left it.
+    let read = batch.through.saturating_sub(batch.base);
+    batch.live.behind = batch.live.behind.saturating_sub(read);
     Ok(batch)
 }
 fn companion_source_text(event: &Value) -> Result<String> {
