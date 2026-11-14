@@ -76,10 +76,12 @@ impl Stop {
         Ok(())
     }
 
-    /// Closes the clone of the last connection, whose follow ended.
+    /// Ends the last connection, whose follow ended: the thread that
+    /// reads it ends too, where it would wait for the server's next line.
     pub(crate) fn release(&self) {
-        let conn = self.lock().take();
-        drop(conn);
+        if let Some(conn) = self.lock().take() {
+            conn.shutdown();
+        }
     }
 
     pub(crate) fn remote(&self) -> &CancellationToken {
@@ -91,7 +93,8 @@ impl Stop {
     }
 }
 
-/// The error of a request that a stop ended.
+/// The error of a request that a stop ended: not `Interrupted`, which
+/// std's reads retry, as a read to a line's end would at once and forever.
 pub(crate) fn stopped() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "the follow was stopped")
+    io::Error::new(io::ErrorKind::ConnectionAborted, "the follow was stopped")
 }
