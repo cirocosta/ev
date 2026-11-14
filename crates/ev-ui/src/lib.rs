@@ -46,6 +46,8 @@ mod paint;
 pub mod perf;
 #[cfg(feature = "perf")]
 pub mod perf_surface;
+#[cfg(feature = "perf")]
+mod perf_text_field;
 #[cfg(all(feature = "perf", target_os = "macos"))]
 pub mod perf_window;
 mod present;
