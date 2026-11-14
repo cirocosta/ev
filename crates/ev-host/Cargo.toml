@@ -83,5 +83,29 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CATransaction",
 ] }
 
+# the example clears a drawable with a render pass: it needs more of
+# Metal than the host, which only names the drawable's type.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+
+[[example]]
+name = "host_demo"
+
+[[test]]
+name = "mac_window"
+harness = false
+
 [lints]
 workspace = true

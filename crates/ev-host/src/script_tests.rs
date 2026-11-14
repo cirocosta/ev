@@ -106,6 +106,8 @@ fn frame_times_follow_the_virtual_clock() {
     script.handler_mut().hook = Some(|_, host, window, event| {
         if let Event::Frame(f) = event {
             assert_eq!(f.interval, 10_000_000);
+            // the script has no pipeline depth to model.
+            assert_eq!(f.deadline, f.target);
             assert_eq!(f.target - f.now, Duration::from_millis(10));
             assert_eq!(f.now, host.now());
             host.window(window).expect("open").request_frame();
