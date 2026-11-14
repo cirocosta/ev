@@ -1,0 +1,35 @@
+# ev-desk perf records
+
+[desk-baseline.json](desk-baseline.json) is the baseline that
+`make desk-perf` compares with. [ev-desk architecture](../docs/ev-desk/README.md#measuring-ev-gauge)
+explains the harness and the cases.
+
+## Reference: the viewer that ev-desk replaces
+
+These are the old viewer's numbers (`ev-view perf`, crates `ev-view` and
+`ev-gui`) at a3bb2252 on an Apple M4 Pro, macOS 26.7, measured at a
+1-minute load of 8, which is above that harness's limit of 3, so the
+times are upper bounds. Allocations and instructions do not move with
+load. Each row is one frame or unit of work on the main thread.
+
+| Old case | Load | p50 | p95 | Allocations | Instructions |
+| --- | --- | --- | --- | --- | --- |
+| `transcript.scroll` | Wheel steps over a session | 0.242 ms | 0.300 ms | 954 | 3,604 k |
+| `window.scroll` | Wheel steps, whole window | 0.245 ms | 0.317 ms | 965 | 3,593 k |
+| `session.stream` | One streaming answer | 0.164 ms | 0.189 ms | 552 | 2,722 k |
+| `stress.huge_scroll` | Scroll a 100,000-event session | 0.253 ms | 0.409 ms | 952 | 3,643 k |
+| `stress.huge_stream` | Stream into a 100,000-event session | 0.167 ms | 0.276 ms | 582 | 2,707 k |
+| `stress.sessions_stream` | 64 sessions streaming, 2,000 in the sidebar | 0.660 ms | 0.773 ms | 3,770 | 9,052 k |
+| `stress.windows_stream` | 16 windows streaming | 0.493 ms | 0.563 ms | 1,266 | 7,361 k |
+| `window.type` | A key in the composer | 0.078 ms | 0.087 ms | 333 | 1,296 k |
+| `model.update.open` | One event into an open session | 0.719 ms | 0.776 ms | 20 | 13,186 k |
+| `session.open` | Open a session | 2.101 ms | 2.151 ms | 340 | 15,109 k |
+| `session.open_300k` | Open a 300,000-event session | 9.414 ms | 11.442 ms | 50,483 | 97,780 k |
+| `session.decode` | Decode a replay | 6.826 ms | 7.036 ms | 1,029 | 5,354 k |
+| `scale.10k.listing` | A new listing of 10,000 sessions | 1.225 ms | 2.271 ms | 443 | 8,989 k |
+| `scale.50k.listing` | A new listing of 50,000 sessions | 7.848 ms | 15.183 ms | 445 | 39,483 k |
+| `scale.50k.frame` | A frame with 50,000 sessions listed | 1.461 ms | 1.580 ms | 174 | 8,826 k |
+| `scale.50k.switch` | Switch tabs with 50,000 sessions listed | 2.547 ms | 27.368 ms | 2,982 | 17,874 k |
+
+The old harness draws without the GPU for these cases, so they compare
+with ev-desk cases that use the `null` renderer.
