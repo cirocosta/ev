@@ -441,7 +441,7 @@ fn set_size_reports_resized_after_the_callback_and_requests_a_frame() {
     // the window has the size at once; the handler hears of it when the
     // next callback returns, as with any event the window causes
     assert_eq!(script.window(id).expect("open").size(), (640.0, 480.0));
-    assert!(script.handler().log.is_empty());
+    assert_eq!(script.handler().log.len(), 0);
     script.command(Command::Menu(0));
     assert!(
         script.handler().log.iter().any(|l| l.contains("resized")),
