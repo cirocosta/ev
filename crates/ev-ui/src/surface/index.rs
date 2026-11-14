@@ -1,0 +1,575 @@
+//! The height index: per-row height, depth, hidden state, and a payload,
+//! in a two-level structure. Rows live in chunks of at most [`MAX`] rows
+//! (built at [`TARGET`]); a complete binary tree of aggregates over the
+//! chunks (see `tree.rs`) answers position queries.
+//!
+//! Bounds, with n rows and m = n / TARGET chunks (m is about 2,300 for a
+//! million rows, so log m is 12):
+//!
+//! | operation | cost |
+//! | --- | --- |
+//! | `top`, `row_at`, `find`, `cursor`, `parent`, `next_shallow` | O(log m + MAX) |
+//! | `skip` (next visible row), however many hidden rows lie between | O(log m + MAX) |
+//! | `edit` (height, payload) | O(log m + MAX) |
+//! | `splice` inside one chunk | O(log m + MAX + rows moved) |
+//! | `splice` that splits, merges or removes chunks | O(m) once per about TARGET rows changed |
+//! | `add_cover` over k rows | O(MAX + chunks covered + log m) |
+//!
+//! Positions are `f64`: a 300,000-row feed is tens of millions of pixels
+//! tall, and `f32` loses whole pixels there. Heights are `f32`.
+//!
+//! Hidden rows: every row has a cover count, the number of folds that
+//! hide it. A row is hidden when its count (its own plus its chunk's tag)
+//! is above zero. A fold over a range adds one to the rows in the partial
+//! chunks at both ends and one to the tag of every chunk in between, so
+//! hiding 100,000 rows touches rows only at the edges. A hidden row keeps
+//! its height and counts as zero in every sum.
+//!
+//! Limits: ids must be unique within the list; depth is a `u8`; a cover
+//! count is a `u16`.
+
+use std::ops::Range;
+
+use rustc_hash::FxHashMap;
+
+use super::tree::{Node, Tree};
+
+/// Rows per chunk when chunks are built or split.
+const TARGET: usize = 128;
+/// A chunk that grows past this splits.
+const MAX: usize = 256;
+/// A chunk that shrinks below this merges with a neighbor when both fit.
+const MIN: usize = 32;
+
+/// Per-row facts the index itself needs.
+#[derive(Clone, Copy, Debug)]
+struct Core {
+    id: u64,
+    h: f32,
+    cover: u16,
+    depth: u8,
+    held: bool,
+}
+
+struct Chunk<T> {
+    core: Vec<Core>,
+    data: Vec<T>,
+    /// Folds that cover the whole chunk; added to every row's cover.
+    tag: u16,
+    /// Height of the rows whose own cover is zero.
+    sum0: f64,
+    vis0: u32,
+    mind: u8,
+    held: u32,
+    uid: u32,
+}
+
+impl<T> Chunk<T> {
+    fn refresh(&mut self) {
+        let (mut sum, mut vis, mut mind, mut held) = (0.0, 0, u8::MAX, 0);
+        for r in &self.core {
+            mind = mind.min(r.depth);
+            held += u32::from(r.held);
+            if r.cover == 0 {
+                sum += f64::from(r.h);
+                vis += 1;
+            }
+        }
+        (self.sum0, self.vis0, self.mind, self.held) = (sum, vis, mind, held);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // a chunk holds at most MAX rows
+    fn leaf(&self) -> Node {
+        let hidden = self.tag > 0;
+        Node {
+            sum: if hidden { 0.0 } else { self.sum0 },
+            vis: if hidden { 0 } else { self.vis0 },
+            cnt: self.core.len() as u32,
+            mind: self.mind,
+        }
+    }
+
+    /// Moves the tag into the rows, so rows can be edited or moved.
+    fn push_down(&mut self) {
+        if self.tag > 0 {
+            for r in &mut self.core {
+                r.cover += self.tag;
+            }
+            self.tag = 0;
+            self.refresh();
+        }
+    }
+
+    fn visible(&self, at: usize) -> bool {
+        self.tag == 0 && self.core[at].cover == 0
+    }
+}
+
+/// A new row for [`HeightIndex::splice`].
+pub struct NewRow<T> {
+    pub id: u64,
+    pub height: f32,
+    pub depth: u8,
+    pub data: T,
+}
+
+/// A row that left the index.
+pub struct Removed<T> {
+    pub id: u64,
+    pub height: f32,
+    pub depth: u8,
+    pub data: T,
+}
+
+/// A position in the index, valid until the index changes shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    index: usize,
+    chunk: usize,
+    at: usize,
+    /// Rows before this chunk.
+    start: usize,
+}
+
+impl Cursor {
+    /// The row's index in the list.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+/// A read-only view of one row.
+pub struct RowRef<'a, T> {
+    pub id: u64,
+    pub height: f32,
+    pub depth: u8,
+    pub hidden: bool,
+    pub data: &'a T,
+}
+
+/// See the module documentation.
+pub struct HeightIndex<T> {
+    chunks: Vec<Chunk<T>>,
+    tree: Tree,
+    ids: FxHashMap<u64, u32>,
+    uid_pos: Vec<u32>,
+    free_uids: Vec<u32>,
+    len: usize,
+    scratch_core: Vec<Core>,
+    scratch_data: Vec<T>,
+}
+
+impl<T> Default for HeightIndex<T> {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            tree: Tree::default(),
+            ids: FxHashMap::default(),
+            uid_pos: Vec::new(),
+            free_uids: Vec::new(),
+            len: 0,
+            scratch_core: Vec::new(),
+            scratch_data: Vec::new(),
+        }
+    }
+}
+
+impl<T> HeightIndex<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The height of every visible row.
+    pub fn total(&self) -> f64 {
+        self.tree.root().sum
+    }
+
+    /// The number of visible rows.
+    pub fn visible_len(&self) -> usize {
+        self.tree.root().vis as usize
+    }
+
+    /// Tree nodes visited by queries since the last reset.
+    pub fn steps(&self) -> u64 {
+        self.tree.steps()
+    }
+
+    pub fn reset_steps(&self) {
+        self.tree.reset_steps();
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    // ---- positions ----
+
+    /// A cursor at row `index`, which must be below `len`.
+    pub fn cursor(&self, index: usize) -> Cursor {
+        debug_assert!(index < self.len);
+        let (chunk, start) = self.tree.leaf_at_count(index);
+        Cursor {
+            index,
+            chunk,
+            at: index - start,
+            start,
+        }
+    }
+
+    /// The top of the row at `cursor`: the height of the visible rows
+    /// before it.
+    pub fn top_of(&self, cursor: &Cursor) -> f64 {
+        let chunk = &self.chunks[cursor.chunk];
+        let before: f64 = if chunk.tag > 0 {
+            0.0
+        } else {
+            chunk.core[..cursor.at]
+                .iter()
+                .filter(|r| r.cover == 0)
+                .map(|r| f64::from(r.h))
+                .sum()
+        };
+        self.tree.prefix(cursor.chunk).0 + before
+    }
+
+    /// The top of row `index`; `len` gives the total.
+    pub fn top(&self, index: usize) -> f64 {
+        if index >= self.len {
+            return self.total();
+        }
+        self.top_of(&self.cursor(index))
+    }
+
+    /// The visible row whose span contains `y`: the first row whose bottom
+    /// is below `y`, so rows of zero height never match. A `y` below zero
+    /// gives the first visible row, one past the end the last.
+    pub fn row_at(&self, y: f64) -> Option<usize> {
+        let root = self.tree.root();
+        if root.vis == 0 {
+            return None;
+        }
+        if y >= root.sum {
+            let leaf = self.tree.last_leaf(self.chunks.len() - 1, |n| n.vis > 0)?;
+            let chunk = &self.chunks[leaf];
+            let at = (0..chunk.core.len()).rev().find(|&k| chunk.visible(k))?;
+            return Some(self.tree.prefix(leaf).1 + at);
+        }
+        let (leaf, mut rest) = self.tree.leaf_at_offset(y.max(0.0));
+        let chunk = &self.chunks[leaf];
+        let mut last = None;
+        for (k, r) in chunk.core.iter().enumerate() {
+            if !chunk.visible(k) {
+                continue;
+            }
+            last = Some(k);
+            if rest < f64::from(r.h) {
+                break;
+            }
+            rest -= f64::from(r.h);
+            last = None;
+        }
+        // rounding can leave `rest` at the chunk's end: take its last row
+        let at = last.or_else(|| (0..chunk.core.len()).rev().find(|&k| chunk.visible(k)))?;
+        Some(self.tree.prefix(leaf).1 + at)
+    }
+
+    /// The index of the row with `id`.
+    pub fn find(&self, id: u64) -> Option<usize> {
+        let leaf = *self.uid_pos.get(*self.ids.get(&id)? as usize)? as usize;
+        let at = self.chunks[leaf].core.iter().position(|r| r.id == id)?;
+        Some(self.tree.prefix(leaf).1 + at)
+    }
+
+    /// The row at `cursor`.
+    pub fn row(&self, cursor: &Cursor) -> RowRef<'_, T> {
+        let chunk = &self.chunks[cursor.chunk];
+        let core = &chunk.core[cursor.at];
+        RowRef {
+            id: core.id,
+            height: core.h,
+            depth: core.depth,
+            hidden: !chunk.visible(cursor.at),
+            data: &chunk.data[cursor.at],
+        }
+    }
+
+    /// The row at `index`.
+    pub fn get(&self, index: usize) -> Option<RowRef<'_, T>> {
+        (index < self.len).then(|| self.row(&self.cursor(index)))
+    }
+
+    /// The next row, hidden or not.
+    pub fn step(&self, cursor: &mut Cursor) -> bool {
+        let chunk = &self.chunks[cursor.chunk];
+        if cursor.at + 1 < chunk.core.len() {
+            cursor.at += 1;
+        } else if cursor.chunk + 1 < self.chunks.len() {
+            cursor.start += chunk.core.len();
+            cursor.chunk += 1;
+            cursor.at = 0;
+        } else {
+            return false;
+        }
+        cursor.index += 1;
+        true
+    }
+
+    /// The previous row, hidden or not.
+    pub fn step_back(&self, cursor: &mut Cursor) -> bool {
+        if cursor.at > 0 {
+            cursor.at -= 1;
+        } else if cursor.chunk > 0 {
+            cursor.chunk -= 1;
+            let len = self.chunks[cursor.chunk].core.len();
+            cursor.start -= len;
+            cursor.at = len - 1;
+        } else {
+            return false;
+        }
+        cursor.index -= 1;
+        true
+    }
+
+    /// The next visible row. Hidden rows between are skipped whole chunks
+    /// at a time, so a folded region of any size costs O(log m + MAX).
+    pub fn skip(&self, cursor: &mut Cursor) -> bool {
+        let chunk = &self.chunks[cursor.chunk];
+        if let Some(k) = (cursor.at + 1..chunk.core.len()).find(|&k| chunk.visible(k)) {
+            cursor.index += k - cursor.at;
+            cursor.at = k;
+            return true;
+        }
+        let Some(next) = self.tree.first_leaf(cursor.chunk + 1, |n| n.vis > 0) else {
+            return false;
+        };
+        let start = self.tree.prefix(next).1;
+        let target = &self.chunks[next];
+        let Some(k) = (0..target.core.len()).find(|&k| target.visible(k)) else {
+            debug_assert!(false, "a chunk with visible rows has one");
+            return false;
+        };
+        *cursor = Cursor {
+            index: start + k,
+            chunk: next,
+            at: k,
+            start,
+        };
+        true
+    }
+
+    /// The previous visible row.
+    pub fn skip_back(&self, cursor: &mut Cursor) -> bool {
+        let chunk = &self.chunks[cursor.chunk];
+        if let Some(k) = (0..cursor.at).rev().find(|&k| chunk.visible(k)) {
+            cursor.index -= cursor.at - k;
+            cursor.at = k;
+            return true;
+        }
+        let Some(prev) = cursor
+            .chunk
+            .checked_sub(1)
+            .and_then(|c| self.tree.last_leaf(c, |n| n.vis > 0))
+        else {
+            return false;
+        };
+        let start = self.tree.prefix(prev).1;
+        let target = &self.chunks[prev];
+        let Some(k) = (0..target.core.len()).rev().find(|&k| target.visible(k)) else {
+            debug_assert!(false, "a chunk with visible rows has one");
+            return false;
+        };
+        *cursor = Cursor {
+            index: start + k,
+            chunk: prev,
+            at: k,
+            start,
+        };
+        true
+    }
+
+    /// The nearest row before `index` that is shallower than it: its
+    /// parent in the nesting.
+    pub fn parent(&self, index: usize) -> Option<usize> {
+        let cursor = self.cursor(index);
+        let depth = self.chunks[cursor.chunk].core[cursor.at].depth;
+        if depth == 0 {
+            return None;
+        }
+        let chunk = &self.chunks[cursor.chunk];
+        if let Some(k) = (0..cursor.at).rev().find(|&k| chunk.core[k].depth < depth) {
+            return Some(cursor.start + k);
+        }
+        let leaf = self
+            .tree
+            .last_leaf(cursor.chunk.checked_sub(1)?, |n| n.mind < depth)?;
+        let target = &self.chunks[leaf];
+        let k = (0..target.core.len())
+            .rev()
+            .find(|&k| target.core[k].depth < depth)?;
+        Some(self.tree.prefix(leaf).1 + k)
+    }
+
+    /// The first row after `index` whose depth is at most `depth`: where a
+    /// row's subtree ends. Gives `len` when none follows.
+    pub fn next_shallow(&self, index: usize, depth: u8) -> usize {
+        if index + 1 >= self.len {
+            return self.len;
+        }
+        let cursor = self.cursor(index);
+        let chunk = &self.chunks[cursor.chunk];
+        if let Some(k) = (cursor.at + 1..chunk.core.len()).find(|&k| chunk.core[k].depth <= depth) {
+            return cursor.start + k;
+        }
+        let Some(leaf) = self.tree.first_leaf(cursor.chunk + 1, |n| n.mind <= depth) else {
+            return self.len;
+        };
+        let target = &self.chunks[leaf];
+        let k = target
+            .core
+            .iter()
+            .position(|r| r.depth <= depth)
+            .unwrap_or(0);
+        self.tree.prefix(leaf).1 + k
+    }
+
+    // ---- edits ----
+
+    /// Sets the height and the held flag of the row at `cursor` (when
+    /// given) and returns its payload.
+    pub fn edit(&mut self, cursor: &Cursor, height: Option<f32>, held: Option<bool>) -> &mut T {
+        let chunk = &mut self.chunks[cursor.chunk];
+        let core = &mut chunk.core[cursor.at];
+        let changed = height.is_some_and(|h| h.to_bits() != core.h.to_bits())
+            || held.is_some_and(|h| h != core.held);
+        if let Some(h) = height {
+            core.h = h;
+        }
+        if let Some(h) = held {
+            core.held = h;
+        }
+        if changed {
+            chunk.refresh();
+            self.tree.set_leaf(cursor.chunk, chunk.leaf());
+        }
+        &mut self.chunks[cursor.chunk].data[cursor.at]
+    }
+
+    /// Adds `delta` to the cover count of every row in `range`: a fold
+    /// hides its rows with +1, unfolding gives -1. A count never goes
+    /// below zero.
+    pub fn add_cover(&mut self, range: Range<usize>, delta: i8) {
+        if range.is_empty() {
+            return;
+        }
+        let first = self.cursor(range.start);
+        let last = self.cursor(range.end - 1);
+        for c in first.chunk..=last.chunk {
+            let chunk = &mut self.chunks[c];
+            let lo = if c == first.chunk { first.at } else { 0 };
+            let hi = if c == last.chunk {
+                last.at + 1
+            } else {
+                chunk.core.len()
+            };
+            if lo == 0 && hi == chunk.core.len() && (delta > 0 || chunk.tag > 0) {
+                chunk.tag = chunk.tag.saturating_add_signed(i16::from(delta));
+            } else {
+                // rows covered only by the tag need their own count to lose it
+                chunk.push_down();
+                for r in &mut chunk.core[lo..hi] {
+                    r.cover = r.cover.saturating_add_signed(i16::from(delta));
+                }
+                chunk.refresh();
+            }
+        }
+        let chunks = &self.chunks;
+        self.tree
+            .set_leaves(first.chunk, last.chunk, |c| chunks[c].leaf());
+    }
+
+    /// Sets the cover count of every row in `range` to what `cover` says,
+    /// called in index order with the row's index, id and depth.
+    pub fn rewrite_covers(
+        &mut self,
+        range: Range<usize>,
+        mut cover: impl FnMut(usize, u64, u8) -> u16,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        let first = self.cursor(range.start);
+        let last = self.cursor(range.end - 1);
+        let mut start = first.start;
+        for c in first.chunk..=last.chunk {
+            let chunk = &mut self.chunks[c];
+            chunk.push_down();
+            let lo = if c == first.chunk { first.at } else { 0 };
+            let hi = if c == last.chunk {
+                last.at + 1
+            } else {
+                chunk.core.len()
+            };
+            for (k, r) in chunk.core.iter_mut().enumerate().take(hi).skip(lo) {
+                r.cover = cover(start + k, r.id, r.depth);
+            }
+            start += chunk.core.len();
+            chunk.refresh();
+        }
+        let chunks = &self.chunks;
+        self.tree
+            .set_leaves(first.chunk, last.chunk, |c| chunks[c].leaf());
+    }
+
+    /// The effective cover count of row `index`.
+    pub fn cover(&self, index: usize) -> u16 {
+        let cursor = self.cursor(index);
+        let chunk = &self.chunks[cursor.chunk];
+        chunk.tag + chunk.core[cursor.at].cover
+    }
+
+    // ---- held rows, for sweeping retained work ----
+
+    /// The rows before chunk `c`.
+    pub fn chunk_start(&self, c: usize) -> usize {
+        self.tree.prefix(c).1
+    }
+
+    pub fn chunk_len(&self, c: usize) -> usize {
+        self.chunks[c].core.len()
+    }
+
+    /// How many rows of chunk `c` are marked held.
+    pub fn chunk_held(&self, c: usize) -> u32 {
+        self.chunks[c].held
+    }
+
+    /// Calls `release` with the index and payload of each held row in
+    /// chunk `c`; the row stays held when it returns false.
+    pub fn release_held(
+        &mut self,
+        c: usize,
+        start: usize,
+        mut release: impl FnMut(usize, &mut T) -> bool,
+    ) {
+        let chunk = &mut self.chunks[c];
+        for (k, (core, data)) in chunk.core.iter_mut().zip(&mut chunk.data).enumerate() {
+            if core.held && release(start + k, data) {
+                core.held = false;
+            }
+        }
+        chunk.refresh();
+    }
+}
+
+mod splice;
+
+#[cfg(test)]
+mod tests;
