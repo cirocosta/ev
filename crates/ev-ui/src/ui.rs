@@ -1,14 +1,26 @@
 //! `Ui`: what `App::build` declares into. Every call appends nodes to the
 //! frame's flat array; nothing is boxed and no element objects exist.
 //!
-//! Ids are scoped: an id passed to any call here names a node inside the
-//! current [`Ui::scope`] (the root scope keeps ids as written). Ids must be
-//! unique among the frame's nodes; a duplicate makes two nodes share their
-//! text cache entry and retained state.
+//! Ids are scoped, and the scope follows the tree: an id passed to any
+//! call here names a node inside the enclosing scope, and every node's id
+//! is the scope of its children (a container, a clickable, a scroll
+//! container, a float), so the same key in two different parents is two
+//! different ids. The root scope keeps ids as written; the full id of a
+//! node declared as `b` in a top-level container `a` is
+//! `Id::within(Id::new("a"), Id::new("b"))`, which is what
+//! `Response::id` and `Ui::scoped` return. [`Ui::scope`] adds a scope
+//! without a node.
+//!
+//! The one rule left: the same id twice under the same parent in one frame
+//! is a bug of the application. Debug builds panic naming both nodes;
+//! release builds give the later node a derived id (`id.with(n)`), so each
+//! node still draws its own text, and count it in
+//! `FrameStats::duplicate_ids`.
 //!
 //! Widget calls return a [`Response`] computed before the build from the
 //! events since the last frame, so `if ui.button(..).clicked()` works
-//! without callbacks.
+//! without callbacks. Widgets that handle events themselves read
+//! [`Ui::events`] and consume what they use.
 
 use ev_draw::text::{Shaper, TextStyle};
 use ev_host::TextInput;
