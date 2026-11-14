@@ -147,6 +147,12 @@ pub struct FeedPrepare {
     pub shapes: Arc<ShapeCache>,
 }
 
+thread_local! {
+    /// The text and the style runs of the paragraph being prepared.
+    static SCRATCH: std::cell::Cell<(String, Vec<StyleRun>)> =
+        const { std::cell::Cell::new((String::new(), Vec::new())) };
+}
+
 const SIDE: f32 = 24.0;
 const INDENT: f32 = 20.0;
 
@@ -157,8 +163,12 @@ impl FeedPrepare {
         } else {
             content::paragraph_words(row.seed)
         };
-        let mut text = String::new();
-        let mut runs: Vec<StyleRun> = Vec::new();
+        // scratch buffers of the thread, so that building the text and its
+        // runs allocates nothing once they have grown
+        let mut scratch = SCRATCH.take();
+        let (text, runs) = (&mut scratch.0, &mut scratch.1);
+        text.clear();
+        runs.clear();
         content::paragraph(row.seed, words, |piece, kind| {
             let style = match kind {
                 Piece::Plain => self.styles.body,
@@ -177,10 +187,11 @@ impl FeedPrepare {
         let h = put(
             cx,
             &self.shapes,
-            (&text, &runs),
+            (text, runs),
             Point::new(x, 6.0),
             Some(width),
         );
+        SCRATCH.set(scratch);
         h + 12.0
     }
 

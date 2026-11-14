@@ -71,6 +71,7 @@ impl Shaped {
     pub fn wrap(&self, width: Option<f32>, into: &mut Lines) {
         into.lines.clear();
         let limit = width.unwrap_or(f32::INFINITY);
+        into.lines.reserve(self.line_estimate(limit));
         let mut top = 0.0f32;
         let mut widest = 0.0f32;
         for p in &self.paragraphs {
@@ -80,6 +81,21 @@ impl Shaped {
             widest = widest.max(line.width);
         }
         into.size = Size::new(widest, top);
+    }
+
+    /// About how many lines `limit` makes, so that the buffer of a fresh
+    /// `Lines` grows once and not at every doubling. A hint, never a
+    /// bound.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a hint, clamped
+    fn line_estimate(&self, limit: f32) -> usize {
+        let paragraphs = self.paragraphs.len();
+        if !limit.is_finite() {
+            return paragraphs;
+        }
+        let total: f32 = self.glyphs.iter().map(|g| g.advance).sum();
+        let lines = (total / limit.max(1.0)).ceil().clamp(0.0, 65536.0) as usize;
+        // lines break early at words, so they hold less than the limit
+        paragraphs + lines + lines / 3 + 1
     }
 
     fn wrap_paragraph(&self, p: &Paragraph, limit: f32, top: &mut f32, out: &mut Vec<Line>) {
