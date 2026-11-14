@@ -989,6 +989,51 @@ fn large_window_lists_are_bounded_after_filtering() {
     assert_eq!(filtered["data"]["windows"][0]["app"], "target");
     assert_eq!(filtered["data"]["complete"], true);
 }
+/// two instances of one app share a display name and title; only the
+/// process fields tell them apart, and a backend that cannot know them
+/// leaves the keys out instead of reporting null.
+fn two_viewers(world: &Arc<Mutex<World>>) {
+    let mut state = world.lock().unwrap();
+    for (id, pid, path) in [
+        ("window", Some(41), Some("/Applications/ev-view.app")),
+        (
+            "window-scratch",
+            Some(42),
+            Some("/src/ev/target/debug/ev-view"),
+        ),
+        ("window-unknown", None, None),
+    ] {
+        state.nodes.insert(
+            id.into(),
+            Node {
+                id: id.into(),
+                role: "window".into(),
+                app: "ev-view".into(),
+                title: "ev".into(),
+                pid,
+                app_path: path.map(Into::into),
+                ..Default::default()
+            },
+        );
+    }
+}
+#[test]
+fn window_rows_carry_the_owning_process() {
+    let (mut computer, world) = setup();
+    two_viewers(&world);
+    let listed = run(&mut computer, json!({"action":"windows"}));
+    let rows = listed["data"]["windows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["pid"], 41);
+    assert_eq!(rows[0]["app_path"], "/Applications/ev-view.app");
+    assert_eq!(rows[1]["pid"], 42);
+    assert_eq!(rows[1]["app_path"], "/src/ev/target/debug/ev-view");
+    assert!(rows[2].get("pid").is_none(), "{}", rows[2]);
+    assert!(rows[2].get("app_path").is_none(), "{}", rows[2]);
+    // handles stay stable when a listing repeats.
+    let again = run(&mut computer, json!({"action":"windows"}));
+    assert_eq!(again["data"]["windows"][1]["window"], rows[1]["window"]);
+}
 #[test]
 fn truncated_labels_cannot_satisfy_exact_matches() {
     let label = format!("{}...", "a".repeat(509));
