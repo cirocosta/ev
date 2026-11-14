@@ -210,11 +210,12 @@ impl Gallery {
         ui.set_palette(self.palettes[usize::from(dark)].clone());
     }
 
-    /// Rows in view and placeholders of the active feed.
+    /// Rows drawn in view (not the index range, which spans the hidden rows
+    /// of a folded group) and placeholders of the active feed.
     pub fn feed_counts(&mut self) -> (usize, u32) {
         self.feed()
             .layout()
-            .map_or((0, 0), |l| (l.rows_in_view.len(), l.placeholders))
+            .map_or((0, 0), |l| (l.visible_rows as usize, l.placeholders))
     }
 
     /// Toggles the fold of the group `id` in the active feed.

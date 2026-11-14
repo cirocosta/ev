@@ -226,3 +226,43 @@ fn a_hundred_thousand_hidden_rows_cost_a_bounded_number_of_steps() {
     let layout = surface.layout(VIEW, Scale(2.0), Duration::ZERO);
     assert!(layout.content_height > 100_000.0 * 20.0);
 }
+
+#[test]
+fn unfolding_a_large_group_touches_only_the_rows_in_view() {
+    // 400 rows, a group of 3,000 children, then 400 more rows
+    let mut depths = vec![0u8; 400];
+    depths.push(0);
+    depths.extend(std::iter::repeat_n(1u8, 3_000));
+    depths.extend(std::iter::repeat_n(0u8, 400));
+    let list = nest(&depths);
+    let group = 401;
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.set_folded(group, true);
+    surface.scroll_to(Anchor::Row {
+        id: group,
+        offset: 40.0,
+    });
+    let folded = settle(&mut rig, &mut surface, &pool, VIEW);
+    // the range spans the hidden rows; the rows drawn are a screenful
+    assert!(folded.rows_in_view.len() > 3_000);
+    assert!(folded.visible_rows < 40, "{}", folded.visible_rows);
+
+    let inline_before = surface.stats().prepares_inline;
+    surface.reset_index_steps();
+    surface.set_folded(group, false);
+    // a budget that fits the rows in view, and no worker has run yet
+    let layout = rig.frame(&mut surface, VIEW, Duration::from_secs(10));
+    let steps = surface.index_steps();
+    // a row is at least one line and its padding tall
+    let most = (VIEW.h / (LINE + 2.0 * PAD)).ceil() as u32 + 1;
+    assert!(layout.visible_rows <= most, "{} rows", layout.visible_rows);
+    assert!(layout.visible_rows > 10);
+    assert_eq!(layout.rows_in_view.len(), layout.visible_rows as usize);
+    assert!(steps < 2_000, "{steps} index steps for 3,000 rows");
+    let inline = surface.stats().prepares_inline - inline_before;
+    assert!(inline <= u64::from(most), "{inline} prepares inline");
+    assert_eq!(layout.placeholders, 0, "the rows in view fit the budget");
+}
