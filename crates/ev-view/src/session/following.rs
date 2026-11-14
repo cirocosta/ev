@@ -781,6 +781,14 @@ impl SessionView {
         self.markdown.borrow_mut().retain(|key, _| keep(key));
         self.refs.borrow_mut().retain(|key, _| keep(key));
         self.tool_views.retain(&keep);
+        // these keys are call-scoped: any item stands for its call.
+        self.tool_views.retain_sections(|call| {
+            keep(&Key {
+                call,
+                entry: 0,
+                item: 0,
+            })
+        });
         self.terminal_surfaces.retain(&keep);
     }
 

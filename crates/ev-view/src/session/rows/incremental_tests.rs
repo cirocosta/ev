@@ -339,6 +339,10 @@ fn shells(s: &mut Script) -> u64 {
     s.lifecycle("sh2", &exited);
     assert_eq!(live(s), (false, 1), "ends after its turn, and failed");
     s.turn("t3");
+    // a run that ended in its turn reports another exit: its section
+    // there counts a failure.
+    s.call("p0", "shell", &json!({"action": "poll", "id": "sh1"}));
+    s.observed("p0", "sh1", false, Some(2));
     s.call("p2", "shell", &json!({"action": "poll", "id": "sh2"}));
     s.observed("p2", "sh2", false, Some(1));
     s.call("s1", "shell", &json!({"action": "stop", "id": "sh2"}));
@@ -346,9 +350,15 @@ fn shells(s: &mut Script) -> u64 {
     s.read("r3");
     s.end("t3", "done");
     let entry = s.t.entries.len() - 1;
-    for item in [1, 2] {
+    // a lifetime that appears for a run that had none, after its turn.
+    let started = json!({"phase": "started", "call_id": "c1", "command": "make c1",
+        "cwd": "/w", "pid": 8});
+    s.lifecycle("sh1", &started);
+    let exited = json!({"phase": "exited", "duration_ms": 900, "exit_code": 0});
+    s.lifecycle("sh1", &exited);
+    for item in [1, 2, 3] {
         let process = s.t.shells.process((entry, item)).unwrap();
-        assert_ne!(process.origin, (entry, item), "a poll and a stop of sh2");
+        assert_ne!(process.origin, (entry, item), "polls and a stop");
     }
     waiting
 }
@@ -416,7 +426,9 @@ fn spawn(s: &mut Script) {
     // as many items, which now make one section.
     let replaced = Transcript::from_events(&child_events(3, &[], 2));
     s.children.get_mut(&call).unwrap().transcript = replaced;
+    // as the view's `retain_call_caches` does for a child that starts over.
     s.views.retain(|key| key.call != Some(call));
+    s.views.retain_sections(|c| c != Some(call));
     s.check("the child replaced");
     assert_eq!(headers(s), 1);
 }
@@ -442,4 +454,60 @@ fn kept_sections_lay_out_as_sections_built_from_scratch() {
     s.edit("x2");
     s.end("t1", "done");
     assert!(s.layouts > 700, "{} layouts", s.layouts);
+}
+
+#[test]
+fn many_sections_in_one_turn_lay_out_as_from_scratch() {
+    let mut s = Script::new();
+    s.turn("t1");
+    for n in 0..40 {
+        s.read(&format!("a{n}"));
+        s.read(&format!("b{n}"));
+        s.say("next");
+    }
+    s.end("t1", "done");
+    s.folds.open.insert(0);
+    let rows = shaped_rows(&s.t, &s.folds, &s.children, &s.views, 0, false);
+    let headers = rows
+        .iter()
+        .filter(|(row, _)| matches!(row, Row::Activity(..)));
+    assert_eq!(headers.count(), 40);
+}
+
+/// A turn with three spawns, never kept, whose children's rows sit
+/// between its own: each layout builds it once, and each child's once.
+#[test]
+fn a_turn_is_built_once_a_layout_between_its_children() {
+    let mut s = Script::new();
+    s.turn("t1");
+    for n in 0..3 {
+        let id = format!("spawn{n}");
+        let task = json!({"task": "look", "machine": "local"});
+        s.call(&id, "subagent", &task);
+        s.result(&id, "started", &Value::Null);
+    }
+    s.read("r1");
+    s.end("t1", "done");
+    for item in 1..4 {
+        let mut child = Child::new("local".into(), format!("child{item}"));
+        child.transcript = Transcript::from_events(&child_events(4, &[1], 1));
+        s.children.insert((0, item), child);
+        s.folds.calls.insert(Key::top(0, item));
+    }
+    s.folds.open.insert(0);
+    s.check("children shown");
+    super::activity::BUILDS.with(|builds| builds.borrow_mut().clear());
+    let rows = shaped_rows(&s.t, &s.folds, &s.children, &s.views, 0, false);
+    let builds = super::activity::BUILDS.with(std::cell::RefCell::take);
+    assert_eq!(builds, [(None, 0)], "only the turn with spawns, once");
+    let headers = |call| {
+        let header =
+            |row: &&(Row, u64)| matches!(row.0, Row::Child(c, Step::Activity(..)) if c == call);
+        rows.iter().filter(header).count()
+    };
+    assert_eq!([headers((0, 1)), headers((0, 2)), headers((0, 3))], [2; 3]);
+    let top = rows
+        .iter()
+        .filter(|(row, _)| matches!(row, Row::Activity(..)));
+    assert_eq!(top.count(), 1);
 }

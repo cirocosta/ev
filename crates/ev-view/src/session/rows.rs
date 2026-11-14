@@ -18,7 +18,7 @@ mod folds;
 mod paths;
 mod shape;
 
-use activity::activity_rows;
+use activity::Grouping;
 pub(super) use activity::{
     activity_group, activity_header, activity_key, activity_ranges, activity_summary,
 };
@@ -240,7 +240,9 @@ fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: b
     all
 }
 
-/// The rows of the entries from `from` on, with the diffs of `views`.
+/// The rows of the entries from `from` on, with the diffs of `views`,
+/// without sections.
+#[cfg(test)]
 fn project_rows(
     t: &Transcript,
     folds: &Folds,
@@ -249,6 +251,22 @@ fn project_rows(
     from: usize,
     originals: bool,
 ) -> Vec<Row> {
+    let rows = project(t, folds, children, views, from, originals, None);
+    rows.into_iter().map(|(row, _)| row).collect()
+}
+
+/// The rows of the entries from `from` on, with the diffs of `views`, and
+/// with the headers and nesting of the sections of `grouping`. Only a
+/// header has its shape yet; the other rows have zero.
+fn project(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    views: &ToolCache,
+    from: usize,
+    originals: bool,
+    mut grouping: Option<&mut Grouping<'_>>,
+) -> Vec<(Row, u64)> {
     let mut rows = Vec::new();
     let mut steps = Vec::new();
     let cwd = &t.state.session.cwd;
@@ -256,50 +274,75 @@ fn project_rows(
         let turn = match e {
             Entry::Turn(turn) => turn,
             Entry::Setup(_) => {
-                rows.push(Row::Setup(entry));
+                rows.push((Row::Setup(entry), 0));
                 if folds.setup.contains(&entry) {
-                    rows.push(Row::SetupDetails(entry));
+                    rows.push((Row::SetupDetails(entry), 0));
                 }
                 continue;
             }
             Entry::Note(_) => {
-                rows.push(Row::Note(entry));
+                rows.push((Row::Note(entry), 0));
                 continue;
             }
         };
-        rows.push(Row::Turn(entry));
+        rows.push((Row::Turn(entry), 0));
         if !folds.open.contains(&entry) {
             if turn
                 .end
                 .as_ref()
                 .is_some_and(|(_, end)| end.reason == ev_protocol::EndReason::Compaction)
             {
-                rows.push(Row::TurnEnd(entry));
+                rows.push((Row::TurnEnd(entry), 0));
             }
             continue;
         }
         turn_steps(turn, entry, &mut steps);
+        if let Some(grouping) = grouping.as_deref_mut() {
+            grouping.enter(entry);
+        }
         for &step in &steps {
             match step {
-                Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
+                Step::Plan(e, i) => rows.push((Row::Plan(e, i), 0)),
                 Step::Item(e, i) => {
                     if super::terminal::consumed(t, folds, Key::top(e, i), originals) {
                         continue;
                     }
-                    rows.push(Row::Item(e, i));
-                    tool_detail_rows(turn, folds, views, (e, i), cwd, &mut rows);
+                    // only thinking and calls fall in sections.
+                    let place = (grouping.as_deref_mut())
+                        .filter(|_| matches!(turn.items[i], Item::Thinking { .. } | Item::Tool(_)))
+                        .map(|g| g.place(Key::top(e, i), &mut rows));
+                    // a folded section hides what it holds, children too.
+                    let Some(nested) = place.unwrap_or(Some(false)) else {
+                        continue;
+                    };
+                    // a section indents what it holds by one level.
+                    let row = if nested {
+                        Row::Nested(e, i)
+                    } else {
+                        Row::Item(e, i)
+                    };
+                    rows.push((row, 0));
+                    tool_detail_rows(turn, folds, views, (e, i), cwd, nested, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let steps = child_steps(&child.transcript, folds, (e, i), originals);
-                        rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
+                        for mut step in child_steps(&child.transcript, folds, (e, i), originals) {
+                            if let (Step::Item(ce, ci), Some(g)) = (step, grouping.as_deref_mut()) {
+                                match g.place(Key::child((e, i), ce, ci), &mut rows) {
+                                    None => continue,
+                                    Some(true) => step = Step::Nested(ce, ci),
+                                    Some(false) => {}
+                                }
+                            }
+                            rows.push((Row::Child((e, i), step), 0));
+                        }
                     }
                 }
-                // only activity sections open nested rows, after projection.
+                // a turn's steps are its items and its plan.
                 Step::Activity(..) | Step::Nested(..) | Step::Note(..) | Step::Empty => {}
             }
         }
         if turn.end.is_some() {
-            rows.push(Row::TurnEnd(entry));
+            rows.push((Row::TurnEnd(entry), 0));
         }
     }
     rows
@@ -320,7 +363,13 @@ fn test_facts(item: Option<&Item>) -> Option<&ev_protocol::TestFacts> {
 
 /// The files of the tests a call ran, while they show, and the cases of
 /// the files that are open.
-fn test_rows(turn: &Turn, folds: &Folds, (entry, item): (usize, usize), rows: &mut Vec<Row>) {
+fn test_rows(
+    turn: &Turn,
+    folds: &Folds,
+    (entry, item): (usize, usize),
+    nested: bool,
+    rows: &mut Vec<(Row, u64)>,
+) {
     let Some(tests) = test_facts(turn.items.get(item)) else {
         return;
     };
@@ -333,16 +382,16 @@ fn test_rows(turn: &Turn, folds: &Folds, (entry, item): (usize, usize), rows: &m
             item,
             file,
             case: None,
-            // activity sections nest what they own, after projection.
-            nested: false,
+            nested,
         };
-        rows.push(Row::Test(row));
+        rows.push((Row::Test(row), 0));
         if folds.test_open(row, f.failed() > 0) {
             rows.extend((0..f.cases.len()).map(|case| {
-                Row::Test(TestRow {
+                let row = TestRow {
                     case: Some(case),
                     ..row
-                })
+                };
+                (Row::Test(row), 0)
             }));
         }
     }
@@ -355,9 +404,10 @@ fn tool_detail_rows(
     views: &ToolCache,
     (entry, item): (usize, usize),
     cwd: &str,
-    rows: &mut Vec<Row>,
+    nested: bool,
+    rows: &mut Vec<(Row, u64)>,
 ) {
-    test_rows(turn, folds, (entry, item), rows);
+    test_rows(turn, folds, (entry, item), nested, rows);
     let Some(Item::Tool(tool)) = turn.items.get(item) else {
         return;
     };
@@ -399,16 +449,17 @@ fn tool_detail_rows(
     let lines = (0..count).map(DiffLine::Line);
     let more = (hidden > 0).then_some(DiffLine::ShowAll(hidden));
     rows.extend(lines.chain(more).enumerate().map(|(n, line)| {
-        Row::Diff(DiffRow {
+        let row = DiffRow {
             entry,
             item,
-            nested: false,
+            nested,
             line,
             edge: diff::Edge {
                 first: n == 0,
                 last: n + 1 == total,
             },
-        })
+        };
+        (Row::Diff(row), 0)
     }));
 }
 
@@ -468,14 +519,15 @@ pub(super) fn shaped_rows(
     from: usize,
     originals: bool,
 ) -> Vec<(Row, u64)> {
-    let shaped = project_rows(t, folds, children, views, from, originals)
-        .into_iter()
-        .map(|row| {
-            let shape = row_shape(t, folds, children, row, views, originals);
-            (row, shape)
-        })
-        .collect();
-    activity_rows(t, folds, children, shaped, originals, from, views)
+    let grouping = &mut Grouping::new(t, folds, children, originals, views);
+    let mut rows = project(t, folds, children, views, from, originals, Some(grouping));
+    for (row, shape) in &mut rows {
+        // headers come with theirs.
+        if !matches!(row, Row::Activity(..) | Row::Child(_, Step::Activity(..))) {
+            *shape = row_shape(t, folds, children, *row, views, originals);
+        }
+    }
+    rows
 }
 
 /// The blocks a collapsed answer draws as it streams. A column keeps
