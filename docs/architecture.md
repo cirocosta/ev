@@ -189,7 +189,10 @@ exclusive file lock, so one process writes a journal at a time; a second
 writer gets `session journal already has a writer`. Every append is one
 write followed by a sync, and only then does the caller change state or
 tell anyone. Records that one step admits together, such as the opening of
-a turn, share one write and one sync.
+a turn, share one write and one sync. A code-mode nested call is two
+records, `codemode.call` before it runs and `codemode.result` after, so
+it costs two syncs; the `codemode.call` rows of `make server-perf`
+measure it.
 
 A synced record survives a crash of ev and of the operating system. On
 Linux the sync is `File::sync_all`. On macOS it is plain `fsync` and not
@@ -470,7 +473,9 @@ requests and the responses they must produce for API version 9
 through `FaultFile` in [journal.rs](../crates/ev-session/src/journal.rs).
 Fold tests are under [tests/](../crates/ev-protocol/tests) in
 `ev-protocol`. Tests named `bench_server_*` are ignored by default and
-run with `make server-perf`.
+run with `make server-perf`. Each prints time and allocations per event;
+with `EV_PERF_COUNTS=1` it also prints syncs, read and write calls, and
+voluntary context switches per event.
 
 ## Where to start reading
 
