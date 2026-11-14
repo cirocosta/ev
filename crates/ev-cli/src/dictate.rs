@@ -17,10 +17,7 @@ fn engine(paths: &Paths) -> Result<ev_voice::dictate::Engine> {
     .map_err(|error| Error::Message(error.to_string()))?;
     Ok(match policy.engine() {
         ev_provider::dictation::Engine::Codex => ev_voice::dictate::Engine::Codex {
-            auth: Arc::new(Auth(ev_provider::dictation::Subscription::new(
-                policy,
-                paths.codex.clone(),
-            ))),
+            auth: Arc::new(Auth(ev_provider::dictation::Subscription::new(policy))),
             endpoint: None,
         },
     })
@@ -87,13 +84,11 @@ mod tests {
         let codex_home = root.path().join("absent-codex");
         let policy = ev_provider::dictation::Policy::new(
             home,
-            codex_home.clone(),
+            codex_home,
             std::collections::BTreeMap::default(),
         )
         .unwrap();
-        let auth = Auth(ev_provider::dictation::Subscription::new(
-            policy, codex_home,
-        ));
+        let auth = Auth(ev_provider::dictation::Subscription::new(policy));
         let error = auth
             .credentials_cancellable(true, &AtomicBool::new(true))
             .err()

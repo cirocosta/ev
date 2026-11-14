@@ -78,7 +78,8 @@ pub struct Subscription {
     codex: CodexAuth,
 }
 impl Subscription {
-    pub fn new(policy: Policy, codex_home: PathBuf) -> Self {
+    pub fn new(policy: Policy) -> Self {
+        let codex_home = policy.providers.codex_home().to_owned();
         Self {
             policy,
             codex: CodexAuth { codex_home },
@@ -117,7 +118,7 @@ mod tests {
         let home = root.path().join("home");
         let codex = root.path().join("absent");
         let policy = Policy::new(home.clone(), codex.clone(), BTreeMap::new()).unwrap();
-        let subscription = Subscription::new(policy, codex.clone());
+        let subscription = Subscription::new(policy);
         assert_eq!(
             subscription
                 .credentials(true, &AtomicBool::new(true))
@@ -164,10 +165,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let codex = root.path().join("absent");
-        let policy = Policy::new(home, codex.clone(), BTreeMap::new()).unwrap();
+        let policy = Policy::new(home, codex, BTreeMap::new()).unwrap();
         assert_eq!(policy.engine(), Engine::Codex);
         assert_eq!(
-            Subscription::new(policy, codex)
+            Subscription::new(policy)
                 .credentials(false, &AtomicBool::new(false))
                 .unwrap_err()
                 .to_string(),
