@@ -223,8 +223,9 @@ subscriber; `dropped`, transient frames a full queue could not take;
 `removed`, subscribers removed because a full queue could not take a
 record or `live` frame; `reattached`, event streams that attached again
 to a loaded session within their response; and `deepest`, the most
-frames a stream took from its queue at once, or 1024 once a queue was
-full. The total keeps the counts of sessions that have unloaded.
+frames a stream found waiting in its queue when it read from it, or 1024
+once a queue was full. The total keeps the counts of sessions that have
+unloaded.
 
 ## The life of a turn
 
@@ -329,8 +330,7 @@ names the reason, `slow`, and the transient frames missed: a plain
 keep-alive to clients that predate it. `publish` in
 [lib.rs](../crates/ev-session/src/lib.rs) counts frames sent and dropped
 and subscribers removed as it queues, under the session lock it already
-holds; the stream counts the frames it takes at once and each attach
-again. `GET /v1/server/timing` serves the counts.
+holds; the stream counts the depth it finds and each attach again. `GET /v1/server/timing` serves the counts.
 [HTTP API](http-api.md) describes the stream from the client's side.
 
 ### Compaction

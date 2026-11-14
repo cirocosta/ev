@@ -38,9 +38,9 @@ pub struct Fanout {
     /// Event streams that attached again to a loaded session after their
     /// subscription ended, within the same response.
     pub reattached: u64,
-    /// The most frames a stream took from its queue at once, or the
-    /// queue's 1024 once one was full; for the server, the most of any
-    /// session.
+    /// The most frames a stream found waiting in its queue when it read
+    /// from it, or the queue's 1024 once one was full; for the server, the
+    /// most of any session.
     pub deepest: u64,
 }
 /// How a turn thread's wall time splits. Work a turn hands to other

@@ -424,6 +424,30 @@ async fn a_client_that_knows_no_reason_follows_past_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_queue_of_large_frames_counts_its_depth() {
+    let (_root, app, session) = fixture();
+    let subscription = session.subscribe_passive(1).unwrap();
+    // 100 frames of 32 KiB, so one write takes two of them at most.
+    let client = "c".repeat(32 << 10);
+    for _ in 0..100 {
+        session.claim(&client).unwrap();
+    }
+    let mut next = 1;
+    let mut writes = 0;
+    while let Ok(first) = subscription.receiver.try_recv() {
+        forward(&subscription, first, &mut next);
+        writes += 1;
+    }
+    assert!(writes >= 50, "{writes} writes");
+    let timing = app.sessions.timing();
+    let row = timing.sessions.iter().find(|row| row.id == session_id());
+    assert_eq!(row.unwrap().fanout.deepest, 100);
+    drop(subscription);
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn forwarding_stops_at_a_record_out_of_order() {
     let (_root, app, session) = fixture();
     let subscription = session.subscribe_passive(1).unwrap();
