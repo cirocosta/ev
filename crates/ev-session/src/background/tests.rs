@@ -13,13 +13,22 @@ fn said(text: &str) -> model::Message {
     }
 }
 fn fixture(script: Script, budget: usize) -> (PathBuf, Arc<Manager>, Arc<Background>) {
-    let root = std::env::temp_dir().join(format!("ev-background-test-{}", new_id()));
-    fs::create_dir(&root).unwrap();
+    fixture_with(Arc::new(script), budget)
+}
+fn config(root: &Path, runtime: Arc<dyn crate::RuntimeFactory>) -> Config {
     let mut config = Config::new(root.join("sessions"));
     config.config_directory = root.join("home");
-    config.user_home = root.clone();
-    config.runtime = Some(Arc::new(script));
-    let manager = Arc::new(Manager::open(config).unwrap());
+    config.user_home = root.to_path_buf();
+    config.runtime = Some(runtime);
+    config
+}
+fn fixture_with(
+    runtime: Arc<dyn crate::RuntimeFactory>,
+    budget: usize,
+) -> (PathBuf, Arc<Manager>, Arc<Background>) {
+    let root = std::env::temp_dir().join(format!("ev-background-test-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Arc::new(Manager::open(config(&root, runtime)).unwrap());
     let results = Arc::new(Store::new(root.join("results")));
     let background = Background::with_config(
         manager.clone(),
@@ -1529,4 +1538,230 @@ fn a_failed_catch_up_pass_ends_the_trigger_and_keeps_the_label() {
     assert_eq!(result.marker, listed);
     assert!(!background.due(&listed, Some(&result)));
     cleanup(root, manager, background);
+}
+/// Turns on the script's model and labels on another, as a background
+/// role assigned a model of its own gives.
+struct TwoModels {
+    turns: Script,
+    labels: Script,
+}
+struct Labeller(Script);
+impl Provider for Labeller {
+    fn model(&self) -> &'static str {
+        "label-model"
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        self.0.complete(request, cancel, progress)
+    }
+}
+impl crate::RuntimeFactory for TwoModels {
+    fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        // the background role asks without a session's settings.
+        if settings.provider.is_empty() {
+            Ok(Box::new(Labeller(self.labels.clone())))
+        } else {
+            self.turns.provider(settings)
+        }
+    }
+}
+fn two_models(cost_usd: f64) -> Arc<TwoModels> {
+    let labels = Script {
+        usage: model::Usage {
+            input_tokens: 1000,
+            output_tokens: 20,
+            cached_input_tokens: 600,
+            cost_usd,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let turns = Script {
+        usage: model::Usage {
+            input_tokens: 30,
+            output_tokens: 4,
+            cost_usd: 0.125,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    Arc::new(TwoModels { turns, labels })
+}
+/// A session that ran one turn on the script's model.
+fn turned_session(manager: &Manager, root: &Path) -> Arc<Session> {
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "test-model".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    session
+        .submit("client", crate::tests::input("build a thing"))
+        .unwrap();
+    crate::tests::done(&session);
+    session
+}
+#[test]
+fn companion_calls_on_a_second_model_show_as_companion_usage() {
+    let models = two_models(0.25);
+    models.labels.reply(said(&label_reply()));
+    models.labels.reply(said(&label_reply()));
+    let (root, manager, background) = fixture_with(models.clone(), 10);
+    let session = turned_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    let own = lock(&session.inner).state.view.usage;
+    assert_eq!((own.input_tokens, own.output_tokens), (30, 4));
+    assert!(session.info().get("companion_usage").is_none());
+
+    background.observe(&id, &AtomicBool::new(false)).unwrap();
+    add_source(&session);
+    background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(models.labels.requests().len(), 2);
+
+    let call =
+        json!({"input_tokens":1000,"output_tokens":20,"cached_input_tokens":600,"cost_usd":0.25});
+    let total =
+        json!({"input_tokens":2000,"output_tokens":40,"cached_input_tokens":1200,"cost_usd":0.5});
+    assert_eq!(
+        session.info()["companion_usage"],
+        json!({"calls":2,"usage":total,"models":[{"model":"label-model","calls":2,"usage":total}]})
+    );
+    // the session's own usage is still the sum of its turns.
+    assert_eq!(lock(&session.inner).state.view.usage, own);
+    assert_eq!(session.info()["ended"]["usage"]["input_tokens"], 30);
+    // one record per publication carries the call; nothing else is appended.
+    let events = session.events();
+    let observations: Vec<_> = events
+        .iter()
+        .filter(|event| text(event, "type") == "observation")
+        .collect();
+    assert_eq!(observations.len(), 2);
+    for observation in observations {
+        assert_eq!(
+            observation["observation"]["call"],
+            json!({"model":"label-model","usage":call})
+        );
+    }
+    assert!(
+        events
+            .iter()
+            .all(|event| { !text(event, "type").starts_with("companion") })
+    );
+    cleanup(root, manager, background);
+}
+#[test]
+fn companion_usage_without_a_reported_cost_has_tokens_and_no_cost() {
+    let models = two_models(0.0);
+    models.labels.reply(said(&label_reply()));
+    let (root, manager, background) = fixture_with(models, 10);
+    let session = turned_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    background.observe(&id, &AtomicBool::new(false)).unwrap();
+    let figure = session.info()["companion_usage"].clone();
+    assert_eq!(figure["usage"]["input_tokens"], 1000);
+    assert!(figure["usage"].get("cost_usd").is_none(), "{figure}");
+    assert!(figure["models"][0]["usage"].get("cost_usd").is_none());
+    cleanup(root, manager, background);
+}
+#[test]
+fn companion_usage_survives_its_companion_and_a_restart() {
+    let models = two_models(0.25);
+    models.labels.reply(said(&label_reply()));
+    let (root, manager, background) = fixture_with(models.clone(), 10);
+    let session = turned_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    background.observe(&id, &AtomicBool::new(false)).unwrap();
+    let figure = session.info()["companion_usage"].clone();
+    assert_eq!(figure["calls"], 1);
+    drop(session);
+
+    // the companion's journal, the only other record of the call, goes.
+    let path = manager
+        .config
+        .directory
+        .join("companions")
+        .join(format!("{}.jsonl", ev_protocol::companion_id(&id)));
+    assert!(path.exists());
+    background.remove_companion(&id).unwrap();
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert!(!path.exists());
+    assert_eq!(models.labels.requests().len(), 1);
+
+    background.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    drop(background);
+    drop(manager);
+    let manager = Arc::new(Manager::open(config(&root, models)).unwrap());
+    // the listing reads the journal without loading the session.
+    let listed = manager.list().unwrap();
+    let listed = listed.iter().find(|info| text(info, "id") == id).unwrap();
+    assert_eq!(listed["companion_usage"], figure);
+    assert_eq!(manager.get(&id).unwrap().info()["companion_usage"], figure);
+    manager.shutdown().unwrap();
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_label_recorded_without_its_call_shows_no_companion_usage() {
+    let (root, manager, background) = fixture(Script::default(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    // as a server before the field wrote it.
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "observation",
+                "observation",
+                json!({"companion":ev_protocol::companion_id(&id),"exchange":"old","base":0,"through":2,
+                    "label":{"title":"Ready","state":"working"},"milestones":[]}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let info = session.info();
+    assert_eq!(info["label"]["title"], "Ready");
+    assert!(info.get("companion_usage").is_none(), "{info}");
+    cleanup(root, manager, background);
+}
+#[test]
+fn a_reply_published_after_a_restart_keeps_its_call() {
+    let script = Script::default();
+    let (root, manager, background) = fixture(script.clone(), 0);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    let companion = background.companion(&id).unwrap();
+    let observation = json!({"companion":ev_protocol::companion_id(&id),"exchange":"pending","base":0,"through":2,"label":{"title":"Ready","state":"working"},"milestones":[]});
+    lock(&companion).append("companion.exchange","companion_exchange",json!({"model":"label-model","input":"source batch","reply":{"role":"assistant","text":"recorded"},"usage":{"input_tokens":7,"output_tokens":3},"observation":observation})).unwrap();
+    drop(companion);
+    background.shutdown().unwrap();
+    let replacement = Background::with_config(
+        manager.clone(),
+        background.results.clone(),
+        BackgroundConfig {
+            policy: Some(Arc::new(|_| Ok((true, 0)))),
+            ..Default::default()
+        },
+    );
+    replacement.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&script.requests).len(), 0);
+    let usage = json!({"input_tokens":7,"output_tokens":3});
+    assert_eq!(
+        session.info()["companion_usage"],
+        json!({"calls":1,"usage":usage,"models":[{"model":"label-model","calls":1,"usage":usage}]})
+    );
+    cleanup(root, manager, replacement);
 }

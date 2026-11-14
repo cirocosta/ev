@@ -567,7 +567,7 @@ impl Background {
             .filter(|x| x["observation"]["base"].as_u64() == Some(batch.base))
             .cloned()
         {
-            return publish_observation(&root, exchange["observation"].clone());
+            return publish_observation(&root, publication(&exchange));
         }
         if companion.journal.size + RESERVE_BYTES > journal::MAX_LOG_BYTES {
             return Err(SessionError::conflict(
@@ -610,7 +610,9 @@ impl Background {
         }
         response.message.replay = None;
         let observation = proposal(&root, &batch, &response.message.text)?;
-        companion.append("companion.exchange","companion_exchange",json!({"model":provider.model(),"input":input,"reply":response.message,"usage":response.usage,"observation":observation}))?;
+        let exchange = json!({"model":provider.model(),"input":input,"reply":response.message,"usage":response.usage,"observation":observation});
+        let observation = publication(&exchange);
+        companion.append("companion.exchange", "companion_exchange", exchange)?;
         publish_observation(&root, observation)
     }
     fn background_provider(&self, cancel: &AtomicBool) -> Result<Box<dyn Provider>> {
@@ -1074,6 +1076,17 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
     let event = json!({"seq":owner.state.last_seq+1,"time":Utc::now().fixed_offset(),"type":"observation","observation":observation});
     owner.state.validate_event(&event)?;
     Ok(observation)
+}
+/// The observation of `exchange` as the root's journal records it: with the
+/// call that produced it. The root keeps what its companion used there,
+/// since the companion's journal, the call's other record, can be removed.
+fn publication(exchange: &Value) -> Value {
+    let mut observation = exchange["observation"].clone();
+    // an exchange written without a usage says nothing of its call.
+    if exchange["usage"].is_object() {
+        observation["call"] = json!({"model":text(exchange, "model"),"usage":exchange["usage"]});
+    }
+    observation
 }
 /// The label's state, with `waiting` decided by the session rather than by
 /// the companion's reading of a batch that may lag it: a session waits only
