@@ -4,13 +4,24 @@
 //! or flattened, and when the same chunks stay in view a scroll step
 //! rewrites only the slot table.
 //!
-//! Draw order: all `back` spans in call order, `mid` instances, all `fore`
-//! spans in call order, `over` instances. `mid` and `over` are transient
-//! (selection, hover, carets, focus rings): the frame holds the instances
-//! themselves, not arena ranges.
+//! A frame is an ordered list of layers, so that overlapping content (a
+//! menu above a feed, a button above a surface) paints in the right order.
+//! [`Frame::begin`] starts layer 0 and [`Frame::layer`] starts another
+//! above all earlier ones; `draw`, `mid` and `over` go to the current
+//! layer, and slots stay frame-global, so a slot may be used from any
+//! layer.
+//!
+//! Draw order: for each layer in order, its `back` spans in call order,
+//! its `mid` instances, its `fore` spans in call order, its `over`
+//! instances. Within a layer, rows of one list never overlap, so one
+//! `back`-then-`fore` pass is right for them; between layers, everything
+//! of a higher layer is above everything of a lower one. `mid` and `over`
+//! are transient (selection, hover, carets, focus rings): the frame holds
+//! the instances themselves, not arena ranges.
 //!
 //! A `Frame` is reused: `begin` clears it and keeps its capacity, so a
-//! steady frame allocates nothing.
+//! steady frame allocates nothing. Layers share flat vectors with
+//! per-layer start indexes, not a vector each.
 
 use crate::arena::Range;
 use crate::chunk::Chunk;
@@ -50,6 +61,71 @@ impl Slot {
     }
 }
 
+/// A layer of a frame: its position, counting from the bottom (0).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LayerId(pub u32);
+
+/// What one layer of a frame holds, in the order it is drawn:
+/// `back`, `mid`, `fore`, `over`.
+#[derive(Copy, Clone, Debug)]
+pub struct Layer<'a> {
+    pub back: &'a [Span],
+    pub mid: &'a [(Instance, SlotId)],
+    pub fore: &'a [Span],
+    pub over: &'a [(Instance, SlotId)],
+}
+
+/// Where a layer starts in the frame's flat lists.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct Start {
+    back: u32,
+    mid: u32,
+    fore: u32,
+    over: u32,
+}
+
+/// The layers of a frame, bottom first: see [`Frame::layers`].
+#[derive(Clone)]
+pub struct Layers<'a> {
+    frame: &'a Frame,
+    next: usize,
+}
+
+impl<'a> Iterator for Layers<'a> {
+    type Item = Layer<'a>;
+
+    fn next(&mut self) -> Option<Layer<'a>> {
+        let frame = self.frame;
+        let at = self.next;
+        let start = *frame.starts.get(at)?;
+        // a layer ends where the next begins; the last one at the lists' ends
+        let end = frame.starts.get(at + 1).copied().unwrap_or(Start {
+            back: len32(frame.back.len()),
+            mid: len32(frame.mid.len()),
+            fore: len32(frame.fore.len()),
+            over: len32(frame.over.len()),
+        });
+        self.next += 1;
+        Some(Layer {
+            back: &frame.back[start.back as usize..end.back as usize],
+            mid: &frame.mid[start.mid as usize..end.mid as usize],
+            fore: &frame.fore[start.fore as usize..end.fore as usize],
+            over: &frame.over[start.over as usize..end.over as usize],
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.frame.starts.len() - self.next;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for Layers<'_> {}
+
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 /// An index into the frame's slot table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SlotId(pub u32);
@@ -70,10 +146,13 @@ pub struct Frame {
     scale: Scale,
     clear: Rgba,
     slots: Vec<Slot>,
+    /// Every layer's spans and transients, one after another.
     back: Vec<Span>,
     fore: Vec<Span>,
     mid: Vec<(Instance, SlotId)>,
     over: Vec<(Instance, SlotId)>,
+    /// Where each layer starts in the four lists; never empty after `begin`.
+    starts: Vec<Start>,
     signature: u64,
 }
 
@@ -106,12 +185,13 @@ impl Frame {
             fore: Vec::new(),
             mid: Vec::new(),
             over: Vec::new(),
+            starts: vec![Start::default()],
             signature: SEED,
         }
     }
 
     /// Starts a frame for a window of `size` logical pixels, keeping the
-    /// buffers' capacity.
+    /// buffers' capacity. The frame has one layer, layer 0.
     pub fn begin(&mut self, size: Size, scale: Scale, clear: Rgba) {
         self.size = size;
         self.scale = scale;
@@ -121,7 +201,45 @@ impl Frame {
         self.fore.clear();
         self.mid.clear();
         self.over.clear();
+        self.starts.clear();
+        self.starts.push(Start::default());
         self.signature = SEED;
+    }
+
+    /// Starts a new layer above all earlier ones, which becomes the
+    /// current layer: later `draw`, `mid` and `over` calls go to it. A
+    /// layer left empty draws nothing.
+    pub fn layer(&mut self) -> LayerId {
+        let start = Start {
+            back: len32(self.back.len()),
+            mid: len32(self.mid.len()),
+            fore: len32(self.fore.len()),
+            over: len32(self.over.len()),
+        };
+        self.starts.push(start);
+        let id = self.starts.len() - 1;
+        // the boundary is part of the signature: moving a span to another
+        // layer changes the paint order
+        self.signature = mix(
+            self.signature,
+            3 << 48 | id as u64,
+            u64::from(start.back) << 32 | u64::from(start.fore),
+        );
+        LayerId(len32(id))
+    }
+
+    /// The layer that `draw`, `mid` and `over` add to now.
+    pub fn current_layer(&self) -> LayerId {
+        LayerId(len32(self.starts.len() - 1))
+    }
+
+    /// The layers, bottom first; at least one. A renderer draws, for each,
+    /// its `back` spans, `mid`, `fore` spans, then `over`.
+    pub fn layers(&self) -> Layers<'_> {
+        Layers {
+            frame: self,
+            next: 0,
+        }
     }
 
     /// Adds a slot and returns its id.
@@ -138,7 +256,8 @@ impl Frame {
         &mut self.slots[id.0 as usize]
     }
 
-    /// Appends the chunk's back and fore ranges, skipping empty ones.
+    /// Appends the chunk's back and fore ranges to the current layer,
+    /// skipping empty ones.
     pub fn draw(&mut self, chunk: &Chunk, slot: SlotId) {
         let (back, fore) = (chunk.back(), chunk.fore());
         if !back.is_empty() {
@@ -151,21 +270,23 @@ impl Frame {
         }
     }
 
-    /// A transient instance between all backs and all fores, such as a
-    /// selection or hover highlight.
+    /// A transient instance of the current layer, between its backs and
+    /// its fores, such as a selection or hover highlight.
     pub fn mid(&mut self, instance: Instance, slot: SlotId) {
         self.mid.push((instance, slot));
     }
 
-    /// A transient instance above everything, such as a caret or focus ring.
+    /// A transient instance of the current layer, above its fores, such as
+    /// a caret or focus ring. A higher layer still draws above it.
     pub fn over(&mut self, instance: Instance, slot: SlotId) {
         self.over.push((instance, slot));
     }
 
-    /// A hash of the back and fore span lists only (not slot values, not
-    /// transients). Different signatures mean different span lists. Equal
-    /// ones almost always mean equal lists: a renderer that keeps its index
-    /// list must also compare `back()` and `fore()` themselves.
+    /// A hash of the back and fore span lists and of where the layers
+    /// begin in them (not slot values, not transients). Different
+    /// signatures mean different span lists or layers. Equal ones almost
+    /// always mean equal ones: a renderer that keeps its index list must
+    /// also compare the spans and the layers' span counts themselves.
     pub fn spans_signature(&self) -> u64 {
         self.signature
     }
@@ -174,18 +295,22 @@ impl Frame {
         &self.slots
     }
 
+    /// The `back` spans of every layer, bottom layer first.
     pub fn back(&self) -> &[Span] {
         &self.back
     }
 
+    /// The `fore` spans of every layer, bottom layer first.
     pub fn fore(&self) -> &[Span] {
         &self.fore
     }
 
+    /// The `mid` transients of every layer, bottom layer first.
     pub fn mid_instances(&self) -> &[(Instance, SlotId)] {
         &self.mid
     }
 
+    /// The `over` transients of every layer, bottom layer first.
     pub fn over_instances(&self) -> &[(Instance, SlotId)] {
         &self.over
     }
@@ -270,5 +395,58 @@ mod tests {
                 assert_ne!(x, y, "slots {i} and {j} collide");
             }
         }
+    }
+
+    #[test]
+    fn a_layer_boundary_changes_the_signature_and_begin_resets_it() {
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 64);
+        let (a, b) = (chunk(&arena, 1, 1), chunk(&arena, 2, 2));
+        let signature = |split: bool| {
+            let mut frame = Frame::new();
+            frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+            let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+            frame.draw(&a, slot);
+            if split {
+                frame.layer();
+            }
+            frame.draw(&b, slot);
+            frame.spans_signature()
+        };
+        assert_ne!(signature(true), signature(false));
+        assert_eq!(signature(true), signature(true));
+
+        let mut frame = Frame::new();
+        frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+        let plain = frame.spans_signature();
+        frame.layer();
+        assert_ne!(frame.spans_signature(), plain, "an empty layer counts");
+        frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+        assert_eq!(frame.spans_signature(), plain);
+        assert_eq!(frame.layers().len(), 1);
+    }
+
+    #[test]
+    fn layers_split_the_flat_lists_without_copying() {
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 64);
+        let (a, b, c) = (
+            chunk(&arena, 1, 1),
+            chunk(&arena, 2, 2),
+            chunk(&arena, 3, 3),
+        );
+        let mut frame = Frame::new();
+        frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        frame.draw(&a, slot);
+        frame.layer();
+        frame.draw(&b, slot);
+        frame.draw(&c, slot);
+        let lens: Vec<(usize, usize)> = frame
+            .layers()
+            .map(|l| (l.back.len(), l.fore.len()))
+            .collect();
+        assert_eq!(lens, vec![(1, 1), (2, 2)]);
+        assert_eq!(frame.back().len(), 3);
+        let flat: Vec<_> = frame.layers().flat_map(|l| l.back).copied().collect();
+        assert_eq!(flat, frame.back());
     }
 }
