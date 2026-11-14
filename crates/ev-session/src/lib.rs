@@ -3103,12 +3103,14 @@ impl Drop for JournalChange<'_> {
     }
 }
 
+/// What a test runs where the manager notes a change of the journal it
+/// names, which the directory already holds.
+#[cfg(test)]
+type NoteHook = Box<dyn FnMut(&str)>;
 #[cfg(test)]
 thread_local! {
-    /// Run on this thread where the manager notes a change of the journal
-    /// it names, which the directory already holds.
-    static BEFORE_NOTE: std::cell::Cell<Option<Box<dyn FnMut(&str)>>> =
-        const { std::cell::Cell::new(None) };
+    /// The hook of this thread.
+    static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
 }
 
 /// When a listing last stamped every kept journal, and the sessions
