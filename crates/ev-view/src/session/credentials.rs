@@ -46,7 +46,7 @@ pub(super) fn missing_key_end(
             div()
                 .whitespace_normal()
                 .text_color(theme::muted())
-                .child("Nothing was sent. Save a key for the connection, then send your message again; this conversation is kept."),
+                .child("Nothing was sent. Save a key for the connection, then try again; this conversation is kept."),
         )
         .child(
             div().mt_1().flex().child(

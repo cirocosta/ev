@@ -46,8 +46,9 @@ with **No API key for connection ID** instead, where ID is the
 connection's ID, and with **Open connection settings**. The button opens
 Settings on the Providers tab, with the session's machine and that
 connection selected. Unsaved edits in Settings stay: when they block the
-selection, the status line there says why. Save the key, then send your
-message again; the session keeps its conversation. See
+selection, the status line there says why. Save the key, then try
+again; the session keeps its conversation. A `/compact` request on such
+a connection ends the same way, not with **Compaction failed**. See
 [Where credentials come from](../providers.md#where-credentials-come-from).
 
 When you open a session, the viewer opens every turn once. Later it opens
