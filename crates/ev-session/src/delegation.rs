@@ -266,7 +266,7 @@ impl Session {
         let interrupted = |how: &str| match self.interrupt_child(&machine, child, lasting) {
             Ok(()) => Ok(delegation_result(child, "interrupted", how)),
             Err(error) if asked_for => {
-                self.enforce_stop(child.to_owned(), retry_at(STOP_FIRST_RETRY));
+                self.enforce_stop(child, retry_at(STOP_FIRST_RETRY));
                 Err(SessionError::new(
                     error.code,
                     format!("{}; the server tries the interrupt again", error.message),
@@ -444,22 +444,30 @@ impl Session {
                 .collect()
         };
         for (child, due) in stops {
-            self.enforce_stop(child, due);
+            self.enforce_stop(&child, due);
         }
     }
     /// Interrupt `child` from `due` on, on a thread of its own: a stop is
     /// rare, and its wait is short unless the child's machine is out of
-    /// reach.
-    fn enforce_stop(self: &Arc<Self>, child: String, due: ev_protocol::Time) {
+    /// reach. A child already being stopped keeps the thread it has, which
+    /// tries again within `STOP_RETRY`: a child has one, so the threads are
+    /// bounded by the children, and so are the tries.
+    fn enforce_stop(self: &Arc<Self>, child: &str, due: ev_protocol::Time) {
+        if !lock(&self.stops).insert(child.to_owned()) {
+            return;
+        }
         let weak = Arc::downgrade(self);
+        let id = child.to_owned();
         let started = thread::Builder::new()
             .name("ev-stop".into())
             .spawn(move || {
                 if let Some(session) = weak.upgrade() {
-                    session.finish_stop(&child, due);
+                    session.finish_stop(&id, due);
+                    lock(&session.stops).remove(&id);
                 }
             });
         if let Err(error) = started {
+            lock(&self.stops).remove(child);
             eprintln!("ev subagents: cannot stop child: {error}");
         }
     }

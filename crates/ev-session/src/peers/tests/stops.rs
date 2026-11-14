@@ -721,3 +721,35 @@ fn a_stop_whose_interrupt_fails_tries_it_again() {
     assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
     remote.close();
 }
+
+#[test]
+fn repeated_stops_of_a_child_out_of_reach_share_one_retry() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    let machines = &remote.machines;
+    // the request is refused, and no interrupt reaches the machine.
+    machines.3.store(true, Ordering::Release);
+    machines.5.store(usize::MAX, Ordering::Release);
+    thread::scope(|scope| {
+        let stops: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| delegate(parent, "stop", stop(&id))))
+            .collect();
+        for stopping in stops {
+            assert!(stopping.join().unwrap().failed);
+        }
+    });
+    let tried = machines.6.load(Ordering::Acquire);
+    assert_eq!(tried, 16);
+    // one retry tries after 250 ms, then 500 ms and 1 s later, alone: 16
+    // would try 16 at a time.
+    wait(|| machines.6.load(Ordering::Acquire) >= tried + 3);
+    assert_eq!(machines.6.load(Ordering::Acquire), tried + 3);
+    assert_eq!(lock(&parent.stops).len(), 1);
+    // reached again, the child is stopped, and the retry ends.
+    machines.5.store(0, Ordering::Release);
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    wait(|| lock(&parent.stops).is_empty());
+    remote.close();
+}
