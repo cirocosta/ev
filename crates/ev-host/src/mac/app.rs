@@ -3,12 +3,15 @@
 //! Contract: everything that reaches the handler goes through [`post`].
 //! When no callback is running, the item runs at once. When one is (so
 //! `AppKit` called back from inside a host call), the item waits in a
-//! queue and runs after the current callback returns, in order. Callers
+//! queue and runs after the current callback returns, in order. Nothing
+//! runs before `Handler::start`; what arrives earlier waits for it. Callers
 //! of `post` must not hold a borrow of the handler or the host.
+//!
+//! Quit: `applicationShouldTerminate:` answers "later" and the host
+//! replies once the handler has decided, so that a logout is cancelled
+//! only when the handler really refuses.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,7 +26,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 
+use super::guard::{die, guard};
 use super::host::MacHost;
+use super::inbox::Inbox;
+use super::input;
 use super::menu;
 use super::wake;
 use crate::{Command, Event, Handler, WindowId};
@@ -33,16 +39,34 @@ pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
     Command(Command),
+    /// A timer fired; stale if the token moved since `generation`.
+    Timer {
+        token: u64,
+        generation: u64,
+    },
     Wake,
+}
+
+/// Where a system request to quit stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terminate {
+    /// No request, or it was answered.
+    Idle,
+    /// `AppKit` asked and the handler has not seen `QuitRequested` yet.
+    Asked,
+    /// The handler saw `QuitRequested`; the answer follows its return.
+    Delivered,
 }
 
 /// The handler, the host state it drives, and the re-entrancy queue.
 struct Core {
     handler: RefCell<Box<dyn Handler>>,
     host: RefCell<MacHost>,
-    busy: Cell<bool>,
-    queue: RefCell<VecDeque<Queued>>,
+    inbox: RefCell<Inbox<Queued>>,
     wake_pending: Arc<AtomicBool>,
+    terminate: Cell<Terminate>,
+    /// `Host::quit` ran while a system request waited for the answer.
+    quit_wanted: Cell<bool>,
 }
 
 thread_local! {
@@ -66,19 +90,20 @@ pub(super) fn deliver_wake() {
 
 impl Core {
     fn post(&self, item: Queued) {
-        if self.busy.get() {
-            self.queue.borrow_mut().push_back(item);
-            return;
-        }
-        self.busy.set(true);
-        self.run(item);
-        // pop in its own statement: the guard must not live across `run`.
+        let is_start = matches!(item, Queued::Start);
+        // offer in its own statement: the guard must not live across `run`.
+        let offered = self.inbox.borrow_mut().offer(item, is_start);
+        let Some(mut item) = offered else { return };
         loop {
-            let next = self.queue.borrow_mut().pop_front();
-            let Some(next) = next else { break };
-            self.run(next);
+            let was_start = matches!(item, Queued::Start);
+            self.run(item);
+            let next = self.inbox.borrow_mut().finished(was_start);
+            match next {
+                Some(next) => item = next,
+                None => break,
+            }
         }
-        self.busy.set(false);
+        self.settle_terminate();
     }
 
     fn run(&self, item: Queued) {
@@ -88,6 +113,9 @@ impl Core {
             let host: &mut MacHost = &mut host;
             match item {
                 Queued::Start => handler.start(host),
+                Queued::Event(window, Event::Frame(frame)) => {
+                    Self::run_frame(&mut **handler, host, window, frame);
+                }
                 Queued::Event(window, event) => {
                     // a frame or resize can arrive after the window closed.
                     if host.windows.contains_key(&window) {
@@ -95,34 +123,91 @@ impl Core {
                     }
                 }
                 Queued::Command(command) => {
-                    if let Command::Timer(token) = command {
-                        host.timers.remove(&token);
+                    if command == Command::QuitRequested {
+                        self.terminate.set(Terminate::Delivered);
                     }
                     handler.command(host, command);
                 }
+                Queued::Timer { token, generation } => {
+                    if host.timers.fire(token, generation) {
+                        handler.command(host, Command::Timer(token));
+                    }
+                }
                 Queued::Wake => {
-                    // clear first: a wake during the callback must run again.
-                    self.wake_pending.store(false, Ordering::Release);
+                    // swap, not store: the acquire half makes what the
+                    // waking thread wrote before its wake visible to the
+                    // handler, and a wake during the callback runs again.
+                    self.wake_pending.swap(false, Ordering::AcqRel);
                     handler.wake(host);
                 }
             }
         }));
         if let Err(payload) = outcome {
-            report_panic(payload.as_ref());
-            std::process::abort();
+            die(payload.as_ref());
+        }
+    }
+
+    /// Delivers a frame between the window's `begin_frame` and
+    /// `end_frame`, which decide whether it is still wanted and keep the
+    /// clock's state.
+    fn run_frame(
+        handler: &mut dyn Handler,
+        host: &mut MacHost,
+        window: WindowId,
+        mut frame: crate::FrameTime,
+    ) {
+        let Some(shared) = host.windows.get(&window).map(|w| Rc::clone(w.shared())) else {
+            return;
+        };
+        if !shared.begin_frame(frame.kind) {
+            return;
+        }
+        // the frame may have waited in the queue: stamp it on delivery.
+        frame.now = super::host::media_time(objc2_quartz_core::CACurrentMediaTime());
+        handler.event(host, window, Event::Frame(frame));
+        // the handler may have closed the window.
+        if host.windows.contains_key(&window) {
+            shared.end_frame();
+        }
+    }
+
+    /// Answers the system's quit request once the handler has seen it:
+    /// yes if the handler called `Host::quit`, else no.
+    fn settle_terminate(&self) {
+        if self.terminate.get() != Terminate::Delivered {
+            return;
+        }
+        self.terminate.set(Terminate::Idle);
+        let quit = self.quit_wanted.replace(false);
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(quit);
         }
     }
 }
 
-/// A panic must not unwind into `AppKit`'s Objective-C frames, so the
-/// process ends here with a message that says why.
-fn report_panic(payload: &dyn Any) {
-    let what = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("(non-string payload)");
-    eprintln!("ev-host: the handler panicked ({what}); aborting rather than unwind through AppKit");
+/// The system asks to quit: have the handler decide, and answer later.
+/// Without a handler (before `run` or after it) there is nothing to ask.
+fn request_terminate() -> NSApplicationTerminateReply {
+    let core = CORE.with(|core| core.borrow().clone());
+    let Some(core) = core else {
+        return NSApplicationTerminateReply::TerminateNow;
+    };
+    core.terminate.set(Terminate::Asked);
+    core.post(Queued::Command(Command::QuitRequested));
+    NSApplicationTerminateReply::TerminateLater
+}
+
+/// `Host::quit`: end the run loop, or, when the system asked to quit,
+/// tell the system yes after the callback returns.
+pub(super) fn quit(mtm: MainThreadMarker) {
+    let core = CORE.with(|core| core.borrow().clone());
+    if let Some(core) = core
+        && core.terminate.get() != Terminate::Idle
+    {
+        core.quit_wanted.set(true);
+        return;
+    }
+    stop(mtm);
 }
 
 /// Runs the application until the handler calls `Host::quit`. Returns
@@ -139,12 +224,15 @@ pub fn run(handler: impl Handler + 'static) {
     let core = Rc::new(Core {
         handler: RefCell::new(Box::new(handler)),
         host: RefCell::new(MacHost::new(mtm, delegate.clone(), waker)),
-        busy: Cell::new(false),
-        queue: RefCell::new(VecDeque::new()),
+        inbox: RefCell::new(Inbox::new()),
         wake_pending,
+        terminate: Cell::new(Terminate::Idle),
+        quit_wanted: Cell::new(false),
     });
     CORE.with(|slot| *slot.borrow_mut() = Some(core));
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // AppKit drops key-ups of command combinations; the monitor sees them.
+    let _key_up_monitor = input::install_key_up_monitor();
     app.run();
     // drop the handler and its windows before the delegate goes.
     let core = CORE.with(|slot| slot.borrow_mut().take());
@@ -186,41 +274,49 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            menu::install(self.mtm(), self, &[]);
-            post(Queued::Start);
-            // an unbundled binary starts behind other apps without this.
-            #[allow(deprecated)]
-            NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            guard(|| {
+                menu::install(self.mtm(), self, &[]);
+                post(Queued::Start);
+                // an unbundled binary starts behind other apps without this.
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            });
         }
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            // the handler decides; it ends the loop with `Host::quit`.
-            post(Queued::Command(Command::QuitRequested));
-            NSApplicationTerminateReply::TerminateCancel
+            // "later": cancelling would also cancel a logout when the
+            // handler then quits. The host replies when the handler decided.
+            guard(request_terminate)
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn terminate_after_last_window(&self, _app: &NSApplication) -> bool {
-            false
+            guard(|| false)
         }
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
-            if !visible {
-                post(Queued::Command(Command::Reopen));
-            }
-            true
+            guard(|| {
+                if !visible {
+                    post(Queued::Command(Command::Reopen));
+                }
+                true
+            })
         }
 
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
-            let urls = urls
-                .iter()
-                .filter_map(|url| url.absoluteString())
-                .map(|s| s.to_string())
-                .collect();
-            post(Queued::Command(Command::OpenUrls(urls)));
+            guard(|| {
+                let urls = urls
+                    .iter()
+                    .filter_map(|url| url.absoluteString())
+                    .map(|s| s.to_string())
+                    .collect();
+                // a launch by URL calls this before `applicationDidFinishLaunching`:
+                // the inbox holds it until `start` has run.
+                post(Queued::Command(Command::OpenUrls(urls)));
+            });
         }
     }
 
@@ -229,9 +325,11 @@ define_class!(
         // the handler's command id.
         #[unsafe(method(menuItemChosen:))]
         fn menu_item_chosen(&self, item: &NSMenuItem) {
-            if let Ok(id) = u32::try_from(item.tag()) {
-                post(Queued::Command(Command::Menu(id)));
-            }
+            guard(|| {
+                if let Ok(id) = u32::try_from(item.tag()) {
+                    post(Queued::Command(Command::Menu(id)));
+                }
+            });
         }
     }
 );

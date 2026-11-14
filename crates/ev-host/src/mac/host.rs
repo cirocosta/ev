@@ -3,7 +3,9 @@
 //!
 //! Timers are one `NSTimer` per token in the common run loop modes, so a
 //! caret blink keeps going while a menu is open. A fired timer reaches
-//! the handler through `app::post` like every other event.
+//! the handler through `app::post` like every other event, tagged with the
+//! generation that armed it so that a fire queued before the token moved
+//! is ignored.
 
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -18,16 +20,18 @@ use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTim
 use objc2_quartz_core::CACurrentMediaTime;
 
 use super::app::{self, AppDelegate, Queued};
+use super::guard::guard;
+use super::timers::Timers;
 use super::window::MacWindow;
 use super::{clipboard, menu};
-use crate::{Appearance, Command, Host, Menu, Time, Waker, Window, WindowId, WindowOptions};
+use crate::{Appearance, Host, Menu, Time, Waker, Window, WindowId, WindowOptions};
 
 /// Window, timer and menu state. Only the main thread touches it.
 pub(super) struct MacHost {
     mtm: MainThreadMarker,
     pub(super) windows: HashMap<WindowId, MacWindow>,
     next_window: u64,
-    pub(super) timers: HashMap<u64, Retained<NSTimer>>,
+    pub(super) timers: Timers<Retained<NSTimer>>,
     target: Retained<AppDelegate>,
     waker: Waker,
 }
@@ -38,14 +42,15 @@ impl MacHost {
             mtm,
             windows: HashMap::new(),
             next_window: 1,
-            timers: HashMap::new(),
+            timers: Timers::new(),
             target,
             waker,
         }
     }
 }
 
-/// Monotonic time in the timebase `CAMetalDisplayLink` uses.
+/// Monotonic time in the timebase of `CACurrentMediaTime`, which is also
+/// the one of `NSEvent` timestamps and `CADisplayLink` timestamps.
 pub(super) fn media_time(seconds: f64) -> Time {
     // f64 to u64 saturates, and the clock is never negative.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -93,9 +98,10 @@ impl Host for MacHost {
 
     fn set_timer(&mut self, at: Time, token: u64) {
         self.cancel_timer(token);
+        let generation = self.timers.next_generation();
         let delay = at.since(self.now()).as_secs_f64();
         let fire = RcBlock::new(move |_timer: NonNull<NSTimer>| {
-            app::post(Queued::Command(Command::Timer(token)));
+            guard(|| app::post(Queued::Timer { token, generation }));
         });
         // SAFETY: the block is `'static` and runs on the main thread, where
         // the timer is scheduled.
@@ -105,11 +111,11 @@ impl Host for MacHost {
         let mode = unsafe { NSRunLoopCommonModes };
         // SAFETY: the timer is new and not yet on any run loop.
         unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, mode) };
-        self.timers.insert(token, timer);
+        self.timers.insert(token, generation, timer);
     }
 
     fn cancel_timer(&mut self, token: u64) {
-        if let Some(timer) = self.timers.remove(&token) {
+        if let Some(timer) = self.timers.cancel(token) {
             timer.invalidate();
         }
     }
@@ -137,6 +143,11 @@ impl Host for MacHost {
     }
 
     fn quit(&mut self) {
-        app::stop(self.mtm);
+        app::quit(self.mtm);
     }
+}
+
+/// The current time in the host's timebase.
+pub(super) fn now() -> Time {
+    media_time(CACurrentMediaTime())
 }
