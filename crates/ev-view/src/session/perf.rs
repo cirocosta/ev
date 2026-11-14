@@ -918,7 +918,7 @@ const CHANGED: usize = 50;
 /// with the Changes view open on its steps.
 fn changes_window(cx: &mut App) -> WindowHandle<SessionView> {
     let view = session_view(cx, &super::fixture::diff_session_in(CHANGED, 2, "root"));
-    view.update(cx, |view, _| {
+    let tab = view.update(cx, |view, cx| {
         for kid in 0..3 {
             let mut child = Child::new("perf".into(), format!("kid{kid}"));
             let dir = format!("kid{kid}");
@@ -926,9 +926,9 @@ fn changes_window(cx: &mut App) -> WindowHandle<SessionView> {
                 Transcript::from_events(&super::fixture::diff_session_in(CHANGED, 2, &dir));
             view.children.insert((0, 1000 + kid), child);
         }
-        view.open_changes(cx);
-        view.changing.steps = true;
+        view.open_changes(cx)
     });
+    tab.update(cx, |tab, cx| tab.set_steps(true, cx));
     bench::window(cx, |_, _| view)
 }
 
@@ -955,14 +955,16 @@ fn changes_open(cx: &mut App) -> Vec<Sample> {
 fn changes_step(cx: &mut App) -> Vec<Sample> {
     let window = changes_window(cx);
     bench::draw(cx, window);
+    let tab = window
+        .read_with(cx, |view, _| view.changes_tab().cloned())
+        .unwrap()
+        .expect("the Changes view is open");
     let frames = (0..120)
         .map(|i| {
             let start = Timer::start();
-            window
-                .update(cx, |view, _, cx| {
-                    view.pick_file(None, if i < 60 { 1 } else { -1 }, cx);
-                })
-                .unwrap();
+            tab.update(cx, |tab, cx| {
+                tab.pick_file(None, if i < 60 { 1 } else { -1 }, cx);
+            });
             start.stop() + bench::draw(cx, window)
         })
         .collect();

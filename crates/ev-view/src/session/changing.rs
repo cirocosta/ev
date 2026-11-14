@@ -97,9 +97,9 @@ pub struct ChangesTab {
     pub selected: usize,
     /// Whether the pane shows the steps rather than the net diff.
     pub steps: bool,
-    pub pane: ListState,
-    pub pane_rows: Vec<(PaneRow, u64)>,
-    pub scroll: UniformListScrollHandle,
+    pane: ListState,
+    pane_rows: Vec<(PaneRow, u64)>,
+    scroll: UniformListScrollHandle,
     pub focus: FocusHandle,
     /// The pane takes the keys at the next frame, as when /changes opens it.
     pub focus_pending: bool,
@@ -479,12 +479,7 @@ impl SessionView {
     }
 
     /// The spot of a pane row's line, where its comments show.
-    fn pane_spot(
-        &self,
-        model: &Changes,
-        selected: usize,
-        row: PaneRow,
-    ) -> Option<(Spot, Option<String>)> {
+    fn pane_spot(model: &Changes, selected: usize, row: PaneRow) -> Option<(Spot, Option<String>)> {
         let file = model.files.get(selected)?;
         match row {
             PaneRow::Net(line) => Some((
@@ -513,7 +508,7 @@ impl SessionView {
     }
 
     fn pane_shape(&self, model: &Changes, selected: usize, row: PaneRow) -> u64 {
-        let Some((spot, _)) = self.pane_spot(model, selected, row) else {
+        let Some((spot, _)) = Self::pane_spot(model, selected, row) else {
             return 0;
         };
         let composing = self
@@ -673,7 +668,7 @@ impl SessionView {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.pane_head(model, file, tab, view, tab_view))
+            .child(Self::pane_head(model, file, tab, view, tab_view))
             .children(notes.into_iter().map(|note| {
                 div()
                     .px_6()
@@ -707,7 +702,6 @@ impl SessionView {
     }
 
     fn pane_head(
-        &self,
         model: &Changes,
         file: &changes::File,
         tab: &ChangesTab,
@@ -821,7 +815,7 @@ impl SessionView {
                 (diff, line, line == 0, line + 1 == n)
             }
         };
-        let extra = match self.pane_spot(&model, tab.selected, row) {
+        let extra = match Self::pane_spot(&model, tab.selected, row) {
             Some((spot, path)) => self.pane_extra(ix, spot, path, view),
             None => diff::Extra::default(),
         };
@@ -1053,6 +1047,54 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<ChangesTa
 }
 
 #[cfg(test)]
+impl SessionView {
+    /// Opens a comment on the first line of the tab's first step, as the
+    /// line's button does, and writes `text` in it.
+    pub(crate) fn comment_in_changes(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // drafts stay in memory, not in the state directory.
+        self.reviewing.drafts = crate::review::Drafts::load_from(None);
+        let tab = self.changing.tab.clone().expect("an open tab");
+        let (selected, rows) = {
+            let tab = tab.read(cx);
+            (tab.selected, tab.pane_rows.clone())
+        };
+        let model = self.changes_model();
+        // the first line a comment can quote; a hunk header quotes nothing.
+        for (row, _) in rows {
+            if let Some((spot, path)) = Self::pane_spot(&model, selected, row) {
+                self.compose_at(spot, path, false, window, cx);
+                if self.reviewing.composing.is_some() {
+                    break;
+                }
+            }
+        }
+        self.reviewing
+            .comment_editor
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+    }
+
+    /// Applies session events as the feed does.
+    pub(crate) fn apply_events(&mut self, events: Vec<ev_protocol::Event>, cx: &mut Context<Self>) {
+        let batch = events
+            .into_iter()
+            .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
+            .collect();
+        self.apply(batch, cx);
+    }
+
+    /// Adds the open comment to the composer's drafts; how many it holds.
+    pub(crate) fn add_changes_comment(&mut self, cx: &mut Context<Self>) -> usize {
+        self.add_comment(cx);
+        self.draft_count()
+    }
+}
+
+#[cfg(test)]
 mod empty_tests {
     use super::*;
     use ev_gui::TestAppContext;
@@ -1179,53 +1221,5 @@ mod empty_tests {
             cx.debug_bounds("changed-files").unwrap().size.width,
             px(FILE_WIDTH)
         );
-    }
-}
-
-#[cfg(test)]
-impl SessionView {
-    /// Opens a comment on the first line of the tab's first step, as the
-    /// line's button does, and writes `text` in it.
-    pub(crate) fn comment_in_changes(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // drafts stay in memory, not in the state directory.
-        self.reviewing.drafts = crate::review::Drafts::load_from(None);
-        let tab = self.changing.tab.clone().expect("an open tab");
-        let (selected, rows) = {
-            let tab = tab.read(cx);
-            (tab.selected, tab.pane_rows.clone())
-        };
-        let model = self.changes_model();
-        // the first line a comment can quote; a hunk header quotes nothing.
-        for (row, _) in rows {
-            if let Some((spot, path)) = self.pane_spot(&model, selected, row) {
-                self.compose_at(spot, path, false, window, cx);
-                if self.reviewing.composing.is_some() {
-                    break;
-                }
-            }
-        }
-        self.reviewing
-            .comment_editor
-            .update(cx, |editor, cx| editor.set_text(text, cx));
-    }
-
-    /// Applies session events as the feed does.
-    pub(crate) fn apply_events(&mut self, events: Vec<ev_protocol::Event>, cx: &mut Context<Self>) {
-        let batch = events
-            .into_iter()
-            .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
-            .collect();
-        self.apply(batch, cx);
-    }
-
-    /// Adds the open comment to the composer's drafts; how many it holds.
-    pub(crate) fn add_changes_comment(&mut self, cx: &mut Context<Self>) -> usize {
-        self.add_comment(cx);
-        self.draft_count()
     }
 }

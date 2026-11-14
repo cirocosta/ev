@@ -63,7 +63,7 @@ fn each_entry_point_opens_or_focuses_the_tab(cx: &mut TestAppContext) {
     // the bar button.
     for _ in 0..2 {
         root.update(cx, |root, cx| {
-            root.activate_surface(&Surface::Session(key()), cx)
+            root.activate_surface(&Surface::Session(key()), cx);
         });
         cx.redraw();
         let button = cx.debug_bounds("changes-toggle").unwrap().center();
@@ -86,7 +86,7 @@ fn each_entry_point_opens_or_focuses_the_tab(cx: &mut TestAppContext) {
     assert!(focused, "the tab takes the keys");
     close(&root, cx);
     // /changes runs the command the session asks the workbench for.
-    view.update(cx, |view, cx| view.switch_changes(cx));
+    view.update(cx, crate::session::SessionView::switch_changes);
     cx.run_until_parked();
     assert_focused_once(&root, cx);
     // Esc goes back to the conversation; the tab stays.
@@ -104,7 +104,7 @@ fn a_comment_from_the_tab_reaches_the_owner_composer(cx: &mut TestAppContext) {
     let (root, cx) = opened(cx);
     let view = session(&root, cx);
     view.update(cx, |view, cx| {
-        view.apply_events(crate::session::diff_events(1, 1), cx)
+        view.apply_events(crate::session::diff_events(1, 1), cx);
     });
     root.update(cx, |root, cx| {
         root.open_changes(&key(), cx);
@@ -126,7 +126,7 @@ fn a_comment_from_the_tab_reaches_the_owner_composer(cx: &mut TestAppContext) {
     );
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.comment_in_changes("Use a guard.", window, cx)
+            view.comment_in_changes("Use a guard.", window, cx);
         });
     });
     cx.run_until_parked();
@@ -233,8 +233,11 @@ fn a_restored_tab_without_its_session_is_dropped(cx: &mut TestAppContext) {
         root
     });
     root.read_with(cx, |root, _| {
-        assert!(root.workbench.columns.is_empty());
-        assert!(root.tabs.is_empty(), "nothing binds the absent owner");
+        assert_eq!(
+            root.workbench.columns,
+            [] as [super::super::workbench::Column; 0]
+        );
+        assert_eq!(root.tabs, [] as [Key; 0], "nothing binds the absent owner");
     });
 }
 
@@ -248,7 +251,10 @@ fn closing_the_session_closes_its_tab(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
-        assert!(root.workbench.columns.is_empty());
+        assert_eq!(
+            root.workbench.columns,
+            [] as [super::super::workbench::Column; 0]
+        );
         assert_eq!(root.workbench.focused, None);
         assert_eq!(root.selected, None);
     });
