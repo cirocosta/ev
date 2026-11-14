@@ -1412,11 +1412,15 @@ mod engine_tests {
             command: Some((15_000, Command::Finish, control)),
             ..Script::default()
         };
-        // the file outlasts the cap; it is read without real-time pacing.
-        let config = scripted(input(root.path(), 15_010), &script);
-        let text = attempt_paced(config, controls, &mut Vec::new(), Duration::ZERO)
-            .await
-            .unwrap();
+        // capture pads a file with silence and, unpaced, outruns the cap at once.
+        let config = scripted(input(root.path(), 1), &script);
+        let text = tokio::time::timeout(
+            Duration::from_secs(10),
+            attempt_paced(config, controls, &mut Vec::new(), Duration::ZERO),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(text.as_deref(), Some("capped"));
         assert_eq!(script.frames.load(Ordering::Acquire), 15_000);
     }
