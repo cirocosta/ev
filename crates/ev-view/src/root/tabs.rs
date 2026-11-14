@@ -312,28 +312,13 @@ impl Root {
             mark,
         };
         let menu = surface.clone();
-        let debug_key = key.1.clone();
-        let is_file = matches!(surface, Surface::File { .. });
-        let is_terminal = matches!(surface, Surface::Terminal { .. });
-        let is_changes = matches!(surface, Surface::Changes { .. });
+        let selector = tab_selector(surface, index, peer);
         let dragging = cx
             .active_drag::<super::workbench_ui::PaneTab>()
             .is_some_and(|tab| tab.0 == *surface);
         div()
             .id(crate::cards::hashed("conversation-tab", surface))
-            .debug_selector(move || {
-                if is_file {
-                    format!("file-tab-{debug_key}")
-                } else if is_terminal {
-                    format!("terminal-tab-{debug_key}")
-                } else if is_changes {
-                    format!("changes-tab-{debug_key}")
-                } else if peer {
-                    format!("peer-tab-{debug_key}")
-                } else {
-                    format!("conversation-tab-{index}")
-                }
-            })
+            .debug_selector(move || selector)
             .group("conversation-tab")
             .when(dragging, |tab| tab.opacity(0.5))
             .flex()
@@ -941,6 +926,18 @@ impl Root {
             Some(next) => self.select_tab(&next, cx),
             None => self.sync_focus(cx),
         }
+    }
+}
+
+/// The name tests find a tab by.
+fn tab_selector(surface: &Surface, index: usize, peer: bool) -> String {
+    let key = &surface.owner().1;
+    match surface {
+        Surface::File { .. } => format!("file-tab-{key}"),
+        Surface::Terminal { .. } => format!("terminal-tab-{key}"),
+        Surface::Changes { .. } => format!("changes-tab-{key}"),
+        Surface::Session(_) if peer => format!("peer-tab-{key}"),
+        Surface::Session(_) => format!("conversation-tab-{index}"),
     }
 }
 
