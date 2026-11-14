@@ -1,98 +1,138 @@
-//! The frame clock: one `CAMetalDisplayLink` per window.
+//! The OS pieces of a window's frame clock: a `CADisplayLink` that the
+//! view makes, and the timer that implements the late latch.
 //!
-//! Contract: the link runs in the common run loop modes, so menus,
-//! sheets and a live resize do not stop it. It runs only while a frame is
-//! requested: the callback that finds no request pauses it, so a window
-//! that stops asking costs one more tick and then nothing. The link needs
-//! the layer's device, which the renderer sets; it is created on the first
-//! request for that reason. Each frame carries the drawable that the link
-//! produced for it; read it with [`frame_drawable`].
+//! Contract: the link runs in the common run loop modes on the main run
+//! loop, so menus, sheets and a live resize do not stop it. It starts
+//! paused; `clock` pauses and resumes it, because a paused link costs
+//! nothing. The link produces no drawable: the renderer asks the layer for
+//! one as late as it can. The timer is one `CFRunLoopTimer` per window,
+//! created once and re-armed with a new fire date each frame, so the frame
+//! path allocates nothing.
 
-use std::cell::Cell;
-use std::rc::{Rc, Weak};
+use std::rc::Weak;
+use std::time::Duration;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{
-    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::NSView;
+use objc2_core_foundation::{
+    CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, kCFRunLoopCommonModes,
 };
-use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::{
-    CACurrentMediaTime, CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate,
-    CAMetalDisplayLinkUpdate, CAMetalDrawable,
-};
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 
-use super::app::{Queued, post};
-use super::host::media_time;
+use super::guard::guard;
 use super::window::WindowShared;
-use crate::{Event, FrameTime};
 
-/// The link and the delegate that keeps receiving its callbacks.
+/// Seconds to the far future, which is what a disarmed timer waits for.
+const FAR: f64 = 1e9;
+
+/// The link, its target, and the late-latch timer.
 pub(super) struct Link {
-    link: Retained<CAMetalDisplayLink>,
-    // AppKit holds the delegate weakly: this field keeps it alive.
-    _delegate: Retained<LinkDelegate>,
+    display: Retained<CADisplayLink>,
+    // the link retains its target, and the target holds the window weakly,
+    // so there is no cycle; the field documents who needs it.
+    _target: Retained<LinkTarget>,
+    timer: CFRetained<CFRunLoopTimer>,
 }
 
 impl Link {
-    /// Creates a paused link for the window's layer. The layer must have a
-    /// device.
-    pub(super) fn new(mtm: MainThreadMarker, shared: &Rc<WindowShared>) -> Self {
-        let delegate = LinkDelegate::new(mtm, Rc::downgrade(shared));
-        let link =
-            CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), &shared.layer);
-        link.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        link.setPreferredFrameLatency(1.0);
-        let max = max_refresh_rate(mtm);
-        // the low end lets ProMotion save power when the app is slow, but
-        // 2/3 of the maximum keeps animation smooth.
-        link.setPreferredFrameRateRange(CAFrameRateRange {
-            minimum: (max * 2.0 / 3.0).floor(),
-            maximum: max,
-            preferred: max,
-        });
-        link.setPaused(true);
+    /// Makes a paused link for the view's screen and the timer. `None` if
+    /// `CoreFoundation` refuses to make the timer.
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        view: &NSView,
+        shared: Weak<WindowShared>,
+        max_rate: f32,
+    ) -> Option<Self> {
+        let timer = make_timer(shared.clone())?;
+        let target = LinkTarget::new(mtm, shared);
+        let target_object: &AnyObject = &target;
+        // SAFETY: `tick:` is implemented by `LinkTarget` with the one
+        // argument a display link passes.
+        let display = unsafe { view.displayLinkWithTarget_selector(target_object, sel!(tick:)) };
+        display.setPaused(true);
+        let this = Self {
+            display,
+            _target: target,
+            timer,
+        };
+        this.set_max_rate(max_rate);
         // SAFETY: the main run loop and the common modes constant are
         // valid for the life of the process, and this runs on the main
         // thread, the loop's own thread.
         unsafe {
-            link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
+            this.display
+                .addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
         }
-        Self {
-            link,
-            _delegate: delegate,
-        }
+        Some(this)
+    }
+
+    /// Lets the link run up to `max` frames per second.
+    pub(super) fn set_max_rate(&self, max: f32) {
+        // the low end lets ProMotion save power when the app is slow, but
+        // 2/3 of the maximum keeps animation smooth.
+        self.display.setPreferredFrameRateRange(CAFrameRateRange {
+            minimum: (max * 2.0 / 3.0).floor(),
+            maximum: max,
+            preferred: max,
+        });
     }
 
     /// Starts or stops the ticks.
     pub(super) fn set_paused(&self, paused: bool) {
-        self.link.setPaused(paused);
+        self.display.setPaused(paused);
     }
 
-    /// Stops the link for good and drops its run loop registration.
+    /// Fires the timer once, `delay` from now.
+    pub(super) fn arm(&self, delay: Duration) {
+        self.timer
+            .set_next_fire_date(CFAbsoluteTimeGetCurrent() + delay.as_secs_f64());
+    }
+
+    /// Cancels a pending fire.
+    pub(super) fn disarm(&self) {
+        self.timer
+            .set_next_fire_date(CFAbsoluteTimeGetCurrent() + FAR);
+    }
+
+    /// Stops the link and the timer for good and drops their run loop
+    /// registrations.
     pub(super) fn invalidate(&self) {
-        self.link.invalidate();
+        self.display.invalidate();
+        self.timer.invalidate();
     }
 }
 
-/// The highest refresh rate of any screen, 120 when none reports one.
-fn max_refresh_rate(mtm: MainThreadMarker) -> f32 {
-    let best = NSScreen::screens(mtm)
-        .iter()
-        .map(|s| s.maximumFramesPerSecond())
-        .max()
-        .unwrap_or(0);
-    // refresh rates are small integers, so the conversion is exact.
-    #[allow(clippy::cast_precision_loss)]
-    if best > 0 { best as f32 } else { 120.0 }
-}
-
-/// Per-window state of the delegate: a weak reference, so that the window
-/// can go away while the link still exists.
-struct LinkIvars {
-    shared: Weak<WindowShared>,
-    last_target: Cell<u64>,
+/// A repeating timer so that it can be re-armed without allocating: it
+/// starts disarmed and `Link::arm` moves its next fire date.
+fn make_timer(shared: Weak<WindowShared>) -> Option<CFRetained<CFRunLoopTimer>> {
+    let fire = RcBlock::new(move |_timer: *mut CFRunLoopTimer| {
+        guard(|| {
+            if let Some(shared) = shared.upgrade() {
+                shared.late_fire();
+            }
+        });
+    });
+    // SAFETY: the block is `'static` and the allocator may be the default.
+    let timer = unsafe {
+        CFRunLoopTimer::with_handler(
+            None,
+            CFAbsoluteTimeGetCurrent() + FAR,
+            FAR,
+            0,
+            0,
+            Some(&fire),
+        )
+    }?;
+    // SAFETY: zero tolerance is a valid value; it asks for exact firing.
+    unsafe { timer.set_tolerance(0.0) };
+    // SAFETY: the constant is valid for the life of the process.
+    let mode = unsafe { kCFRunLoopCommonModes };
+    CFRunLoop::main()?.add_timer(Some(&timer), mode);
+    Some(timer)
 }
 
 define_class!(
@@ -100,66 +140,29 @@ define_class!(
     // no Drop.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
-    #[ivars = LinkIvars]
-    struct LinkDelegate;
+    #[ivars = Weak<WindowShared>]
+    struct LinkTarget;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
-    unsafe impl NSObjectProtocol for LinkDelegate {}
+    unsafe impl NSObjectProtocol for LinkTarget {}
 
-    // SAFETY: the signature matches the protocol's.
-    unsafe impl CAMetalDisplayLinkDelegate for LinkDelegate {
-        #[unsafe(method(metalDisplayLink:needsUpdate:))]
-        fn needs_update(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
-            let Some(shared) = self.ivars().shared.upgrade() else {
-                return;
-            };
-            if !shared.requested.replace(false) {
-                // nothing asked for this tick: stop the clock.
-                link.setPaused(true);
-                return;
-            }
-            let now = media_time(CACurrentMediaTime());
-            let target = media_time(update.targetPresentationTimestamp());
-            let interval = self.interval(target.as_nanos());
-            let deadline = media_time(update.targetTimestamp());
-            let frame = FrameTime::new(now, target, interval)
-                .with_deadline(deadline)
-                .with_drawable(Rc::new(update.drawable()));
-            post(Queued::Event(shared.id, Event::Frame(frame)));
+    impl LinkTarget {
+        // the display link's selector: one tick per refresh while running.
+        #[unsafe(method(tick:))]
+        fn tick(&self, link: &CADisplayLink) {
+            guard(|| {
+                if let Some(shared) = self.ivars().upgrade() {
+                    shared.tick(link);
+                }
+            });
         }
     }
 );
 
-/// A refresh interval that no real display exceeds (24 Hz), to tell a gap
-/// in requests from a refresh.
-const LONGEST_INTERVAL: u64 = 41_666_667;
-
-impl LinkDelegate {
+impl LinkTarget {
     fn new(mtm: MainThreadMarker, shared: Weak<WindowShared>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(LinkIvars {
-            shared,
-            last_target: Cell::new(0),
-        });
+        let this = Self::alloc(mtm).set_ivars(shared);
         // SAFETY: NSObject's `init` has this signature.
         unsafe { msg_send![super(this), init] }
     }
-
-    /// The refresh interval: the distance to the previous frame's target
-    /// when frames are back to back, else a 120 Hz guess.
-    fn interval(&self, target: u64) -> u64 {
-        let previous = self.ivars().last_target.replace(target);
-        match target.checked_sub(previous) {
-            Some(gap) if gap > 0 && gap <= LONGEST_INTERVAL => gap,
-            _ => 8_333_333,
-        }
-    }
-}
-
-/// The drawable the frame clock produced for this frame, for the renderer
-/// to draw into and present. `None` for frames that carry none.
-pub fn frame_drawable(frame: &FrameTime) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
-    frame
-        .drawable()?
-        .downcast_ref::<Retained<ProtocolObject<dyn CAMetalDrawable>>>()
-        .cloned()
 }

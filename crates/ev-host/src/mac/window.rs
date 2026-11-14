@@ -3,11 +3,13 @@
 //!
 //! Contract: `WindowShared` is the only state `AppKit` callbacks read. It
 //! sits behind `Rc` with interior mutability so that a callback never
-//! needs the host, which the running handler may be borrowing.
+//! needs the host, which the running handler may be borrowing. Every
+//! delegate method body runs inside `guard`.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -23,28 +25,33 @@ use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::CAMetalLayer;
 
 use super::app::{Queued, post};
+use super::clock::Clock;
 use super::cursor;
-use super::input::Marked;
-use super::link::Link;
+use super::guard::guard;
+use super::input::{self, Marked};
 use super::view::EvView;
-use crate::{Cursor, Event, Modifiers, TextInput, Window, WindowId, WindowOptions};
+use crate::{Cursor, Event, Modifiers, TextInput, Time, Window, WindowId, WindowOptions};
 
 /// State shared by the window's callbacks. See the module contract.
 pub(super) struct WindowShared {
     pub(super) id: WindowId,
     pub(super) layer: Retained<CAMetalLayer>,
-    /// A frame was asked for and not yet delivered.
-    pub(super) requested: Cell<bool>,
-    link: RefCell<Option<Link>>,
+    /// The frame clock.
+    pub(super) clock: Clock,
     /// The input method description, `None` when text input is off.
     pub(super) input: RefCell<Option<TextInput>>,
     /// Composition in progress.
     pub(super) marked: RefCell<Option<Marked>>,
     /// An input method callback ran during the current `keyDown`.
     pub(super) touched: Cell<bool>,
-    /// Key codes (bit per code) whose down the input method took: their
-    /// up is not sent either, so a handler never sees an up without a down.
-    pub(super) consumed: Cell<u128>,
+    /// An input method callback issued a command during the current
+    /// `keyDown`.
+    pub(super) commanded: Cell<bool>,
+    /// Key codes (bit per code) whose down the handler saw and whose up it
+    /// has not: an up without a down is dropped, a down gets one up.
+    pub(super) held: Cell<u128>,
+    /// The timestamp of the key press the input method is interpreting.
+    pub(super) event_time: Cell<Option<Time>>,
     /// Modifiers at the last `flagsChanged`, to tell press from release.
     pub(super) modifiers: Cell<Modifiers>,
     pub(super) cursor: Cell<Cursor>,
@@ -62,12 +69,13 @@ impl WindowShared {
         Rc::new(Self {
             id,
             layer,
-            requested: Cell::new(false),
-            link: RefCell::new(None),
+            clock: Clock::new(),
             input: RefCell::new(None),
             marked: RefCell::new(None),
             touched: Cell::new(false),
-            consumed: Cell::new(0),
+            commanded: Cell::new(false),
+            held: Cell::new(0),
+            event_time: Cell::new(None),
             modifiers: Cell::new(Modifiers::NONE),
             cursor: Cell::new(Cursor::Arrow),
             cursor_hidden: Cell::new(false),
@@ -82,31 +90,6 @@ impl WindowShared {
         post(Queued::Event(self.id, event));
     }
 
-    /// Asks for one frame. With `report`, a missing layer device is an
-    /// error on stderr; without it (internal requests after a resize) the
-    /// call stays quiet.
-    pub(super) fn request_frame(self: &Rc<Self>, report: bool) {
-        if self.layer.device().is_none() {
-            if report {
-                eprintln!(
-                    "ev-host: request_frame on window {} before its CAMetalLayer has a device; \
-                     set one with `metal_layer(window).setDevice(..)` first, no frame will come",
-                    self.id.0
-                );
-            }
-            return;
-        }
-        if self.requested.replace(true) {
-            return;
-        }
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let mut link = self.link.borrow_mut();
-        link.get_or_insert_with(|| Link::new(mtm, self))
-            .set_paused(false);
-    }
-
     /// Reports a visibility change, if there is one.
     fn set_visible(&self, visible: bool) {
         if self.visible.replace(visible) != visible {
@@ -115,10 +98,7 @@ impl WindowShared {
     }
 
     fn teardown(&self) {
-        self.requested.set(false);
-        if let Some(link) = self.link.borrow_mut().take() {
-            link.invalidate();
-        }
+        self.clock.teardown();
         cursor::release(&self.cursor_hidden);
     }
 }
@@ -138,37 +118,52 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _sender: &NSWindow) -> bool {
-            // the handler decides, through `Host::close_window`.
-            self.with(|shared| shared.post(Event::CloseRequested));
-            false
+            guard(|| {
+                // the handler decides, through `Host::close_window`.
+                self.with(|shared| shared.post(Event::CloseRequested));
+                false
+            })
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
-            self.with(|shared| shared.post(Event::Focus(true)));
+            guard(|| self.with(|shared| shared.post(Event::Focus(true))));
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _n: &NSNotification) {
-            self.with(|shared| {
-                cursor::release(&shared.cursor_hidden);
-                shared.post(Event::Focus(false));
+            guard(|| {
+                self.with(|shared| {
+                    cursor::release(&shared.cursor_hidden);
+                    // key ups now go to another window.
+                    input::release_all(shared);
+                    shared.post(Event::Focus(false));
+                });
+            });
+        }
+
+        #[unsafe(method(windowDidChangeScreen:))]
+        fn did_change_screen(&self, n: &NSNotification) {
+            guard(|| {
+                let object = n.object();
+                let window = object.and_then(|o| o.downcast::<NSWindow>().ok());
+                self.with(|shared| shared.screen_changed(window.as_deref()));
             });
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn did_change_occlusion(&self, n: &NSNotification) {
-            self.visibility(n);
+            guard(|| self.visibility(n));
         }
 
         #[unsafe(method(windowDidMiniaturize:))]
         fn did_miniaturize(&self, n: &NSNotification) {
-            self.visibility(n);
+            guard(|| self.visibility(n));
         }
 
         #[unsafe(method(windowDidDeminiaturize:))]
         fn did_deminiaturize(&self, n: &NSNotification) {
-            self.visibility(n);
+            guard(|| self.visibility(n));
         }
     }
 );
@@ -219,6 +214,12 @@ impl MacWindow {
         layer.setFramebufferOnly(true);
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setOpaque(true);
+        // two drawables, not the default three: a third one queues a
+        // frame behind the others, which costs a refresh of latency and
+        // makes a late latch (`frame_lead`) miss its refresh. Measured on
+        // an M4 Pro at 120 Hz: with three, frames delivered 4 ms before the
+        // refresh presented 25 ms after it; with two, 16.7 ms.
+        layer.setMaximumDrawableCount(2);
         // old contents stay put during a resize instead of stretching.
         layer.setContentsGravity(&NSString::from_str("topLeft"));
         let shared = WindowShared::new(id, layer);
@@ -264,6 +265,8 @@ impl MacWindow {
         window.center();
         window.makeKeyAndOrderFront(None);
         window.makeFirstResponder(Some(&view));
+        shared.clock.set_lead(options.frame_lead);
+        shared.install_clock(mtm, &view);
         view.sync_layer();
         Self {
             shared,
@@ -280,8 +283,12 @@ impl MacWindow {
         self.window.close();
     }
 
-    /// The window's Metal layer. The renderer sets its device before the
-    /// first frame request.
+    pub(super) fn shared(&self) -> &Rc<WindowShared> {
+        &self.shared
+    }
+
+    /// The window's Metal layer. The renderer sets its device before it
+    /// asks the layer for a drawable.
     pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
         self.shared.layer.clone()
     }
@@ -314,7 +321,15 @@ impl Window for MacWindow {
     }
 
     fn request_frame(&mut self) {
-        self.shared.request_frame(true);
+        self.shared.request_frame();
+    }
+
+    fn set_display_sync(&mut self, enabled: bool) {
+        self.shared.layer.setDisplaySyncEnabled(enabled);
+    }
+
+    fn set_frame_lead(&mut self, lead: Option<Duration>) {
+        self.shared.clock.set_lead(lead);
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
