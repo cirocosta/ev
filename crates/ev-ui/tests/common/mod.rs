@@ -73,6 +73,17 @@ pub fn driver(build: Build, width: f32, height: f32) -> TestDriver {
 pub fn driver_with(build: Build, width: f32, height: f32, atlas: Atlas) -> TestDriver {
     let heap = Arc::new(HeapBlocks::new());
     let arena = Arena::new(heap.clone(), 1 << 14);
+    driver_in(build, width, height, (atlas, arena, heap))
+}
+
+/// A driver that draws from the given atlas and arena (and the heap the
+/// arena lives on), which a test shares with a prepare pool.
+pub fn driver_in(
+    build: Build,
+    width: f32,
+    height: f32,
+    (atlas, arena, heap): (Atlas, Arena, Arc<HeapBlocks>),
+) -> TestDriver {
     let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
     let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
@@ -115,7 +126,32 @@ impl Rig {
         atlas: Atlas,
         build: impl FnMut(&mut Ui) + 'static,
     ) -> Rig {
-        let script = Script::new(driver_with(Box::new(build), width, height, atlas));
+        Self::from_driver(
+            width,
+            height,
+            scale,
+            driver_with(Box::new(build), width, height, atlas),
+        )
+    }
+
+    /// Like [`Rig::new`], drawing from the given atlas, arena and heap.
+    pub fn with_parts(
+        width: f32,
+        height: f32,
+        scale: f32,
+        parts: (Atlas, Arena, Arc<HeapBlocks>),
+        build: impl FnMut(&mut Ui) + 'static,
+    ) -> Rig {
+        Self::from_driver(
+            width,
+            height,
+            scale,
+            driver_in(Box::new(build), width, height, parts),
+        )
+    }
+
+    fn from_driver(width: f32, height: f32, scale: f32, driver: TestDriver) -> Rig {
+        let script = Script::new(driver);
         let window = script.windows()[0];
         let mut rig = Rig { script, window };
         rig.send(events::resized(width, height, scale));

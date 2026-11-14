@@ -500,7 +500,14 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // a press may close a menu: with floats about, someone
                 // may want to know even when nothing under it changed
                 let outside = p.kind == ev_host::PointerKind::Down && !core.prev.floats.is_empty();
-                if changed || outside {
+                // a reserved node (a surface) tracks the pointer: the
+                // application shows hover and cursor from it
+                let tracked = at.is_some_and(|at| {
+                    core.prev
+                        .hit(at)
+                        .is_some_and(|i| core.prev.has(i, crate::node::flag::WHEEL))
+                });
+                if changed || outside || tracked {
                     // moves that change nothing are not worth queueing
                     self.queue(event, target, false);
                     wanted = true;
@@ -574,6 +581,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             ..PhaseTimes::default()
         };
         let t = Instant::now();
+        let frame_start = t;
         self.core.begin(self.size, self.scale, now, window);
         self.core.stats = self.stats;
         {
@@ -644,6 +652,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             capture: &mut core.capture,
             window,
             now,
+            target: time.target,
+            started: frame_start,
         });
         for k in 0..core.table.floats.len() {
             let scope = Scope::Float(k);

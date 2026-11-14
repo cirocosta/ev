@@ -427,6 +427,8 @@ pub struct PaintCx<'f> {
     pub(crate) capture: &'f mut Option<u64>,
     pub(crate) window: ev_host::WindowId,
     pub(crate) now: ev_host::Time,
+    pub(crate) target: ev_host::Time,
+    pub(crate) started: std::time::Instant,
 }
 
 impl PaintCx<'_> {
@@ -474,5 +476,15 @@ impl PaintCx<'_> {
     /// When the frame started, in the host's timebase.
     pub fn now(&self) -> ev_host::Time {
         self.now
+    }
+
+    /// How much of the time before the frame's refresh target is left:
+    /// `target - now` less what the frame has used so far, never
+    /// negative. For work that can take what is left, such as the inline
+    /// prepares of a surface.
+    pub fn remaining(&self) -> std::time::Duration {
+        self.target
+            .since(self.now)
+            .saturating_sub(self.started.elapsed())
     }
 }
