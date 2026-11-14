@@ -1,0 +1,265 @@
+//! Perf cases for `ev-gauge`, under the `perf` feature. Run them with
+//! `cargo run --release -p ev-draw --features perf --example perf`.
+//!
+//! Every fixture is built once (or before the first sample), so a sample
+//! measures only the work its name states.
+
+// fixture arithmetic on counts far below any precision or width limit
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
+use std::sync::{Arc, OnceLock};
+
+use ev_gauge::{Case, Run};
+
+use crate::arena::{Arena, HeapBlocks};
+use crate::atlas::{Atlas, GlyphKey};
+use crate::chunk::{Chunk, ChunkBuilder};
+use crate::color::{Paint, Palette, Rgba};
+use crate::frame::{Frame, Slot};
+use crate::geom::{Point, Rect, Scale, Size};
+use crate::instance::Instance;
+use crate::render::{NullRenderer, Renderer};
+use crate::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
+
+/// The cases of this crate, with p95 budgets in microseconds.
+pub const CASES: &[Case] = &[
+    Case::new("draw.frame.steady", 50, frame_steady),
+    Case::new("draw.frame.scroll", 100, frame_scroll),
+    Case::new("draw.chunk.build", 200, chunk_build),
+    Case::new("draw.text.shape", 500, text_shape),
+    Case::new("draw.text.wrap", 100, text_wrap),
+    Case::new("draw.atlas.hit", 20, atlas_hit),
+];
+
+const CHUNKS: usize = 5_000;
+const IN_VIEW: usize = 200;
+const SLOTS: usize = 50;
+
+struct World {
+    heap: Arc<HeapBlocks>,
+    arena: Arena,
+    atlas: Atlas,
+    chunks: Vec<Chunk>,
+}
+
+fn world() -> &'static World {
+    static WORLD: OnceLock<World> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 16);
+        let mut builder = ChunkBuilder::new();
+        let chunks = (0..CHUNKS)
+            .map(|c| {
+                // a row: 20 backgrounds, and 60 glyph-like foreground instances
+                for i in 0..20u16 {
+                    let rect = Rect::new(f32::from(i) * 8.0, 0.0, 8.0, 20.0);
+                    builder.back(Instance::quad(rect, Paint::indexed(1)));
+                }
+                for i in 0..60u16 {
+                    let rect = Rect::new(f32::from(i) * 6.0, 4.0, 6.0, 10.0);
+                    let slot = crate::atlas::GlyphSlot(u32::from(i) + (c as u32 & 7));
+                    builder.fore(Instance::glyph(rect, slot, Paint::indexed(2)));
+                }
+                builder.finish(Size::new(480.0, 20.0), &arena)
+            })
+            .collect();
+        World {
+            heap,
+            arena,
+            atlas: Atlas::default(),
+            chunks,
+        }
+    })
+}
+
+/// One steady frame: slots, `IN_VIEW` draws starting at `first`, transients,
+/// and a render.
+fn build_frame(
+    frame: &mut Frame,
+    renderer: &mut NullRenderer,
+    chunks: &[Chunk],
+    first: usize,
+    tick: usize,
+) -> u32 {
+    frame.begin(Size::new(1280.0, 800.0), Scale(2.0), Rgba::hex(0xffff_ffff));
+    let clip = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let mut slots = [crate::frame::SlotId(0); SLOTS];
+    for (i, slot) in slots.iter_mut().enumerate() {
+        let y = (i * 20) as f32 - (tick % 20) as f32;
+        *slot = frame.slot(Slot::new(Point::new(0.0, y), clip, 1.0));
+    }
+    for i in 0..IN_VIEW {
+        frame.draw(&chunks[first + i], slots[i % SLOTS]);
+    }
+    let marker = Instance::quad(Rect::new(0.0, 0.0, 100.0, 20.0), Paint::indexed(3));
+    for slot in &slots[..20] {
+        frame.mid(marker, *slot);
+        frame.over(marker, *slot);
+    }
+    renderer.render(frame, &Palette::default()).instances
+}
+
+fn frame_case(run: &mut Run, step: usize) {
+    let w = world();
+    let mut renderer = NullRenderer::new(w.arena.clone(), w.heap.clone(), w.atlas.clone());
+    let mut frame = Frame::new();
+    let span = CHUNKS - IN_VIEW;
+    // warm the buffers outside the samples
+    build_frame(&mut frame, &mut renderer, &w.chunks, 0, 0);
+    let mut first = 0;
+    for tick in 1..=300 {
+        first = (first + step) % span;
+        run.sample(|| build_frame(&mut frame, &mut renderer, &w.chunks, first, tick));
+    }
+    run.note("instances", (IN_VIEW * 80 + 40) as f64);
+}
+
+fn frame_steady(run: &mut Run) {
+    frame_case(run, 0);
+}
+
+fn frame_scroll(run: &mut Run) {
+    frame_case(run, 3);
+}
+
+/// Deterministic mixed ASCII: words, punctuation, hyphens.
+fn sample_text(bytes: usize) -> String {
+    const WORDS: &[&str] = &[
+        "lorem",
+        "ipsum",
+        "dolor",
+        "sit",
+        "amet,",
+        "consectetur",
+        "well-known",
+        "adipiscing",
+        "elit;",
+        "sed",
+        "do",
+        "eiusmod",
+        "tempor",
+        "incididunt",
+        "ut",
+        "labore",
+        "et",
+        "dolore.",
+    ];
+    let mut text = String::with_capacity(bytes + 16);
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    while text.len() < bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        text.push_str(WORDS[(state % (WORDS.len() as u64)) as usize]);
+        text.push(' ');
+    }
+    text.truncate(bytes);
+    text
+}
+
+fn style(size: f32) -> TextStyle {
+    TextStyle {
+        font: FontId(0),
+        size,
+        line_height: size * 1.25,
+        paint: Paint::indexed(2),
+    }
+}
+
+fn single_run(text: &str) -> Vec<StyleRun> {
+    vec![StyleRun {
+        len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        style: style(10.0),
+    }]
+}
+
+fn chunk_build(run: &mut Run) {
+    let text = sample_text(900);
+    let shaped = Arc::new(shape(&FixedShaper, &text, &single_run(&text)));
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap, 1 << 16);
+    let atlas = Atlas::default();
+    let mut builder = ChunkBuilder::new();
+    let build = |builder: &mut ChunkBuilder| {
+        let mut lines = Lines::default();
+        shaped.wrap(Some(450.0), &mut lines);
+        builder.text(
+            Point::new(4.0, 4.0),
+            &shaped,
+            &Arc::new(lines),
+            &FixedShaper,
+            &atlas,
+            Scale(2.0),
+        );
+        builder.finish(Size::new(460.0, 160.0), &arena)
+    };
+    drop(build(&mut builder)); // fills the atlas: samples are all hits
+    for _ in 0..300 {
+        let chunk = run.sample(|| build(&mut builder));
+        drop(chunk);
+        let serial = arena.begin_frame();
+        arena.collect(serial);
+    }
+    run.note("glyphs", f64::from(shaped.glyphs().len() as u32));
+}
+
+fn text_shape(run: &mut Run) {
+    let text = sample_text(4096);
+    let runs: Vec<StyleRun> = (0..8)
+        .map(|i| StyleRun {
+            len: 512,
+            style: style(if i % 2 == 0 { 10.0 } else { 14.0 }),
+        })
+        .collect();
+    for _ in 0..200 {
+        run.sample(|| shape(&FixedShaper, &text, &runs));
+    }
+    run.note("glyphs", 4096.0);
+}
+
+fn text_wrap(run: &mut Run) {
+    static SHAPED: OnceLock<Shaped> = OnceLock::new();
+    let shaped = SHAPED.get_or_init(|| {
+        let text = sample_text(4096);
+        let runs: Vec<StyleRun> = (0..8)
+            .map(|i| StyleRun {
+                len: 512,
+                style: style(if i % 2 == 0 { 10.0 } else { 14.0 }),
+            })
+            .collect();
+        shape(&FixedShaper, &text, &runs)
+    });
+    let mut lines = Lines::default();
+    shaped.wrap(Some(300.0), &mut lines);
+    for n in 0..300u16 {
+        let width = 200.0 + f32::from(n * 37 % 600);
+        run.sample(|| shaped.wrap(Some(width), &mut lines));
+    }
+}
+
+fn atlas_hit(run: &mut Run) {
+    let atlas = Atlas::default();
+    let keys: Vec<GlyphKey> = (0..1000u32)
+        .map(|i| GlyphKey {
+            font: FontId(0),
+            glyph: 0x21 + i % 250,
+            size_q: 40 + u16::try_from(i / 250).unwrap_or(0) * 8,
+            subpixel: u8::try_from(i % 4).unwrap_or(0),
+        })
+        .collect();
+    let mut rasterize = |bitmap: &mut crate::atlas::Bitmap| {
+        crate::text::Shaper::rasterize(&FixedShaper, keys[0], bitmap);
+    };
+    for key in &keys {
+        atlas.glyph(*key, &mut rasterize);
+    }
+    for _ in 0..300 {
+        run.sample(|| {
+            let mut sum = 0u32;
+            for key in &keys {
+                sum = sum.wrapping_add(atlas.glyph(*key, &mut rasterize).0);
+            }
+            std::hint::black_box(sum)
+        });
+    }
+}

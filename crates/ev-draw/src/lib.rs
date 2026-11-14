@@ -11,5 +11,7 @@ pub mod color;
 pub mod frame;
 pub mod geom;
 pub mod instance;
+#[cfg(feature = "perf")]
+pub mod perf;
 pub mod render;
 pub mod text;
