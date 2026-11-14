@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use ev_protocol::{Entry, Event, Item, Streamed, Transcript};
 use tokio::sync::mpsc::Receiver;
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::pace::Pace;
 use crate::row::{EntryIndex, Row, derive};
 use crate::slot::Slot;
 use crate::source::Signal;
@@ -271,12 +272,8 @@ pub async fn follow(
     interval: Duration,
 ) {
     let mut folder = Folder::new(id);
-    let mut last_publish = Instant::now();
+    let mut pace = Pace::new();
     let mut oldest: Option<Instant> = None;
-    // parked a year out until a publish is due.
-    let timer = tokio::time::sleep_until(Instant::now() + Duration::from_hours(8760));
-    tokio::pin!(timer);
-    let mut armed = false;
     loop {
         tokio::select! {
             biased;
@@ -296,27 +293,17 @@ pub async fn follow(
                     continue;
                 }
                 let wait = if folder.replaying() { REPLAY_INTERVAL } else { interval };
-                let due = last_publish + wait;
-                if folder.urgent() || now >= due {
-                    last_publish = publish(&mut folder, &slot, &mut oldest);
-                    armed = false;
-                } else if !armed {
-                    arm(timer.as_mut(), due);
-                    armed = true;
+                if pace.changed(now, wait, folder.urgent()) {
+                    pace.published(publish(&mut folder, &slot, &mut oldest));
                 }
             }
-            () = &mut timer, if armed => {
-                armed = false;
+            () = pace.fired() => {
                 if folder.has_pending() {
-                    last_publish = publish(&mut folder, &slot, &mut oldest);
+                    pace.published(publish(&mut folder, &slot, &mut oldest));
                 }
             }
         }
     }
-}
-
-fn arm(timer: std::pin::Pin<&mut Sleep>, at: Instant) {
-    timer.reset(at);
 }
 
 /// Publishes a snapshot and returns when.
