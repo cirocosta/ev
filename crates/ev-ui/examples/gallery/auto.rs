@@ -101,7 +101,7 @@ const PHASES: [Def; 9] = [
         kind: Kind::Sidebar,
         seconds: 3.0,
         continuous: true,
-        zero_alloc: false,
+        zero_alloc: true,
     },
     Def {
         name: "resize sweep",

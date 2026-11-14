@@ -184,7 +184,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             job_keys: Vec::new(),
             handles: Vec::new(),
             tokens: Vec::new(),
-            spent: Vec::new(),
+            // one sweep step retires up to this many chunks
+            spent: Vec::with_capacity(super::schedule::SWEEP_CHUNKS * super::index::MAX),
             removed: Vec::new(),
         }
     }
