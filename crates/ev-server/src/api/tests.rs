@@ -2259,9 +2259,9 @@ async fn a_follow_is_timed_once_at_its_head() {
 }
 
 #[tokio::test]
-async fn a_compressed_stream_is_timed_after_its_head_is_ready() {
+async fn a_compressed_stream_is_timed_before_compression() {
     // a network gzip stream holds its head until its first frame is
-    // compressed: request time must wait for that too.
+    // compressed; request time ends at the handler's response, before.
     let (_root, app) = timed_fixture();
     let mut serve = crate::Serve {
         app: app.clone(),
@@ -2297,7 +2297,7 @@ async fn a_compressed_stream_is_timed_after_its_head_is_ready() {
         // the handler's subscribe runs on a blocking thread
         std::thread::yield_now();
     }
-    assert_eq!(follows(&app), 0, "timed before its head was ready");
+    assert_eq!(follows(&app), 1, "not timed at the handler's response");
     let response = tokio::time::timeout(Duration::from_secs(2), answer)
         .await
         .unwrap()

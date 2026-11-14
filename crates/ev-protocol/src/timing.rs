@@ -57,7 +57,7 @@ pub const METRICS: &[Metric] = {
             "requests",
             Histogram,
             Nanoseconds,
-            "Time to answer each HTTP request, as a histogram per route: from the server receiving the request head until it hands the response head, after any compression, to the HTTP writer.",
+            "Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write.",
         ),
         metric(
             "other_ns",
