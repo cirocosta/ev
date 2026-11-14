@@ -72,8 +72,10 @@ exceeds 1024 bytes or is not UTF-8.
 
 A session keeps at most 256 handles. Listing a new window when the table
 is full evicts the oldest handle and names it in `evicted_windows`. A
-listing reads at most 256 windows. `match` on `wait_window` is `exact`
-(the default) or `contains`, which ignores case.
+listing reads at most 256 windows. `wait_window` returns the windows that
+satisfy every filter it was given. `match` on `wait_window` is `exact`
+(the default) or `contains`, which ignores case; it applies to `app`,
+`title`, and `app_path`. `pid` compares exactly.
 
 Physical actions in window space compare the window's current bounds
 with the bounds from the last listing. After a window moves or resizes,
