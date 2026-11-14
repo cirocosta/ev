@@ -1,0 +1,329 @@
+//! Synthesized `NSEvent`s and input method calls sent to the real view,
+//! with checks on what the handler saw. A probe runs from a block on the
+//! main queue, outside any handler callback, so events reach the handler
+//! synchronously and the log is complete when the call returns.
+
+use ev_host::{Command, Event, KeyState, PointerKind, TextEvent, Time, code};
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent,
+    NSEventModifierFlags, NSEventType, NSTextInputClient, NSView, NSWindow,
+};
+use objc2_foundation::{NSPoint, NSString};
+use objc2_quartz_core::CACurrentMediaTime;
+
+use super::{LOG, fail, log_len, since};
+
+/// What a probe works on.
+pub struct Env {
+    pub app: Retained<NSApplication>,
+    pub window: Retained<NSWindow>,
+    pub view: Retained<NSView>,
+}
+
+impl Env {
+    pub fn new() -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let app = NSApplication::sharedApplication(mtm);
+        let window = app.windows().firstObject()?;
+        let view = window.contentView()?;
+        Some(Self { app, window, view })
+    }
+
+    fn key(
+        &self,
+        down: bool,
+        code: u16,
+        chars: &str,
+        flags: NSEventModifierFlags,
+        time: f64,
+    ) -> Retained<NSEvent> {
+        let kind = if down {
+            NSEventType::KeyDown
+        } else {
+            NSEventType::KeyUp
+        };
+        let chars = NSString::from_str(chars);
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::new(0.0, 0.0),
+            flags,
+            time,
+            self.window.windowNumber(),
+            None,
+            &chars,
+            &chars,
+            false,
+            code,
+        )
+        .expect("a key event")
+    }
+}
+
+/// The time an event stamped `seconds` carries, as the host converts it.
+fn host_time(seconds: f64) -> Time {
+    // the same saturating conversion the host applies.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Time::from_nanos((seconds * 1e9) as u64)
+}
+
+type KeyView = (KeyState, u16, Option<String>, Time);
+
+fn keys(events: &[Event]) -> Vec<KeyView> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Key(k) => Some((k.state, k.code, k.text.clone(), k.time)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Checks `cond`, reporting `what` when it fails.
+fn check(cond: bool, what: impl FnOnce() -> String) {
+    if !cond {
+        fail(what());
+    }
+}
+
+/// A key down and up with the text input off: both arrive, with the
+/// hardware code, the text and the OS timestamp.
+pub fn plain_keys(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    env.view
+        .keyDown(&env.key(true, code::A, "a", NSEventModifierFlags::empty(), t));
+    env.view
+        .keyUp(&env.key(false, code::A, "a", NSEventModifierFlags::empty(), t + 0.01));
+    let got = keys(&since(mark));
+    let want = [
+        (KeyState::Down, code::A, Some("a".to_owned()), host_time(t)),
+        (KeyState::Up, code::A, None, host_time(t + 0.01)),
+    ];
+    check(got == want, || {
+        format!("plain keys: {got:?}, wanted {want:?}")
+    });
+}
+
+/// Cmd-C: the down arrives through `performKeyEquivalent:`, the up only
+/// through the local monitor, and it arrives once.
+pub fn command_key_up(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    let cmd = NSEventModifierFlags::Command;
+    let claimed = env
+        .view
+        .performKeyEquivalent(&env.key(true, code::C, "c", cmd, t));
+    check(claimed, || "Cmd-C was not taken by the view".into());
+    let up = env.key(false, code::C, "c", cmd, t + 0.01);
+    // through `sendEvent:`, which runs the local monitors first.
+    env.app.sendEvent(&up);
+    // the view's own `keyUp:` must not make a second one.
+    env.view.keyUp(&up);
+    let got = keys(&since(mark));
+    let states: Vec<KeyState> = got.iter().map(|k| k.0).collect();
+    check(states == [KeyState::Down, KeyState::Up], || {
+        format!("Cmd-C gave {states:?}, wanted one down and one up")
+    });
+    check(
+        got.last().is_some_and(|k| k.3 == host_time(t + 0.01)),
+        || "the monitor's up lost its timestamp".into(),
+    );
+}
+
+/// With the input method on, a letter is text and no key; no key up
+/// follows for it. The key-up of this press never reaches the view.
+pub fn consumed_letter(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    env.view
+        .keyDown(&env.key(true, code::A, "a", NSEventModifierFlags::empty(), t));
+    let events = since(mark);
+    let committed = events
+        .iter()
+        .any(|e| matches!(e, Event::Text(TextEvent::Commit(s), _) if s == "a"));
+    check(committed && keys(&events).is_empty(), || {
+        format!("input method on: {events:?}, wanted Commit(\"a\") and no key")
+    });
+}
+
+/// The text input went off while the key was down and its up went
+/// elsewhere. The next press must still give a down and an up.
+pub fn press_after_lost_up(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    env.view
+        .keyDown(&env.key(true, code::A, "a", NSEventModifierFlags::empty(), t));
+    env.view
+        .keyUp(&env.key(false, code::A, "a", NSEventModifierFlags::empty(), t + 0.01));
+    let states: Vec<KeyState> = keys(&since(mark)).iter().map(|k| k.0).collect();
+    check(states == [KeyState::Down, KeyState::Up], || {
+        format!("after a lost key up: {states:?}, wanted down then up")
+    });
+}
+
+/// An arrow key is a command for the input method; it still arrives as a
+/// key, with its up.
+pub fn arrow_is_a_key(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    let flags = NSEventModifierFlags::NumericPad | NSEventModifierFlags::Function;
+    env.view
+        .keyDown(&env.key(true, code::ARROW_LEFT, "\u{f702}", flags, t));
+    env.view
+        .keyUp(&env.key(false, code::ARROW_LEFT, "\u{f702}", flags, t + 0.01));
+    let events = since(mark);
+    let states: Vec<(KeyState, u16)> = keys(&events).iter().map(|k| (k.0, k.1)).collect();
+    check(
+        states
+            == [
+                (KeyState::Down, code::ARROW_LEFT),
+                (KeyState::Up, code::ARROW_LEFT),
+            ],
+        || format!("arrow with the input method on: {events:?}"),
+    );
+}
+
+/// `selectedRange` with a backwards selection, and one past the end of the
+/// text, answers an ordered range inside the text instead of panicking.
+pub fn selection_range(env: &Env, want: (usize, usize)) {
+    let Some(client) = ev_host::mac::input_client(&env.window) else {
+        fail("no input client".into());
+        return;
+    };
+    let range = client.selectedRange();
+    check((range.location, range.length) == want, || {
+        format!("selectedRange {range:?}, wanted {want:?}")
+    });
+}
+
+/// `setMarkedText:` with a replacement range reports it, in `TextInput`
+/// offsets, and `markedRange` starts there.
+pub fn marked_replacement(env: &Env) {
+    let Some(client) = ev_host::mac::input_client(&env.window) else {
+        fail("no input client".into());
+        return;
+    };
+    let mark = log_len();
+    ev_host::mac::set_marked_text(&env.window, "ni", (2, 2), Some((6, 11)));
+    let marked = client.markedRange();
+    check((marked.location, marked.length) == (6, 2), || {
+        format!("markedRange {marked:?}, wanted (6, 2)")
+    });
+    ev_host::mac::set_marked_text(&env.window, "nih", (3, 3), None);
+    client.unmarkText();
+    let events = since(mark);
+    let composed: Vec<(String, Option<(usize, usize)>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Text(
+                TextEvent::Compose {
+                    text, replacement, ..
+                },
+                _,
+            ) => Some((text.clone(), *replacement)),
+            _ => None,
+        })
+        .collect();
+    check(
+        composed == [("ni".to_owned(), Some((6, 11))), ("nih".to_owned(), None)],
+        || format!("compose events {composed:?}"),
+    );
+    check(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Text(TextEvent::Commit(s), _) if s == "nih")),
+        || format!("unmarkText did not commit: {events:?}"),
+    );
+}
+
+/// A mouse press carries its click count and the OS timestamp.
+pub fn pointer_time(env: &Env) {
+    let mark = log_len();
+    let t = CACurrentMediaTime();
+    let press = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDown,
+        NSPoint::new(10.0, 20.0),
+        NSEventModifierFlags::empty(),
+        t,
+        env.window.windowNumber(),
+        None,
+        1,
+        2,
+        1.0,
+    )
+    .expect("a mouse event");
+    env.view.mouseDown(&press);
+    let events = since(mark);
+    let ok = events.iter().any(|e| {
+        matches!(e, Event::Pointer(p)
+            if p.kind == PointerKind::Down && p.clicks == 2 && p.time == host_time(t))
+    });
+    check(ok, || format!("pointer press: {events:?}"));
+}
+
+/// The system's quit request is answered "later", and the handler sees it.
+pub fn terminate_later(env: &Env) {
+    let mark = log_len();
+    let Some(delegate) = env.app.delegate() else {
+        fail("no application delegate".into());
+        return;
+    };
+    let reply = delegate.applicationShouldTerminate(&env.app);
+    check(reply == NSApplicationTerminateReply::TerminateLater, || {
+        format!("applicationShouldTerminate: gave {reply:?}, wanted TerminateLater")
+    });
+    let seen = LOG.with(|log| {
+        log.borrow()[mark..]
+            .iter()
+            .any(|l| matches!(l.command, Some(Command::QuitRequested)))
+    });
+    check(seen, || "the handler never saw QuitRequested".into());
+}
+
+/// Live resize: the layer presents with the transaction, size changes
+/// deliver `Resized` then a `Resize` frame at once, and it ends clean.
+pub fn live_resize_start(env: &Env) {
+    let mark = log_len();
+    env.view.viewWillStartLiveResize();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(520.0, 360.0));
+    let events = since(mark);
+    let shape: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Resized { .. } => Some("resized"),
+            Event::Frame(f) if f.kind == ev_host::FrameKind::Resize => Some("resize-frame"),
+            Event::Frame(_) => Some("other-frame"),
+            _ => None,
+        })
+        .collect();
+    check(shape == ["resized", "resize-frame"], || {
+        format!("live resize step: {shape:?}")
+    });
+}
+
+/// The live resize ends: one immediate frame, without the transaction.
+pub fn live_resize_end(env: &Env) {
+    env.view.viewDidEndLiveResize();
+}
+
+/// Resizing outside a live resize: the same sequence, with the
+/// transaction on for the frame only.
+pub fn plain_resize(env: &Env) {
+    let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(460.0, 320.0));
+    let events = since(mark);
+    let frames: Vec<bool> = LOG.with(|log| {
+        log.borrow()[mark..]
+            .iter()
+            .filter(|l| matches!(&l.event, Some(Event::Frame(f)) if f.kind == ev_host::FrameKind::Resize))
+            .map(|l| l.tx)
+            .collect()
+    });
+    check(frames == [true], || {
+        format!("resize frame with transaction: {frames:?}, events {events:?}")
+    });
+}

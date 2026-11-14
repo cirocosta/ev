@@ -3,12 +3,25 @@
 //! host_demo -- <mode>` with one of
 //!
 //! - `frames`: request a frame on every frame for 3 s; print the frame
-//!   interval and the lead time to the presentation target;
+//!   interval, the lead time to the refresh target, and the allocations
+//!   the host makes between frame callbacks (zero in a release build);
 //! - `idle`: request no frames after the first; print the frames and the
 //!   CPU time over 2 s;
 //! - `wake`: 2,000 wakes at 1 ms spacing; print the wake latency;
 //! - `burst`: 1,000,000 wakes from 4 threads in a tight loop;
-//! - `events`: print every event until the window closes (for a human).
+//! - `events`: print every event until the window closes (for a human);
+//! - `latency`: stimulus to presented time, with `addPresentedHandler`,
+//!   for clock frames, immediate frames after idle, frame leads of 2, 3
+//!   and 4 ms, and display sync off; each with a `Waker::wake` from a
+//!   thread and with a synthesized key event as the stimulus. It takes
+//!   about a minute and needs the window to stay visible.
+//!
+//! The demo acquires `nextDrawable` itself, as late as it can: the host
+//! delivers timing only.
+
+#[cfg(target_os = "macos")]
+#[path = "host_demo/latency.rs"]
+mod latency;
 
 #[cfg(target_os = "macos")]
 mod demo {
@@ -17,10 +30,11 @@ mod demo {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use ev_host::mac::{frame_drawable, metal_layer, process_usage};
+    use ev_gauge::alloc::{Counting, thread_counts};
+    use ev_host::mac::{metal_layer, process_usage};
     use ev_host::{
-        Command, Cursor, Event, Handler, Host, Menu, MenuItem, Modifiers, Rect, Shortcut,
-        TextInput, Time, WindowId, WindowOptions,
+        Command, Cursor, Event, FrameKind, Handler, Host, Menu, MenuItem, Modifiers, Rect,
+        Shortcut, TextInput, Time, WindowId, WindowOptions,
     };
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
@@ -30,6 +44,11 @@ mod demo {
         MTLStoreAction,
     };
     use objc2_quartz_core::CAMetalDrawable;
+
+    use super::latency::Latency;
+
+    #[global_allocator]
+    static ALLOC: Counting = Counting;
 
     const FRAMES_RUN: Duration = Duration::from_secs(3);
     const IDLE_RUN: Duration = Duration::from_secs(2);
@@ -49,6 +68,7 @@ mod demo {
         Wake,
         Burst,
         Events,
+        Latency,
     }
 
     /// State shared with the thread that sends wakes.
@@ -60,7 +80,7 @@ mod demo {
         done: AtomicBool,
     }
 
-    struct Demo {
+    pub struct Demo {
         mode: Mode,
         queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
         window: Option<WindowId>,
@@ -69,7 +89,14 @@ mod demo {
         nows: Vec<u64>,
         targets: Vec<u64>,
         leads: Vec<u64>,
-        deadline_leads: Vec<u64>,
+        kinds: [u64; 3],
+        intervals: Vec<u64>,
+        /// Allocation count at the end of the last frame callback.
+        alloc_end: u64,
+        /// Allocations between frame callbacks, after the first few.
+        alloc_between: u64,
+        alloc_frames: u64,
+        latency: Option<Latency>,
         cpu_at_first: Duration,
         cpu_settled: Duration,
         probe: Arc<WakeProbe>,
@@ -86,8 +113,9 @@ mod demo {
             Some("wake") => Mode::Wake,
             Some("burst") => Mode::Burst,
             Some("events") => Mode::Events,
+            Some("latency") => Mode::Latency,
             _ => {
-                eprintln!("usage: host_demo frames|idle|wake|burst|events");
+                eprintln!("usage: host_demo frames|idle|wake|burst|events|latency");
                 std::process::exit(2);
             }
         };
@@ -111,10 +139,16 @@ mod demo {
             window: None,
             first_frame: None,
             frame_count: 0,
-            nows: Vec::new(),
-            targets: Vec::new(),
-            leads: Vec::new(),
-            deadline_leads: Vec::new(),
+            // room for every sample, so recording one never allocates.
+            nows: Vec::with_capacity(4096),
+            targets: Vec::with_capacity(4096),
+            leads: Vec::with_capacity(4096),
+            kinds: [0; 3],
+            intervals: Vec::with_capacity(4096),
+            alloc_end: 0,
+            alloc_between: 0,
+            alloc_frames: 0,
+            latency: (mode == Mode::Latency).then(Latency::new),
             cpu_at_first: Duration::ZERO,
             cpu_settled: Duration::ZERO,
             probe,
@@ -150,6 +184,11 @@ mod demo {
     }
 
     #[allow(clippy::cast_precision_loss)]
+    fn ms_f(nanos: u64) -> f64 {
+        nanos as f64
+    }
+
+    #[allow(clippy::cast_precision_loss)]
     fn us(nanos: u64) -> f64 {
         nanos as f64 / 1e3
     }
@@ -166,12 +205,24 @@ mod demo {
             }
         }
 
-        /// A render pass whose only work is the clear, then present.
-        fn draw(&self, frame: &ev_host::FrameTime) {
-            let Some(drawable) = frame_drawable(frame) else {
+        /// A render pass whose only work is the clear, then present. The
+        /// drawable comes from the layer here, after the frame's timing
+        /// is known and as late as the pass allows. `tap` sees the
+        /// drawable before it is presented.
+        pub fn draw(
+            &self,
+            host: &mut dyn Host,
+            window: WindowId,
+            frame: &ev_host::FrameTime,
+            tap: impl FnOnce(&ProtocolObject<dyn CAMetalDrawable>),
+        ) {
+            let Some(layer) = host.window(window).and_then(metal_layer) else {
                 return;
             };
             let Some(commands) = self.queue.commandBuffer() else {
+                return;
+            };
+            let Some(drawable) = layer.nextDrawable() else {
                 return;
             };
             let pass = MTLRenderPassDescriptor::renderPassDescriptor();
@@ -187,8 +238,18 @@ mod demo {
             if let Some(encoder) = commands.renderCommandEncoderWithDescriptor(&pass) {
                 encoder.endEncoding();
             }
-            commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
-            commands.commit();
+            tap(&drawable);
+            let target = ProtocolObject::from_ref(&*drawable);
+            if frame.kind == FrameKind::Resize {
+                // the layer presents with the transaction: commit, wait
+                // until scheduled, then present the drawable itself.
+                commands.commit();
+                commands.waitUntilScheduled();
+                objc2_metal::MTLDrawable::present(target);
+            } else {
+                commands.presentDrawable(target);
+                commands.commit();
+            }
         }
 
         fn open(&mut self, host: &mut dyn Host) {
@@ -203,12 +264,27 @@ mod demo {
                 if let Some(layer) = metal_layer(window) {
                     layer.setDevice(device.as_deref());
                 }
-                window.request_frame();
+                if self.mode != Mode::Latency {
+                    window.request_frame();
+                }
             }
         }
 
         fn on_frame(&mut self, host: &mut dyn Host, window: WindowId, frame: &ev_host::FrameTime) {
-            self.draw(frame);
+            // what the host allocated since the last callback ended: the
+            // link tick, the queue, the dispatch.
+            let before = thread_counts().0;
+            if self.mode == Mode::Frames && self.frame_count > 8 {
+                self.alloc_between += before - self.alloc_end;
+                self.alloc_frames += 1;
+            }
+            if let Some(mut latency) = self.latency.take() {
+                latency.on_frame(self, host, window, frame);
+                self.latency = Some(latency);
+                self.frame_count += 1;
+                return;
+            }
+            self.draw(host, window, frame, |_| {});
             self.frame_count += 1;
             let first = *self.first_frame.get_or_insert_with(|| {
                 self.cpu_at_first = process_usage().map_or(Duration::ZERO, |u| u.cpu);
@@ -219,24 +295,12 @@ mod demo {
                 frame.now
             });
             if self.mode == Mode::Frames {
+                let to_u64 = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(0);
                 self.nows.push(frame.now.as_nanos());
                 self.targets.push(frame.target.as_nanos());
-                self.deadline_leads.push(
-                    frame
-                        .deadline
-                        .since(frame.now)
-                        .as_nanos()
-                        .try_into()
-                        .unwrap_or(0),
-                );
-                self.leads.push(
-                    frame
-                        .target
-                        .since(frame.now)
-                        .as_nanos()
-                        .try_into()
-                        .unwrap_or(0),
-                );
+                self.leads.push(to_u64(frame.target.since(frame.now)));
+                self.intervals.push(frame.interval);
+                self.kinds[frame.kind as usize] += 1;
                 if frame.now.since(first) >= FRAMES_RUN {
                     self.report_frames();
                     host.quit();
@@ -244,6 +308,7 @@ mod demo {
                     w.request_frame();
                 }
             }
+            self.alloc_end = thread_counts().0;
         }
 
         fn report_frames(&self) {
@@ -256,13 +321,16 @@ mod demo {
             let mut callback = gaps(&self.nows);
             let mut target = gaps(&self.targets);
             let mut leads = self.leads.clone();
-            let mut deadlines = self.deadline_leads.clone();
-            for series in [&mut callback, &mut target, &mut leads, &mut deadlines] {
+            let mut intervals = self.intervals.clone();
+            for series in [&mut callback, &mut target, &mut leads, &mut intervals] {
                 series.sort_unstable();
             }
             #[allow(clippy::cast_precision_loss)]
             let mean = |s: &[u64]| ms(s.iter().sum::<u64>()) / s.len().max(1) as f64;
-            println!("frames: {}", self.frame_count);
+            println!(
+                "frames: {} (clock {}, immediate {}, resize {})",
+                self.frame_count, self.kinds[0], self.kinds[1], self.kinds[2]
+            );
             println!(
                 "callback interval: mean {:.3} ms ({:.1} Hz), p99 {:.3} ms, max {:.3} ms",
                 mean(&callback),
@@ -277,6 +345,11 @@ mod demo {
                 ms(percentile(&target, 0.99)),
             );
             println!(
+                "reported interval: p50 {:.3} ms ({:.1} Hz)",
+                ms(percentile(&intervals, 0.5)),
+                1e9 / ms_f(percentile(&intervals, 0.5)),
+            );
+            println!(
                 "lead (target - callback): mean {:.3} ms, min {:.3} ms, p50 {:.3} ms, max {:.3} ms",
                 mean(&leads),
                 ms(percentile(&leads, 0.0)),
@@ -284,10 +357,14 @@ mod demo {
                 ms(percentile(&leads, 1.0)),
             );
             println!(
-                "commit deadline lead (deadline - callback): mean {:.3} ms, min {:.3} ms, max {:.3} ms",
-                mean(&deadlines),
-                ms(percentile(&deadlines, 0.0)),
-                ms(percentile(&deadlines, 1.0)),
+                "host allocations between frame callbacks: {} over {} frames{}",
+                self.alloc_between,
+                self.alloc_frames,
+                if cfg!(debug_assertions) {
+                    " (debug build: objc2 checks allocate; run --release)"
+                } else {
+                    " (must be 0)"
+                },
             );
         }
 
@@ -421,9 +498,13 @@ mod demo {
     impl Handler for Demo {
         fn start(&mut self, host: &mut dyn Host) {
             match self.mode {
-                Mode::Frames | Mode::Idle | Mode::Events => self.open(host),
+                Mode::Frames | Mode::Idle | Mode::Events | Mode::Latency => self.open(host),
                 Mode::Wake => self.spawn_paced(host),
                 Mode::Burst => self.spawn_burst(host),
+            }
+            if let (Some(mut latency), Some(window)) = (self.latency.take(), self.window) {
+                latency.begin(host, window);
+                self.latency = Some(latency);
             }
             if self.mode == Mode::Events {
                 host.set_menus(&Self::menus());
@@ -446,6 +527,12 @@ mod demo {
         }
 
         fn event(&mut self, host: &mut dyn Host, window: WindowId, event: Event) {
+            if let Some(mut latency) = self.latency.take() {
+                if !matches!(event, Event::Frame(_)) {
+                    latency.on_event(host, window, &event);
+                }
+                self.latency = Some(latency);
+            }
             match (&event, self.mode) {
                 (Event::Frame(frame), _) => self.on_frame(host, window, frame),
                 (Event::CloseRequested, _) => {
@@ -460,10 +547,20 @@ mod demo {
         }
 
         fn wake(&mut self, host: &mut dyn Host) {
+            if let Some(mut latency) = self.latency.take() {
+                latency.on_wake(host);
+                self.latency = Some(latency);
+                return;
+            }
             self.on_wake(host);
         }
 
         fn command(&mut self, host: &mut dyn Host, command: Command) {
+            if let (Command::Timer(token), Some(mut latency)) = (&command, self.latency.take()) {
+                latency.on_timer(host, *token);
+                self.latency = Some(latency);
+                return;
+            }
             match command {
                 Command::Timer(TIMER_IDLE) => {
                     self.report_idle();
