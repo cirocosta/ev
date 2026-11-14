@@ -83,6 +83,15 @@ impl Root {
         })
     }
 
+    /// Tells every terminal the viewer's appearance; each one that holds its
+    /// input passes a change on to the server.
+    pub fn follow_appearance(&mut self, cx: &mut Context<Self>) {
+        let dark = theme::is_dark();
+        for terminal in self.terminals.values() {
+            terminal.update(cx, |terminal, cx| terminal.set_dark(dark, cx));
+        }
+    }
+
     fn start_terminal(&mut self, owner: &Key, cx: &mut Context<Self>) {
         let id = ev_client::new_input_id();
         if !self.bind_terminal(owner, &id, true, cx) {
@@ -160,6 +169,8 @@ impl Root {
             session_machine: owner.0.clone(),
             directory: PathBuf::new(),
         };
+        // the shell may ask for its colors before the first state arrives.
+        let dark = theme::is_dark();
         let entity = cx.new(|cx| PaneTerminal::remote(cx, origin, START, Metrics::default()));
         let map_id = id.to_owned();
         let id = map_id.clone();
@@ -175,15 +186,18 @@ impl Root {
                     .background_executor()
                     .spawn(async move {
                         let info = if create {
-                            client.create_terminal(&wire::Create {
-                                id: id.clone(),
-                                session,
-                                size: wire_size(START, (0, 0)),
-                            })?
+                            client.create_terminal(
+                                &wire::Create {
+                                    id: id.clone(),
+                                    session,
+                                    size: wire_size(START, (0, 0)),
+                                },
+                                appearance(dark),
+                            )?
                         } else {
                             client.terminal_info(&id)?
                         };
-                        let connection = client.attach_terminal(&id)?;
+                        let connection = client.attach_terminal(&id, appearance(dark))?;
                         Ok::<_, ev_client::Error>((info, connection))
                     })
                     .await;
@@ -236,6 +250,7 @@ impl Root {
         let focused = self.page.is_none() && self.workbench.focused.as_ref().is_some_and(|surface|
             matches!(surface, Surface::Terminal { owner: key, id } if key == owner && id == &map_id));
         entity.update(cx, |terminal, _| {
+            terminal.attached_dark(dark);
             terminal.set_task(task);
             if focused {
                 terminal.request_focus();
@@ -497,6 +512,14 @@ fn wire_input(intent: ev_view_terminal::Intent) -> wire::Input {
         ev_view_terminal::Intent::Paste(t) => wire::Input::Paste(t),
         ev_view_terminal::Intent::Resize(size, cell) => wire::Input::Resize(wire_size(size, cell)),
         ev_view_terminal::Intent::Resync => wire::Input::Resync,
+        ev_view_terminal::Intent::Appearance { dark } => wire::Input::Appearance(appearance(dark)),
+    }
+}
+fn appearance(dark: bool) -> wire::Appearance {
+    if dark {
+        wire::Appearance::Dark
+    } else {
+        wire::Appearance::Light
     }
 }
 fn presentation(state: wire::State) -> ev_view_terminal::screen::Update {
@@ -582,7 +605,7 @@ mod tests {
         }
         impl Live {
             fn attach(client: &ev_client::Client, id: &str, size: Size) -> Self {
-                let connection = client.attach_terminal(id).unwrap();
+                let connection = client.attach_terminal(id, wire::Appearance::Dark).unwrap();
                 // a plain channel has the timeout the frame channel lacks.
                 let (send, frames) = std::sync::mpsc::channel();
                 let source = connection.frames.clone();
@@ -664,11 +687,14 @@ mod tests {
         let id = ev_client::new_input_id();
         let size = Size::new(120, 40);
         let info = client
-            .create_terminal(&wire::Create {
-                id: id.clone(),
-                session,
-                size: wire_size(size, (8, 18)),
-            })
+            .create_terminal(
+                &wire::Create {
+                    id: id.clone(),
+                    session,
+                    size: wire_size(size, (8, 18)),
+                },
+                wire::Appearance::Dark,
+            )
             .unwrap();
         let mut live = Live::attach(&client, &id, size);
         live.until("the first screen", |live| live.states > 0);
@@ -748,6 +774,101 @@ mod tests {
                 "late client must not reattach a never-created ID"
             );
         });
+    }
+    #[ev_gui::test]
+    fn a_new_terminal_names_the_viewer_appearance_on_create_and_attach(cx: &mut TestAppContext) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ev.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (heard, requests) = std::sync::mpsc::channel();
+        // a server that answers the creation and refuses the upgrade: only
+        // what the viewer asks for matters here.
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                heard.send(line).unwrap();
+                let body = r#"{"id":"x","session":"y","cwd":"/fixture","exited":false}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let root = cx.new(|cx| fixture::root(Seen::new(fixture::at(150)), cx));
+        root.update(cx, |root, cx| {
+            root.clients.borrow_mut().insert(
+                "mac".into(),
+                ev_client::Client::new(ev_client::Endpoint::Socket(path), "terminal-test"),
+            );
+            root.selected = Some(("mac".into(), format!("{:032x}", 5)));
+            theme::set_dark(false);
+            root.new_terminal(cx);
+        });
+        cx.run_until_parked();
+        let timeout = std::time::Duration::from_secs(5);
+        let create = requests.recv_timeout(timeout).unwrap();
+        let attach = requests.recv_timeout(timeout).unwrap();
+        assert!(
+            create.starts_with("POST /v1/terminals?appearance=light "),
+            "{create}"
+        );
+        assert!(attach.starts_with("GET /v1/terminals/"), "{attach}");
+        assert!(attach.contains("/attach?appearance=light "), "{attach}");
+    }
+    #[ev_gui::test]
+    fn a_theme_change_reaches_the_server_of_a_terminal_it_controls(cx: &mut TestAppContext) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = sent.clone();
+        let root = cx.new(|cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            let terminal = cx.new(|cx| {
+                let mut terminal = PaneTerminal::remote(
+                    cx,
+                    ev_view_terminal::Origin {
+                        session_machine: "fixture".into(),
+                        directory: "/fixture".into(),
+                    },
+                    START,
+                    Metrics::default(),
+                );
+                terminal.attached_dark(true);
+                terminal.set_input(Rc::new(move |intent| {
+                    sink.borrow_mut().push(wire_input(intent));
+                    Ok(())
+                }));
+                terminal
+            });
+            root.terminals.insert("f".repeat(32), terminal);
+            root
+        });
+        root.update(cx, |root, cx| {
+            theme::set_dark(false);
+            root.follow_appearance(cx);
+            // the window reports one change more than once.
+            root.follow_appearance(cx);
+        });
+        assert_eq!(
+            *sent.borrow(),
+            [wire::Input::Appearance(wire::Appearance::Light)]
+        );
     }
     #[ev_gui::test]
     fn printable_keys_use_native_context_and_composition_commits_once(cx: &mut TestAppContext) {
