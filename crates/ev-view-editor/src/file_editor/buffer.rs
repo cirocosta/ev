@@ -131,6 +131,9 @@ struct BlockInsert {
 pub struct Buffer {
     text: String,
     syntax_changes: Option<super::highlighting::Changes>,
+    /// the rows edits changed since the soft-wrap cache last took them,
+    /// in current row numbers.
+    edited_rows: Option<Range<usize>>,
     /// the offset each line starts at, the first always 0.
     lines: Vec<usize>,
     /// what Enter inserts: the file's own line ending.
@@ -167,6 +170,7 @@ impl Buffer {
         Self {
             text,
             syntax_changes: None,
+            edited_rows: None,
             lines,
             newline: if crlf { "\r\n" } else { "\n" },
             revision: 0,
@@ -196,6 +200,12 @@ impl Buffer {
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
+    }
+
+    /// the rows edited since the last call: a row past the range keeps
+    /// its text and its number.
+    pub(super) fn take_edited_rows(&mut self) -> Option<Range<usize>> {
+        self.edited_rows.take()
     }
 
     pub fn visual_mode(&self) -> Option<VisualMode> {
@@ -758,6 +768,13 @@ impl Buffer {
             .map(|(i, _)| range.start + i + 1)
             .collect();
         let after = first + starts.len();
+        // an edit that adds or joins lines renumbers every row after it.
+        let end = if after == last { after } else { usize::MAX };
+        self.edited_rows = Some(match self.edited_rows.take() {
+            Some(rows) if end == usize::MAX => rows.start.min(first - 1)..end,
+            Some(rows) => rows.start.min(first - 1)..rows.end.max(end),
+            None => first - 1..end,
+        });
         self.lines.splice(first..last, starts);
         if range.len() != text.len() {
             for start in &mut self.lines[after..] {

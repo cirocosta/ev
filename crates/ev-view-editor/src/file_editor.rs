@@ -395,7 +395,8 @@ impl FileEditor {
     /// resolve continuation rows only when a cursor or viewport asks for them.
     fn prepare_wrapping(&mut self, window: &mut Window, style: &ev_gui::TextStyle) {
         let width = (self.text_width - px(8.)).max(px(1.));
-        self.wrapping.prepare(&self.buffer, style, width, window);
+        self.wrapping
+            .prepare(&mut self.buffer, style, width, window);
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
