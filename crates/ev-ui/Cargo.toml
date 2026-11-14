@@ -20,5 +20,9 @@ rustc-hash = "2.1"
 [dev-dependencies]
 ev-gauge.workspace = true
 
+[[example]]
+name = "perf"
+required-features = ["perf"]
+
 [lints]
 workspace = true
