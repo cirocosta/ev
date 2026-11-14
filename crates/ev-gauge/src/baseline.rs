@@ -60,6 +60,8 @@ mod tests {
             over_8ms: 0,
             over_16ms: 0,
             allocs: 6,
+            allocs_max: 6,
+            allocs_total: 0,
             alloc_bytes: 7,
             instructions: 8,
             notes: BTreeMap::from([("rate".to_string(), 2.5)]),
@@ -100,6 +102,16 @@ mod tests {
         let back = Baseline::load(&path).unwrap();
         assert_eq!(back.cases, b.cases);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_file_without_allocation_extremes_loads() {
+        let text = r#"{"note":"","cases":{"a":{"p50_ns":1,"p95_ns":2,"p99_ns":3,
+            "max_ns":4,"samples":5,"over_8ms":0,"over_16ms":0,"allocs":6,
+            "alloc_bytes":7,"instructions":8,"notes":{}}}}"#;
+        let b: Baseline = serde_json::from_str(text).unwrap();
+        assert_eq!(b.cases["a"].allocs, 6);
+        assert_eq!((b.cases["a"].allocs_max, b.cases["a"].allocs_total), (0, 0));
     }
 
     #[test]

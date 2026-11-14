@@ -156,6 +156,8 @@ mod tests {
             over_8ms: 0,
             over_16ms: 0,
             allocs: 100,
+            allocs_max: 100,
+            allocs_total: 0,
             alloc_bytes: 1000,
             instructions: 1_000_000,
             notes: BTreeMap::new(),
