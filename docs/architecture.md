@@ -162,7 +162,7 @@ is `review`.
 | `mail`, `mail.sent` | Mail received from another session, which never starts a turn; the outbox record of mail about to be delivered |
 | `memory` | A person's change to one of the session's memory facts |
 | `voice` | A voice attachment started or ended, or a final line was spoken |
-| `observation` | The label routine's title, summary, and milestones |
+| `observation` | The label routine's title, summary, and milestones, with the model call that produced them |
 | `bug.report` | A step of a bug report made from the session |
 | `fork.created`, `fork.origin` | In the origin, a receipt that a fork exists; in the fork, the boundary after the inherited history |
 | `close` | The session closed |
