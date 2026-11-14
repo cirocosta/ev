@@ -47,6 +47,9 @@ pub struct AuthoritativeState {
     pub compact: Value,
     pub ended: Option<Value>,
     pub ended_time: Option<Time>,
+    /// The seq of the newest final answer: the last assistant message of
+    /// a turn that ended `done`. Zero before one.
+    pub final_answer: u64,
     pub created: Option<Time>,
     pub updated: Option<Time>,
     pub workspace: Option<Value>,
@@ -1180,6 +1183,13 @@ impl AuthoritativeState {
                 self.close_diagram("interrupted at turn end");
                 self.ended = Some(raw["turn_end"].clone());
                 self.ended_time = Some(e.time);
+                if e.turn_end
+                    .as_ref()
+                    .is_some_and(|end| end.status == crate::TURN_DONE)
+                    && let Some((seq, _)) = self.assistant_sequences.last_key_value()
+                {
+                    self.final_answer = *seq;
+                }
             }
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),

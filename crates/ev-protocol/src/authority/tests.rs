@@ -80,6 +80,49 @@ fn turn_notices_are_explicit_durable_boundaries() {
 }
 
 #[test]
+fn the_final_answer_is_the_last_assistant_message_of_a_done_turn() {
+    let mut s = state();
+    let say = |s: &mut AuthoritativeState, text: &str| {
+        apply(
+            s,
+            "message",
+            "message",
+            json!({"role":"assistant","text":text}),
+        );
+        s.last_seq
+    };
+    let end = |s: &mut AuthoritativeState, status: &str| {
+        apply(
+            s,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":status}),
+        );
+    };
+    start(&mut s);
+    say(&mut s, "looking");
+    let answer = say(&mut s, "finished");
+    // an open turn has no final answer yet.
+    assert_eq!(s.final_answer, 0);
+    end(&mut s, "done");
+    assert_eq!(s.final_answer, answer);
+    // a turn that did not end done, or said nothing, leaves the last one.
+    for status in ["interrupted", "error"] {
+        start(&mut s);
+        say(&mut s, "partial");
+        end(&mut s, status);
+        assert_eq!(s.final_answer, answer, "{status}");
+    }
+    start(&mut s);
+    end(&mut s, "done");
+    assert_eq!(s.final_answer, answer);
+    start(&mut s);
+    let next = say(&mut s, "finished again");
+    end(&mut s, "done");
+    assert_eq!(s.final_answer, next);
+}
+
+#[test]
 fn legacy_turns_do_not_insert_notices_or_shift_compaction_indices() {
     let mut s = state();
     apply(&mut s, "settings", "settings", json!({"model":"old"}));
