@@ -374,3 +374,21 @@ fn diff_after_an_insert_reports_only_the_insert() {
         }]
     );
 }
+
+#[test]
+fn dense_scattered_changes_diff_exactly() {
+    let mut rng = Rng(99);
+    let model: Vec<u64> = (0..100_000).collect();
+    let old: Tree<u64> = model.iter().copied().collect();
+    let mut new = old.clone();
+    let mut want = model.clone();
+    for _ in 0..3000 {
+        let at = rng.below(model.len());
+        new.set(at, u64::MAX - at as u64);
+        want[at] = u64::MAX - at as u64;
+    }
+    let changes = diffed(&new, &old);
+    assert_eq!(apply(&model, &new, &changes), want);
+    let rows: usize = changes.iter().map(|c| c.new.len()).sum();
+    assert!(rows <= 3000, "only changed rows are reported: {rows}");
+}
