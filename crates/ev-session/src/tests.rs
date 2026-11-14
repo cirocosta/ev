@@ -881,15 +881,17 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
             None,
         )
         .unwrap();
+    // nothing reads either subscription: 1024 control frames fill its
+    // queue and the next 100 are dropped.
     for session in [&held, &other] {
         let subscription = session.subscribe(0).unwrap();
-        for _ in 0..100 {
+        for _ in 0..1124 {
             session.claim("owner").unwrap();
         }
         drop(subscription);
     }
     drop(other);
-    let floor = manager.timing().fanout.sent;
+    let floor = manager.timing().fanout.dropped;
     assert!(floor >= 200, "{floor}");
     held.close("owner").unwrap();
     let stop = AtomicBool::new(false);
@@ -899,93 +901,23 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
         let watcher = scope.spawn(|| {
             let mut last = floor;
             while !stop.load(Ordering::Acquire) {
-                let sent = manager.timing().fanout.sent;
-                assert!(sent >= last, "{sent} after {last}");
-                last = sent;
+                let dropped = manager.timing().fanout.dropped;
+                assert!(dropped >= last, "{dropped} after {last}");
+                last = dropped;
             }
         });
         scope.spawn(|| assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1));
         manager.delete(&id).unwrap();
-        let sent = manager.timing().fanout.sent;
-        assert!(sent >= floor, "{sent} < {floor} while the session is held");
+        let dropped = manager.timing().fanout.dropped;
+        assert!(
+            dropped >= floor,
+            "{dropped} < {floor} while the session is held"
+        );
         drop(held);
         stop.store(true, Ordering::Release);
         watcher.join().unwrap();
     });
-    assert!(manager.timing().fanout.sent >= floor);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-/// The row of subscription `id` of `session` in the timing route.
-fn subscriber_row(
-    manager: &Manager,
-    session: &Session,
-    id: u64,
-) -> Option<ev_protocol::timing::SubscriberTiming> {
-    let session = text(&session.info(), "id").to_owned();
-    let timing = manager.timing();
-    let row = timing.sessions.into_iter().find(|row| row.id == session)?;
-    row.subscribers.into_iter().find(|row| row.id == id)
-}
-#[test]
-fn each_subscriber_counts_what_its_queue_took() {
-    let (root, manager, session) = fixture(&Script::new(vec![]));
-    let reader = session.subscribe(0).unwrap();
-    let idle = session.subscribe(0).unwrap();
-    let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
-    for offset in 0..100 {
-        session.broadcast(&mut lock(&session.inner), delta(offset));
-    }
-    // consumed as any consumer does; no counter is touched by hand.
-    for _ in 0..100 {
-        reader.recv_timeout(Duration::from_secs(1)).unwrap();
-    }
-    let reading = subscriber_row(&manager, &session, reader.id).unwrap();
-    let waiting = subscriber_row(&manager, &session, idle.id).unwrap();
-    // both queues took every frame; the reader found 99 left after its
-    // first, and the idle one was never read.
-    assert_eq!((reading.fanout.sent, reading.fanout.deepest), (100, 99));
-    assert_eq!((waiting.fanout.sent, waiting.fanout.deepest), (100, 0));
-    for offset in 100..1025 {
-        session.broadcast(&mut lock(&session.inner), delta(offset));
-    }
-    let waiting = subscriber_row(&manager, &session, idle.id).unwrap();
-    assert_eq!(
-        (
-            waiting.fanout.sent,
-            waiting.fanout.dropped,
-            waiting.fanout.deepest
-        ),
-        (1024, 1, 1024)
-    );
-    let reading = subscriber_row(&manager, &session, reader.id).unwrap();
-    assert_eq!(reading.fanout.sent, 1025);
-    drop((reader, idle));
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
-fn a_refilled_queue_never_counts_past_its_capacity() {
-    let (root, manager, session) = fixture(&Script::new(vec![]));
-    let subscription = session.subscribe(0).unwrap();
-    let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
-    for offset in 0..1024 {
-        session.broadcast(&mut lock(&session.inner), delta(offset));
-    }
-    // a frame taken frees a slot that the next one fills at once.
-    for offset in 1024..1034 {
-        subscription.recv_timeout(Duration::from_secs(1)).unwrap();
-        session.broadcast(&mut lock(&session.inner), delta(offset));
-        let row = subscriber_row(&manager, &session, subscription.id).unwrap();
-        assert_eq!((row.fanout.deepest, row.fanout.dropped), (1023, 0));
-    }
-    // the queue is full again: the next frame is dropped.
-    session.broadcast(&mut lock(&session.inner), delta(1034));
-    let row = subscriber_row(&manager, &session, subscription.id).unwrap();
-    assert_eq!((row.fanout.deepest, row.fanout.dropped), (1024, 1));
-    let timing = manager.timing();
-    assert!(timing.fanout.deepest <= 1024, "{:?}", timing.fanout);
-    drop(subscription);
+    assert!(manager.timing().fanout.dropped >= floor);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -996,14 +928,12 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     let slow = session.subscribe(0).unwrap();
     let quick = session.subscribe(0).unwrap();
     let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
-    let mut taken = 0;
     {
         let mut owner = lock(&session.inner);
         // the quick subscriber takes each frame; the slow one takes none.
         for offset in 0..1026 {
             session.broadcast(&mut owner, delta(offset));
-            quick.recv_timeout(Duration::from_secs(1)).unwrap();
-            taken += 1;
+            quick.receiver.try_recv().unwrap();
         }
         // the slow queue took 1024 and dropped the last two.
         assert!(owner.subscribers.contains_key(&slow.id));
@@ -1026,12 +956,12 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     assert_eq!(quick.receiver.try_recv().unwrap()["seq"], 2);
     assert_eq!(quick.behind(), None);
     // the queued frames still arrive, then the reason.
-    let mut depth = 0;
+    let mut queued = 0;
     while let Ok(event) = slow.receiver.try_recv() {
-        depth += 1;
+        queued += 1;
         assert_eq!(event["type"], "text");
     }
-    assert_eq!(depth, 1024);
+    assert_eq!(queued, 1024);
     assert!(slow.receiver.is_disconnected());
     assert_eq!(slow.behind(), Some(2));
     let resumed = session.subscribe_passive(1).unwrap();
@@ -1042,43 +972,26 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
         .into_iter()
         .find(|row| row.id == id)
         .unwrap();
-    let fanout = row.fanout;
-    assert_eq!(
-        fanout,
-        ev_protocol::timing::Fanout {
-            sent: taken + 1024 + 1,
-            dropped: 2,
-            removed: 1,
-            reattached: 1,
-            deepest: 1024,
-        }
-    );
+    let own = |dropped, removed, reattached| ev_protocol::timing::Fanout {
+        dropped,
+        removed,
+        reattached,
+    };
+    assert_eq!(row.fanout, own(2, 1, 1));
     // each subscriber's own counts tell which one fell behind.
     let counts = |subscription: &Subscription| {
         let listed = row.subscribers.iter().find(|s| s.id == subscription.id);
         listed.map(|s| (s.passive, s.fanout.clone()))
     };
-    let own = |sent, dropped, removed, reattached, deepest| ev_protocol::timing::Fanout {
-        sent,
-        dropped,
-        removed,
-        reattached,
-        deepest,
-    };
     assert_eq!(row.subscribers.len(), 3);
-    // frames sent are those its queue took: the quick one took the record
-    // too, the slow one the 1024 that filled it.
-    assert_eq!(counts(&quick), Some((false, own(taken + 1, 0, 0, 0, 0))));
-    assert_eq!(counts(&slow), Some((false, own(1024, 2, 1, 0, 1024))));
-    assert_eq!(counts(&resumed), Some((true, own(0, 0, 0, 1, 0))));
+    assert_eq!(counts(&quick), Some((false, own(0, 0, 0))));
+    assert_eq!(counts(&slow), Some((false, own(2, 1, 0))));
+    assert_eq!(counts(&resumed), Some((true, own(0, 0, 1))));
     // the process total keeps a session's counts after it goes, though
     // a subscription still holds them.
     drop((slow, quick));
     let loaded = manager.timing().fanout;
-    assert!(
-        loaded.sent >= fanout.sent && loaded.removed >= 1,
-        "{loaded:?}"
-    );
+    assert!(loaded.dropped >= 2 && loaded.removed >= 1, "{loaded:?}");
     drop(session);
     assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1);
     // an unload ends a subscription without a reason.
@@ -1087,7 +1000,7 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     let gone = manager.timing();
     assert!(gone.sessions.iter().all(|row| row.id != id));
     let gone = gone.fanout;
-    assert!(gone.sent >= fanout.sent && gone.deepest >= 1024, "{gone:?}");
+    assert!(gone.dropped >= 2 && gone.reattached >= 1, "{gone:?}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

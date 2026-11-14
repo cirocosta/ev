@@ -368,8 +368,11 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
             if stopped.load(Ordering::Acquire) {
                 return;
             }
-            match subscription.recv_timeout(Duration::from_millis(50)) {
-                Some(event) => {
+            match subscription
+                .receiver
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(event) => {
                     let sequence = event["seq"].as_u64().unwrap_or_default();
                     let closed = sequence > 0 && event["type"] == "close";
                     if !send_local(&sender, event.event, &stopped) {
@@ -380,7 +383,7 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                         return;
                     }
                 }
-                None if subscription.is_disconnected() => {
+                Err(_) if subscription.receiver.is_disconnected() => {
                     drop(subscription);
                     subscription = match session.subscribe(after) {
                         Ok(subscription) => subscription,
@@ -412,7 +415,7 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                         }
                     }
                 }
-                None => {}
+                Err(_) => {}
             }
         }
     });

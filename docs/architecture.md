@@ -217,21 +217,16 @@ while it waits. A subagent wait inside a tool call counts as tools. Model
 time includes the hosted Claude Code runtime's run.
 
 The route also counts, per loaded session and in total, what the
-session's subscribers took (see [The life of a
-turn](#the-life-of-a-turn)): `sent`, records and frames queued, one per
-subscriber; `dropped`, transient frames a full queue could not take;
-`removed`, subscribers removed because a full queue could not take a
-record or `live` frame; `reattached`, event streams that attached again
-to a loaded session within their response; and `deepest`, the most
-frames left in a queue just after its consumer woke and took one, or
-1024 once a queue was full. Each session row lists its subscriptions, by
-id, with the same counts of their own: there `removed` is 1 once the
-session removed it, and `reattached` counts its stream's attaches again
-before it. `publish` writes a subscription's own counts only when its
-queue is full: its `sent` follows from the frames the session published
-while it was subscribed, less those it dropped, and its consumer counts
-the depth as it reads. The total keeps the counts of sessions that have
-gone, even while something still holds them.
+session's subscribers lost (see [The life of a
+turn](#the-life-of-a-turn)): `dropped`, transient frames a full queue
+could not take; `removed`, subscribers removed because a full queue
+could not take a record or `live` frame; and `reattached`, event streams
+that attached again to a loaded session within their response. Each
+session row lists its subscriptions, by id, with the same counts of
+their own; there `removed` is 1 once the session removed it, and
+`reattached` counts its stream's attaches again before it. Each number
+is a count read as it stands. The total keeps the counts of sessions
+that have gone, even while something still holds them.
 
 ## The life of a turn
 
@@ -334,10 +329,11 @@ cursor after the last record it sent, so a follower never misses or
 repeats a record. Before that attach the stream sends a `ping` that
 names the reason, `slow`, and the transient frames missed: a plain
 keep-alive to clients that predate it. `publish` in
-[lib.rs](../crates/ev-session/src/lib.rs) counts frames sent and dropped
-and subscribers removed as it queues, under the session lock it already
-holds; a consumer counts the depth it finds, and the stream each attach
-again. `GET /v1/server/timing` serves the counts.
+[lib.rs](../crates/ev-session/src/lib.rs) counts frames dropped and
+subscribers removed only when a queue is full, under the session lock
+it already holds, and the stream counts each attach again. A queued
+frame and a received one cost nothing more. `GET /v1/server/timing`
+serves the counts.
 [HTTP API](http-api.md) describes the stream from the client's side.
 
 ### Compaction

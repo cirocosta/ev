@@ -191,41 +191,15 @@ impl Drop for Entered {
     }
 }
 
-/// One session's subscriber counts. The session's lock serializes the
-/// writes of `sent`, `dropped` and `removed`, so `bump` adds with a plain
-/// load and store, without a locked instruction; a reader without the
-/// lock still sees each value whole. Stream tasks write `streams` from
-/// their own threads.
-#[repr(align(128))]
+/// One session's subscriber counts, each a monotonic count read as it
+/// stands. `publish` writes `dropped` and `removed` only when a queue is
+/// full, under the session's lock, so `bump` adds with a plain load and
+/// store; stream tasks add `reattached`.
 #[derive(Default)]
 pub(crate) struct Fanout {
-    pub(crate) sent: AtomicU64,
     pub(crate) dropped: AtomicU64,
     pub(crate) removed: AtomicU64,
-    /// Frames published to at least one subscriber. A subscription's own
-    /// frames sent follow from it: those published while it was
-    /// subscribed, less those its queue dropped. Stored with `Release`
-    /// after each frame's other counts, so a reader that loads it first
-    /// sees no count ahead of it.
-    pub(crate) published: AtomicU64,
-    /// On a line of its own, so a stream's read of `deepest` after each
-    /// frame does not take the line the publisher writes.
-    pub(crate) streams: Streams,
-}
-
-#[repr(align(128))]
-#[derive(Default)]
-pub(crate) struct Streams {
     pub(crate) reattached: AtomicU64,
-    pub(crate) deepest: AtomicU64,
-}
-
-/// Raise `counter` to `value`, with a read of the shared line and a write
-/// only for a new maximum.
-pub(crate) fn raise(counter: &AtomicU64, value: u64) {
-    if value > counter.load(Relaxed) {
-        counter.fetch_max(value, Relaxed);
-    }
 }
 
 /// Add `n` to a counter that one thread at a time writes.
@@ -236,29 +210,17 @@ pub(crate) fn bump(counter: &AtomicU64, n: u64) {
 impl Fanout {
     const fn new() -> Self {
         Self {
-            sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             removed: AtomicU64::new(0),
-            published: AtomicU64::new(0),
-            streams: Streams {
-                reattached: AtomicU64::new(0),
-                deepest: AtomicU64::new(0),
-            },
+            reattached: AtomicU64::new(0),
         }
-    }
-
-    /// Note a queue that held `depth` frames.
-    pub(crate) fn deepest(&self, depth: u64) {
-        raise(&self.streams.deepest, depth);
     }
 
     pub(crate) fn read(&self) -> FanoutWire {
         FanoutWire {
-            sent: self.sent.load(Relaxed),
             dropped: self.dropped.load(Relaxed),
             removed: self.removed.load(Relaxed),
-            reattached: self.streams.reattached.load(Relaxed),
-            deepest: self.streams.deepest.load(Relaxed),
+            reattached: self.reattached.load(Relaxed),
         }
     }
 }
@@ -294,11 +256,9 @@ impl Drop for Counted {
             live.swap_remove(at);
         }
         let gone = self.0.read();
-        GONE.sent.fetch_add(gone.sent, Relaxed);
         GONE.dropped.fetch_add(gone.dropped, Relaxed);
         GONE.removed.fetch_add(gone.removed, Relaxed);
-        GONE.streams.reattached.fetch_add(gone.reattached, Relaxed);
-        GONE.deepest(gone.deepest);
+        GONE.reattached.fetch_add(gone.reattached, Relaxed);
     }
 }
 
@@ -312,13 +272,11 @@ fn total() -> FanoutWire {
     total
 }
 
-/// Add `one` session's counts to `total`.
+/// Add `one` session's counts to `total`: sums of monotonic counts.
 fn add(total: &mut FanoutWire, one: &FanoutWire) {
-    total.sent = total.sent.wrapping_add(one.sent);
     total.dropped = total.dropped.wrapping_add(one.dropped);
     total.removed = total.removed.wrapping_add(one.removed);
     total.reattached = total.reattached.wrapping_add(one.reattached);
-    total.deepest = total.deepest.max(one.deepest);
 }
 
 /// The histograms and process totals; the manager adds its sessions.

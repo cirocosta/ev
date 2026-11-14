@@ -26,9 +26,9 @@ pub struct SessionTiming {
     /// The session's subscriptions, by subscription id.
     pub subscribers: Vec<SubscriberTiming>,
 }
-/// One subscription's own counts, with `sent` and `dropped` as for its
-/// session: `removed` is 1 once the session removed it, and `reattached`
-/// counts its stream's attaches again before this one.
+/// One subscription's own counts: `removed` is 1 once the session removed
+/// it, and `reattached` counts its stream's attaches again before this
+/// one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubscriberTiming {
@@ -37,12 +37,11 @@ pub struct SubscriberTiming {
     pub passive: bool,
     pub fanout: Fanout,
 }
-/// What a session's subscribers' queues took and could not take.
+/// What a session's subscribers' full queues cost them. Each field is a
+/// count since the server started, read as it stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fanout {
-    /// Records and frames queued, one for each subscriber that took one.
-    pub sent: u64,
     /// Transient frames a full queue could not take.
     pub dropped: u64,
     /// Subscribers removed because their full queue could not take a
@@ -51,10 +50,6 @@ pub struct Fanout {
     /// Event streams that attached again to a loaded session after their
     /// subscription ended, within the same response.
     pub reattached: u64,
-    /// The most frames left in a queue just after its consumer woke and
-    /// took one, or the queue's 1024 once one was full; for the server,
-    /// the most of any session.
-    pub deepest: u64,
 }
 /// How a turn thread's wall time splits. Work a turn hands to other
 /// threads stays in the regime the turn thread waits in.
