@@ -252,21 +252,31 @@ pub fn upload(run: &mut Run) {
     };
     let mut builder = ChunkBuilder::new();
     let mut held: Vec<Chunk> = Vec::with_capacity(20);
-    for n in 0..SAMPLES {
-        run.sample(|| {
-            for c in 0..20usize {
-                for i in 0..500usize {
-                    let rect = Rect::new((i % 80) as f32 * 6.0, (i / 80) as f32 * 12.0, 6.0, 10.0);
-                    let slot = world.glyphs[(i + c + n) % world.glyphs.len()];
-                    builder.fore(Instance::glyph(rect, slot, Paint::indexed(4)));
-                }
-                held.push(builder.finish(Size::new(480.0, 80.0), &world.arena));
+    let build = |builder: &mut ChunkBuilder, held: &mut Vec<Chunk>, n: usize| {
+        for c in 0..20usize {
+            for i in 0..500usize {
+                let rect = Rect::new((i % 80) as f32 * 6.0, (i / 80) as f32 * 12.0, 6.0, 10.0);
+                let slot = world.glyphs[(i + c + n) % world.glyphs.len()];
+                builder.fore(Instance::glyph(rect, slot, Paint::indexed(4)));
             }
-        });
-        // recycle the ranges, outside the sample
+            held.push(builder.finish(Size::new(480.0, 80.0), &world.arena));
+        }
+    };
+    let recycle = |held: &mut Vec<Chunk>| {
+        // outside the sample: recycle the ranges
         held.clear();
         let serial = world.arena.begin_frame();
         world.arena.collect(serial);
+    };
+    // the builder's buffer and the arena's tables grow to their steady
+    // size here, not in a sample
+    for n in 0..8 {
+        build(&mut builder, &mut held, n);
+        recycle(&mut held);
+    }
+    for n in 0..SAMPLES {
+        run.sample(|| build(&mut builder, &mut held, n));
+        recycle(&mut held);
     }
     run.note("instances", 10_000.0);
 }
