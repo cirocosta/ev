@@ -53,6 +53,12 @@ impl Shaper for LigatureShaper {
                 out.push(glyph(at, 0.6));
                 out.push(glyph(at, 0.6));
                 at += c.len_utf8();
+            } else if c.is_ascii_alphabetic() && rest[1..].starts_with('\u{30a}') {
+                // a base and its ring: two glyphs, one cluster, as
+                // CoreText gives them
+                out.push(glyph(at, 0.6));
+                out.push(glyph(at, 0.0));
+                at += 1 + '\u{30a}'.len_utf8();
             } else if ('\u{300}'..='\u{36f}').contains(&c) {
                 out.push(glyph(at, 0.0));
                 at += c.len_utf8();
@@ -218,6 +224,117 @@ fn an_overwide_unit_stays_on_one_line() {
     let lines = wrap(&s, Some(1.0));
     assert_eq!(bytes(&lines), vec![(0, 1), (1, 3), (3, 4)]);
     assert_eq!(lines.lines[1].glyphs, 1..3);
+}
+
+#[test]
+fn a_base_and_a_mark_sharing_a_cluster_stay_together() {
+    // a + ring (0..3, two glyphs, one cluster) then b (3)
+    let s = shaped("a\u{30a}b");
+    assert_eq!(s.glyphs().len(), 3);
+    assert_eq!(s.glyphs()[0].cluster, s.glyphs()[1].cluster);
+    let lines = wrap(&s, None);
+    // the cluster's text ends where b starts: x_at must not stop at the
+    // mark glyph's cluster, which is the base's
+    assert_close(lines.caret(&s, 3, Affinity::Downstream).x, 6.0);
+    assert_close(lines.caret(&s, 1, Affinity::Downstream).x, 0.0);
+    assert_eq!(lines.index_at(&s, at(2.0)).0, 0);
+    assert_eq!(lines.index_at(&s, at(4.0)).0, 3);
+    let mut out = Vec::new();
+    lines.selection(&s, 0..3, &mut out);
+    assert_close(out[0].w, 6.0);
+    // no width splits the cluster, and a break never lands between them
+    for width in [1.0, 5.0, 6.0, 7.0, 11.0] {
+        let lines = wrap(&s, Some(width));
+        let starts: Vec<u32> = lines.lines.iter().map(|l| l.bytes.start).collect();
+        assert!(
+            starts.iter().all(|&b| b == 0 || b == 3),
+            "{width}: {starts:?}"
+        );
+        let total: u32 = lines
+            .lines
+            .iter()
+            .map(|l| l.glyphs.end - l.glyphs.start)
+            .sum();
+        assert_eq!(total, 3);
+    }
+    // a space after the cluster is the break opportunity, not the mark
+    let s = shaped("a\u{30a} b");
+    let lines = wrap(&s, Some(6.0));
+    assert_eq!(bytes(&lines), vec![(0, 4), (4, 5)]);
+}
+
+/// A shaper that breaks the contract: a cluster inside a character.
+struct BadShaper;
+
+impl Shaper for BadShaper {
+    fn font(&self, _family: &str, _weight: u16, _italic: bool) -> FontId {
+        FontId(0)
+    }
+
+    fn metrics(&self, _font: FontId) -> FontMetrics {
+        FontMetrics {
+            ascent: 0.8,
+            descent: 0.2,
+            line_gap: 0.0,
+        }
+    }
+
+    fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+        // one glyph per byte, so clusters fall inside multi-byte characters
+        // and, for the last, past the end
+        for at in 0..=text.len() {
+            out.push(ShapedGlyph {
+                glyph: 1,
+                font: FontId(0),
+                cluster: u32::try_from(at).unwrap(),
+                advance: 6.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                run: u16::try_from(runs.len()).unwrap(),
+            });
+        }
+    }
+
+    fn rasterize(&self, _key: GlyphKey, _out: &mut Bitmap) {}
+}
+
+fn shape_bad(text: &str) -> ev_draw::text::Shaped {
+    let runs = [StyleRun {
+        len: u32::try_from(text.len()).unwrap(),
+        style: TextStyle {
+            font: FontId(0),
+            size: 10.0,
+            line_height: 12.0,
+            paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+        },
+    }];
+    shape(&BadShaper, text, &runs)
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "is not a character offset")]
+fn a_debug_build_rejects_a_cluster_inside_a_character() {
+    shape_bad("a\u{e9}\u{6f22}");
+}
+
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_release_build_moves_a_bad_cluster_to_its_character() {
+    // 'é' is 2 bytes and '漢' is 3: byte 2, 4, 5 are inside characters
+    // and the offset past the end is the last character's
+    let text = "a\u{e9}\u{6f22}";
+    let s = shape_bad(text);
+    for g in s.glyphs() {
+        assert!(text.is_char_boundary(g.cluster as usize));
+        assert!((g.cluster as usize) < text.len());
+    }
+    // layout does not panic on it, nor on the out of range run index
+    for width in [None, Some(6.0)] {
+        let lines = wrap(&s, width);
+        let _ = lines.caret(&s, 2, Affinity::Upstream);
+        let _ = lines.index_at(&s, at(9.0));
+    }
 }
 
 #[test]
