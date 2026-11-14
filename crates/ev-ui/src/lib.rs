@@ -25,6 +25,10 @@
 //! meant for chrome (hundreds of nodes, thousands when cached), not for
 //! lists that grow without bound, which are surfaces.
 
+// the gallery's modules, shared with the window perf cases, name this
+// crate by its public path
+extern crate self as ev_ui;
+
 mod context;
 mod core;
 mod driver;
@@ -42,6 +46,8 @@ mod paint;
 pub mod perf;
 #[cfg(feature = "perf")]
 pub mod perf_surface;
+#[cfg(all(feature = "perf", target_os = "macos"))]
+pub mod perf_window;
 mod present;
 mod state;
 mod style;

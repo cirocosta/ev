@@ -237,7 +237,8 @@ impl Gallery {
         self.feed().surface_mut().scroll_to(anchor);
     }
 
-    fn tick(&mut self) {
+    /// One streaming tick: the last row grows and a row is appended.
+    pub fn stream_tick(&mut self) {
         let tab = &mut self.tabs[self.active];
         let (feed, changes) = tab.feed.streamed(5, 6);
         tab.view.surface_mut().set_rows(feed.clone(), &changes);
@@ -458,7 +459,7 @@ impl App for Gallery {
                 if next > now {
                     break;
                 }
-                self.tick();
+                self.stream_tick();
                 next = next + TICK;
             }
             self.next_tick = Some(next.max(now));
