@@ -24,6 +24,9 @@ use std::{
 const BATCH_BYTES: usize = 24_000;
 const CONTEXT_BYTES: usize = 64_000;
 const RESERVE_BYTES: u64 = 640 << 10;
+/// The passes one trigger may run for a session whose label is behind a
+/// finished turn's answer; see `observe_caught_up`.
+const CATCH_UP_PASSES: usize = 4;
 const COMPANION_INSTRUCTIONS: &str = include_str!("background/companion.txt");
 /// The briefing of a label whose batch ends before a finished turn's
 /// answer: the two facts the host holds, in place of the model's reading.
@@ -385,7 +388,7 @@ impl Background {
                     continue;
                 }
                 let session = self.manager.get(id)?;
-                let marker = {
+                let mut marker = {
                     let owner = lock(&session.inner);
                     if observation_eligible(&owner).is_err() {
                         continue;
@@ -400,7 +403,7 @@ impl Background {
                 if marker != listed && !self.due(&marker, previous.as_ref()) {
                     continue;
                 }
-                let result = self.observe_locked(id, cancel);
+                let result = self.observe_caught_up(&session, id, &mut marker, cancel);
                 if self.cancelled(cancel) {
                     return self.check_cancel(cancel);
                 }
@@ -480,6 +483,38 @@ impl Background {
     pub fn observe(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         let _slot = self.acquire(&self.slot, cancel)?;
         self.observe_locked(id, cancel)
+    }
+    /// One pass, then the next at once while the label is behind a finished
+    /// turn's answer, where it says only that it is catching up. Without
+    /// this a backlog of n batches hides that answer for n triggers.
+    ///
+    /// The worst case is `CATCH_UP_PASSES` model calls for one trigger of
+    /// one session, where there was one. Each reads a batch no other pass
+    /// reads, every one but the last a full batch, and each is charged to
+    /// the hourly budget. A label that is not behind a finished turn's
+    /// answer gets one pass for a trigger, as before.
+    fn observe_caught_up(
+        &self,
+        session: &Session,
+        id: &str,
+        marker: &mut String,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        let mut label = self.observe_locked(id, cancel)?;
+        for _ in 1..CATCH_UP_PASSES {
+            {
+                let owner = lock(&session.inner);
+                let state = &owner.state;
+                let base = state.view.label.as_ref().map_or(0, |l| l.through);
+                if base >= state.final_answer {
+                    break;
+                }
+                // a pass that fails is retried from the cursor it began at.
+                *marker = format!("{base}:{}", state.view.source_seq());
+            }
+            label = self.observe_locked(id, cancel)?;
+        }
+        Ok(label)
     }
     fn observe_locked(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         self.check_cancel(cancel)?;

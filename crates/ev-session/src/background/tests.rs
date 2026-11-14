@@ -1219,30 +1219,37 @@ fn only_an_open_question_or_approval_is_waiting() {
     }
 }
 
-/// Records a turn of `steps` progress messages that ends `done` with a
-/// final answer, and returns that answer's seq.
-fn burst_turn(session: &Session, steps: usize) -> u64 {
+fn record(session: &Session, kind: &str, key: &str, value: Value) -> u64 {
     let mut owner = lock(&session.inner);
-    let mut add = |kind: &str, key: &str, value: Value| {
-        session
-            .append(&mut owner, kind, key, value, AppendClass::Normal)
-            .unwrap();
-        owner.state.last_seq
-    };
-    add("turn.start", "turn_start", json!({"id":"burst"}));
+    session
+        .append(&mut owner, kind, key, value, AppendClass::Normal)
+        .unwrap();
+    owner.state.last_seq
+}
+/// Starts the turn `burst` and records `steps` progress messages in it.
+fn open_burst(session: &Session, steps: usize) {
+    record(session, "turn.start", "turn_start", json!({"id":"burst"}));
     for step in 0..steps {
-        add(
+        record(
+            session,
             "message",
             "message",
             json!({"role":"assistant","phase":"commentary","text":format!("step {step} of the change")}),
         );
     }
-    let answer = add(
+}
+/// Records a turn of `steps` progress messages that ends `done` with a
+/// final answer, and returns that answer's seq.
+fn burst_turn(session: &Session, steps: usize) -> u64 {
+    open_burst(session, steps);
+    let answer = record(
+        session,
         "message",
         "message",
         json!({"role":"assistant","text":"The pull request is created."}),
     );
-    add(
+    record(
+        session,
         "turn.end",
         "turn_end",
         json!({"id":"burst","status":"done"}),
@@ -1423,5 +1430,103 @@ fn every_batch_carries_the_lifecycle_facts_of_its_session() {
         );
     }
     drop(requests);
+    cleanup(root, manager, background);
+}
+
+fn through(session: &Session) -> u64 {
+    lock(&session.inner)
+        .state
+        .view
+        .label
+        .as_ref()
+        .map_or(0, |label| label.through)
+}
+
+#[test]
+fn a_tick_catches_up_to_a_finished_turn_within_its_bound() {
+    let script = Script::default();
+    // seven batches: more than two triggers may hurry through.
+    for _ in 0..6 {
+        script.reply(said(&unfinished_reply("working")));
+    }
+    script.reply(said(&finished_reply()));
+    let (root, manager, background) = fixture(script.clone(), 20);
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 200);
+    let tick = || background.tick(&AtomicBool::new(false)).unwrap();
+    tick();
+    assert_eq!(lock(&script.requests).len(), CATCH_UP_PASSES);
+    assert!(through(&session) < answer);
+    assert_eq!(session.info()["label"]["briefing"], CATCHING_UP);
+    tick();
+    assert_eq!(lock(&script.requests).len(), 7);
+    assert!(through(&session) >= answer);
+    assert_eq!(
+        session.info()["label"]["briefing"],
+        "The pull request is created"
+    );
+    // caught up: nothing is left to read.
+    tick();
+    assert_eq!(lock(&script.requests).len(), 7);
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn a_tick_makes_one_pass_where_no_finished_turn_is_ahead() {
+    let script = Script::default();
+    for _ in 0..4 {
+        script.reply(said(&finished_reply()));
+    }
+    let (root, manager, background) = fixture(script.clone(), 20);
+    let tick = || background.tick(&AtomicBool::new(false)).unwrap();
+    // a finished turn that one batch reaches.
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 3);
+    tick();
+    assert_eq!(lock(&script.requests).len(), 1);
+    assert!(through(&session) >= answer);
+    tick();
+    assert_eq!(lock(&script.requests).len(), 1);
+    // a backlog of three batches in a turn that still runs: no hurry.
+    open_burst(&session, 70);
+    for passes in 2..=4 {
+        tick();
+        assert_eq!(lock(&script.requests).len(), passes);
+    }
+    assert_eq!(
+        through(&session),
+        lock(&session.inner).state.view.source_seq()
+    );
+    tick();
+    assert_eq!(lock(&script.requests).len(), 4);
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn a_failed_catch_up_pass_ends_the_trigger_and_keeps_the_label() {
+    let script = Script::default();
+    for _ in 0..2 {
+        script.reply(said(&unfinished_reply("working")));
+    }
+    // the hourly budget ends after the second pass.
+    let (root, manager, background) = fixture(script.clone(), 2);
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 200);
+    let id = text(&session.info(), "id").to_owned();
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&script.requests).len(), 2);
+    let label = session.info()["label"].clone();
+    assert_eq!(label["briefing"], CATCHING_UP);
+    assert!(label["through"].as_u64().unwrap() < answer);
+    let result = background.results.get("label", &id).unwrap().unwrap();
+    assert!(result.error.contains("budget"), "{}", result.error);
+    // the failure waits `retry` from the cursor the failed pass began at.
+    let listed = format!(
+        "{}:{}",
+        label["through"],
+        lock(&session.inner).state.view.source_seq()
+    );
+    assert_eq!(result.marker, listed);
+    assert!(!background.due(&listed, Some(&result)));
     cleanup(root, manager, background);
 }
