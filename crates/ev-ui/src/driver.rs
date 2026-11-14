@@ -40,7 +40,7 @@ use ev_host::{Command, Event, Handler, Host, Window, WindowId, WindowOptions};
 use crate::core::Core;
 use crate::geometry::Geometry;
 use crate::id::Id;
-use crate::interact::{Interaction, Routed};
+use crate::interact::Routed;
 use crate::layout::{self, Env};
 use crate::paint::{PaintCx, PaintEnv, Painter};
 use crate::theme::Theme;
@@ -157,6 +157,10 @@ pub struct FrameStats {
     pub render: RenderStats,
     /// Time per phase.
     pub phases: PhaseTimes,
+    /// The host's timestamp of the oldest input event processed for this
+    /// frame, for input-to-screen latency; `None` when no event came or
+    /// the host does not stamp events yet (see `event_time`).
+    pub oldest_input: Option<ev_host::Time>,
 }
 
 /// Joins a host window, a renderer and an application.
@@ -176,6 +180,14 @@ pub struct Driver<A: App, R: Renderer> {
     stats: FrameStats,
     cursor: Option<ev_host::Cursor>,
     input_nanos: u64,
+    oldest_input: Option<ev_host::Time>,
+}
+
+/// The host's timestamp of an input event. This is the one place that
+/// reads it: the events carry no timestamp yet, so latency is not
+/// measured; when they do, return it here.
+fn event_time(_event: &Event) -> Option<ev_host::Time> {
+    None
 }
 
 fn nanos(since: Instant) -> u64 {
@@ -210,6 +222,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
             stats: FrameStats::default(),
             cursor: None,
             input_nanos: 0,
+            oldest_input: None,
         }
     }
 
@@ -294,6 +307,9 @@ impl<A: App, R: Renderer> Driver<A, R> {
 
     fn input(&mut self, host: &mut dyn Host, event: &Event) {
         let started = Instant::now();
+        if let Some(t) = event_time(event) {
+            self.oldest_input = Some(self.oldest_input.map_or(t, |oldest| oldest.min(t)));
+        }
         let core = &mut self.core;
         match event {
             Event::Pointer(p) => {
@@ -303,7 +319,10 @@ impl<A: App, R: Renderer> Driver<A, R> {
             }
             Event::Scroll(s) => {
                 let line = core.theme.scroll_line;
-                match Interaction::scroll(&core.prev, &mut core.states, &mut core.input, s, line) {
+                match core
+                    .inter
+                    .scroll(&core.prev, &mut core.states, &mut core.input, s, line)
+                {
                     Routed::Consumed { changed: true } => self.want(host),
                     Routed::Consumed { changed: false } => {}
                     Routed::ToApp { target } => {
@@ -409,6 +428,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
 
         self.stats.frames += 1;
         self.stats.phases = phases;
+        self.stats.oldest_input = self.oldest_input.take();
         let cursor = core.cursor;
         let again = core.request || paint_request || hover_moved;
         if let Some(w) = self.window.and_then(|id| host.window(id)) {

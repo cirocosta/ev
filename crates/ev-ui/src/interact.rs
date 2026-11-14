@@ -141,8 +141,11 @@ impl Interaction {
                 input.pointer = Some(at);
                 match p.button {
                     Some(Button::Left) | None => self.press(table, at, p.clicks),
-                    Some(Button::Right) => self.secondary = Self::target(table, at),
-                    Some(Button::Other(_)) => {}
+                    Some(Button::Right) => {
+                        self.secondary = Self::target(table, at);
+                        self.retarget(table, at);
+                    }
+                    Some(Button::Other(_)) => self.retarget(table, at),
                 }
             }
             PointerKind::Up => {
@@ -154,8 +157,9 @@ impl Interaction {
                         if let Some(id) = self.secondary.take().filter(|&s| Some(s) == under) {
                             self.edges.push((id, Edge::Secondary));
                         }
+                        self.retarget(table, at);
                     }
-                    Some(Button::Other(_)) => {}
+                    Some(Button::Other(_)) => self.retarget(table, at),
                 }
             }
         }
@@ -240,6 +244,7 @@ impl Interaction {
 
     /// A wheel or trackpad delta.
     pub fn scroll(
+        &mut self,
         table: &Table,
         states: &mut StateStore,
         input: &mut Input,
@@ -249,6 +254,8 @@ impl Interaction {
         let at = point(s.position);
         input.pointer = Some(at);
         input.modifiers = s.modifiers;
+        let before = self.snapshot();
+        self.retarget(table, at);
         let Some(i) = table.wheel_target(at) else {
             return Routed::ToApp {
                 target: Self::target(table, at),
@@ -260,7 +267,9 @@ impl Interaction {
         }
         if !n.has(flag::SCROLL) {
             // a floating layer blocks the wheel for what lies below it
-            return Routed::Consumed { changed: false };
+            return Routed::Consumed {
+                changed: before != self.snapshot(),
+            };
         }
         let axis = n.style.direction.axis();
         let unit = if s.unit == ScrollUnit::Lines {
@@ -276,9 +285,11 @@ impl Interaction {
         let max = (n.content - n.size[axis]).max(0.0);
         let state = states.get::<ScrollState>(n.id);
         let next = (state.offset - delta).clamp(0.0, max);
-        let changed = (next - state.offset).abs() > 1e-3;
+        let moved = (next - state.offset).abs() > 1e-3;
         state.offset = next;
-        Routed::Consumed { changed }
+        Routed::Consumed {
+            changed: moved || before != self.snapshot(),
+        }
     }
 
     /// Re-resolves hover and drops state that points at nodes the new
