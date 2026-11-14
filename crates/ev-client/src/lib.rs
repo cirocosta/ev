@@ -34,6 +34,7 @@ mod bodies;
 mod limits;
 mod raw_follow;
 mod shared;
+pub use batch_follow::decode_chunk;
 pub use bodies::{
     Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
     LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,

@@ -150,3 +150,23 @@ async fn an_unreadable_event_is_reported_and_passed() {
         ]
     );
 }
+
+#[tokio::test]
+async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
+    // the real server ends a replay with the `live` frame, after the close.
+    let first = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, _server) = scripted(vec![ok(&format!("{first}{LIVE}\n"))]).await;
+    let (batches, result) = run(&transport, 0).await;
+    result.unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close",
+            "0:live"
+        ]
+    );
+}

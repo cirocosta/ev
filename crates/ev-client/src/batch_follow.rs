@@ -14,7 +14,7 @@
 use std::future::Future;
 use std::ops::ControlFlow;
 
-use ev_protocol::Jitter;
+use ev_protocol::{Jitter, TYPE_LIVE};
 use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -140,6 +140,7 @@ impl Transport {
         // does: persisted events up to it are skipped.
         let mut boundary = true;
         let mut pending: Vec<u8> = Vec::new();
+        let (mut closed, mut live) = (false, false);
         loop {
             let first = tokio::time::timeout(IDLE_WAIT, response.chunk())
                 .await
@@ -176,32 +177,18 @@ impl Transport {
             let block = std::mem::replace(&mut pending, tail);
             let decoded = decode_block(block).await?;
             let mut signals = Vec::with_capacity(decoded.len());
-            let mut stop = false;
-            let mut outcome = Ok(());
-            for line in decoded {
-                let mut keep = |signal| {
-                    signals.push(signal);
-                    ControlFlow::Continue(())
-                };
-                match deliver_decoded(line, after, &mut boundary, &mut keep) {
-                    Ok(true) => {
-                        stop = true;
-                        break;
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        outcome = Err(error);
-                        break;
-                    }
-                }
-            }
+            let outcome = deliver_block(decoded, after, &mut boundary, &mut signals, &mut closed);
             // what was read before a bad frame still counts: the cursor
             // moved past it.
+            live |= signals
+                .iter()
+                .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
             if !signals.is_empty() && handle(signals).await.is_break() {
                 return Ok(Step::Done);
             }
             outcome?;
-            if stop {
+            // a replay that ends in `close` is over at its `live` frame.
+            if closed && (live || ended) {
                 return Ok(Step::Done);
             }
             if ended {
@@ -212,6 +199,43 @@ impl Transport {
             }
         }
     }
+}
+
+/// Hands the lines of one block to `signals`, moving `after` past each
+/// persisted one, and notes in `closed` that the journal's `close` was
+/// among them. The `close` is the journal's last record: what follows it
+/// in the block, the `live` frame that ends a replay, is delivered too.
+/// An error leaves in `signals` what was delivered before it.
+fn deliver_block(
+    decoded: Vec<Decoded>,
+    after: &mut u64,
+    boundary: &mut bool,
+    signals: &mut Vec<Signal>,
+    closed: &mut bool,
+) -> Result<(), Error> {
+    for line in decoded {
+        let mut keep = |signal| {
+            signals.push(signal);
+            ControlFlow::Continue(())
+        };
+        if deliver_decoded(line, after, boundary, &mut keep)? {
+            *closed = true;
+        }
+    }
+    Ok(())
+}
+
+/// Decodes one block of whole NDJSON lines, as a follow does, and answers
+/// its signals: `after` is the cursor, moved past each persisted event,
+/// and a persisted event up to it is skipped. For tools and benchmarks
+/// that hold a stream's bytes already.
+pub fn decode_chunk(block: &[u8], after: &mut u64) -> Result<Vec<Signal>, Error> {
+    let mut decoded = Vec::new();
+    decode_lines(block, &mut decoded);
+    let mut signals = Vec::with_capacity(decoded.len());
+    let mut closed = false;
+    deliver_block(decoded, after, &mut true, &mut signals, &mut closed)?;
+    Ok(signals)
 }
 
 /// Decodes a block of whole lines: where it lies when it is small, on the
