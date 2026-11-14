@@ -540,6 +540,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 }
             }
             Event::Key(k) => {
+                // the host is out of reach while a frame is built, so a
+                // paste shortcut reads the clipboard now, for the field
+                // that will handle it in the build
+                if crate::text_field::is_paste(k) {
+                    core.clipboard.text = host.clipboard_text();
+                }
                 let routed = core.inter.key(&core.prev, &mut core.input, k);
                 match routed {
                     Routed::Consumed { changed } => {
@@ -731,14 +737,21 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let wake_at = [core.wake_at.take(), paint_at].into_iter().flatten().min();
         let override_cursor = core.cursor.take();
         let published = core.text_input.take();
+        let kept = core.text_input_keep.take();
         let focus = core.inter.focus;
+        if let Some(text) = core.clipboard.pending.take() {
+            host.set_clipboard_text(&text);
+        }
         let hover = core.inter.hover;
         let cursor = override_cursor.unwrap_or_else(|| self.cursor_for(hover));
         self.set_cursor(host, cursor);
         let wanted = published
             .filter(|(id, _)| Some(*id) == focus)
             .map(|(_, input)| input);
-        if wanted != self.text_input {
+        // a node that says its description did not change leaves the host's
+        // copy alone: nothing is built or compared
+        let unchanged = wanted.is_none() && kept.is_some() && kept == focus;
+        if !(unchanged && self.text_input.is_some()) && wanted != self.text_input {
             if let Some(w) = self.window.and_then(|id| host.window(id)) {
                 w.set_text_input(wanted.clone());
             }

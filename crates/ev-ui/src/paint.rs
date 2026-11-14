@@ -361,6 +361,7 @@ impl Painter {
         scope: Scope,
     ) {
         let table = env.table;
+        self.fields(env, frame, inter, scope);
         let mine = |i: usize| self.owner[table.decl[i].unit as usize] == scope.owner();
         let overlay = |id: Id, paint: Paint| {
             let i = table.find(id)?;
@@ -394,6 +395,33 @@ impl Painter {
         }
     }
 
+    /// The selection rectangles of the text fields of `scope` in `mid`, under
+    /// their text, and their carets in `over`. The rectangles are in the
+    /// coordinates of the unit of the field's viewport, so moving a caret
+    /// or changing a selection rebuilds no chunk.
+    fn fields(&mut self, env: &PaintEnv, frame: &mut Frame, inter: &Interaction, scope: Scope) {
+        let table = env.table;
+        for o in &inter.overlays {
+            let Some(i) = table.find(o.viewport) else {
+                continue;
+            };
+            let unit = table.decl[i].unit as usize;
+            if self.owner[unit] != scope.owner() || self.slots[unit] == SKIPPED {
+                continue;
+            }
+            let slot = self.slots[unit];
+            for r in &inter.overlay_rects[o.rects.start as usize..o.rects.end as usize] {
+                frame.mid(Instance::quad(*r, o.selection), slot);
+                self.emitted += 1;
+            }
+            if let Some(c) = o.caret {
+                let caret = snap_caret(c, table.units[unit].origin, env.scale);
+                frame.over(Instance::quad(caret, o.caret_paint), slot);
+                self.emitted += 1;
+            }
+        }
+    }
+
     /// A node's rectangle in its unit's coordinates, and the unit's slot;
     /// `None` when nothing of the node shows.
     fn local(&self, env: &PaintEnv, i: usize) -> Option<(Rect, SlotId)> {
@@ -414,6 +442,18 @@ impl Painter {
             slot,
         ))
     }
+}
+
+/// A caret rectangle (in a unit whose origin is `origin` in the window)
+/// with its edges on device pixels: 1.5 logical pixels wide, at least one
+/// device pixel.
+fn snap_caret(c: Rect, origin: Point, scale: f32) -> Rect {
+    let device = |v: f32| (v * scale).round() / scale;
+    let x = device(origin.x + c.x) - origin.x;
+    let top = device(origin.y + c.y) - origin.y;
+    let bottom = device(origin.y + c.y + c.h) - origin.y;
+    let least = 1.0 / scale;
+    Rect::new(x, top, device(1.5).max(least), (bottom - top).max(least))
 }
 
 /// What the application's `paint` can use: this frame's rectangles and
