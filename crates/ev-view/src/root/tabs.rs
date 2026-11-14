@@ -549,6 +549,29 @@ impl Root {
         self.activate_surface(&changes, cx);
     }
 
+    /// Shows and focuses the conversation whose box holds a comment begun
+    /// in its Changes tab. Sharing that tab's column, the conversation gets
+    /// a column of its own to the left, so the diff and the box both show.
+    pub(super) fn reveal_comment_box(&mut self, owner: &Key, cx: &mut Context<Self>) {
+        let conversation = Surface::Session(owner.clone());
+        let changes = Surface::Changes {
+            owner: owner.clone(),
+        };
+        if !self.workbench.visible(owner)
+            && let Some(column) = self
+                .workbench
+                .columns
+                .iter()
+                .find(|c| c.tabs.contains(&conversation) && c.tabs.contains(&changes))
+                .map(|c| c.id)
+        {
+            self.workbench
+                .split_with(&conversation, column, super::workbench::Side::Left);
+        }
+        self.activate_surface(&conversation, cx);
+        self.focus_composer(cx);
+    }
+
     /// Closes a session's Changes tab; the conversation takes its place
     /// when the tab was focused.
     pub(super) fn close_changes(&mut self, owner: &Key, cx: &mut Context<Self>) {

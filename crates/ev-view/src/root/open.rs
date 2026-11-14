@@ -302,6 +302,13 @@ impl Root {
         ));
         events.push(cx.subscribe(
             &session,
+            |root, view, _: &crate::session::PresentComment, cx| {
+                let owner = view.read(cx).key();
+                root.reveal_comment_box(&owner, cx);
+            },
+        ));
+        events.push(cx.subscribe(
+            &session,
             |root, view, _: &crate::session::PresentConversation, cx| {
                 let owner = view.read(cx).key();
                 root.activate_surface(&super::workbench::Surface::Session(owner), cx);
