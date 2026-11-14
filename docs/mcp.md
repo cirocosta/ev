@@ -44,8 +44,9 @@ flowchart LR
 ```
 
 1. `mcp_search` takes an optional `query`. It connects to every usable
-   server, lists their tools, and returns the matches ranked by the query,
-   together with each server's status. An empty query returns every tool.
+   server that is not started yet, reads their tool lists, and returns the
+   matches ranked by the query, together with each server's status. An
+   empty query returns every tool.
 2. `mcp_select_tool` takes a `server` and a `tool`. The tool becomes
    callable from the next model request, not in the response that selected
    it.
@@ -93,12 +94,36 @@ An `http` server is reached from the ev server over HTTPS, or over HTTP
 when the host is a loopback address. ev does not use a proxy, follow
 redirects, or retry a request.
 
-Connections last one turn. ev connects to a server the first time a turn
-searches it, selects from it, or calls it, and at the end of the turn it
-stops the processes and closes the HTTP sessions. ev reads the
-configuration again at the start of each turn, so a change applies to the
-next turn. A call that meets a change made during its turn fails with
-`configuration or trust changed; the change applies next turn`.
+### Lifetime of a server
+
+ev starts a server, or opens its HTTP session, the first time a turn
+searches it, selects from it, or calls it. The server stays started after
+the turn ends, and the session's next turn uses it without starting,
+initializing, or listing it again. A turn's end never waits for a server
+to stop: ev stops servers on a thread of their own.
+
+ev stops a session's server:
+
+- 5 minutes after its last search, selection, or call, when no turn is
+  using it;
+- when more than 32 servers wait between turns on the ev server, the one
+  idle longest first;
+- at the next turn, when its definition or trust changed or it was
+  removed or disabled;
+- when the session unloads, closes, or is archived, and when the ev
+  server shuts down. These wait for the processes to exit.
+
+ev reads the configuration again at the start of each turn, so a change
+applies to the next turn. A call that meets a change made during its turn
+fails with `configuration or trust changed; the change applies next
+turn`.
+
+ev keeps the tool list a `stdio` server sent and lists again when the
+server sends `notifications/tools/list_changed`, or when a call names a
+tool that the kept list lacks or describes differently. An `http` server
+cannot send that notification to ev, so ev lists its tools again before
+each call and at the first use in each turn. `mcp_search` always lists
+`http` servers again.
 
 ## Configuration files
 
@@ -303,7 +328,8 @@ its reply counts them in `omitted_matches`.
 | `ev connects again next turn` | The connection failed or was closed; ev does not reconnect during this turn. |
 | `tool schema changed; inspect configuration and reselect the tool` | The server now lists a different schema than the one selected. |
 
-A `stdio` server that exits between calls is started again once per turn.
+A `stdio` server that exits between calls, or while it waits between
+turns, is started again at its next use, at most once per turn.
 
 Two errors come before any call. `MCP command not found on the session
 PATH` means that the ev server's `PATH`, with the definition's `env`
