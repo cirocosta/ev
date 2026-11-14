@@ -445,7 +445,7 @@ fn a_float_whose_anchor_is_gone_is_not_drawn_or_hit() {
             },
         );
     });
-    let quads = |rig: &Rig| rig.driver().renderer().resolved().count();
+    let quads = |rig: &Rig| rig.driver().presenter().0.resolved().count();
     assert!(quads(&rig) > 0);
     present.set(false);
     rig.send(Event::Visibility(true));

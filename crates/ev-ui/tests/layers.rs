@@ -37,7 +37,7 @@ fn text() -> TextStyle {
 }
 
 fn drawn(rig: &Rig) -> Vec<(Instance, Slot)> {
-    rig.driver().renderer().resolved().collect()
+    rig.driver().presenter().0.resolved().collect()
 }
 
 fn position(all: &[(Instance, Slot)], what: impl Fn(&Instance) -> bool) -> usize {

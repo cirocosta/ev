@@ -1,4 +1,4 @@
-//! The driver joins a host window, a renderer and an [`App`]: it
+//! The driver joins a host window, a [`Presenter`] and an [`App`]: it
 //! implements `ev_host::Handler`.
 //!
 //! A frame, in order: **input** (pointer, wheel and Tab are resolved the
@@ -9,7 +9,7 @@
 //! frame shows the right one), **paint** (layer 0: the tree's retained
 //! chunks and transients, then `App::paint`; then one layer per float, in
 //! float order; see the `paint` module), **commit** (the geometry
-//! table is replaced by this frame's), the frame goes to the renderer,
+//! table is replaced by this frame's), the frame goes to the presenter,
 //! and last the events nobody consumed go to `App::event`.
 //!
 //! Scheduling (an idle window draws nothing). The driver asks the host
@@ -37,24 +37,28 @@
 //! first frame.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
 use ev_draw::frame::Frame;
 use ev_draw::geom::{Point, Scale, Size};
-use ev_draw::render::{RenderStats, Renderer};
+use ev_draw::render::RenderStats;
 use ev_draw::text::Shaper;
-use ev_host::{Command, Cursor, Event, Handler, Host, Time, Window, WindowId, WindowOptions};
+use ev_host::{
+    Command, Cursor, Event, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
+};
 
 use crate::core::Core;
 use crate::geometry::Geometry;
 use crate::id::Id;
 use crate::input::UiEvent;
 use crate::interact::{Interaction, Routed};
+use crate::latency::Latency;
 use crate::layout::{self, Env};
 use crate::node::flag;
 use crate::paint::{PaintCx, PaintEnv, Painter, Scope};
+use crate::present::{Capture, Presenter};
 use crate::theme::Theme;
 use crate::ui::Ui;
 
@@ -94,6 +98,11 @@ pub trait App {
 
     /// A menu item, a timer, or a system request.
     fn command(&mut self, _command: Command) {}
+
+    /// The pixels of a frame that `Ui::capture` or `PaintCx::capture`
+    /// asked for, with the tag given there. Called after the frame was
+    /// presented; only a presenter that can read pixels back delivers it.
+    fn captured(&mut self, _tag: u64, _capture: &Capture) {}
 }
 
 /// What `App::event` can do besides reading the event.
@@ -173,7 +182,7 @@ pub struct PhaseTimes {
     pub hash: u64,
     /// Rebuilding chunks, assembling the frame, `App::paint`, commit.
     pub paint: u64,
-    /// `Renderer::render`.
+    /// `Presenter::present`.
     pub render: u64,
 }
 
@@ -209,12 +218,20 @@ pub struct FrameStats {
     /// frame, for input-to-screen latency; `None` when no event came or
     /// the host does not stamp events yet (see `event_time`).
     pub oldest_input: Option<ev_host::Time>,
+    /// The GPU time of the newest completed frame, when the presenter
+    /// knows it. It lags the frame being drawn.
+    pub gpu_time: Option<Duration>,
+    /// When the three frames before this one reached the screen (newest
+    /// first), for those whose time is known yet; they lag the draw by a
+    /// refresh or two. Only a presenter that tracks presentation fills
+    /// them.
+    pub presented: [Option<Time>; 3],
 }
 
-/// Joins a host window, a renderer and an application.
-pub struct Driver<A: App, R: Renderer> {
+/// Joins a host window, a presenter and an application.
+pub struct Driver<A: App, P: Presenter> {
     app: A,
-    renderer: R,
+    presenter: P,
     shaper: Arc<dyn Shaper>,
     atlas: Atlas,
     arena: Arena,
@@ -240,12 +257,12 @@ fn nanos(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-impl<A: App, R: Renderer> Driver<A, R> {
+impl<A: App, P: Presenter> Driver<A, P> {
     /// A driver for one window. `atlas` and `arena` must be the ones the
-    /// renderer draws from.
+    /// presenter draws from.
     pub fn new(
         app: A,
-        renderer: R,
+        presenter: P,
         shaper: Arc<dyn Shaper>,
         atlas: Atlas,
         arena: Arena,
@@ -254,7 +271,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
     ) -> Self {
         Self {
             app,
-            renderer,
+            presenter,
             shaper,
             atlas,
             arena,
@@ -291,9 +308,34 @@ impl<A: App, R: Renderer> Driver<A, R> {
         &self.stats
     }
 
-    /// The renderer, for tests that read back what it drew.
-    pub fn renderer(&self) -> &R {
-        &self.renderer
+    /// The presenter, for tests that read back what it drew.
+    pub fn presenter(&self) -> &P {
+        &self.presenter
+    }
+
+    /// The presenter, mutably.
+    pub fn presenter_mut(&mut self) -> &mut P {
+        &mut self.presenter
+    }
+
+    /// Input-to-present latency over the last 256 frames that showed an
+    /// input event, from the event's OS timestamp to the frame reaching
+    /// the screen. It stays empty with a presenter that does not track
+    /// presentation.
+    pub fn latency(&self) -> Latency {
+        self.core.latency.summary()
+    }
+
+    /// Forgets the latency samples, to measure a new span.
+    pub fn reset_latency(&mut self) {
+        self.core.latency.reset();
+    }
+
+    /// Uses a window that the host already opened, instead of opening one
+    /// in `Handler::start`: for an owner that needs the window's scale
+    /// before it builds the application.
+    pub fn adopt_window(&mut self, window: WindowId) {
+        self.window = Some(window);
     }
 
     /// The nodes of the frame on screen.
@@ -520,16 +562,20 @@ impl<A: App, R: Renderer> Driver<A, R> {
         Interaction::target(&self.core.prev, Point::new(x, y))
     }
 
-    fn run_frame(&mut self, host: &mut dyn Host, now: ev_host::Time) {
+    // the phases of a frame read best in one place, in order.
+    #[allow(clippy::too_many_lines)]
+    fn run_frame(&mut self, host: &mut dyn Host, time: &FrameTime) {
         let Some(window) = self.window else {
             return;
         };
+        let now = time.now;
         let mut phases = PhaseTimes {
             input: std::mem::take(&mut self.input_nanos),
             ..PhaseTimes::default()
         };
         let t = Instant::now();
         self.core.begin(self.size, self.scale, now, window);
+        self.core.stats = self.stats;
         {
             let mut ui = Ui {
                 core: &mut self.core,
@@ -595,6 +641,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
             scale: self.scale,
             request: &mut paint_request,
             request_at: &mut paint_at,
+            capture: &mut core.capture,
             window,
             now,
         });
@@ -618,14 +665,46 @@ impl<A: App, R: Renderer> Driver<A, R> {
         phases.paint = nanos(t);
 
         let t = Instant::now();
-        self.stats.render = self.renderer.render(&self.frame, &core.theme.palette);
+        let oldest = self.present(host, window, time);
         phases.render = nanos(t);
-
         self.stats.frames += 1;
         self.stats.phases = phases;
-        self.stats.oldest_input = self.oldest_input.take();
-        let again = core.request || paint_request || moved;
+        self.stats.oldest_input = oldest;
+        let again = self.core.request || paint_request || moved;
+        self.capture_requested();
         self.after_frame(host, again, paint_at);
+    }
+
+    /// Hands the frame to the presenter and does the latency accounting;
+    /// returns the oldest input the frame showed.
+    fn present(&mut self, host: &mut dyn Host, window: WindowId, time: &FrameTime) -> Option<Time> {
+        let palette = &self.core.theme.palette;
+        self.stats.render = match host.window(window) {
+            Some(w) => self.presenter.present(&self.frame, palette, w, time),
+            None => RenderStats::default(),
+        };
+        let serial = self.presenter.serial();
+        let oldest = self.oldest_input.take();
+        let (presenter, latency) = (&self.presenter, &mut self.core.latency);
+        latency.submit(serial, oldest);
+        latency.poll(|s| presenter.presented_at(s));
+        self.stats.gpu_time = presenter.gpu_time();
+        self.stats.presented =
+            [1, 2, 3].map(|back| presenter.presented_at(serial.checked_sub(back)?));
+        oldest
+    }
+
+    /// Reads the frame back for a capture the application asked for.
+    fn capture_requested(&mut self) {
+        let Some(tag) = self.core.capture.take() else {
+            return;
+        };
+        if let Some(pixels) = self
+            .presenter
+            .capture(&self.frame, &self.core.theme.palette)
+        {
+            self.app.captured(tag, &pixels);
+        }
     }
 
     /// What follows a frame that is on its way to the screen: the next
@@ -659,7 +738,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
     }
 }
 
-impl<A: App, R: Renderer> Handler for Driver<A, R> {
+impl<A: App, P: Presenter> Handler for Driver<A, P> {
     fn start(&mut self, host: &mut dyn Host) {
         self.window = Some(host.open_window(self.options.clone()));
     }
@@ -669,7 +748,7 @@ impl<A: App, R: Renderer> Handler for Driver<A, R> {
             return;
         }
         match &event {
-            Event::Frame(time) => self.run_frame(host, time.now),
+            Event::Frame(time) => self.run_frame(host, time),
             Event::Resized { size, scale } => {
                 let size = Size::new(size.0.max(0.0), size.1.max(0.0));
                 let scale = Scale(if *scale > 0.0 { *scale } else { 1.0 });

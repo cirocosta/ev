@@ -30,7 +30,7 @@ fn text() -> TextStyle {
 }
 
 fn drawn(rig: &Rig) -> Vec<(Instance, Slot)> {
-    rig.driver().renderer().resolved().collect()
+    rig.driver().presenter().0.resolved().collect()
 }
 
 /// An instance's rectangle in window coordinates.

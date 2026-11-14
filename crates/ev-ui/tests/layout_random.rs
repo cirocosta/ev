@@ -525,7 +525,7 @@ fn nested_clips_never_draw_with_an_empty_clip() {
             }
             nest(ui, &sizes, 0);
         });
-        for (instance, slot) in rig.driver().renderer().resolved() {
+        for (instance, slot) in rig.driver().presenter().0.resolved() {
             let [_, _, w, h] = slot.clip;
             assert!(
                 w > 0.0 && h > 0.0,

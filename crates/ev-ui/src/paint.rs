@@ -424,6 +424,7 @@ pub struct PaintCx<'f> {
     pub(crate) scale: Scale,
     pub(crate) request: &'f mut bool,
     pub(crate) request_at: &'f mut Option<ev_host::Time>,
+    pub(crate) capture: &'f mut Option<u64>,
     pub(crate) window: ev_host::WindowId,
     pub(crate) now: ev_host::Time,
 }
@@ -456,6 +457,13 @@ impl PaintCx<'_> {
     /// arms one host timer for it.
     pub fn request_frame_at(&mut self, time: ev_host::Time) {
         *self.request_at = Some(self.request_at.map_or(time, |t| t.min(time)));
+    }
+
+    /// Asks for the pixels of this frame: after it is presented, the
+    /// presenter reads it back and the application gets it in
+    /// `App::captured` with `tag`. For screenshots; it waits for the GPU.
+    pub fn capture(&mut self, tag: u64) {
+        *self.capture = Some(tag);
     }
 
     /// The window being drawn.

@@ -8,9 +8,11 @@
 use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_host::{Cursor, Event, KeyState, TextInput, Time, WindowId};
 
+use crate::driver::FrameStats;
 use crate::id::{Id, ROOT};
 use crate::input::{Input, KeyPress, Response, UiEvent};
 use crate::interact::Interaction;
+use crate::latency::LatencyRing;
 use crate::node::{
     CachedRec, Decl, Float, Hot, Label, NONE, ScrollNode, Table, Unit, UnitKind, flag,
 };
@@ -73,6 +75,12 @@ pub(crate) struct Core {
     /// The input method description a node published this frame.
     pub text_input: Option<(Id, TextInput)>,
     pub window: WindowId,
+    /// What the frame before did, for an application that shows counters.
+    pub stats: FrameStats,
+    /// Input-to-present samples.
+    pub latency: LatencyRing,
+    /// A frame capture the application asked for this frame, by tag.
+    pub capture: Option<u64>,
     /// Ids that were declared twice under one parent this frame.
     pub duplicate_ids: u32,
     /// Nodes this frame copied from the one before.
@@ -100,6 +108,9 @@ impl Core {
             cursor: None,
             text_input: None,
             window: WindowId(0),
+            stats: FrameStats::default(),
+            latency: LatencyRing::new(),
+            capture: None,
             duplicate_ids: 0,
             nodes_cached: 0,
         }

@@ -99,7 +99,8 @@ fn interaction_works_on_copied_nodes() {
     let hover = ev_ui::Theme::dark(&ev_draw::text::FixedShaper).hover;
     let overlays = |rig: &Rig| {
         rig.driver()
-            .renderer()
+            .presenter()
+            .0
             .resolved()
             .filter(|(i, _)| i.fill_paint() == hover)
             .count()

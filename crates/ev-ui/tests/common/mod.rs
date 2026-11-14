@@ -14,7 +14,7 @@ use ev_draw::geom::Rect;
 use ev_draw::render::NullRenderer;
 use ev_draw::text::FixedShaper;
 use ev_host::{Command, Event, Script, WindowId, WindowOptions};
-use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, PaintCx, Theme, Ui};
+use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, NullPresenter, PaintCx, Theme, Ui};
 
 pub type Build = Box<dyn FnMut(&mut Ui)>;
 pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
@@ -57,7 +57,7 @@ impl App for TestApp {
     }
 }
 
-pub type TestDriver = Driver<TestApp, NullRenderer>;
+pub type TestDriver = Driver<TestApp, NullPresenter>;
 
 pub struct Rig {
     pub script: Script<TestDriver>,
@@ -89,7 +89,15 @@ pub fn driver_with(build: Build, width: f32, height: f32, atlas: Atlas) -> TestD
         wake_result: false,
         builds: 0,
     };
-    Driver::new(app, renderer, shaper, atlas, arena, options, theme)
+    Driver::new(
+        app,
+        NullPresenter(renderer),
+        shaper,
+        atlas,
+        arena,
+        options,
+        theme,
+    )
 }
 
 impl Rig {
