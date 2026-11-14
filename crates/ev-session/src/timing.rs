@@ -232,21 +232,6 @@ impl Fanout {
         }
     }
 
-    /// Move the counts so far to the process total, for a session that
-    /// has gone. Its own counters are written only through its lock, so
-    /// nothing adds to them meanwhile; what its last streams add later
-    /// follows when this drops.
-    pub(crate) fn retire(&self) {
-        GONE.sent.fetch_add(self.sent.swap(0, Relaxed), Relaxed);
-        GONE.dropped
-            .fetch_add(self.dropped.swap(0, Relaxed), Relaxed);
-        GONE.removed
-            .fetch_add(self.removed.swap(0, Relaxed), Relaxed);
-        let reattached = self.streams.reattached.swap(0, Relaxed);
-        GONE.streams.reattached.fetch_add(reattached, Relaxed);
-        GONE.deepest(self.streams.deepest.load(Relaxed));
-    }
-
     /// Note a queue that held `depth` frames.
     pub(crate) fn deepest(&self, depth: u64) {
         // a read of the shared line, and a write only for a new maximum.
@@ -266,19 +251,57 @@ impl Fanout {
     }
 }
 
-/// The counts of sessions that have gone. A session adds its own here
-/// when it goes, not as it counts: a shared total written for every frame
-/// would move its cache line between the sessions' threads.
+/// The counts of sessions that have gone.
 static GONE: Fanout = Fanout::new();
+/// Every session's counters still held by the session or a subscription.
+static LIVE: std::sync::Mutex<Vec<Arc<Fanout>>> = std::sync::Mutex::new(Vec::new());
 
-impl Drop for Fanout {
-    fn drop(&mut self) {
-        self.retire();
+/// Keeps a session's counters in the process total while it lives, which
+/// lasts until the session and its subscriptions have all gone, even out
+/// of the manager. Then they move to `GONE` under the lock the total is
+/// read under, so no read sees them twice or not at all. A shared total
+/// written for every frame instead would move its cache line between the
+/// sessions' threads.
+pub(crate) struct Counted(Arc<Fanout>);
+
+impl Counted {
+    pub(crate) fn new(fanout: Arc<Fanout>) -> Self {
+        crate::lock(&LIVE).push(fanout.clone());
+        Self(fanout)
+    }
+
+    pub(crate) fn fanout(&self) -> &Fanout {
+        &self.0
     }
 }
 
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut live = crate::lock(&LIVE);
+        if let Some(at) = live.iter().position(|kept| Arc::ptr_eq(kept, &self.0)) {
+            live.swap_remove(at);
+        }
+        let gone = self.0.read();
+        GONE.sent.fetch_add(gone.sent, Relaxed);
+        GONE.dropped.fetch_add(gone.dropped, Relaxed);
+        GONE.removed.fetch_add(gone.removed, Relaxed);
+        GONE.streams.reattached.fetch_add(gone.reattached, Relaxed);
+        GONE.deepest(gone.deepest);
+    }
+}
+
+/// The process total: sessions that have gone, and those still held.
+fn total() -> FanoutWire {
+    let live = crate::lock(&LIVE);
+    let mut total = GONE.read();
+    for fanout in live.iter() {
+        add(&mut total, &fanout.read());
+    }
+    total
+}
+
 /// Add `one` session's counts to `total`.
-pub(crate) fn add(total: &mut FanoutWire, one: &FanoutWire) {
+fn add(total: &mut FanoutWire, one: &FanoutWire) {
     total.sent = total.sent.wrapping_add(one.sent);
     total.dropped = total.dropped.wrapping_add(one.dropped);
     total.removed = total.removed.wrapping_add(one.removed);
@@ -293,7 +316,7 @@ pub(crate) fn snapshot() -> Timing {
         lock_wait: LOCK_WAIT.read(),
         turn: TOTAL.read(),
         sessions: Vec::new(),
-        fanout: GONE.read(),
+        fanout: total(),
     }
 }
 

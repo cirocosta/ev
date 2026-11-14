@@ -868,6 +868,55 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
+    use std::sync::atomic::AtomicBool;
+    let (root, manager, held) = fixture(&Script::new(vec![]));
+    let id = text(&held.info(), "id").to_owned();
+    let other = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            Vec::new(),
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    for session in [&held, &other] {
+        let subscription = session.subscribe(0).unwrap();
+        for _ in 0..100 {
+            session.claim("owner").unwrap();
+        }
+        drop(subscription);
+    }
+    drop(other);
+    let floor = manager.timing().fanout.sent;
+    assert!(floor >= 200, "{floor}");
+    held.close("owner").unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // the total only grows while one session unloads and another is
+        // deleted though still held.
+        let watcher = scope.spawn(|| {
+            let mut last = floor;
+            while !stop.load(Ordering::Acquire) {
+                let sent = manager.timing().fanout.sent;
+                assert!(sent >= last, "{sent} after {last}");
+                last = sent;
+            }
+        });
+        scope.spawn(|| assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1));
+        manager.delete(&id).unwrap();
+        let sent = manager.timing().fanout.sent;
+        assert!(sent >= floor, "{sent} < {floor} while the session is held");
+        drop(held);
+        stop.store(true, Ordering::Release);
+        watcher.join().unwrap();
+    });
+    assert!(manager.timing().fanout.sent >= floor);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
