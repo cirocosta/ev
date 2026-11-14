@@ -335,12 +335,10 @@ fn memory_is_searched_but_not_changed() {
             .any(|e| text(e, "type") == "memory"),
         "a refused change leaves no fact in the journal"
     );
-    assert!(
-        fixture
-            .memory
-            .facts("machine", "", true)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        fixture.memory.facts("machine", "", true).unwrap().len(),
+        0,
+        "no machine fact was written"
     );
     let search = fixture.result("search");
     assert_eq!(search["failed"], false, "{search}");
