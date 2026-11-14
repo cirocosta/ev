@@ -67,10 +67,12 @@ and images.
 
 ## Tool calls
 
-Neutral verbs are darker than their targets in both appearances. Light
-mode uses the text color for verbs; dark mode uses faint ink. Commands,
-paths, and other targets use muted ink. Outcome colors, links, and diff
-colors remain distinct.
+A neutral verb such as **Ran** or **Read** uses muted ink, the tone of
+an activity group's title such as **3 commands**. The target after it,
+such as the command, query, path, or task, uses faint ink, the tone of
+the group's breakdown. Both appearances follow this rule. A path is
+faint as a whole, directory and file name alike. Outcome colors, links,
+and diff colors remain distinct.
 
 A tool call is one line: a chevron, an icon, a verb, and a hint such as
 the command or file path. The verb follows the outcome. For `edit_file`

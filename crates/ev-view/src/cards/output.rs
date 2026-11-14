@@ -131,13 +131,18 @@ impl Element for Preview {
             child.bg(crate::theme::code_bg())
         });
         for section in &state.sections {
-            child = child.child(div().id(section.id).text_color(section.color).child(
-                if section.id.ends_with("-label") {
-                    section.text.clone().into_any_element()
-                } else {
-                    crate::selection::plain(section.text.clone())
-                },
-            ));
+            let id = section.id;
+            child = child.child(
+                div()
+                    .id(id)
+                    .debug_selector(move || format!("output-{id}"))
+                    .text_color(section.color)
+                    .child(if section.id.ends_with("-label") {
+                        section.text.clone().into_any_element()
+                    } else {
+                        crate::selection::plain(section.text.clone())
+                    }),
+            );
         }
         let mut child = child.into_any_element();
         child.layout_as_root(

@@ -289,15 +289,18 @@ fn painted_color(cx: &mut ev_gui::VisualTestContext, cell: Div) -> ev_gui::Hsla 
 }
 
 #[ev_gui::test]
-fn row_verbs_are_darker_than_targets_without_changing_outcomes(cx: &mut TestAppContext) {
+fn neutral_verbs_paint_muted_and_targets_faint_without_changing_outcomes(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| EditLabel(600., "file.rs".into(), "read_file"));
     let was_dark = theme::is_dark();
+    let views = ToolCache::default();
     for dark in [false, true] {
         theme::set_dark(dark);
         for neutral in [theme::text(), theme::faint(), theme::muted()] {
+            // shaped labels highlight their verb with this color.
+            assert_eq!(action_color(neutral), theme::muted(), "dark={dark}");
             assert_eq!(
                 painted_color(cx, verb_cell("Ran", neutral, "test-action")),
-                if dark { theme::faint() } else { theme::text() }.into(),
+                theme::muted().into(),
                 "neutral verb in dark={dark}"
             );
         }
@@ -308,6 +311,7 @@ fn row_verbs_are_darker_than_targets_without_changing_outcomes(cx: &mut TestAppC
             theme::link(),
             theme::attention(),
         ] {
+            assert_eq!(action_color(outcome), outcome);
             assert_eq!(
                 painted_color(cx, verb_cell("Result", outcome, "test-action")),
                 outcome.into()
@@ -315,27 +319,16 @@ fn row_verbs_are_darker_than_targets_without_changing_outcomes(cx: &mut TestAppC
         }
         assert_eq!(
             painted_color(cx, file_path("./src/file.rs:1".into())),
-            theme::muted().into(),
-            "failed file target in dark={dark}"
+            theme::faint().into(),
+            "file target in dark={dark}"
         );
-    }
-    theme::set_dark(was_dark);
-}
-
-#[ev_gui::test]
-fn shell_and_experiment_previews_use_muted_ink(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, _| EditLabel(600., "file.rs".into(), "read_file"));
-    let was_dark = theme::is_dark();
-    let views = ToolCache::default();
-    for dark in [false, true] {
-        theme::set_dark(dark);
         for name in ["shell", "experiment"] {
             let mut tool = remote("color-test");
             tool.call.name = name.into();
             tool.call.arguments = json!({"command": "echo example"});
             assert_eq!(
                 painted_color(cx, command_preview(&tool, None, &views)),
-                theme::muted().into(),
+                theme::faint().into(),
                 "{name} preview in dark={dark}"
             );
         }

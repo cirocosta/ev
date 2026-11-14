@@ -2046,6 +2046,9 @@ mod provenance_tests;
 mod readability_tests;
 
 #[cfg(test)]
+mod color_tests;
+
+#[cfg(test)]
 mod copy_tests;
 
 #[cfg(test)]

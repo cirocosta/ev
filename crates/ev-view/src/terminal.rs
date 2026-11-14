@@ -450,7 +450,7 @@ impl Terminal {
                         div()
                             .debug_selector(|| "terminal-title".into())
                             .text_size(px(theme::ACTIVITY_TEXT))
-                            .text_color(theme::muted())
+                            .text_color(crate::cards::target_color())
                             .flex_1()
                             .min_w_0()
                             .truncate()
