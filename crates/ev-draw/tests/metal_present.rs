@@ -1,0 +1,139 @@
+//! The Metal renderer's targets and presentation: a layer that supplies its
+//! drawable late, a drawable the caller holds, and both present modes. The
+//! layer is not in a window, so frames reach no screen. Skipped, with a
+//! message, without a Metal device.
+#![cfg(target_os = "macos")]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use ev_draw::color::Palette;
+use ev_draw::geom::Rect;
+use ev_draw::metal::{Present, Target, read_target};
+use objc2_core_foundation::CGSize;
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use support::{RED, WHITE, env};
+
+fn layer(env: &support::Env, w: f64, h: f64) -> objc2::rc::Retained<CAMetalLayer> {
+    let layer = CAMetalLayer::new();
+    env.renderer.configure_layer(&layer);
+    // the pixels are read back below, which a framebuffer-only layer forbids
+    layer.setFramebufferOnly(false);
+    layer.setDrawableSize(CGSize {
+        width: w,
+        height: h,
+    });
+    layer
+}
+
+fn wait_for(env: &support::Env, what: &str) {
+    let start = Instant::now();
+    while env.renderer.completed_serial() < env.renderer.submitted_serial() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_micros(100));
+    }
+}
+
+fn scene(env: &mut support::Env) -> ev_draw::chunk::Chunk {
+    let chunk = env.quads(&[(Rect::new(4.0, 4.0, 8.0, 8.0), RED)]);
+    env.begin(16.0, 16.0, 1.0, WHITE);
+    let slot = env.slot(0.0, 0.0);
+    env.frame.draw(&chunk, slot);
+    chunk
+}
+
+#[test]
+fn a_held_drawable_draws_and_presents_in_both_modes() {
+    let Some(mut env) = env(1 << 10, 64) else {
+        return;
+    };
+    let layer = layer(&env, 16.0, 16.0);
+    let _chunk = scene(&mut env);
+    for present in [Present::Now, Present::InTransaction] {
+        layer.setPresentsWithTransaction(present == Present::InTransaction);
+        let drawable = layer.nextDrawable().expect("a drawable");
+        let stats = env.renderer.render_to(
+            &env.frame,
+            &Palette::default(),
+            Target::Drawable(&drawable),
+            present,
+        );
+        assert!(
+            !stats.skipped && stats.draw_calls == 1,
+            "{present:?}: {stats:?}"
+        );
+        wait_for(&env, "the drawable frame");
+        let pixels = read_target(&drawable.texture());
+        // BGRA: the quad at (4,4) is red, the corner is white
+        let at = |x: usize, y: usize| &pixels[(y * 16 + x) * 4..][..4];
+        assert_eq!(at(6, 6), [0, 0, 255, 255], "{present:?}");
+        assert_eq!(at(0, 0), [255, 255, 255, 255], "{present:?}");
+    }
+}
+
+#[test]
+fn a_layer_target_gets_its_drawable_late_and_skips_when_it_has_none() {
+    let Some(mut env) = env(1 << 10, 64) else {
+        return;
+    };
+    let layer = layer(&env, 16.0, 16.0);
+    let _chunk = scene(&mut env);
+    let before = env.renderer.completed_serial();
+    let stats = env.renderer.render_to(
+        &env.frame,
+        &Palette::default(),
+        Target::Layer(&layer),
+        Present::Now,
+    );
+    assert!(!stats.skipped);
+    assert_eq!(stats.draw_calls, 1);
+    wait_for(&env, "the layer frame");
+    assert!(env.renderer.completed_serial() > before);
+    assert!(env.renderer.take_error().is_none());
+
+    // a layer with no device has no drawable: the frame is skipped and
+    // nothing is drawn
+    let unconfigured = CAMetalLayer::new();
+    let stats = env.renderer.render_to(
+        &env.frame,
+        &Palette::default(),
+        Target::Layer(&unconfigured),
+        Present::Now,
+    );
+    assert!(stats.skipped, "{stats:?}");
+    assert_eq!(stats.draw_calls, 0);
+    assert!(env.renderer.take_error().is_none());
+
+    // and the renderer carries on with the next frame
+    let stats = env.renderer.render_to(
+        &env.frame,
+        &Palette::default(),
+        Target::Layer(&layer),
+        Present::InTransaction,
+    );
+    assert!(!stats.skipped, "{stats:?}");
+    wait_for(&env, "the frame after a skip");
+}
+
+#[test]
+fn presentation_tracking_is_off_until_asked() {
+    let Some(mut env) = env(1 << 10, 64) else {
+        return;
+    };
+    assert!(env.renderer.last_presented_time().is_none());
+    let layer = layer(&env, 16.0, 16.0);
+    let _chunk = scene(&mut env);
+    env.renderer.track_presentation(true);
+    let _ = env.renderer.render_to(
+        &env.frame,
+        &Palette::default(),
+        Target::Layer(&layer),
+        Present::Now,
+    );
+    wait_for(&env, "the tracked frame");
+    // a layer outside a window may never reach a display, so only the
+    // absence of failures is certain here
+    let _ = env.renderer.last_presented_time();
+    assert!(env.renderer.take_error().is_none());
+}
