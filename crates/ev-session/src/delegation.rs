@@ -235,7 +235,8 @@ impl Session {
         })();
         result.unwrap_or_else(ev_tools::ToolResult::failure)
     }
-    /// Stop the owned `child`. Unless `now`, a child in a turn is first
+    /// Stop the owned `child`, or return its recorded terminal outcome.
+    /// Unless `now`, a child in a turn is first
     /// asked to end it with a report, and the stop holds the turn for
     /// that: until `STOP_GRACE` from the start of the call passes on
     /// `clock`, or `cancel` is set. Then, as with no turn to ask, the child
@@ -250,7 +251,7 @@ impl Session {
         // read before the request is sent: whoever sees the request knows
         // the grace has begun.
         let until = clock() + STOP_GRACE;
-        let (place, machine, finished, recorded) = {
+        let (place, machine, recorded) = {
             let mut owner = lock(&self.inner);
             let delegations = &owner.state.view.delegations;
             let place = delegations
@@ -258,15 +259,20 @@ impl Session {
                 .position(|d| d.child == child)
                 .ok_or_else(|| SessionError::invalid(NOT_OWNED))?;
             let delegation = &delegations[place];
+            if delegation.terminal() {
+                return Ok(delegation_result(
+                    child,
+                    &delegation.status,
+                    &delegation.text,
+                ));
+            }
             let machine = delegation.machine.clone();
-            let finished = delegation.terminal();
             // recorded before the request is sent: a restart ends this call,
             // and the parent that loads again interrupts the child once, see
             // `follow_remote`. it repeats the status and text, which an
             // older reader keeps.
             let update = json!({"action":"update","child":child,"status":delegation.status,"text":delegation.text,"stop":true});
             let recorded = now
-                || finished
                 || self
                     .append(
                         &mut owner,
@@ -276,7 +282,7 @@ impl Session {
                         AppendClass::Normal,
                     )
                     .is_ok();
-            (place, machine, finished, recorded)
+            (place, machine, recorded)
         };
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
@@ -289,12 +295,7 @@ impl Session {
         if now || !recorded {
             return interrupted("interrupted at once");
         }
-        // a finished child has no turn to ask.
-        let asked = if finished {
-            Ok(false)
-        } else {
-            self.ask_to_stop(&machine, child, cancel)
-        };
+        let asked = self.ask_to_stop(&machine, child, cancel);
         let reported = match asked {
             Ok(true) => self.stopped_status(place, cancel, clock, until),
             Ok(false) => return interrupted("stop requested"),
