@@ -24,6 +24,8 @@
 //! hyphenation and no dictionary-based word breaking.
 
 mod chars;
+#[cfg(target_os = "macos")]
+pub mod coretext;
 mod fixed;
 mod lines;
 mod shaped;
@@ -31,6 +33,8 @@ mod shaped;
 use crate::atlas::{Bitmap, GlyphKey};
 use crate::color::Paint;
 
+#[cfg(target_os = "macos")]
+pub use coretext::CoreTextShaper;
 pub use fixed::FixedShaper;
 pub use lines::{Affinity, Line, Lines};
 pub use shaped::{Shaped, shape};
