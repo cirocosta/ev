@@ -14,10 +14,15 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 ev-client = { path = "crates/ev-client" }
+ev-draw = { path = "crates/ev-draw" }
+ev-gauge = { path = "crates/ev-gauge" }
+ev-host = { path = "crates/ev-host" }
+ev-live = { path = "crates/ev-live" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
 ev-gui = { path = "crates/ev-gui", features = ["runtime_shaders"] }
+ev-ui = { path = "crates/ev-ui" }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
