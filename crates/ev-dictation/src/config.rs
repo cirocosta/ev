@@ -69,7 +69,12 @@ fn configure_at(
             ))),
             endpoint: None,
         },
-        ev_provider::dictation::Engine::Apple => Engine::Apple(ev_voice::dictate::Apple::system()),
+        ev_provider::dictation::Engine::Apple => {
+            // the role is checked again once macOS has answered for speech.
+            Engine::Apple(ev_voice::dictate::Apple::system(move || {
+                Ok(policy.check(&AtomicBool::new(false))?)
+            }))
+        }
     };
     Ok(Config {
         input: None,

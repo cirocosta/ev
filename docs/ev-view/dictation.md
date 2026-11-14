@@ -126,8 +126,9 @@ ev reads this configuration from `~/.ev` (or `EV_HOME`) and the login from
 `~/.codex` (or `CODEX_HOME`). It checks the role before it opens the
 microphone, so a disabled role never records. The `codex` engine reads
 the login only after the microphone is ready, and checks the role again
-before it does. The `apple` engine reads no login and makes its own
-checks before the microphone opens.
+before it does. The `apple` engine reads no login; it makes its own
+checks and then checks the role again before the microphone opens,
+because macOS may ask for speech permission for a long time.
 
 ### The apple engine
 

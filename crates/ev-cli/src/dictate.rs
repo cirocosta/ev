@@ -21,7 +21,10 @@ fn engine(paths: &Paths) -> Result<ev_voice::dictate::Engine> {
             endpoint: None,
         },
         ev_provider::dictation::Engine::Apple => {
-            ev_voice::dictate::Engine::Apple(ev_voice::dictate::Apple::system())
+            // the role is checked again once macOS has answered for speech.
+            ev_voice::dictate::Engine::Apple(ev_voice::dictate::Apple::system(move || {
+                Ok(policy.check(&AtomicBool::new(false))?)
+            }))
         }
     })
 }

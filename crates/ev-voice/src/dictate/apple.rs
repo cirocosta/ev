@@ -70,13 +70,20 @@ pub(super) trait Recognition {
 pub struct Apple {
     speech: Arc<dyn Speech>,
     locale: Option<String>,
+    policy: Policy,
 }
+/// The frontend's dictation role check: fails when the role is disabled,
+/// changed, or logged out since the dictation began.
+type Policy = Arc<dyn Fn() -> Result<(), Error> + Send + Sync>;
 impl Apple {
-    /// Transcribes in the system's language.
-    pub fn system() -> Self {
+    /// Transcribes in the system's language. `policy` is checked again once
+    /// permission is settled, before capture opens: macOS may ask for a long
+    /// time, and the role can change meanwhile.
+    pub fn system(policy: impl Fn() -> Result<(), Error> + Send + Sync + 'static) -> Self {
         Self {
             speech: platform(),
             locale: None,
+            policy: Arc::new(policy),
         }
     }
     /// Transcribes in `locale`, such as `en-US`, for checks that need a
@@ -84,22 +91,27 @@ impl Apple {
     #[cfg(all(test, target_os = "macos"))]
     fn with_locale(locale: &str) -> Self {
         Self {
-            speech: platform(),
             locale: Some(locale.into()),
+            ..Self::system(|| Ok(()))
         }
     }
     #[cfg(test)]
     fn with_speech(speech: Arc<dyn Speech>) -> Self {
+        Self::with_policy(speech, Arc::new(|| Ok(())))
+    }
+    #[cfg(test)]
+    fn with_policy(speech: Arc<dyn Speech>, policy: Policy) -> Self {
         Self {
             speech,
             locale: None,
+            policy,
         }
     }
 
-    /// Checks permission and the on-device model before any audio starts.
-    /// Asks for permission when macOS has no answer yet and this process can
-    /// ask. Returns false when the dictation is released or cancelled while
-    /// macOS asks.
+    /// Checks permission, the on-device model, and then the role again,
+    /// before any audio starts. Asks for permission when macOS has no answer
+    /// yet and this process can ask. Returns false when the dictation is
+    /// released or cancelled while macOS asks.
     pub(super) async fn prepare(&self, controls: &Controls) -> Result<bool, Error> {
         match self.speech.authorization()? {
             Authorization::Authorized => {}
@@ -132,6 +144,7 @@ impl Apple {
             }
         }
         self.speech.check(self.locale.as_deref())?;
+        (self.policy)()?;
         Ok(true)
     }
 
@@ -500,6 +513,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_role_disabled_while_macos_asks_stops_before_capture() {
+        let root = crate::private_tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            status: Some(Authorization::NotDetermined),
+            can_ask: true,
+            ..authorized("unused")
+        });
+        let disabled = Arc::new(AtomicBool::new(false));
+        let role = disabled.clone();
+        let policy: Policy = Arc::new(move || {
+            if role.load(Ordering::Acquire) {
+                Err("dictation provider role is disabled".into())
+            } else {
+                Ok(())
+            }
+        });
+        let config = Config {
+            input: Some(wav(root.path(), 3)),
+            engine: Engine::Apple(Apple::with_policy(fake.clone(), policy)),
+        };
+        let mut out = Vec::new();
+        let result = {
+            let pending = attempt_paced(config, channel().1, &mut out, Duration::ZERO);
+            tokio::pin!(pending);
+            // macOS is asking: nothing has started yet.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), &mut pending)
+                    .await
+                    .is_err()
+            );
+            disabled.store(true, Ordering::Release);
+            let tx = fake.answer.lock().unwrap().take().unwrap();
+            tx.send(Authorization::Authorized).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), pending)
+                .await
+                .unwrap()
+        };
+        assert!(result.unwrap_err().to_string().contains("disabled"));
+        assert_eq!(out, [] as [u8; 0], "no ready event: capture never opened");
+        assert_eq!(fake.frames.load(Ordering::Acquire), 0);
+        assert!(!fake.cancelled.load(Ordering::Acquire), "never started");
+    }
+
+    #[tokio::test]
     async fn a_missing_on_device_model_fails_before_wav_input_starts() {
         let root = crate::private_tempdir().unwrap();
         let fake = Arc::new(Fake {
@@ -549,7 +606,10 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn apple_is_a_configuration_error_off_macos() {
-        let error = Apple::system().prepare(&channel().1).await.unwrap_err();
+        let error = Apple::system(|| Ok(()))
+            .prepare(&channel().1)
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), NOT_MACOS);
     }
 
