@@ -331,6 +331,8 @@ impl Folder {
         }
         match event.kind.as_str() {
             ev_protocol::TYPE_LIVE => {
+                // a live frame replaces the streamed text, not extends it.
+                self.index.stream_reset();
                 self.status = Status::Live;
                 self.pending.urgent = true;
                 self.pending.news = true;

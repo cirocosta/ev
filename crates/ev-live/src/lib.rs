@@ -23,7 +23,7 @@ pub use directory::{
 pub use firehose::{Firehose, Params};
 pub use hub::{Config, Hub, Retired};
 pub use request::{Command, RequestError, RequestFailure, RequestId, Requests, SessionRequests};
-pub use row::{Row, RowBody, RowId, ToolState};
+pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{Controller, Folder, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};

@@ -1,0 +1,555 @@
+//! The types of a row. A row is semantic: it carries text, structure and
+//! state, and the application decides fonts, colors and icons. Everything
+//! expensive (Markdown, labels, diff lines, chunks, counts) is done before
+//! a row exists, so a painter only reads.
+//!
+//! Large text lives behind `Arc`s, so a snapshot that keeps a row keeps
+//! its text without copying it, and a rebuilt row can share the parts of
+//! the row it replaces.
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
+
+use ev_protocol::Time;
+
+use super::RowId;
+
+/// Whether a row can fold, and how it starts. Folding hides every
+/// following row that is deeper, up to the next row at its depth or
+/// shallower. Folding itself is the UI's state; this is the default.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Fold {
+    /// Not foldable: nothing nests under it.
+    #[default]
+    None,
+    Open,
+    Closed,
+}
+
+/// One row of a session's feed.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub id: RowId,
+    /// Rises when the row changes: its body, depth or fold default.
+    pub rev: u32,
+    pub depth: u8,
+    pub fold: Fold,
+    pub body: Arc<RowBody>,
+}
+
+impl Row {
+    /// Whether `other` is this very row: the same id and revision and the
+    /// same body allocation. This is the `same` for `Tree::diff`: cheap,
+    /// and never reads a text.
+    pub fn same(&self, other: &Self) -> bool {
+        self.id == other.id && self.rev == other.rev && Arc::ptr_eq(&self.body, &other.body)
+    }
+}
+
+/// The content of a row.
+#[derive(Debug, PartialEq)]
+pub enum RowBody {
+    /// The workspace line before the first turn.
+    Setup(SetupLine),
+    /// "Turn N", at depth 0; its items nest under it.
+    Turn(TurnHead),
+    /// One block of a user message, an answer, or thinking.
+    Text(TextBlock),
+    Thinking(ThinkingHead),
+    /// One tool call; its result nests under it.
+    Tool(ToolLine),
+    /// Up to 40 lines of a tool result or of a command.
+    Output(OutputChunk),
+    /// Up to 40 lines of a file change.
+    Diff(DiffChunk),
+    /// An activity group: a run of tool calls and thinking.
+    Group(GroupHead),
+    Approval(ApprovalRow),
+    Question(QuestionRow),
+    /// The turn's checklist.
+    Plan(PlanRow),
+    /// "Ran 12 tests", with a `TestFile` row per file under it.
+    Tests(TestsHead),
+    TestFile(TestFileRow),
+    TestCase(TestCaseRow),
+    /// The child session of a `subagent` call; the application shows the
+    /// child's own feed under it.
+    Child(ChildRef),
+    /// What ev showed the model of its memory.
+    Memory(MemoryRow),
+    /// Errors, compaction, mail, discards, interruptions.
+    Note(NoteRow),
+    /// "Worked for 2m 5s" with its tokens, or the error that ended a turn.
+    TurnEnd(TurnEndRow),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SetupState {
+    Pending,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SetupLine {
+    pub cwd: Arc<str>,
+    pub repository: Arc<str>,
+    pub branch: Arc<str>,
+    pub state: SetupState,
+    pub error: Option<Arc<str>>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TurnState {
+    Running,
+    Done,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TurnHead {
+    pub number: u32,
+    pub start: Time,
+    pub state: TurnState,
+    /// The first line of the turn's prompt, which a folded turn shows.
+    pub prompt: Arc<str>,
+}
+
+/// Who a text block belongs to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Answer,
+    Thinking,
+    Note,
+}
+
+/// How a table column aligns.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Align {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    Paragraph,
+    Heading(u8),
+    /// Up to 40 lines of a fenced or indented code block; `first_line`
+    /// numbers its first line from 1 in the whole block.
+    Code {
+        lang: Arc<str>,
+        first_line: u32,
+    },
+    /// One list item's first text. Nested lists carry their `level`
+    /// (0 is the outermost); `ordered` holds the item's own number.
+    ListItem {
+        ordered: Option<u32>,
+        task: Option<bool>,
+        level: u8,
+    },
+    /// Text in a block quote; `level` is the nesting (1 is the outermost).
+    Quote {
+        level: u8,
+    },
+    /// One row of a table. `cells` are byte ranges of the row's text.
+    TableRow {
+        header: bool,
+        cells: Arc<[Range<u32>]>,
+        aligns: Arc<[Align]>,
+    },
+    Rule,
+    /// An image; the text is its alt text.
+    Image {
+        url: Arc<str>,
+    },
+    /// A fenced block with language `mermaid`, whole: the source is never
+    /// split, so it may pass 40 lines.
+    Diagram {
+        lang: Arc<str>,
+    },
+}
+
+/// Inline style bits of a [`Span`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpanStyle(pub u8);
+
+impl SpanStyle {
+    pub const BOLD: u8 = 1;
+    pub const ITALIC: u8 = 2;
+    pub const CODE: u8 = 4;
+    pub const STRIKE: u8 = 8;
+    pub const LINK: u8 = 16;
+
+    pub fn has(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+}
+
+/// A styled run of a block's text. Text with no span is plain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// Bytes of the block's `text`.
+    pub range: Range<u32>,
+    pub style: SpanStyle,
+    pub link: Option<Arc<str>>,
+}
+
+/// One block of Markdown or plain text, at most 40 lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextBlock {
+    pub role: Role,
+    pub kind: BlockKind,
+    /// How deep the block sits in lists and quotes, for blocks that are
+    /// neither a list item nor a quote line (a second paragraph of an
+    /// item, a code block in a quote).
+    pub indent: u8,
+    pub spans: Arc<[Span]>,
+    pub text: Arc<str>,
+    /// Set on the blocks that can still change while the model streams
+    /// (those of the last top-level block); the recorded message clears
+    /// it.
+    pub live: bool,
+    /// The answer was cut short (set on its last block).
+    pub interrupted: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ThinkingState {
+    Live,
+    Done,
+    Interrupted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ThinkingHead {
+    pub state: ThinkingState,
+    pub duration_ms: Option<u64>,
+    /// The server stopped recording the text at its size limit.
+    pub truncated: bool,
+    /// "Thinking", "Thought for 2s", "Thought", "Thought (interrupted)".
+    pub label: Arc<str>,
+}
+
+/// How a call stands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ToolState {
+    Running,
+    Done,
+    /// A process that outlives its call.
+    Background,
+    Failed,
+    Interrupted,
+    /// Closed before it ran, because new input arrived.
+    Skipped,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolLine {
+    /// The tool's name as the model wrote it.
+    pub name: Arc<str>,
+    /// "Ran", "Editing", "Attempted to edit", "Skipped editing".
+    pub verb: Cow<'static, str>,
+    /// The command, path, query or task.
+    pub hint: Arc<str>,
+    pub state: ToolState,
+    /// Why a call failed (`exit 1`, the first line of its error), or
+    /// `skipped for new input`.
+    pub reason: Option<Arc<str>>,
+    pub duration_ms: Option<u64>,
+    /// Lines of output.
+    pub output_lines: Option<u64>,
+    pub added: u64,
+    pub removed: u64,
+    /// Tests a shell run reported: total and failed.
+    pub tests: Option<(u64, u64)>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OutputKind {
+    /// The full command of a call whose hint shows only its start.
+    Command,
+    Result,
+    /// The end of a long result: the text is empty and `remaining` says
+    /// how many characters are left out.
+    Truncated,
+}
+
+/// Up to 40 lines of a result (the first chunk at most 15).
+#[derive(Clone, Debug)]
+pub struct OutputChunk {
+    pub kind: OutputKind,
+    /// The text of the whole capped result, shared by its chunks.
+    pub source: Arc<str>,
+    /// This chunk's bytes of `source`, without a final newline.
+    pub range: Range<u32>,
+    /// The number of this chunk's first line, from 1.
+    pub first_line: u32,
+    pub lines: u32,
+    /// The first chunk: a collapsed result shows only this, with "Show
+    /// full output" for the rest.
+    pub preview: bool,
+    /// A later chunk, which a collapsed result hides.
+    pub more: bool,
+    /// For [`OutputKind::Truncated`]: characters left out.
+    pub remaining: u64,
+}
+
+impl OutputChunk {
+    /// The chunk's text.
+    pub fn text(&self) -> &str {
+        self.source
+            .get(self.range.start as usize..self.range.end as usize)
+            .unwrap_or_default()
+    }
+}
+
+impl PartialEq for OutputChunk {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.first_line == other.first_line
+            && self.lines == other.lines
+            && self.preview == other.preview
+            && self.more == other.more
+            && self.remaining == other.remaining
+            && (Arc::ptr_eq(&self.source, &other.source) && self.range == other.range
+                || self.text() == other.text())
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Context,
+    Added,
+    Removed,
+    Hunk,
+}
+
+/// One line of a diff. Line numbers start at 1; 0 means none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub old: u32,
+    pub new: u32,
+    /// Bytes of the chunk's `text`.
+    pub range: Range<u32>,
+}
+
+/// Up to 40 lines of a file change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffChunk {
+    pub path: Arc<str>,
+    pub text: Arc<str>,
+    pub lines: Arc<[DiffLine]>,
+    /// A later chunk of a long diff.
+    pub more: bool,
+    /// Lines the server left out past its limit (on the last chunk).
+    pub omitted: u64,
+}
+
+impl DiffChunk {
+    pub fn line_text(&self, line: &DiffLine) -> &str {
+        self.text
+            .get(line.range.start as usize..line.range.end as usize)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GroupHead {
+    /// "3 commands", "5 tool calls", "2 memory actions", or "2 thoughts"
+    /// for a run with no calls.
+    pub label: Arc<str>,
+    pub calls: u32,
+    /// The thinking segments of the run, which a painter shows beside
+    /// the label ("1 thought") when the run has calls too.
+    pub thoughts: u32,
+    /// The last call's hint while it runs.
+    pub preview: Option<Arc<str>>,
+    /// A short tally of the calls and any test results, once none runs.
+    pub tally: Arc<str>,
+    pub failed: u32,
+    pub added: u64,
+    pub removed: u64,
+    /// From the first call's start to the last call's end; `None` while
+    /// the last call runs.
+    pub elapsed_ms: Option<u64>,
+    pub started: Option<Time>,
+    pub running: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Pending,
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApprovalRow {
+    pub tool: Arc<str>,
+    pub effect: Arc<str>,
+    pub required: bool,
+    pub decision: Decision,
+    /// The recorded reason of a decision.
+    pub reason: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueryOption {
+    pub title: Arc<str>,
+    pub description: Arc<str>,
+    pub recommended: bool,
+    pub chosen: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueryRow {
+    pub question: Arc<str>,
+    pub hint: Arc<str>,
+    pub multiple: bool,
+    pub options: Vec<QueryOption>,
+    /// The reader's reply in words: the chosen titles, then their text.
+    pub answer: Arc<str>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum QuestionState {
+    Pending,
+    Answered,
+    Withdrawn,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuestionRow {
+    pub state: QuestionState,
+    pub queries: Vec<QueryRow>,
+    /// The reason a question was withdrawn.
+    pub reason: Arc<str>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: Arc<str>,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PlanRow {
+    pub title: Arc<str>,
+    pub goal: Arc<str>,
+    pub steps: Vec<PlanStep>,
+    pub done: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TestsHead {
+    pub runner: Arc<str>,
+    pub total: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    /// "Ran 12 tests" or "Ran 12 tests, 1 failed".
+    pub label: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TestFileRow {
+    pub name: Arc<str>,
+    pub is_path: bool,
+    pub failed: bool,
+    /// "2 tests, 1 failed".
+    pub summary: Arc<str>,
+    pub cases: u32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CaseStatus {
+    Pass,
+    Fail,
+    Skip,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TestCaseRow {
+    pub name: Arc<str>,
+    pub status: CaseStatus,
+    /// Set for a case that took 100 ms or more.
+    pub duration_ms: Option<u64>,
+    pub message: Arc<str>,
+    pub location: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChildRef {
+    /// The child session's id, or the prefix a call named.
+    pub key: Arc<str>,
+    pub machine: Arc<str>,
+    pub task: Arc<str>,
+    /// The delegation's status, such as `running` or `done`.
+    pub status: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MemoryFact {
+    pub level: Arc<str>,
+    pub text: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MemoryRow {
+    /// "Recalled 3 memories".
+    pub label: Arc<str>,
+    pub facts: Vec<MemoryFact>,
+    /// Facts past the ones listed.
+    pub more: u64,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    Mode,
+    Mail,
+    Fork,
+    Diagram,
+    FileEdit,
+    Discard,
+    CompactRequested,
+    Compact,
+    Close,
+    Voice,
+    Error,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoteRow {
+    pub kind: NoteKind,
+    pub text: Arc<str>,
+    /// More text of the note: a mail's body, a diagnostic.
+    pub detail: Arc<str>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct TurnEndRow {
+    pub state: TurnState,
+    /// "Worked for 2m 5s", or "No API key for connection ID".
+    pub label: Arc<str>,
+    pub worked_ms: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: Option<f64>,
+    /// The error that ended the turn.
+    pub error: Option<Arc<str>>,
+    /// The connection whose API key is missing.
+    pub missing_key: Option<Arc<str>>,
+}

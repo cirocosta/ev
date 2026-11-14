@@ -13,7 +13,7 @@ use ev_gauge::{Case, Run};
 
 use crate::directory::{Directory, SessionStatus, Summary, SummaryChange};
 use crate::firehose::{Firehose, Params};
-use crate::row::{Row, RowBody, RowId};
+use crate::row::{Fold, NoteKind, NoteRow, Row, RowBody, RowId};
 use crate::session::SessionSnap;
 use crate::slot::{Slot, Wakes};
 use crate::tree::Tree;
@@ -49,7 +49,12 @@ fn row(n: u64) -> Row {
         id: RowId(n),
         rev: 0,
         depth: 1,
-        body: Arc::new(RowBody::Note { text: "row".into() }),
+        fold: Fold::None,
+        body: Arc::new(RowBody::Note(NoteRow {
+            kind: NoteKind::Close,
+            text: "row".into(),
+            detail: "".into(),
+        })),
     }
 }
 

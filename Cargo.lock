@@ -1882,6 +1882,7 @@ dependencies = [
  "ev-gauge",
  "ev-protocol",
  "parking_lot",
+ "pulldown-cmark",
  "rustc-hash",
  "serde_json",
  "tempfile",

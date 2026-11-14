@@ -1,0 +1,550 @@
+//! Markdown to block rows.
+//!
+//! A message becomes a sequence of [`TextBlock`]s, one per Markdown block
+//! (a paragraph, a heading, a list item, a table row, a code chunk of at
+//! most 40 lines, ...). Lists and quotes are flattened: an item is a row
+//! that carries its level. Inline markup becomes byte-range spans over the
+//! block's text; hard breaks are `\n` and soft breaks are spaces.
+//!
+//! [`parse`] also returns where each top-level block starts in the source.
+//! A top-level block never changes once the next one has begun, so a
+//! streamed answer parses only from its last top-level block's line
+//! ([`super::stream`]).
+//!
+
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+// row counts, byte offsets and line numbers of one row or one turn fit in
+// 32 bits: a transcript string is far smaller than 4 GiB.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
+use super::model::{Align, BlockKind, Role, Span, SpanStyle};
+
+/// Bytes that Markdown does not read in a line that starts with a letter:
+/// letters, digits, spaces, and a few marks of prose.
+static PROSE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = 0;
+    while b < 256 {
+        let c = b as u8;
+        table[b] = c.is_ascii_alphanumeric()
+            || c >= 0x80
+            || matches!(
+                c,
+                b' ' | b'.'
+                    | b','
+                    | b';'
+                    | b':'
+                    | b'\''
+                    | b'"'
+                    | b'?'
+                    | b'!'
+                    | b'('
+                    | b')'
+                    | b'/'
+                    | b'%'
+                    | b'$'
+                    | b'@'
+                    | b'-'
+                    | b'+'
+                    | b'='
+            );
+        b += 1;
+    }
+    table
+};
+
+/// The one paragraph of a single line of prose, which the parser would
+/// read as exactly that (a line that starts with a letter and holds no
+/// mark Markdown reads), without running the parser.
+fn prose(src: &str, role: Role) -> Option<Parsed> {
+    let text = src.trim_end_matches(' ');
+    let first = *text.as_bytes().first()?;
+    if !first.is_ascii_alphabetic() || !text.bytes().all(|b| PROSE[b as usize]) {
+        return None;
+    }
+    let mut out = Parsed::default();
+    out.tops.push(Top { start: 0, first: 0 });
+    out.blocks
+        .push(block(role, BlockKind::Paragraph, 0, text, Vec::new()));
+    Some(out)
+}
+
+/// The rows of Markdown `src`.
+pub fn parse(src: &str, role: Role) -> Parsed {
+    prose(src, role).unwrap_or_else(|| parse_with_parser(src, role))
+}
+
+/// The rows of Markdown `src` by the parser alone.
+pub fn parse_with_parser(src: &str, role: Role) -> Parsed {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut builder = Builder::new(role);
+    let mut nest = 0usize;
+    for (event, range) in Parser::new_ext(src, options).into_offset_iter() {
+        match &event {
+            Event::Start(_) | Event::Rule if nest == 0 => builder.top(range.start),
+            _ => {}
+        }
+        match &event {
+            Event::Start(_) => nest += 1,
+            Event::End(_) => nest = nest.saturating_sub(1),
+            _ => {}
+        }
+        builder.event(event);
+    }
+    builder.flush();
+    builder.done
+}
+
+struct ListState {
+    next: Option<u64>,
+}
+
+struct ItemMark {
+    ordered: Option<u32>,
+    task: Option<bool>,
+    level: u8,
+}
+
+struct CodeState {
+    lang: String,
+    text: String,
+}
+
+struct TableState {
+    aligns: Arc<[Align]>,
+    header: bool,
+}
+
+struct Builder {
+    role: Role,
+    done: Parsed,
+    text: String,
+    list: Vec<Span>,
+    style: u8,
+    link: Option<Arc<str>>,
+    cur: Option<(BlockKind, u8)>,
+    lists: Vec<ListState>,
+    quote: u8,
+    item: Option<ItemMark>,
+    code: Option<CodeState>,
+    table: Option<TableState>,
+    cells: Vec<Range<u32>>,
+    cell_start: usize,
+    image: Option<(Arc<str>, String)>,
+    html: bool,
+}
+
+impl Builder {
+    fn new(role: Role) -> Self {
+        Self {
+            role,
+            done: Parsed::default(),
+            text: String::new(),
+            list: Vec::new(),
+            style: 0,
+            link: None,
+            cur: None,
+            lists: Vec::new(),
+            quote: 0,
+            item: None,
+            code: None,
+            table: None,
+            cells: Vec::new(),
+            cell_start: 0,
+            image: None,
+            html: false,
+        }
+    }
+
+    fn top(&mut self, start: usize) {
+        self.done.tops.push(Top {
+            start,
+            first: self.done.blocks.len(),
+        });
+    }
+
+    fn indent(&self) -> u8 {
+        u8::try_from(self.lists.len() + usize::from(self.quote)).unwrap_or(u8::MAX)
+    }
+
+    /// Starts the block that text goes into, if none is open.
+    fn begin_text(&mut self) {
+        if self.cur.is_some() {
+            return;
+        }
+        self.cur = Some(if let Some(item) = self.item.take() {
+            (
+                BlockKind::ListItem {
+                    ordered: item.ordered,
+                    task: item.task,
+                    level: item.level,
+                },
+                0,
+            )
+        } else if self.quote > 0 {
+            (BlockKind::Quote { level: self.quote }, 0)
+        } else {
+            (BlockKind::Paragraph, self.indent())
+        });
+    }
+
+    /// Writes the open block, if it has anything.
+    fn flush(&mut self) {
+        let Some((kind, indent)) = self.cur.take() else {
+            return;
+        };
+        let text = std::mem::take(&mut self.text);
+        let list = std::mem::take(&mut self.list);
+        if text.is_empty() && !matches!(kind, BlockKind::ListItem { .. } | BlockKind::Heading(_)) {
+            return;
+        }
+        split_into(&mut self.done.blocks, self.role, kind, indent, &text, list);
+    }
+
+    /// A list item whose first child is not text still shows its marker.
+    fn emit_pending_item(&mut self) {
+        if let Some(item) = self.item.take() {
+            self.done.blocks.push(block(
+                self.role,
+                BlockKind::ListItem {
+                    ordered: item.ordered,
+                    task: item.task,
+                    level: item.level,
+                },
+                0,
+                "",
+                Vec::new(),
+            ));
+        }
+    }
+
+    fn add_span(&mut self, start: usize, end: usize, bits: u8) {
+        if bits == 0 || start == end {
+            return;
+        }
+        let (start, end) = (start as u32, end as u32);
+        if let Some(last) = self.list.last_mut()
+            && last.range.end == start
+            && last.style.0 == bits
+            && last.link == self.link
+        {
+            last.range.end = end;
+            return;
+        }
+        self.list.push(Span {
+            range: start..end,
+            style: SpanStyle(bits),
+            link: if bits & SpanStyle::LINK == 0 {
+                None
+            } else {
+                self.link.clone()
+            },
+        });
+    }
+
+    fn inline(&mut self, text: &str, extra: u8) {
+        self.begin_text();
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.add_span(start, self.text.len(), self.style | extra);
+    }
+
+    fn event(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(tag) => self.start(tag),
+            Event::End(tag) => self.end(tag),
+            Event::Text(text) => {
+                if let Some(code) = &mut self.code {
+                    code.text.push_str(&text);
+                } else if let Some((_, alt)) = &mut self.image {
+                    alt.push_str(&text);
+                } else {
+                    self.inline(&text, 0);
+                }
+            }
+            Event::Code(text) => {
+                if let Some((_, alt)) = &mut self.image {
+                    alt.push_str(&text);
+                } else {
+                    self.inline(&text, SpanStyle::CODE);
+                }
+            }
+            Event::Html(text) | Event::InlineHtml(text) => {
+                if let Some(code) = &mut self.code {
+                    code.text.push_str(&text);
+                } else {
+                    self.inline(&text, 0);
+                }
+            }
+            Event::FootnoteReference(name) => self.inline(&format!("[^{name}]"), 0),
+            Event::SoftBreak => self.inline(" ", 0),
+            Event::HardBreak => self.inline("\n", 0),
+            Event::Rule => {
+                self.flush();
+                self.emit_pending_item();
+                let indent = self.indent();
+                self.done
+                    .blocks
+                    .push(block(self.role, BlockKind::Rule, indent, "", Vec::new()));
+            }
+            Event::TaskListMarker(checked) => {
+                if let Some(item) = &mut self.item {
+                    item.task = Some(checked);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Heading { level, .. } => {
+                self.flush();
+                self.emit_pending_item();
+                self.cur = Some((BlockKind::Heading(heading(level)), self.indent()));
+            }
+            Tag::BlockQuote(_) => {
+                self.flush();
+                self.emit_pending_item();
+                self.quote = self.quote.saturating_add(1);
+            }
+            Tag::CodeBlock(kind) => {
+                self.flush();
+                self.emit_pending_item();
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.code = Some(CodeState {
+                    lang,
+                    text: String::new(),
+                });
+            }
+            Tag::HtmlBlock => {
+                self.flush();
+                self.html = true;
+            }
+            Tag::List(first) => {
+                self.flush();
+                self.emit_pending_item();
+                self.lists.push(ListState { next: first });
+            }
+            Tag::Item => {
+                self.flush();
+                let level = u8::try_from(self.lists.len().saturating_sub(1)).unwrap_or(u8::MAX);
+                let ordered = self.lists.last_mut().and_then(|list| {
+                    let n = list.next?;
+                    list.next = Some(n + 1);
+                    Some(u32::try_from(n).unwrap_or(u32::MAX))
+                });
+                self.item = Some(ItemMark {
+                    ordered,
+                    task: None,
+                    level,
+                });
+            }
+            Tag::Table(aligns) => {
+                self.flush();
+                let aligns: Vec<Align> = aligns
+                    .into_iter()
+                    .map(|a| match a {
+                        Alignment::None => Align::None,
+                        Alignment::Left => Align::Left,
+                        Alignment::Center => Align::Center,
+                        Alignment::Right => Align::Right,
+                    })
+                    .collect();
+                self.table = Some(TableState {
+                    aligns: aligns.into(),
+                    header: false,
+                });
+            }
+            Tag::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.header = true;
+                }
+                self.row_start();
+            }
+            Tag::TableRow => self.row_start(),
+            Tag::TableCell => self.cell_start = self.text.len(),
+            Tag::Emphasis => self.style |= SpanStyle::ITALIC,
+            Tag::Strong => self.style |= SpanStyle::BOLD,
+            Tag::Strikethrough => self.style |= SpanStyle::STRIKE,
+            Tag::Link { dest_url, .. } => {
+                self.link = Some(dest_url.as_ref().into());
+                self.style |= SpanStyle::LINK;
+            }
+            Tag::Image { dest_url, .. } => {
+                self.image = Some((dest_url.as_ref().into(), String::new()));
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph | TagEnd::Heading(_) => self.flush(),
+            TagEnd::BlockQuote(_) => {
+                self.flush();
+                self.quote = self.quote.saturating_sub(1);
+            }
+            TagEnd::CodeBlock => {
+                if let Some(code) = self.code.take() {
+                    self.code_rows(&code);
+                }
+            }
+            TagEnd::HtmlBlock => {
+                self.html = false;
+                while self.text.ends_with('\n') {
+                    self.text.pop();
+                }
+                self.flush();
+            }
+            TagEnd::List(_) => {
+                self.flush();
+                self.lists.pop();
+            }
+            TagEnd::Item => {
+                self.flush();
+                self.emit_pending_item();
+            }
+            TagEnd::Table => self.table = None,
+            TagEnd::TableHead => {
+                self.row_end();
+                if let Some(table) = &mut self.table {
+                    table.header = false;
+                }
+            }
+            TagEnd::TableRow => self.row_end(),
+            TagEnd::TableCell => {
+                let end = self.text.len();
+                self.cells.push(self.cell_start as u32..end as u32);
+            }
+            TagEnd::Emphasis => self.style &= !SpanStyle::ITALIC,
+            TagEnd::Strong => self.style &= !SpanStyle::BOLD,
+            TagEnd::Strikethrough => self.style &= !SpanStyle::STRIKE,
+            TagEnd::Link => {
+                self.link = None;
+                self.style &= !SpanStyle::LINK;
+            }
+            TagEnd::Image => {
+                if let Some((url, alt)) = self.image.take() {
+                    self.flush();
+                    self.emit_pending_item();
+                    let indent = self.indent();
+                    self.done.blocks.push(block(
+                        self.role,
+                        BlockKind::Image { url },
+                        indent,
+                        &alt,
+                        Vec::new(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn row_start(&mut self) {
+        self.cur = Some((BlockKind::Paragraph, 0));
+        self.cells.clear();
+        self.text.clear();
+        self.list.clear();
+    }
+
+    fn row_end(&mut self) {
+        let Some(table) = &self.table else { return };
+        let kind = BlockKind::TableRow {
+            header: table.header,
+            cells: std::mem::take(&mut self.cells).into(),
+            aligns: Arc::clone(&table.aligns),
+        };
+        self.cur = None;
+        let text = std::mem::take(&mut self.text);
+        let list = std::mem::take(&mut self.list);
+        self.done
+            .blocks
+            .push(block(self.role, kind, 0, &text, list));
+    }
+
+    /// A code block as rows of at most 40 lines, or one diagram.
+    fn code_rows(&mut self, code: &CodeState) {
+        let indent = self.indent();
+        let mut text = code.text.as_str();
+        let owned;
+        if text.contains('\r') {
+            owned = text.replace("\r\n", "\n");
+            text = &owned;
+        }
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let lang: Arc<str> = code.lang.as_str().into();
+        if code.lang == "mermaid" {
+            self.done.blocks.push(block(
+                self.role,
+                BlockKind::Diagram { lang },
+                indent,
+                text,
+                Vec::new(),
+            ));
+            return;
+        }
+        let mut from = 0usize;
+        let mut first_line = 1u32;
+        loop {
+            let mut end = from;
+            let mut seen = 0;
+            let last = loop {
+                match text[end..].find('\n') {
+                    Some(at) if seen + 1 < MAX_LINES => {
+                        end += at + 1;
+                        seen += 1;
+                    }
+                    Some(at) => {
+                        end += at;
+                        break false;
+                    }
+                    None => {
+                        end = text.len();
+                        break true;
+                    }
+                }
+            };
+            self.done.blocks.push(block(
+                self.role,
+                BlockKind::Code {
+                    lang: Arc::clone(&lang),
+                    first_line,
+                },
+                indent,
+                &text[from..end],
+                Vec::new(),
+            ));
+            if last {
+                break;
+            }
+            from = end + 1;
+            first_line += MAX_LINES as u32;
+        }
+    }
+}
+
+fn heading(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}

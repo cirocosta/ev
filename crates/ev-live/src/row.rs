@@ -2,23 +2,58 @@
 //!
 //! Contract: a [`Row`] has an id that is stable for its life and derived
 //! from what the journal fixes (the sequence number that created it, a
-//! tool's call id, a turn's id), never from its position. Its `rev`
-//! rises when its body changes. The body is behind an `Arc`, so a
-//! snapshot that keeps a row keeps its text without copying it.
+//! tool's call id, a turn's id), never from its position. Its `rev` rises
+//! when its body, depth or fold default changes. The body is behind an
+//! `Arc`, so a snapshot that keeps a row keeps its text without copying
+//! it.
 //!
-//! This derivation is deliberately simple (one row per item, notes for
-//! the rest); the real feed model replaces `derive` behind the same
-//! signature, which is the only function that reads the transcript.
+//! Rows nest by depth: a turn is depth 0 and its items are deeper; an
+//! activity group nests its calls, and a call nests its output, diff or
+//! test rows. A row is at most about 40 lines of text, so long content is
+//! many rows. See [`model`] for the types and [`dump`] for a plain-text
+//! rendering used by tests.
+//!
+//! `derive` is the one function that reads the transcript.
 
 use std::hash::Hasher;
-use std::sync::Arc;
 
 use rustc_hash::FxHasher;
 
+mod blocks;
 mod derive;
+mod detail;
+mod dump;
+mod entries;
+mod groups;
+mod hints;
+mod items;
+mod layout;
+mod markdown;
+pub mod model;
+mod shell;
+mod stream;
+mod tools;
+mod turn;
 
 pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive};
+pub use dump::dump;
+pub use model::*;
+
+#[doc(hidden)]
+pub mod internals {
+    //! Pieces the crate's own tests and perf cases reach.
+    pub use super::blocks::{MAX_LINES, Parsed, plain};
+    pub use super::markdown::{parse, parse_with_parser};
+    pub use super::tools::verb;
+
+    /// The detail rows of a result's text, as a count (for tests and cases).
+    pub fn output_rows(text: &str) -> usize {
+        let mut out = Vec::new();
+        super::detail::output(super::OutputKind::Result, text, 1, &mut out);
+        out.len()
+    }
+}
 
 /// A row's identity, stable while the row lives.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,8 +65,8 @@ pub(crate) enum Kind {
     Setup,
     TurnStart,
     User,
-    /// An assistant message and the stream tail that precedes it share
-    /// this kind and key, so the recorded message takes the tail's id.
+    /// An assistant message and the stream text that precedes it share
+    /// this kind and key, so the recorded message takes the stream's ids.
     Model,
     Thinking,
     Tool,
@@ -39,6 +74,10 @@ pub(crate) enum Kind {
     Approval,
     Question,
     Note,
+    /// A group, keyed by its first member.
+    Group,
+    /// A part of an item: a text block, a detail row.
+    Part,
 }
 
 impl RowId {
@@ -50,6 +89,16 @@ impl RowId {
         x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         Self(x ^ (x >> 31))
     }
+
+    /// The id of part `key` of the item or message `self`; part 0 is the
+    /// item itself.
+    pub(crate) fn part(self, key: u64) -> Self {
+        if key == 0 {
+            self
+        } else {
+            Self::of(Kind::Part, mix(self.0, key))
+        }
+    }
 }
 
 /// The hash of a string a journal fixes (a call id, a turn id).
@@ -59,68 +108,20 @@ pub(crate) fn text_key(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// One row of a session's feed.
-#[derive(Clone, Debug)]
-pub struct Row {
-    pub id: RowId,
-    /// Rises when the body changes: a tool gets its result, a stream
-    /// grows.
-    pub rev: u32,
+/// Mixes a second key into a first, so ids keyed by a name that is
+/// unique only within a turn (a segment, a call, an approval) differ
+/// between turns.
+pub(crate) fn mix(turn: u64, name: u64) -> u64 {
+    turn.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23) ^ name
+}
+
+/// A row before it has an id, a revision and an absolute depth: a part
+/// of an item's rows.
+pub(crate) struct Piece {
+    /// 0 for the item's own row, else the part's key.
+    pub key: u64,
+    /// Relative to the item.
     pub depth: u8,
-    pub body: Arc<RowBody>,
-}
-
-impl Row {
-    /// Whether `other` is this very row: the same id and revision and the
-    /// same body allocation. This is the `same` for `Tree::diff`: cheap,
-    /// and never reads a text.
-    pub fn same(&self, other: &Self) -> bool {
-        self.id == other.id && self.rev == other.rev && Arc::ptr_eq(&self.body, &other.body)
-    }
-}
-
-/// How a tool call stands.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ToolState {
-    Running,
-    Done,
-    Failed,
-}
-
-/// The content of a row.
-#[derive(Debug, PartialEq, Eq)]
-pub enum RowBody {
-    Setup {
-        cwd: Arc<str>,
-    },
-    TurnStart {
-        turn: u32,
-    },
-    User {
-        text: Arc<str>,
-    },
-    /// One row per recorded assistant message for now.
-    Assistant {
-        text: Arc<str>,
-    },
-    Thinking {
-        text: Arc<str>,
-    },
-    Tool {
-        name: Arc<str>,
-        summary: Arc<str>,
-        state: ToolState,
-        output: Option<Arc<str>>,
-    },
-    /// The live tail of streamed text, the last row while a model call
-    /// streams.
-    Stream {
-        text: Arc<str>,
-    },
-    TurnEnd {
-        status: Arc<str>,
-    },
-    Note {
-        text: Arc<str>,
-    },
+    pub fold: Fold,
+    pub body: RowBody,
 }

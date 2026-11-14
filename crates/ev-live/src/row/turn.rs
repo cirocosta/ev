@@ -1,0 +1,496 @@
+//! The turn side of the derive step: laying out a whole turn, appending
+//! items to it (forming and growing groups), rebuilding one item in
+//! place, and keeping group heads and the turn's head and plan in step.
+
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+// row counts, byte offsets and line numbers of one row or one turn fit in
+// 32 bits: a transcript string is far smaller than 4 GiB.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ev_protocol::{Entry, Item, Turn};
+
+use super::derive::Deriver;
+use super::entries;
+use super::items::{self, Built, Class, Cx};
+use super::layout::{EntryKind, Group, ItemRows, NONE, TurnRows, head_body, materialize, new_row};
+use super::model::{Fold, Row, RowBody};
+use super::{Kind, RowId};
+
+impl Deriver<'_> {
+    #[allow(clippy::too_many_lines)] // one pass that lays out the whole turn
+    pub(super) fn layout_turn(
+        &mut self,
+        at: usize,
+        key: u64,
+        turn: &Turn,
+        old: Option<(&[Row], &TurnRows)>,
+    ) -> (Vec<Row>, TurnRows) {
+        let transcript = self.transcript;
+        let cx = Cx {
+            turn,
+            key,
+            cwd: &transcript.state.session.cwd,
+        };
+        let mut st = TurnRows::default();
+        let mut builts: Vec<Built> = Vec::with_capacity(turn.items.len());
+        for i in 0..turn.items.len() {
+            builts.push(items::build(&cx, i, Some(&mut st.call), None, None));
+        }
+        let mut current: Option<u32> = None;
+        for (i, built) in builts.iter().enumerate() {
+            let mut group = NONE;
+            match built.class {
+                Class::Run => {
+                    let g = *current.get_or_insert_with(|| {
+                        st.groups.push(Group::new(i));
+                        (st.groups.len() - 1) as u32
+                    });
+                    st.groups[g as usize].add(i, &built.contrib);
+                    group = g;
+                }
+                Class::Hidden => {}
+                Class::Barrier => current = None,
+            }
+            st.items.push(ItemRows {
+                off: 0,
+                len: 0,
+                head: false,
+                group,
+                class: built.class,
+                id: built.id,
+                contrib: built.contrib,
+                hint: built.hint.clone(),
+                call: built.call as u32,
+            });
+        }
+        let mut rows = Vec::with_capacity(builts.len() + 2);
+        let head = entries::turn_head(transcript, at, turn);
+        let head_id = RowId::of(Kind::TurnStart, key);
+        let old_head = old
+            .and_then(|(rows, _)| rows.first())
+            .filter(|r| r.id == head_id);
+        rows.push(match old_head {
+            Some(row) if *row.body == head && row.depth == 0 && row.fold == Fold::Open => {
+                row.clone()
+            }
+            _ => new_row(&mut self.index.clock, head_id, 0, Fold::Open, head),
+        });
+        st.prompted = turn.prompt().is_some();
+        for (i, built) in builts.into_iter().enumerate() {
+            let off = rows.len();
+            let g = st.items[i].group;
+            let active = g != NONE && st.groups[g as usize].active();
+            let is_head = active && st.groups[g as usize].first as usize == i;
+            // the item's old rows, without a head.
+            let old_item: &[Row] = match old {
+                Some((old_rows, old_st)) => old_st
+                    .items
+                    .get(i)
+                    .filter(|o| o.id == built.id)
+                    .and_then(|o| {
+                        let from = o.off as usize + usize::from(o.head);
+                        old_rows.get(from..(o.off + o.len) as usize)
+                    })
+                    .unwrap_or_default(),
+                None => &[],
+            };
+            if is_head {
+                let (body, fold) = head_body(turn, &mut st, g as usize);
+                st.groups[g as usize].fold = fold;
+                let hid = RowId::of(Kind::Group, built.id.0);
+                let old_head = old.and_then(|(old_rows, old_st)| {
+                    let o = old_st.items.get(i)?;
+                    o.head.then(|| old_rows.get(o.off as usize)).flatten()
+                });
+                rows.push(match old_head {
+                    Some(r) if r.id == hid && *r.body == body && r.fold == fold && r.depth == 1 => {
+                        r.clone()
+                    }
+                    _ => new_row(&mut self.index.clock, hid, 1, fold, body),
+                });
+            }
+            if built
+                .pieces
+                .first()
+                .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
+            {
+                st.plan = i as u32;
+            }
+            let base = 1 + u8::from(active);
+            materialize(
+                &mut self.index.clock,
+                built.id,
+                base,
+                built.pieces,
+                old_item,
+                &mut rows,
+            );
+            let item = &mut st.items[i];
+            item.off = off as u32;
+            item.len = (rows.len() - off) as u32;
+            item.head = is_head;
+        }
+        st.rows = (rows.len() - 1) as u32;
+        if let Some(body) = entries::turn_end(turn) {
+            let id = RowId::of(Kind::TurnEnd, key);
+            let old_end = old
+                .and_then(|(old_rows, _)| old_rows.last())
+                .filter(|r| r.id == id);
+            rows.push(match old_end {
+                Some(r) if *r.body == body && r.depth == 1 => r.clone(),
+                _ => new_row(&mut self.index.clock, id, 1, Fold::None, body),
+            });
+            st.tail = 1;
+        }
+        (rows, st)
+    }
+
+    /// Derives turn `entry` again and puts its rows where the old ones
+    /// were.
+    pub(super) fn rebuild_turn(&mut self, entry: usize) {
+        let transcript = self.transcript;
+        let Some(Entry::Turn(turn)) = transcript.entries.get(entry) else {
+            return;
+        };
+        let rows = &mut self.index.entries[entry];
+        let (start, len, key) = (rows.start, rows.len, rows.key);
+        let old_st = std::mem::take(&mut rows.turn);
+        let old_rows = self.rows_of(start..start + len);
+        let (new, st) = self.layout_turn(entry, key, turn, Some((&old_rows, &old_st)));
+        self.index.entries[entry].turn = st;
+        self.replace(entry, start..start + len, new);
+    }
+
+    /// Drops the rows of entries the transcript no longer has.
+    fn shift(st: &mut TurnRows, item: usize, delta: isize) {
+        for later in &mut st.items[item + 1..] {
+            later.off = later.off.saturating_add_signed(delta as i32);
+        }
+        st.rows = st.rows.saturating_add_signed(delta as i32);
+    }
+
+    /// The item before `item` that is not hidden.
+    fn previous_visible(st: &TurnRows, item: usize) -> Option<usize> {
+        (0..item)
+            .rev()
+            .find(|&j| st.items[j].class != Class::Hidden)
+    }
+
+    /// Brings the rows of turn `entry`'s items to the transcript's count:
+    /// derives the new ones, or derives the turn again when items went.
+    pub(super) fn sync_items(&mut self, entry: usize) {
+        let transcript = self.transcript;
+        let Some(Entry::Turn(turn)) = transcript.entries.get(entry) else {
+            return;
+        };
+        let rows = &self.index.entries[entry];
+        if rows.kind != EntryKind::Turn || rows.turn.items.len() == turn.items.len() {
+            return;
+        }
+        if rows.turn.items.len() > turn.items.len() {
+            self.rebuild_turn(entry);
+            return;
+        }
+        let mut st = std::mem::take(&mut self.index.entries[entry].turn);
+        let from = st.items.len();
+        if self.append_items(entry, &mut st, turn, from..turn.items.len()) {
+            self.index.entries[entry].turn = st;
+            self.rebuild_turn(entry);
+        } else {
+            self.index.entries[entry].turn = st;
+        }
+    }
+
+    /// Whether the question item `at` ends the run of its `ask` call,
+    /// which changes how the call takes part.
+    fn question_changes(st: &TurnRows, turn: &Turn, at: usize) -> bool {
+        let Item::Question { question, .. } = &turn.items[at] else {
+            return false;
+        };
+        (0..at)
+            .rev()
+            .take(64)
+            .find(|&j| matches!(&turn.items[j], Item::Tool(t) if t.call.id == question.call_id))
+            .is_some_and(|j| items::classify(turn, j) != st.items[j].class)
+    }
+
+    /// Derives the new items `range` of a turn after its last item.
+    /// Returns whether the turn must be derived again instead.
+    fn append_items(
+        &mut self,
+        entry: usize,
+        st: &mut TurnRows,
+        turn: &Turn,
+        range: Range<usize>,
+    ) -> bool {
+        let transcript = self.transcript;
+        let key = self.index.entries[entry].key;
+        let cx = Cx {
+            turn,
+            key,
+            cwd: &transcript.state.session.cwd,
+        };
+        for i in range {
+            if Self::question_changes(st, turn, i) {
+                return true;
+            }
+            let mut cursor = st.call;
+            let built = items::build(&cx, i, Some(&mut cursor), None, None);
+            st.call = cursor;
+            let (id, class, contrib) = (built.id, built.class, built.contrib);
+            let hint = built.hint.clone();
+            let call = built.call as u32;
+            if built
+                .pieces
+                .first()
+                .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
+            {
+                st.plan = i as u32;
+            }
+            // the group the item joins, and whether it forms one.
+            let mut group = NONE;
+            let mut forms = false;
+            if class == Class::Run {
+                let joined = Self::previous_visible(st, i)
+                    .filter(|&p| st.items[p].class == Class::Run)
+                    .map(|p| st.items[p].group);
+                group = if let Some(g) = joined {
+                    g
+                } else {
+                    st.groups.push(Group::new(i));
+                    (st.groups.len() - 1) as u32
+                };
+                let g = &mut st.groups[group as usize];
+                forms = g.agg.items() == 1;
+                g.add(i, &contrib);
+            }
+            let active = group != NONE && st.groups[group as usize].active();
+            // the item is listed before its group's head is built, so
+            // that the head can read its hint.
+            st.items.push(ItemRows {
+                off: 1 + st.rows,
+                len: 0,
+                head: false,
+                group,
+                class,
+                id,
+                contrib,
+                hint,
+                call,
+            });
+            if forms {
+                self.form_group(entry, st, turn, group as usize);
+            }
+            // a stream's rows become the message's: equal ones are kept.
+            let streamed: Vec<Row> = if self.index.stream.id() == Some(id) {
+                self.index.stream.rows().to_vec()
+            } else {
+                Vec::new()
+            };
+            let mut rows = Vec::new();
+            materialize(
+                &mut self.index.clock,
+                id,
+                1 + u8::from(active),
+                built.pieces,
+                &streamed,
+                &mut rows,
+            );
+            let off = st.items[i].off;
+            let at = self.index.entries[entry].start + off as usize;
+            let len = rows.len() as u32;
+            self.replace(entry, at..at, rows);
+            st.rows += len;
+            st.items[i].len = len;
+            if active && !forms {
+                self.refresh_head(entry, st, turn, group as usize);
+            }
+            // the run before this item has moved on.
+            if let Some(p) = Self::previous_visible(st, i) {
+                let before = st.items[p].group;
+                if before != NONE && before != group {
+                    self.refresh_head(entry, st, turn, before as usize);
+                }
+            }
+        }
+        if !st.prompted && turn.prompt().is_some() {
+            st.prompted = true;
+            self.refresh_turn_head(entry, turn);
+        }
+        false
+    }
+
+    /// Group `g` has its second member: its first member's rows move
+    /// under a new head.
+    fn form_group(&mut self, entry: usize, st: &mut TurnRows, turn: &Turn, g: usize) {
+        let first = st.groups[g].first as usize;
+        let start = self.index.entries[entry].start;
+        let (off, len) = (st.items[first].off as usize, st.items[first].len as usize);
+        let old = self.rows_of(start + off..start + off + len);
+        let (body, fold) = head_body(turn, st, g);
+        st.groups[g].fold = fold;
+        let hid = RowId::of(Kind::Group, st.items[first].id.0);
+        let clock = &mut self.index.clock;
+        let mut new = Vec::with_capacity(len + 1);
+        new.push(new_row(clock, hid, 1, fold, body));
+        for row in old {
+            *clock = clock.wrapping_add(1);
+            new.push(Row {
+                depth: row.depth + 1,
+                rev: *clock,
+                ..row
+            });
+        }
+        self.replace(entry, start + off..start + off + len, new);
+        st.items[first].len += 1;
+        st.items[first].head = true;
+        Self::shift(st, first, 1);
+        // the group's only other member is the item being added, which is
+        // not in `items` yet; items between are hidden and show nothing.
+    }
+
+    /// Builds the head of group `g` again from its totals.
+    fn refresh_head(&mut self, entry: usize, st: &mut TurnRows, turn: &Turn, g: usize) {
+        if !st.groups[g].active() {
+            return;
+        }
+        let first = st.groups[g].first as usize;
+        if !st.items[first].head {
+            return;
+        }
+        let (body, fold) = head_body(turn, st, g);
+        st.groups[g].fold = fold;
+        let at = self.index.entries[entry].start + st.items[first].off as usize;
+        let hid = RowId::of(Kind::Group, st.items[first].id.0);
+        if let Some(old) = self.rows.get(at)
+            && old.id == hid
+            && old.fold == fold
+            && *old.body == body
+        {
+            return;
+        }
+        let row = new_row(&mut self.index.clock, hid, 1, fold, body);
+        self.detach();
+        self.rows.set(at, row);
+    }
+
+    /// Builds the head row of turn `entry` again.
+    pub(super) fn refresh_turn_head(&mut self, entry: usize, turn: &Turn) {
+        let rows = &self.index.entries[entry];
+        let (at, key) = (rows.start, rows.key);
+        let body = entries::turn_head(self.transcript, entry, turn);
+        if self.rows.get(at).is_some_and(|old| *old.body == body) {
+            return;
+        }
+        let row = new_row(
+            &mut self.index.clock,
+            RowId::of(Kind::TurnStart, key),
+            0,
+            Fold::Open,
+            body,
+        );
+        self.detach();
+        self.rows.set(at, row);
+    }
+
+    /// Rebuilds item `item` of turn `entry` in place.
+    pub(super) fn rebuild_item(&mut self, entry: usize, item: usize) {
+        let transcript = self.transcript;
+        let Some(Entry::Turn(turn)) = transcript.entries.get(entry) else {
+            return;
+        };
+        let rows = &self.index.entries[entry];
+        if rows.kind != EntryKind::Turn || item >= rows.turn.items.len().min(turn.items.len()) {
+            return;
+        }
+        let mut st = std::mem::take(&mut self.index.entries[entry].turn);
+        let derive_again = self.rebuild_item_in(entry, &mut st, turn, item);
+        self.index.entries[entry].turn = st;
+        if derive_again {
+            self.rebuild_turn(entry);
+        }
+    }
+
+    fn rebuild_item_in(
+        &mut self,
+        entry: usize,
+        st: &mut TurnRows,
+        turn: &Turn,
+        item: usize,
+    ) -> bool {
+        let transcript = self.transcript;
+        let key = self.index.entries[entry].key;
+        let cx = Cx {
+            turn,
+            key,
+            cwd: &transcript.state.session.cwd,
+        };
+        let start = self.index.entries[entry].start;
+        let (off, len, head) = {
+            let it = &st.items[item];
+            (it.off as usize, it.len as usize, usize::from(it.head))
+        };
+        let old = self.rows_of(start + off + head..start + off + len);
+        let prev = old.first().map(|r| Arc::clone(&r.body));
+        let built = items::build(
+            &cx,
+            item,
+            None,
+            Some(st.items[item].call as usize),
+            prev.as_deref(),
+        );
+        if built.class != st.items[item].class || built.id != st.items[item].id {
+            return true;
+        }
+        let group = st.items[item].group;
+        if group != NONE {
+            let g = &mut st.groups[group as usize];
+            g.agg.replace(&st.items[item].contrib, &built.contrib);
+        }
+        let active = group != NONE && st.groups[group as usize].active();
+        st.items[item].contrib = built.contrib;
+        st.items[item].hint.clone_from(&built.hint);
+        if built
+            .pieces
+            .first()
+            .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
+        {
+            st.plan = item as u32;
+        }
+        let mut rows = Vec::with_capacity(old.len() + 1);
+        materialize(
+            &mut self.index.clock,
+            built.id,
+            1 + u8::from(active),
+            built.pieces,
+            &old,
+            &mut rows,
+        );
+        let delta = rows.len() as isize - old.len() as isize;
+        self.replace(entry, start + off + head..start + off + len, rows);
+        if delta != 0 {
+            st.items[item].len = st.items[item].len.saturating_add_signed(delta as i32);
+            Self::shift(st, item, delta);
+        }
+        if active {
+            self.refresh_head(entry, st, turn, group as usize);
+        }
+        false
+    }
+
+    /// Rebuilds what an entry-level touch names: a turn's head and end
+    /// row, or the whole of a setup or a note.
+    pub(super) fn turn_ended(&mut self, entry: usize, turn: &Turn) {
+        let mut st = std::mem::take(&mut self.index.entries[entry].turn);
+        if let Some(g) = st.groups.len().checked_sub(1) {
+            self.refresh_head(entry, &mut st, turn, g);
+        }
+        let plan = st.plan;
+        if plan != NONE && (plan as usize) < st.items.len() {
+            self.rebuild_item_in(entry, &mut st, turn, plan as usize);
+        }
+        self.index.entries[entry].turn = st;
+    }
+}

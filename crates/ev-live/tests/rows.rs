@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ev_live::row::{Decision, Role, TurnState};
 use ev_live::{Folder, Row, RowBody, SessionSnap, Signal, ToolState, Tree};
 use ev_protocol::Event;
 use serde_json::json;
@@ -55,20 +56,36 @@ fn fold_at_once(events: &[Event]) -> SessionSnap {
     folder.snapshot(Duration::ZERO)
 }
 
-/// One letter per row: T turn start, U user, A assistant, K thinking,
-/// X tool, S stream, E turn end, N note, G setup.
+/// One letter per row: G setup, T turn, U user text, A answer text, k
+/// thinking text, K thinking head, X tool, R group, o output, d diff, P
+/// approval, Q question, L plan, e tests, f test file, c test case, C
+/// child, M memory, N note, E turn end.
 fn shape(rows: &Tree<Row>) -> String {
     rows.iter()
         .map(|row| match &*row.body {
-            RowBody::Setup { .. } => 'G',
-            RowBody::TurnStart { .. } => 'T',
-            RowBody::User { .. } => 'U',
-            RowBody::Assistant { .. } => 'A',
-            RowBody::Thinking { .. } => 'K',
-            RowBody::Tool { .. } => 'X',
-            RowBody::Stream { .. } => 'S',
-            RowBody::TurnEnd { .. } => 'E',
-            RowBody::Note { .. } => 'N',
+            RowBody::Setup(_) => 'G',
+            RowBody::Turn(_) => 'T',
+            RowBody::Text(b) => match b.role {
+                Role::User => 'U',
+                Role::Answer => 'A',
+                Role::Thinking => 'k',
+                Role::Note => 'N',
+            },
+            RowBody::Thinking(_) => 'K',
+            RowBody::Tool(_) => 'X',
+            RowBody::Group(_) => 'R',
+            RowBody::Output(_) => 'o',
+            RowBody::Diff(_) => 'd',
+            RowBody::Approval(_) => 'P',
+            RowBody::Question(_) => 'Q',
+            RowBody::Plan(_) => 'L',
+            RowBody::Tests(_) => 'e',
+            RowBody::TestFile(_) => 'f',
+            RowBody::TestCase(_) => 'c',
+            RowBody::Child(_) => 'C',
+            RowBody::Memory(_) => 'M',
+            RowBody::Note(_) => 'N',
+            RowBody::TurnEnd(_) => 'E',
         })
         .collect()
 }
@@ -77,89 +94,142 @@ fn row(snap: &SessionSnap, at: usize) -> &Row {
     snap.rows.get(at).expect("row")
 }
 
+/// The text of the output rows that follow row `at`, which is a tool.
+fn output_of(snap: &SessionSnap, at: usize) -> String {
+    let depth = row(snap, at).depth;
+    snap.rows
+        .range(at + 1..snap.rows.len())
+        .take_while(|r| r.depth > depth)
+        .filter_map(|r| match &*r.body {
+            RowBody::Output(chunk) => Some(chunk.text().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn a_multi_turn_journal_becomes_its_rows() {
     let snap = fold_at_once(&load("multiturn"));
-    assert_eq!(shape(&snap.rows), "TUXXUXAETUXXAETUXXAXXXAEN");
-    assert_eq!(snap.seq, 40);
-    assert_eq!(snap.events, 40);
-    assert!(!snap.running, "every turn ended");
-    assert!(snap.title.starts_with("Run the tests in this module"));
     let turns: Vec<u32> = snap
         .rows
         .iter()
         .filter_map(|r| match &*r.body {
-            RowBody::TurnStart { turn } => Some(*turn),
+            RowBody::Turn(head) => Some(head.number),
             _ => None,
         })
         .collect();
     assert_eq!(turns, [1, 2, 3]);
-    let RowBody::TurnEnd { status } = &*row(&snap, 7).body else {
-        panic!("turn end");
+    assert_eq!(snap.seq, 40);
+    assert_eq!(snap.events, 40);
+    assert!(!snap.running, "every turn ended");
+    assert!(snap.title.starts_with("Run the tests in this module"));
+    // a turn is depth 0 and everything of it is deeper.
+    let mut in_turn = false;
+    for r in &snap.rows {
+        match &*r.body {
+            RowBody::Turn(_) => {
+                assert_eq!(r.depth, 0);
+                in_turn = true;
+            }
+            RowBody::Note(_) => {
+                assert_eq!(r.depth, 0, "a note after the turns");
+                in_turn = false;
+            }
+            _ => assert!(!in_turn || r.depth >= 1),
+        }
+    }
+    let RowBody::Turn(first) = &*row(&snap, 0).body else {
+        panic!("turn");
     };
-    assert_eq!(&**status, "done");
+    assert_eq!(first.state, TurnState::Done);
+    assert!(first.prompt.starts_with("Run the tests"));
+    let end = snap
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::TurnEnd(end) => Some(end),
+            _ => None,
+        })
+        .expect("a turn end");
+    assert_eq!(end.state, TurnState::Done);
+    assert!(end.label.starts_with("Worked for "), "{}", end.label);
 }
 
 #[test]
 fn a_tool_call_carries_its_result() {
     let snap = fold_at_once(&load("shell"));
-    assert_eq!(shape(&snap.rows), "TUXAXAE");
-    let tools: Vec<&RowBody> = snap
+    let at = snap
         .rows
         .iter()
-        .map(|r| &*r.body)
-        .filter(|b| matches!(b, RowBody::Tool { .. }))
-        .collect();
-    let RowBody::Tool {
-        name,
-        summary,
-        state,
-        output,
-    } = tools[0]
-    else {
+        .position(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .expect("a tool");
+    let RowBody::Tool(tool) = &*row(&snap, at).body else {
         panic!("tool");
     };
-    assert_eq!(&**name, "shell");
-    assert_eq!(&**summary, "pwd; command -v luna || true; ls -a");
-    assert_eq!(*state, ToolState::Done);
-    assert!(
-        output
-            .as_deref()
-            .is_some_and(|o| o.contains(".golangci.yml"))
+    assert_eq!(&*tool.name, "shell");
+    assert_eq!(&*tool.hint, "pwd; command -v luna || true; ls -a");
+    assert_eq!(tool.state, ToolState::Done);
+    assert_eq!(tool.verb, "Ran");
+    assert!(output_of(&snap, at).contains(".golangci.yml"));
+    // the first 15 lines are the preview, the rest follow as `more`.
+    let chunks: Vec<_> = snap
+        .rows
+        .range(at + 1..snap.rows.len())
+        .filter_map(|r| match &*r.body {
+            RowBody::Output(chunk) => Some(chunk.clone()),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    assert_eq!(
+        (chunks[0].first_line, chunks[0].lines, chunks[0].preview),
+        (1, 15, true)
     );
+    assert_eq!((chunks[1].first_line, chunks[1].more), (16, true));
 }
 
 #[test]
 fn an_approval_and_a_subagent_show_as_rows() {
     let snap = fold_at_once(&load("approval"));
-    assert_eq!(shape(&snap.rows), "TUXNAE");
-    let RowBody::Note { text } = &*row(&snap, 3).body else {
-        panic!("approval note");
-    };
-    assert_eq!(&**text, "approval: subagent approved");
-    let RowBody::Tool {
-        name,
-        state,
-        output,
-        ..
-    } = &*row(&snap, 2).body
-    else {
-        panic!("subagent call");
-    };
-    assert_eq!((&**name, *state), ("subagent", ToolState::Done));
-    assert!(
-        output
-            .as_deref()
-            .is_some_and(|o| o.contains("c3a1ab727d78"))
+    let approval = snap
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Approval(a) => Some(a),
+            _ => None,
+        })
+        .expect("approval row");
+    assert_eq!(
+        (&*approval.tool, approval.decision),
+        ("subagent", Decision::Approved)
     );
+    let at = snap
+        .rows
+        .iter()
+        .position(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .expect("subagent call");
+    let RowBody::Tool(tool) = &*row(&snap, at).body else {
+        panic!("tool");
+    };
+    assert_eq!((&*tool.name, tool.state), ("subagent", ToolState::Done));
+    assert!(output_of(&snap, at).contains("c3a1ab727d78"));
+    let RowBody::Child(child) = &*row(&snap, at + 1).body else {
+        panic!("a child row under the call");
+    };
+    assert!(child.key.starts_with("c3a1ab727d78"));
+    assert_eq!((&*child.machine, &*child.status), ("xps", "done"));
 
     let snap = fold_at_once(&load("subagent"));
-    assert_eq!(shape(&snap.rows), "TUXXAE");
-    let RowBody::Tool { name, summary, .. } = &*row(&snap, 3).body else {
-        panic!("subagent call");
-    };
-    assert_eq!(&**name, "subagent");
-    assert!(summary.contains("xps"), "{summary}");
+    let hint = snap
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Tool(t) if &*t.name == "subagent" => Some(t.hint.clone()),
+            _ => None,
+        })
+        .expect("subagent call");
+    assert!(hint.contains("xps"), "{hint}");
 }
 
 #[test]
@@ -176,7 +246,11 @@ fn same_content(a: &SessionSnap, b: &SessionSnap, name: &str) {
     assert_eq!(a.rows.len(), b.rows.len(), "{name}: row count");
     for (at, (x, y)) in a.rows.iter().zip(b.rows.iter()).enumerate() {
         // revs differ where a row was built in steps: that is their use.
-        assert_eq!((x.id, x.depth), (y.id, y.depth), "{name}: row {at}");
+        assert_eq!(
+            (x.id, x.depth, x.fold),
+            (y.id, y.depth, y.fold),
+            "{name}: row {at}"
+        );
         assert_eq!(x.body, y.body, "{name}: row {at} body");
     }
     assert_eq!(
@@ -221,7 +295,7 @@ fn consecutive_snapshots_differ_only_in_the_open_turn() {
             // change; nothing before it may.
             let open_from = (0..previous.rows.len())
                 .rev()
-                .find(|&at| matches!(&*row(&previous, at).body, RowBody::TurnStart { .. }))
+                .find(|&at| matches!(&*row(&previous, at).body, RowBody::Turn(_)))
                 .unwrap_or(0);
             let mut regions = Vec::new();
             next.rows
@@ -271,14 +345,15 @@ fn the_stream_tail_grows_and_the_recorded_message_takes_its_id() {
 
     folder.apply(vec![text_frame(0, "Hello")]);
     let first = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&first.rows), "TUS");
+    assert_eq!(shape(&first.rows), "TUA");
     let tail = row(&first, 2).clone();
     folder.apply(vec![text_frame(5, ", world")]);
     let grown = folder.snapshot(Duration::ZERO);
-    let RowBody::Stream { text } = &*row(&grown, 2).body else {
+    let RowBody::Text(block) = &*row(&grown, 2).body else {
         panic!("stream tail");
     };
-    assert_eq!(&**text, "Hello, world");
+    assert_eq!(&*block.text, "Hello, world");
+    assert!(block.live, "streamed text is live");
     assert_eq!(
         row(&grown, 2).id,
         tail.id,
@@ -307,10 +382,10 @@ fn the_stream_tail_grows_and_the_recorded_message_takes_its_id() {
         "the recorded message replaces the tail"
     );
     assert!(message.rev > row(&grown, 2).rev);
-    let RowBody::Assistant { text } = &*message.body else {
-        panic!("assistant");
+    let RowBody::Text(block) = &*message.body else {
+        panic!("answer");
     };
-    assert_eq!(&**text, "Hello, world!");
+    assert_eq!((&*block.text, block.live), ("Hello, world!", false));
 
     let mut regions = Vec::new();
     done.rows.diff(&grown.rows, Row::same, |c| regions.push(c));
@@ -319,7 +394,7 @@ fn the_stream_tail_grows_and_the_recorded_message_takes_its_id() {
 }
 
 #[test]
-fn a_tool_result_raises_only_its_own_row() {
+fn a_tool_result_raises_only_its_own_rows() {
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&opening()));
     folder.apply(vec![event(
@@ -329,37 +404,32 @@ fn a_tool_result_raises_only_its_own_row() {
     )]);
     let running = folder.snapshot(Duration::ZERO);
     assert_eq!(shape(&running.rows), "TUX");
-    let RowBody::Tool { state, output, .. } = &*row(&running, 2).body else {
+    let RowBody::Tool(tool) = &*row(&running, 2).body else {
         panic!("tool");
     };
-    assert_eq!((*state, output.is_none()), (ToolState::Running, true));
+    assert_eq!(tool.state, ToolState::Running);
+    assert_eq!(tool.verb, "Starting");
+    assert_eq!(row(&running, 2).fold, ev_live::Fold::None);
 
     folder.apply(vec![event(
         json!({"seq": 6, "time": "2026-10-18T22:21:58.000000+02:00",
         "type": "message", "message": {"role": "tool", "tool_call_id": "c1", "text": "a\nb"}}),
     )]);
     let done = folder.snapshot(Duration::ZERO);
+    assert_eq!(shape(&done.rows), "TUXo");
     let (before, after) = (row(&running, 2), row(&done, 2));
     assert_eq!(before.id, after.id, "a result does not change the id");
     assert_eq!(after.rev, before.rev + 1);
-    let RowBody::Tool {
-        name,
-        state,
-        output,
-        ..
-    } = &*after.body
-    else {
+    assert_eq!(after.fold, ev_live::Fold::Closed, "it has a result to show");
+    let RowBody::Tool(now) = &*after.body else {
         panic!("tool");
     };
-    assert_eq!((&**name, *state), ("shell", ToolState::Done));
-    assert_eq!(output.as_deref(), Some("a\nb"));
+    assert_eq!((&*now.name, now.state), ("shell", ToolState::Done));
+    assert_eq!(output_of(&done, 2), "a\nb");
     assert!(row(&running, 1).same(row(&done, 1)));
-    let RowBody::Tool { name: old_name, .. } = &*before.body else {
-        panic!("tool");
-    };
     assert!(
-        Arc::ptr_eq(name, old_name),
-        "the name is not allocated again"
+        Arc::ptr_eq(&now.name, &tool.name) && Arc::ptr_eq(&now.hint, &tool.hint),
+        "the name and the hint are not allocated again"
     );
 }
 
@@ -370,9 +440,14 @@ fn unchanged_rows_keep_their_text_allocation() {
     let first = folder.snapshot(Duration::ZERO);
     folder.apply(signals(&load("multiturn")[14..16]));
     let second = folder.snapshot(Duration::ZERO);
-    for at in 0..first.rows.len() - 1 {
-        assert!(row(&first, at).same(row(&second, at)), "row {at}");
-    }
+    // the events added rows to the open turn: only its last rows and
+    // the head of its group may have changed.
+    let mut changed = 0;
+    second.rows.diff(&first.rows, Row::same, |c| {
+        changed += c.old.len().max(c.new.len());
+    });
+    assert!(changed <= 4, "{changed} rows changed");
+    assert!(row(&first, 1).same(row(&second, 1)), "the prompt is kept");
 }
 
 #[test]
@@ -388,6 +463,6 @@ fn a_reset_starts_the_rows_over_once_the_replay_shows() {
     assert_eq!(held.status, ev_live::Status::Replaying);
     folder.apply(signals(&load("shell")));
     let replayed = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&replayed.rows), "TUXAXAE");
+    assert_eq!(shape(&replayed.rows), "TUXooAXooAAE");
     assert_eq!((replayed.seq, replayed.events), (10, 10));
 }

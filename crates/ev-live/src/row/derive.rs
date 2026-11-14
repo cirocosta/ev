@@ -2,30 +2,40 @@
 //!
 //! It is driven by what the fold touched (`Transcript::take_touched`),
 //! not by a guess about where the fold looked. [`EntryIndex`] keeps where
-//! each entry's rows are: a turn is its start row, one row per item, and
-//! its end row. A touched item rebuilds its own row in place; a new item
-//! appends; an untouched row is reused as it is, so `Tree::diff` between
-//! two snapshots reports only real changes and a publish costs what the
-//! events touched, whatever the length of the open turn.
+//! each entry's rows are: a turn is its head row, the rows of each item,
+//! and its end row. An item has any number of rows (its own, its detail
+//! rows, a group head in front of the first member of a group); the index
+//! keeps each item's row offset and count, and the groups' running
+//! totals. A touched item rebuilds only its own rows (and its group's
+//! head); an item that joins a group inserts its rows and updates the head
+//! without reading its siblings; an untouched row is reused as it is, so
+//! `Tree::diff` between two snapshots reports only real changes and a
+//! publish costs what the events touched, whatever the length of the open
+//! turn.
 //!
-//! Text is never compared, by address or by content: a touched row is
-//! rebuilt, an untouched one is not read. Every rebuilt row gets the next
-//! value of one per-follow counter as its `rev`, so a row id's revision
-//! only rises, across rebuilds and across a reset.
+//! Text is never compared to find what changed: a touched item is rebuilt,
+//! and a rebuilt row that equals the row it replaces is kept as it was
+//! (same revision, same `Arc`). Every changed row gets the next value of
+//! one per-follow counter as its `rev`, so a row id's revision only rises,
+//! across rebuilds and across a reset.
 //!
-//! Seam for the richer feed model: an item is one row today, so item `i`
-//! of an entry sits at `start + 1 + i`. A model with several rows per
-//! item keeps a range per item here instead; nothing outside this file
-//! reads the layout.
+//! What cannot be done in place (an item that changes how it takes part
+//! in a run, an item removed) derives the whole turn again, which keeps
+//! the rows that did not change. The streamed text, as rows after the
+//! last entry's rows, is kept in [`StreamState`].
 
 use std::hash::Hasher;
 use std::ops::Range;
-use std::sync::Arc;
 
-use ev_protocol::{Entry, Item, Note, Streamed, ToolCall, ToolCallItem, Touched, Transcript, Turn};
-use rustc_hash::FxHasher;
+use ev_protocol::{Entry, Item, Streamed, Touched, Transcript};
+use rustc_hash::{FxHashSet, FxHasher};
 
-use super::{Kind, Row, RowBody, RowId, ToolState, text_key};
+use super::entries;
+use super::items::model_id;
+use super::layout::{EntryKind, EntryRows, NONE, TurnRows, new_row};
+use super::model::{Fold, Row};
+use super::stream::StreamState;
+use super::{Kind, RowId};
 use crate::tree::Tree;
 
 /// Touches kept before duplicates are folded away.
@@ -34,58 +44,21 @@ const PENDING: usize = 4096;
 #[cfg(debug_assertions)]
 const UNIQUE_CHECK: usize = 20_000;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum EntryKind {
-    Setup,
-    Note,
-    Turn,
-}
-
-/// Where one entry's rows are.
-struct EntryRows {
-    /// The entry's first row.
-    start: usize,
-    kind: EntryKind,
-    /// What the entry's row ids mix in: the turn's id and its place.
-    key: u64,
-    /// Items derived.
-    items: usize,
-    /// Rows after the items: one when the turn's end row exists.
-    tail: usize,
-    /// The next call of the turn an assistant item will meet.
-    call: usize,
-}
-
-impl EntryRows {
-    /// The row of derived item `item`.
-    fn item_at(&self, item: usize) -> usize {
-        self.start + 1 + item
-    }
-
-    /// One past the entry's last row.
-    fn end(&self) -> usize {
-        self.start + 1 + self.items + self.tail
-    }
-}
-
 /// Where each entry's rows are, what the fold touched that is not yet
-/// derived, and the stream tail, so a fold that touched a few items
+/// derived, and the stream text, so a fold that touched a few items
 /// rewrites only their rows.
 #[derive(Default)]
 pub(crate) struct EntryIndex {
-    entries: Vec<EntryRows>,
+    pub(super) entries: Vec<EntryRows>,
     /// Touches of items and entries already derived, not yet applied.
-    pending: Vec<Touched>,
-    /// The row after the last entry's rows; the stream tail follows it.
-    rows_end: usize,
-    /// The tail row, when text streams.
-    stream: Option<Row>,
-    /// Whether the tree's row at `rows_end` is `stream`.
-    stream_live: bool,
+    pub(super) pending: Vec<Touched>,
+    /// The stream's rows follow the last entry's rows in the tree.
+    pub(super) attached: bool,
+    pub(super) stream: StreamState,
     /// The last `rev` handed out.
-    clock: u32,
+    pub(super) clock: u32,
     /// The transcript was replaced: derive everything again.
-    all: bool,
+    pub(super) all: bool,
 }
 
 impl EntryIndex {
@@ -106,7 +79,11 @@ impl EntryIndex {
                 continue;
             };
             let last = touch.entry + 1 == self.entries.len();
-            if last && touch.item.is_some_and(|item| item >= entry.items) {
+            if last
+                && touch
+                    .item
+                    .is_some_and(|item| item >= entry.turn.items.len())
+            {
                 continue;
             }
             self.pending.push(touch);
@@ -127,66 +104,19 @@ impl EntryIndex {
         };
     }
 
-    fn rev(&mut self) -> u32 {
-        self.clock = self.clock.wrapping_add(1);
-        self.clock
+    /// The streamed text was replaced, not extended.
+    pub(crate) fn stream_reset(&mut self) {
+        self.stream.reset();
+    }
+
+    /// One past the last entry's last row.
+    pub(super) fn rows_end(&self) -> usize {
+        self.entries.last().map_or(0, |e| e.start + e.len)
     }
 }
 
-fn tool_state(item: &ToolCallItem) -> ToolState {
-    match &item.result {
-        None => ToolState::Running,
-        Some(r) if r.failed || r.interrupted || r.skipped => ToolState::Failed,
-        Some(_) => ToolState::Done,
-    }
-}
-
-/// A one-line summary of a call: its command, path, or the like, else
-/// its arguments.
-fn tool_summary(call: &ToolCall) -> String {
-    const KEYS: [&str; 6] = ["command", "path", "pattern", "query", "url", "description"];
-    let text = call
-        .arguments
-        .as_object()
-        .and_then(|args| KEYS.iter().find_map(|key| args.get(*key)?.as_str()))
-        .map_or_else(|| call.arguments.to_string(), str::to_owned);
-    let line = text.lines().next().unwrap_or_default();
-    let end = line
-        .char_indices()
-        .nth(160)
-        .map_or(line.len(), |(at, _)| at);
-    line[..end].to_owned()
-}
-
-fn note_text(note: &Note) -> String {
-    match note {
-        Note::ModeTransition { transition, .. } => format!("mode: {transition:?}"),
-        Note::PeerMail {
-            delivered: true, ..
-        } => "peer mail (delivered)".into(),
-        Note::PeerMail { .. } | Note::PeerMailHistory { .. } => "peer mail".into(),
-        Note::ForkCreated { .. } => "fork created".into(),
-        Note::ForkOrigin { .. } => "forked from another session".into(),
-        Note::DiagramRepair(_) => "diagram repair".into(),
-        Note::FileEdit { .. } => "file edit".into(),
-        Note::Discard { reason, .. } => format!("discarded: {reason}"),
-        Note::CompactRequested { .. } => "compaction requested".into(),
-        Note::Compact { .. } => "compacted".into(),
-        Note::Close { .. } => "closed".into(),
-        Note::Voice { .. } => "voice".into(),
-        Note::Error(error) => error.to_string(),
-    }
-}
-
-/// Mixes a second key into a first, so ids keyed by a name that is
-/// unique only within a turn (a segment, a call, an approval) differ
-/// between turns.
-fn mix(turn: u64, name: u64) -> u64 {
-    turn.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23) ^ name
-}
-
-/// The key of a turn's rows: its id and its place, so two turns with
-/// the same (or no) id still differ.
+/// The key of a turn's rows: its id and its place, so two turns with the
+/// same (or no) id still differ.
 fn turn_key(turn_id: &str, entry: usize) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(turn_id.as_bytes());
@@ -194,201 +124,7 @@ fn turn_key(turn_id: &str, entry: usize) -> u64 {
     hasher.finish()
 }
 
-/// The id of the assistant message that is the `call`th of its turn, and
-/// of the stream tail before it.
-fn model_id(turn_key: u64, call: usize) -> RowId {
-    RowId::of(
-        Kind::Model,
-        turn_key ^ (call as u64).wrapping_mul(0xff51_afd7_ed55_8ccd),
-    )
-}
-
-/// The call of `turn` whose first item is `at`; past the calls when none.
-fn call_of(turn: &Turn, at: usize) -> usize {
-    turn.calls
-        .iter()
-        .position(|call| call.item == Some(at))
-        .unwrap_or(turn.calls.len())
-}
-
-/// What a row will hold, and its id and depth.
-struct Built {
-    id: RowId,
-    depth: u8,
-    body: RowBody,
-}
-
-impl Built {
-    fn new(id: RowId, depth: u8, body: RowBody) -> Self {
-        Self { id, depth, body }
-    }
-}
-
-/// The call an assistant item at `at` belongs to. With `cursor`, the
-/// caller walks the items in order and the search resumes where it
-/// stopped; without, the call is found from the start.
-fn next_call(turn: &Turn, at: usize, cursor: Option<&mut usize>) -> usize {
-    let Some(cursor) = cursor else {
-        return call_of(turn, at);
-    };
-    while *cursor < turn.calls.len() && turn.calls[*cursor].item != Some(at) {
-        *cursor += 1;
-    }
-    let found = *cursor;
-    *cursor += 1;
-    found
-}
-
-/// A call's row body. Its name and summary never change, so a rebuild
-/// reuses the previous ones.
-fn tool_body(tool: &ToolCallItem, previous: Option<&RowBody>) -> RowBody {
-    let (name, summary) = match previous {
-        Some(RowBody::Tool { name, summary, .. }) => (Arc::clone(name), Arc::clone(summary)),
-        _ => (
-            tool.call.name.as_str().into(),
-            tool_summary(&tool.call).into(),
-        ),
-    };
-    RowBody::Tool {
-        name,
-        summary,
-        state: tool_state(tool),
-        output: tool.result.as_ref().map(|r| r.text.as_str().into()),
-    }
-}
-
-/// The row of item `at` of `turn`. `call` is the next call to meet, kept
-/// by the caller across items; `None` for a rebuild of one item, which
-/// finds its call. `previous` is the row's old body: a call's name and
-/// summary never change, so they are reused.
-fn build_item(
-    key: u64,
-    turn: &Turn,
-    at: usize,
-    call: Option<&mut usize>,
-    previous: Option<&RowBody>,
-) -> Built {
-    let position = mix(key, at as u64 + 1);
-    match &turn.items[at] {
-        Item::User { seq, text, .. } => Built::new(
-            RowId::of(Kind::User, *seq),
-            1,
-            RowBody::User {
-                text: text.as_str().into(),
-            },
-        ),
-        Item::Assistant { text, .. } => Built::new(
-            model_id(key, next_call(turn, at, call)),
-            1,
-            RowBody::Assistant {
-                text: text.as_str().into(),
-            },
-        ),
-        Item::Thinking { segment, text, .. } => Built::new(
-            RowId::of(Kind::Thinking, mix(key, text_key(segment))),
-            1,
-            RowBody::Thinking {
-                text: text.as_str().into(),
-            },
-        ),
-        Item::Tool(tool) => Built::new(
-            RowId::of(Kind::Tool, mix(key, text_key(&tool.call.id))),
-            1,
-            tool_body(tool, previous),
-        ),
-        Item::Approval {
-            approval, decision, ..
-        } => {
-            let state = match decision {
-                None => "pending",
-                Some(d) if d.approved => "approved",
-                Some(_) => "denied",
-            };
-            Built::new(
-                RowId::of(Kind::Approval, mix(key, text_key(&approval.id))),
-                1,
-                RowBody::Note {
-                    text: format!("approval: {} {state}", approval.tool).into(),
-                },
-            )
-        }
-        Item::Question {
-            question, answer, ..
-        } => {
-            let state = if answer.is_some() {
-                "answered"
-            } else {
-                "waiting"
-            };
-            Built::new(
-                RowId::of(Kind::Question, mix(key, text_key(&question.id))),
-                1,
-                RowBody::Note {
-                    text: format!("question: {state}").into(),
-                },
-            )
-        }
-        Item::Memory { .. } => Built::new(
-            RowId::of(Kind::Note, position),
-            1,
-            RowBody::Note {
-                text: "memory recalled".into(),
-            },
-        ),
-        Item::Note(note) => Built::new(
-            RowId::of(Kind::Note, position),
-            1,
-            RowBody::Note {
-                text: note_text(note).into(),
-            },
-        ),
-    }
-}
-
-/// The start row of a turn.
-fn build_start(transcript: &Transcript, entry: usize, key: u64) -> Built {
-    let number = u32::try_from(transcript.turn_number(entry)).unwrap_or(u32::MAX);
-    Built::new(
-        RowId::of(Kind::TurnStart, key),
-        0,
-        RowBody::TurnStart { turn: number },
-    )
-}
-
-/// The end row of a turn that ended.
-fn build_end(turn: &Turn, key: u64) -> Option<Built> {
-    let (_, end) = turn.end.as_ref()?;
-    Some(Built::new(
-        RowId::of(Kind::TurnEnd, key),
-        0,
-        RowBody::TurnEnd {
-            status: end.status.as_str().into(),
-        },
-    ))
-}
-
-/// The row of an entry that is not a turn.
-fn build_plain(entry: &Entry, at: usize) -> Option<Built> {
-    match entry {
-        Entry::Setup(setup) => Some(Built::new(
-            RowId::of(Kind::Setup, at as u64),
-            0,
-            RowBody::Setup {
-                cwd: setup.path.as_str().into(),
-            },
-        )),
-        Entry::Note(note) => Some(Built::new(
-            RowId::of(Kind::Note, at as u64),
-            0,
-            RowBody::Note {
-                text: note_text(note).into(),
-            },
-        )),
-        Entry::Turn(_) => None,
-    }
-}
-
-/// The id of the stream tail: that of the assistant message that will
+/// The id of the stream text: that of the assistant message that will
 /// replace it. With no open turn it is keyed by the entry count.
 fn stream_id(transcript: &Transcript, index: &EntryIndex) -> RowId {
     match (transcript.entries.last(), index.entries.last()) {
@@ -399,226 +135,186 @@ fn stream_id(transcript: &Transcript, index: &EntryIndex) -> RowId {
     }
 }
 
-struct Deriver<'a> {
-    transcript: &'a Transcript,
-    rows: &'a mut Tree<Row>,
-    index: &'a mut EntryIndex,
+pub(super) struct Deriver<'a> {
+    pub(super) transcript: &'a Transcript,
+    pub(super) rows: &'a mut Tree<Row>,
+    pub(super) index: &'a mut EntryIndex,
 }
 
 impl Deriver<'_> {
-    fn row(&mut self, built: Built) -> Row {
-        Row {
-            id: built.id,
-            rev: self.index.rev(),
-            depth: built.depth,
-            body: Arc::new(built.body),
+    pub(super) fn detach(&mut self) {
+        if self.index.attached {
+            let end = self.index.rows_end();
+            self.rows.truncate(end);
+            self.index.attached = false;
         }
-    }
-
-    /// Puts a row after the last entry's rows. It takes the stream tail's
-    /// slot when there is one; the tail is written again at the end.
-    fn append(&mut self, row: Row) {
-        let at = self.index.rows_end;
-        if at < self.rows.len() {
-            self.rows.set(at, row);
-            self.index.stream_live = false;
-        } else {
-            self.rows.push(row);
-        }
-        self.index.rows_end += 1;
     }
 
     /// Replaces rows `range`, which belong to `entry`, with `new`, and
-    /// moves the later entries. The caller updates the entry's counts.
-    fn splice(&mut self, entry: usize, range: Range<usize>, new: Vec<Row>) {
+    /// moves the later entries. An equal row stays as it is.
+    pub(super) fn replace(&mut self, entry: usize, range: Range<usize>, new: Vec<Row>) {
+        self.detach();
         if new.len() == range.len() {
             for (at, row) in range.zip(new) {
+                if self.rows.get(at).is_some_and(|old| old.same(&row)) {
+                    continue;
+                }
                 self.rows.set(at, row);
             }
             return;
         }
         let delta = new.len().cast_signed() - range.len().cast_signed();
-        if range.is_empty() && range.start == self.index.rows_end {
-            for row in new {
-                self.append(row);
-            }
-            return;
-        }
         self.rows.splice(range, new);
-        self.index.rows_end = self.index.rows_end.saturating_add_signed(delta);
+        let rows = &mut self.index.entries[entry];
+        rows.len = rows.len.saturating_add_signed(delta);
         for later in &mut self.index.entries[entry + 1..] {
             later.start = later.start.saturating_add_signed(delta);
         }
     }
 
+    pub(super) fn rows_of(&self, range: Range<usize>) -> Vec<Row> {
+        self.rows.range(range).cloned().collect()
+    }
+
     /// Derives entry `at`, which has no rows yet, after the last entry.
     fn derive_entry(&mut self, at: usize) {
         let transcript = self.transcript;
-        let start = self.index.rows_end;
-        let mut rows = EntryRows {
+        let start = self.index.rows_end();
+        let mut entry = EntryRows {
             start,
+            len: 0,
             kind: EntryKind::Note,
             key: 0,
-            items: 0,
-            tail: 0,
-            call: 0,
+            turn: TurnRows::default(),
         };
+        let mut rows = Vec::new();
         match &transcript.entries[at] {
             Entry::Turn(turn) => {
-                rows.kind = EntryKind::Turn;
-                rows.key = turn_key(&turn.id, at);
-                let built = build_start(transcript, at, rows.key);
-                let row = self.row(built);
-                self.append(row);
-                for item in 0..turn.items.len() {
-                    let built = build_item(rows.key, turn, item, Some(&mut rows.call), None);
-                    let row = self.row(built);
-                    self.append(row);
-                }
-                rows.items = turn.items.len();
-                if let Some(built) = build_end(turn, rows.key) {
-                    let row = self.row(built);
-                    self.append(row);
-                    rows.tail = 1;
-                }
+                entry.kind = EntryKind::Turn;
+                entry.key = turn_key(&turn.id, at);
+                let (new, st) = self.layout_turn(at, entry.key, turn, None);
+                rows = new;
+                entry.turn = st;
             }
-            entry => {
-                rows.kind = if matches!(entry, Entry::Setup(_)) {
+            other => {
+                entry.kind = if matches!(other, Entry::Setup(_)) {
                     EntryKind::Setup
                 } else {
                     EntryKind::Note
                 };
-                if let Some(built) = build_plain(entry, at) {
-                    let row = self.row(built);
-                    self.append(row);
+                if let Some(body) = entries::plain_entry(other, &transcript.state.session.cwd) {
+                    let kind = if entry.kind == EntryKind::Setup {
+                        Kind::Setup
+                    } else {
+                        Kind::Note
+                    };
+                    let id = RowId::of(kind, at as u64);
+                    rows.push(new_row(&mut self.index.clock, id, 0, Fold::None, body));
                 }
             }
         }
+        entry.len = rows.len();
+        self.detach();
+        for row in rows {
+            self.rows.push(row);
+        }
         if at < self.index.entries.len() {
-            self.index.entries[at] = rows;
+            self.index.entries[at] = entry;
         } else {
-            self.index.entries.push(rows);
+            self.index.entries.push(entry);
         }
     }
 
-    /// Drops the rows of entries the transcript no longer has.
+    /// The rows of a whole turn and where they are. `old` holds the rows
+    /// and layout the turn had, whose equal rows are kept.
     fn truncate_entries(&mut self) {
         let have = self.transcript.entries.len();
         if have < self.index.entries.len() {
             let cut = self.index.entries[have].start;
+            self.detach();
             self.rows.truncate(cut);
             self.index.entries.truncate(have);
-            self.index.rows_end = cut;
-            self.index.stream_live = false;
         }
     }
 
-    /// Brings the rows of turn `entry`'s items to the transcript's count:
-    /// derives the new ones and drops the removed ones.
-    fn sync_items(&mut self, entry: usize) {
-        let transcript = self.transcript;
-        let Some(Entry::Turn(turn)) = transcript.entries.get(entry) else {
-            return;
-        };
-        let rows = &self.index.entries[entry];
-        if rows.kind != EntryKind::Turn || rows.items == turn.items.len() {
-            return;
-        }
-        let (key, have, mut call) = (rows.key, rows.items, rows.call);
-        let at = rows.item_at(have);
-        let now = turn.items.len();
-        if now > have {
-            let mut new = Vec::with_capacity(now - have);
-            for item in have..now {
-                let built = build_item(key, turn, item, Some(&mut call), None);
-                new.push(self.row(built));
-            }
-            self.splice(entry, at..at, new);
-        } else {
-            let from = self.index.entries[entry].item_at(now);
-            self.splice(entry, from..at, Vec::new());
-        }
-        let rows = &mut self.index.entries[entry];
-        rows.items = now;
-        rows.call = call;
-    }
-
-    /// Rebuilds item `item` of turn `entry` in place.
-    fn rebuild_item(&mut self, entry: usize, item: usize) {
-        let transcript = self.transcript;
-        let Some(Entry::Turn(turn)) = transcript.entries.get(entry) else {
-            return;
-        };
-        let rows = &self.index.entries[entry];
-        if rows.kind != EntryKind::Turn || item >= rows.items.min(turn.items.len()) {
-            return;
-        }
-        let at = rows.item_at(item);
-        let key = rows.key;
-        let previous = self.rows.get(at).map(|row| Arc::clone(&row.body));
-        let built = build_item(key, turn, item, None, previous.as_deref());
-        let row = self.row(built);
-        self.rows.set(at, row);
-    }
-
-    /// Rebuilds what an entry-level touch names: a turn's end row, or the
-    /// whole of a setup or a note.
+    /// Takes the offsets of the items after `item` by `delta` rows.
     fn refresh_entry(&mut self, entry: usize) {
         let transcript = self.transcript;
         let Some(current) = transcript.entries.get(entry) else {
             return;
         };
-        let rows = &self.index.entries[entry];
+        let kind = self.index.entries[entry].kind;
         let same_kind = matches!(
-            (current, rows.kind),
+            (current, kind),
             (Entry::Turn(_), EntryKind::Turn)
                 | (Entry::Setup(_), EntryKind::Setup)
                 | (Entry::Note(_), EntryKind::Note)
         );
-        let Entry::Turn(turn) = current else {
-            if same_kind {
-                if let Some(built) = build_plain(current, entry) {
-                    let (at, row) = (rows.start, self.row(built));
-                    self.rows.set(at, row);
-                }
-            } else {
-                self.replace_entry(entry);
-            }
-            return;
-        };
         if !same_kind {
             self.replace_entry(entry);
             return;
         }
-        // the start row holds the turn's number, which never changes.
-        let (key, tail, end) = (rows.key, rows.tail, rows.end());
-        match (build_end(turn, key), tail) {
-            (Some(built), 1) => {
-                let row = self.row(built);
+        let Entry::Turn(turn) = current else {
+            let cwd = &transcript.state.session.cwd;
+            if let Some(body) = entries::plain_entry(current, cwd) {
+                let at = self.index.entries[entry].start;
+                if self.rows.get(at).is_some_and(|old| *old.body == body) {
+                    return;
+                }
+                let id = RowId::of(
+                    if kind == EntryKind::Setup {
+                        Kind::Setup
+                    } else {
+                        Kind::Note
+                    },
+                    entry as u64,
+                );
+                let row = new_row(&mut self.index.clock, id, 0, Fold::None, body);
+                self.detach();
+                self.rows.set(at, row);
+            }
+            return;
+        };
+        self.sync_items(entry);
+        if self.index.entries[entry].turn.items.len() != turn.items.len() {
+            return;
+        }
+        self.refresh_turn_head(entry, turn);
+        let rows = &self.index.entries[entry];
+        let (key, tail, end) = (rows.key, rows.turn.tail, rows.start + rows.len);
+        let id = RowId::of(Kind::TurnEnd, key);
+        match (entries::turn_end(turn), tail) {
+            (Some(body), 1) => {
+                if self.rows.get(end - 1).is_some_and(|old| *old.body == body) {
+                    return;
+                }
+                let row = new_row(&mut self.index.clock, id, 1, Fold::None, body);
+                self.detach();
                 self.rows.set(end - 1, row);
             }
-            (Some(built), _) => {
-                let row = self.row(built);
-                self.splice(entry, end..end, vec![row]);
-                self.index.entries[entry].tail = 1;
+            (Some(body), _) => {
+                let row = new_row(&mut self.index.clock, id, 1, Fold::None, body);
+                self.index.entries[entry].turn.tail = 1;
+                self.replace(entry, end..end, vec![row]);
+                self.turn_ended(entry, turn);
             }
             (None, 1) => {
-                self.splice(entry, end - 1..end, Vec::new());
-                self.index.entries[entry].tail = 0;
+                self.index.entries[entry].turn.tail = 0;
+                self.replace(entry, end - 1..end, Vec::new());
             }
             (None, _) => {}
         }
     }
 
+    /// The turn just ended: its last run has moved on, and its plan
+    /// folds.
     /// Derives entry `entry` again from scratch, in place of its old rows
     /// (the entry at this index is of another kind than the one derived).
     fn replace_entry(&mut self, entry: usize) {
-        // everything after it is derived again too: its rows moved.
         let from = self.index.entries[entry].start;
+        self.detach();
         self.rows.truncate(from);
         self.index.entries.truncate(entry);
-        self.index.rows_end = from;
-        self.index.stream_live = false;
         for at in entry..self.transcript.entries.len() {
             self.derive_entry(at);
         }
@@ -639,6 +335,18 @@ impl Deriver<'_> {
                 Some(item) => {
                     self.sync_items(touch.entry);
                     self.rebuild_item(touch.entry, item);
+                    // a later plan call updates the plan in place.
+                    let plan_call = matches!(
+                        self.transcript.entries.get(touch.entry),
+                        Some(Entry::Turn(turn))
+                            if matches!(turn.items.get(item), Some(Item::Tool(t)) if t.is_plan())
+                    );
+                    if plan_call {
+                        let plan = self.index.entries[touch.entry].turn.plan;
+                        if plan != NONE && plan as usize != item {
+                            self.rebuild_item(touch.entry, plan as usize);
+                        }
+                    }
                 }
             }
         }
@@ -658,40 +366,50 @@ impl Deriver<'_> {
         }
     }
 
-    /// Writes the stream tail after the last entry's rows, or removes it.
+    /// Writes the stream's rows after the last entry's rows, or removes
+    /// them.
     fn finish_stream(&mut self, streamed: &Streamed, dirty: bool) {
-        let end = self.index.rows_end;
         if streamed.text.is_empty() {
-            self.index.stream = None;
-            self.index.stream_live = false;
-            if self.rows.len() > end {
-                self.rows.truncate(end);
-            }
+            self.index.stream.clear();
+            self.detach();
             return;
         }
         let id = stream_id(self.transcript, self.index);
-        let current = self.index.stream.as_ref().filter(|row| row.id == id);
-        if self.index.stream_live && !dirty && current.is_some() {
+        if self.index.attached && !dirty && self.index.stream.id() == Some(id) {
             return;
         }
-        let built = Built::new(
-            id,
-            1,
-            RowBody::Stream {
-                text: streamed.text.as_str().into(),
-            },
+        let open = matches!(
+            self.transcript.entries.last(),
+            Some(Entry::Turn(turn)) if turn.end.is_none()
         );
-        let row = self.row(built);
-        if self.rows.len() > end {
-            self.rows.set(end, row.clone());
-            if self.rows.len() > end + 1 {
-                self.rows.truncate(end + 1);
+        let clock = &mut self.index.clock;
+        let (first, old_len) =
+            self.index
+                .stream
+                .update(id, u8::from(open), &streamed.text, &mut || {
+                    *clock = clock.wrapping_add(1);
+                    *clock
+                });
+        let end = self.index.rows_end();
+        let new_len = self.index.stream.rows().len();
+        if self.index.attached {
+            for at in first..new_len {
+                let row = self.index.stream.rows()[at].clone();
+                if at < old_len {
+                    self.rows.set(end + at, row);
+                } else {
+                    self.rows.push(row);
+                }
+            }
+            if new_len < old_len {
+                self.rows.truncate(end + new_len);
             }
         } else {
-            self.rows.push(row.clone());
+            for row in self.index.stream.rows() {
+                self.rows.push(row.clone());
+            }
         }
-        self.index.stream = Some(row);
-        self.index.stream_live = true;
+        self.index.attached = true;
     }
 }
 
@@ -732,6 +450,6 @@ pub(crate) fn derive(
 /// The first id that two rows of `rows` share, if any. Ids are unique
 /// within a session.
 pub fn duplicate_id(rows: &Tree<Row>) -> Option<RowId> {
-    let mut seen = rustc_hash::FxHashSet::default();
+    let mut seen = FxHashSet::default();
     rows.iter().map(|row| row.id).find(|id| !seen.insert(*id))
 }
