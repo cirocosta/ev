@@ -307,3 +307,43 @@ fn dragging_the_tab_aside_splits_the_column(cx: &mut TestAppContext) {
     let pane = cx.debug_bounds("session-changes").unwrap();
     assert!(feed.right() <= pane.left(), "both show side by side");
 }
+
+#[ev_gui::test]
+fn a_restored_tab_out_of_focus_leaves_the_keys_alone(cx: &mut TestAppContext) {
+    let mut workbench = Workbench::default();
+    workbench.focus(&key());
+    workbench.open_changes(&key());
+    workbench.beside(changes());
+    workbench.focus(&key());
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root.restore_record(
+            crate::workbench_store::Restored {
+                state: Snapshot {
+                    workbench,
+                    surfaces: Vec::new(),
+                },
+                drafts: std::collections::BTreeMap::new(),
+            },
+            cx,
+        );
+        root
+    });
+    cx.run_until_parked();
+    cx.redraw();
+    cx.redraw();
+    assert!(
+        cx.debug_bounds("session-changes").is_some(),
+        "the tab draws beside the conversation"
+    );
+    let view = session(&root, cx);
+    let stolen = cx.update(|window, cx| {
+        let tab = view.read(cx).changes_tab().unwrap().clone();
+        tab.read(cx).focus.is_focused(window)
+    });
+    assert!(!stolen, "drawing a restored tab does not take the keys");
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.workbench.focused, Some(Surface::Session(key())));
+    });
+}
