@@ -1195,7 +1195,7 @@ impl Session {
         Ok(())
     }
     /// Runs one call that cannot share a read group, after its approval.
-    fn serial_call(
+    pub(crate) fn serial_call(
         self: &Arc<Self>,
         tools: &Arc<ev_tools::ToolSet>,
         call: &ToolCall,
