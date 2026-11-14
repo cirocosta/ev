@@ -10,6 +10,13 @@ pub const MAX_INPUT: usize = 64 << 10;
 /// A frame repeats most of the one before it, so the shared stream is what
 /// makes the frames of a slow link small.
 pub const DEFLATE_HEADER: &str = "x-ev-terminal-deflate";
+/// The query parameter by which a viewer names its [`Appearance`] when it
+/// creates or attaches to a terminal. An older server ignores it.
+pub const APPEARANCE_QUERY: &str = "appearance";
+/// The attachment response header by which a server says it takes
+/// [`Input::Appearance`]. A viewer sends that input only when it is present,
+/// since an older server refuses a command it cannot decode.
+pub const APPEARANCE_HEADER: &str = "x-ev-terminal-appearance";
 pub const MAX_ROWS: usize = 5000;
 pub const MAX_COLS: u16 = 500;
 pub const MAX_LINES: u16 = 200;
@@ -38,6 +45,31 @@ impl Size {
             && usize::from(self.cols) * usize::from(self.rows) <= MAX_CELLS
             && self.cell_width <= 512
             && self.cell_height <= 512
+    }
+}
+/// The default colors a terminal shows: the controlling viewer's light or
+/// dark appearance. A viewer that names none gets dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+}
+impl Appearance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+    /// The appearance `value` names; dark for any other value, so a newer
+    /// viewer's appearance never costs it the terminal.
+    pub fn parse(value: &str) -> Self {
+        if value == "light" {
+            Self::Light
+        } else {
+            Self::Dark
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +102,9 @@ pub enum Input {
     /// The viewer has taken the state of this revision. The owner paces
     /// what it sends by these reports, not by what a socket buffer accepts.
     Seen(u64),
+    /// The controller's appearance changed. Sent only to a server that
+    /// answered the attachment with [`APPEARANCE_HEADER`].
+    Appearance(Appearance),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
@@ -310,6 +345,13 @@ impl Command {
                 w.byte(5);
                 w.long(*revision);
             }
+            Input::Appearance(appearance) => {
+                w.byte(6);
+                w.byte(match appearance {
+                    Appearance::Dark => 0,
+                    Appearance::Light => 1,
+                });
+            }
         }
         let bytes = w.finish()?;
         // enforce the same domain limits on locally produced messages.
@@ -342,6 +384,11 @@ impl Command {
             3 => Input::Resize(r.size()?),
             4 => Input::Resync,
             5 => Input::Seen(r.long()?),
+            6 => Input::Appearance(match r.byte()? {
+                0 => Appearance::Dark,
+                1 => Appearance::Light,
+                _ => return Err(Invalid),
+            }),
             _ => return Err(Invalid),
         };
         r.end()?;
@@ -590,6 +637,8 @@ mod tests {
             Input::Paste("a\n日\x1b".into()),
             Input::Resync,
             Input::Seen(u64::MAX),
+            Input::Appearance(Appearance::Dark),
+            Input::Appearance(Appearance::Light),
         ] {
             let c = Command {
                 attachment: 3,
@@ -607,6 +656,24 @@ mod tests {
             input: Input::Text("x".repeat(MAX_INPUT + 1)),
         };
         assert!(c.encode().is_err());
+    }
+    #[test]
+    fn appearance_names_round_trip_and_anything_else_is_dark() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            assert_eq!(Appearance::parse(appearance.as_str()), appearance);
+        }
+        for other in ["", "Light", "high-contrast"] {
+            assert_eq!(Appearance::parse(other), Appearance::Dark);
+        }
+        let mut bytes = Command {
+            attachment: 1,
+            sequence: 1,
+            input: Input::Appearance(Appearance::Light),
+        }
+        .encode()
+        .unwrap();
+        *bytes.last_mut().unwrap() = 2;
+        assert!(Command::decode(&bytes).is_err());
     }
     #[test]
     fn hostile_lengths_never_allocate_from_claimed_length() {
