@@ -1222,6 +1222,7 @@ impl Manager {
                 .then(|| ev_protocol::timing::SessionTiming {
                     id: id.clone(),
                     turn,
+                    worst_sync_ns: Some(session.worst_sync.load(Ordering::Relaxed)),
                     fanout,
                     subscribers,
                 })
@@ -1360,6 +1361,8 @@ pub struct Session {
     changed: Condvar,
     /// The turn thread's time by regime, readable without `inner`.
     timing: Arc<timing::Slots>,
+    /// The journal's longest sync of written records, in nanoseconds.
+    worst_sync: Arc<std::sync::atomic::AtomicU64>,
     /// Subscriber counts, readable without `inner`.
     fanout: Arc<timing::Fanout>,
     /// Keeps them in the process total; each subscription holds it too.
@@ -1563,6 +1566,7 @@ impl Session {
         environment: Arc<Environment>,
     ) -> Arc<Self> {
         let fanout = Arc::new(timing::Fanout::default());
+        let worst_sync = journal.worst_sync();
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             inner: Mutex::new(Inner {
@@ -1595,6 +1599,7 @@ impl Session {
             }),
             changed: Condvar::new(),
             timing: Arc::default(),
+            worst_sync,
             fanout: fanout.clone(),
             counted: Arc::new(timing::Counted::new(fanout)),
             subscribed: Mutex::default(),

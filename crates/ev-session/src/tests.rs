@@ -469,6 +469,12 @@ fn a_turn_charges_its_regimes() {
     assert_eq!(turn.human_ns, 0);
     let sum = turn.other_ns + turn.model_ns + turn.tools_ns + turn.journal_ns + turn.lock_ns;
     assert!(u128::from(sum) <= wall.as_nanos(), "{sum} ns > {wall:?}");
+    // the session synced its records, and its worst sync is one the
+    // histogram counted.
+    let worst = row.worst_sync_ns.unwrap();
+    let sync = &timing.journal_sync;
+    let bucket = sync.upper_ns.partition_point(|&upper| upper <= worst);
+    assert!(worst > 0 && sync.counts[bucket] > 0, "{worst} ns");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
