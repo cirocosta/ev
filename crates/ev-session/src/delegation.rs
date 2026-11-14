@@ -213,8 +213,9 @@ impl Session {
     }
     /// Stop the owned `child`. Unless `now`, a child in a turn is first
     /// asked to end it with a report, and the stop holds the turn for
-    /// that: until `STOP_GRACE` passes on `clock`, or `cancel` is set.
-    /// Then, as with no turn to ask, the child is interrupted.
+    /// that: until `STOP_GRACE` from the start of the call passes on
+    /// `clock`, or `cancel` is set. Then, as with no turn to ask, the child
+    /// is interrupted.
     pub(crate) fn stop_child(
         self: &Arc<Self>,
         child: &str,
@@ -222,6 +223,9 @@ impl Session {
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
     ) -> Result<ev_tools::ToolResult> {
+        // read before the request is sent: whoever sees the request knows
+        // the grace has begun.
+        let until = clock() + STOP_GRACE;
         let (place, machine, finished, recorded) = {
             let mut owner = lock(&self.inner);
             let delegations = &owner.state.view.delegations;
@@ -268,7 +272,7 @@ impl Session {
             self.ask_to_stop(&machine, child, cancel)
         };
         let reported = match asked {
-            Ok(true) => self.stopped_status(place, cancel, clock),
+            Ok(true) => self.stopped_status(place, cancel, clock, until),
             Ok(false) => return interrupted("stop requested"),
             // refused, as by a server that cannot take the request or for
             // a child another client controls.
@@ -333,16 +337,16 @@ impl Session {
             .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))
     }
     /// Wait for the child at `place` among the delegations, asked to stop,
-    /// to finish: its status then. `None` when `STOP_GRACE` passes on
-    /// `clock` first, or `cancel` is set. Each record wakes the wait, and
-    /// it reads the state again.
+    /// to finish: its status then. `None` when `clock` reaches `until`
+    /// first, or `cancel` is set. Each record wakes the wait, and it reads
+    /// the state again.
     fn stopped_status(
         &self,
         place: usize,
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
+        until: Instant,
     ) -> Option<String> {
-        let until = clock() + STOP_GRACE;
         let mut owner = lock(&self.inner);
         loop {
             let delegation = owner.state.view.delegations.get(place)?;
