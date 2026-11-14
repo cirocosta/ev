@@ -1730,6 +1730,10 @@ pub struct DelegationChange {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    /// The items the child must answer, which its delivery checks the
+    /// report for; absent from a start that names none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
 }
 
 /// The ordered fold of one child launch and its result.
@@ -1747,6 +1751,9 @@ pub struct DelegationState {
     pub text: String,
     pub paused: bool,
     pub delivered: bool,
+    /// The items the child must answer; see [`DelegationChange::owns`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
 }
 // the statuses of a delegation before its child ends, which then takes
 // the status of a turn: TURN_DONE, TURN_FAILED, or TURN_INTERRUPTED.
@@ -1766,6 +1773,9 @@ pub const DELEGATION_REPORT_BOUND: usize = 8 << 10;
 const DELEGATION_REPORT_TAIL: usize = 1 << 10;
 /// What follows the status of a paused delegation in its call's result.
 const DELEGATION_PAUSED: &str = " (paused)";
+/// What starts the line that ends the model's copy of a report that does
+/// not mention every item its child owns.
+const DELEGATION_UNMENTIONED: &str = "\n\n[owned items the report does not mention: ";
 
 impl DelegationState {
     pub fn terminal(&self) -> bool {
@@ -1838,6 +1848,34 @@ impl DelegationState {
             self.child,
             head.len()
         );
+        Some(text)
+    }
+
+    /// What the model reads in place of [`DelegationState::result_text`]:
+    /// the clipped copy of a long report, then a line that names each
+    /// owned item the stored report does not mention. `None` when the
+    /// model reads the delivery as the journal holds it.
+    ///
+    /// The check is no parse: an item counts as mentioned when its exact
+    /// text occurs anywhere in the report. The child is told to begin
+    /// with a line per item that repeats it, so a missing item is one the
+    /// child did not acknowledge; a mention proves no answer.
+    pub fn model_result_text(&self) -> Option<String> {
+        let mut unmentioned = self
+            .owns
+            .iter()
+            .filter(|item| !self.text.contains(item.as_str()));
+        let Some(first) = unmentioned.next() else {
+            return self.clipped_result_text();
+        };
+        let mut text = self
+            .clipped_result_text()
+            .unwrap_or_else(|| self.result_text());
+        let _ = write!(text, "{DELEGATION_UNMENTIONED}\"{first}\"");
+        for item in unmentioned {
+            let _ = write!(text, ", \"{item}\"");
+        }
+        text.push(']');
         Some(text)
     }
 

@@ -375,3 +375,25 @@ fn a_stop_marker_folds_as_the_same_update_without_it() {
     assert_eq!(marked.state.delegations, plain.state.delegations);
     assert_eq!(marked.state.delegations[0].status, "unreachable");
 }
+
+#[test]
+fn a_delegation_that_owns_nothing_encodes_as_before() {
+    let mut d = ev_protocol::DelegationState {
+        child: "c1".into(),
+        ..Default::default()
+    };
+    // an older reader sees the same fields it always did.
+    assert!(serde_json::to_value(&d).unwrap().get("owns").is_none());
+    let older: ev_protocol::DelegationState =
+        serde_json::from_value(json!({"tree_budget":false,"max_active_subagents":null,"child":"c1","call":"","machine":"","task":"","cwd":"","permissions":"","status":"","text":"","paused":false,"delivered":false}))
+            .unwrap();
+    assert_eq!(older, d);
+    d.owns = vec!["question A".into()];
+    assert_eq!(
+        serde_json::to_value(&d).unwrap()["owns"],
+        json!(["question A"])
+    );
+    let change: ev_protocol::DelegationChange =
+        serde_json::from_value(json!({"action":"start","owns":["question A"]})).unwrap();
+    assert_eq!(change.owns, d.owns);
+}
