@@ -1147,6 +1147,32 @@ done
         manager.close();
     }
     #[test]
+    fn past_the_cap_the_server_idle_longest_stops_first() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        for index in 0..crate::idle::MAX_IDLE {
+            config.save(&format!("s{index}"), server.clone()).unwrap();
+        }
+        let (other_dir, other) = fixture();
+        other.save("late", stdio_server(other_dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut full = Manager::with_pool(config, BTreeMap::new(), pool);
+        let mut late = Manager::with_pool(other, BTreeMap::new(), pool);
+        assert_eq!(
+            full.search("echo", &off).unwrap().len(),
+            crate::idle::MAX_IDLE
+        );
+        full.pause();
+        late.search("echo", &off).unwrap();
+        late.pause();
+        let kept = pool.claim(full.id);
+        assert_eq!(kept.len(), crate::idle::MAX_IDLE - 1);
+        // the first server listed was used first.
+        assert!(kept.iter().all(|k| k.entry.name != "s0"), "s0 was kept");
+        assert_eq!(pool.claim(late.id).len(), 1);
+    }
+    #[test]
     fn a_kept_server_that_died_while_idle_starts_again_on_next_use() {
         let (dir, config) = fixture();
         config.save("local", counted_server(dir.path())).unwrap();
