@@ -10,6 +10,8 @@
 //!
 //! Costs: O(log m + chunk size) per call.
 
+use ev_draw::geom::Rect;
+
 use super::state::Surface;
 use super::{Anchor, Change, Prepare, RowList};
 
@@ -58,6 +60,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         } else if top + height > scroll + view {
             self.set_scroll(top + height - view);
         }
+    }
+
+    /// Moves the anchor to the top of the first row.
+    pub fn scroll_to_top(&mut self) {
+        if let Some(id) = self.index.get(0).map(|r| r.id) {
+            self.scroll_to(Anchor::Row { id, offset: 0.0 });
+        }
+    }
+
+    /// The window rectangle of a row as of now (it may lie outside the
+    /// viewport), if the row exists.
+    pub fn row_rect(&self, id: u64) -> Option<Rect> {
+        let at = self.index.find(id)?;
+        let height = self.index.get(at)?.height;
+        let top = self.row_top(id)?;
+        Some(Rect::new(self.viewport.x, top, self.viewport.w, height))
     }
 
     /// The window y of a row's top as of now, if the row exists.

@@ -1,0 +1,302 @@
+//! [`SurfaceView`]: a surface shown in a reserved node, with the input
+//! every list needs, so that an application does not write it again.
+//!
+//! One frame, in order: `declare` (during `App::build`) reserves the node
+//! with [`Role::List`], applies the frame's scroll and key events to the
+//! surface and consumes them, and reports the click and the hit under the
+//! pointer; `paint` (during `App::paint`) lays the surface out for the
+//! node's rectangle and draws it. Because the events are applied in the
+//! build, a wheel step scrolls in the frame it arrives in.
+//!
+//! Contract:
+//!
+//! - Scroll: a trackpad or precise wheel delta is applied as it is, in
+//!   logical pixels; a notched wheel's lines count `line_height` each.
+//!   There is no smoothing and no easing, so the view is where the input
+//!   put it. Phases: `MayBegin` carries no delta and is ignored; after
+//!   `Cancelled`, momentum is dropped until the next gesture begins.
+//! - Keys, when the node has focus: Page Up and Page Down scroll by 90%
+//!   of the node's height, Home goes to the first row, End to the tail,
+//!   and the arrows scroll by a line.
+//! - Frames: the view asks for another frame while rows in view wait for a
+//!   prepare or show a placeholder, and the pointer moving over the node
+//!   gives a frame (the host's `Resized` and the driver's tracking of
+//!   reserved nodes do that), so hover and the cursor follow it.
+//! - Inline budget: rows in view with no chunk are prepared on the UI
+//!   thread for at most `budget` (2 ms by default), cut down to what is
+//!   left of the frame's time before its refresh target less `margin`;
+//!   never below zero.
+//! - Hits: a hit id from a row's chunk with the [`LINK`] bit set marks a
+//!   link or button; the cursor is the pointing hand over it.
+//!
+//! Limits: selection of text across rows is not here; one click is
+//! reported per frame (the last one).
+
+use std::time::Duration;
+
+use ev_draw::color::Paint;
+use ev_draw::frame::Slot;
+use ev_draw::geom::{Point, Rect};
+use ev_draw::instance::Instance;
+use ev_host::{Cursor, Event, Key, KeyState, PointerKind, ScrollPhase, ScrollUnit};
+
+use crate::id::Id;
+use crate::input::Response;
+use crate::paint::PaintCx;
+use crate::style::{Role, Sizing};
+use crate::surface::{Anchor, Prepare, RowList, Surface, SurfaceHit, SurfaceLayout};
+use crate::ui::Ui;
+
+/// The bit of a hit id that flags a link or a button: the cursor over it
+/// is the pointing hand.
+pub const LINK: u64 = 1 << 63;
+
+/// The default most that inline prepares may take in a frame.
+pub const DEFAULT_BUDGET: Duration = Duration::from_millis(2);
+/// The default time kept free for the renderer, out of the time left.
+pub const DEFAULT_MARGIN: Duration = Duration::from_millis(1);
+/// The default height of a line, for notched wheels and arrow keys.
+pub const DEFAULT_LINE: f32 = 40.0;
+
+/// A click on a row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Click {
+    /// Where it landed.
+    pub hit: SurfaceHit,
+    /// It was the second click of a double click.
+    pub double: bool,
+}
+
+/// What the view's node and rows saw this frame.
+#[derive(Clone, Debug)]
+pub struct ViewResponse {
+    /// The reserved node's response.
+    pub response: Response,
+    /// The row and hit region under the pointer, when it is over the node.
+    pub hover: Option<SurfaceHit>,
+    /// The primary click since the last frame, if any.
+    pub click: Option<Click>,
+}
+
+/// A surface in a reserved node. See the module documentation.
+pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
+    id: Id,
+    full: Id,
+    surface: Surface<L, P>,
+    line_height: f32,
+    budget: Duration,
+    margin: Duration,
+    highlight: Option<Paint>,
+    pointer: Option<Point>,
+    hover: Option<SurfaceHit>,
+    /// A trackpad gesture was cancelled: its momentum is dropped.
+    cancelled: bool,
+    last: Option<SurfaceLayout>,
+}
+
+/// The inline budget for a frame: at most `max`, and at most what is left
+/// of the frame's time after `margin`.
+pub fn inline_budget(max: Duration, remaining: Duration, margin: Duration) -> Duration {
+    max.min(remaining.saturating_sub(margin))
+}
+
+impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
+    /// A view that shows `surface` in the node `id`.
+    pub fn new(id: Id, surface: Surface<L, P>) -> Self {
+        Self {
+            id,
+            full: id,
+            surface,
+            line_height: DEFAULT_LINE,
+            budget: DEFAULT_BUDGET,
+            margin: DEFAULT_MARGIN,
+            highlight: None,
+            pointer: None,
+            hover: None,
+            cancelled: false,
+            last: None,
+        }
+    }
+
+    /// The surface, for `set_rows`, folds and scrolling.
+    pub fn surface(&self) -> &Surface<L, P> {
+        &self.surface
+    }
+
+    /// The surface, mutably.
+    pub fn surface_mut(&mut self) -> &mut Surface<L, P> {
+        &mut self.surface
+    }
+
+    /// Sets what a line is: the step of a notched wheel and of the arrow
+    /// keys.
+    pub fn set_line_height(&mut self, height: f32) {
+        self.line_height = height;
+    }
+
+    /// Sets the inline budget and the margin that is kept from the frame's
+    /// remaining time.
+    pub fn set_budget(&mut self, max: Duration, margin: Duration) {
+        self.budget = max;
+        self.margin = margin;
+    }
+
+    /// Paints the row under the pointer with `paint` over its background,
+    /// under its text; `None` (the default) paints nothing.
+    pub fn set_highlight(&mut self, paint: Option<Paint>) {
+        self.highlight = paint;
+    }
+
+    /// What the last `paint` found: the scroll position, the rows in view,
+    /// the placeholders.
+    pub fn layout(&self) -> Option<&SurfaceLayout> {
+        self.last.as_ref()
+    }
+
+    /// The row and hit under the pointer, as of the last `paint`.
+    pub fn hover(&self) -> Option<&SurfaceHit> {
+        self.hover.as_ref()
+    }
+
+    /// Declares the node (filling its parent) and handles the frame's
+    /// input. Call it from `App::build`.
+    pub fn declare(&mut self, ui: &mut Ui) -> ViewResponse {
+        self.declare_sized(ui, Sizing::GROW, Sizing::GROW)
+    }
+
+    /// Like [`SurfaceView::declare`], with the node's size.
+    pub fn declare_sized(&mut self, ui: &mut Ui, width: Sizing, height: Sizing) -> ViewResponse {
+        self.full = ui.scoped(self.id);
+        let response = ui.reserve(self.id, Role::List, width, height);
+        let view_height = response.rect().map_or(0.0, |r| r.h);
+        let mut click_at = None;
+        for e in ui.events().filter(|e| !e.consumed()) {
+            if e.target != Some(self.full) {
+                continue;
+            }
+            match &e.event {
+                Event::Scroll(s) => {
+                    self.scroll(s);
+                    e.consume();
+                }
+                Event::Key(k) if k.state == KeyState::Down => {
+                    if self.key(k.key, view_height) {
+                        e.consume();
+                    }
+                }
+                Event::Pointer(p) if p.kind == PointerKind::Up => {
+                    click_at = Some(Point::new(p.position.0, p.position.1));
+                }
+                _ => {}
+            }
+        }
+        self.pointer = if response.hovered() {
+            ui.input().pointer
+        } else {
+            None
+        };
+        self.hover = self.pointer.and_then(|p| self.surface.hit(p));
+        if self
+            .hover
+            .as_ref()
+            .and_then(|h| h.hit)
+            .is_some_and(|h| h & LINK != 0)
+        {
+            ui.set_cursor(Cursor::PointingHand);
+        }
+        let click = click_at
+            .filter(|_| response.clicked())
+            .and_then(|at| self.surface.hit(at))
+            .map(|hit| Click {
+                hit,
+                double: response.double_clicked(),
+            });
+        ViewResponse {
+            response,
+            hover: self.hover.clone(),
+            click,
+        }
+    }
+
+    /// Applies a wheel or trackpad event, as it is.
+    fn scroll(&mut self, s: &ev_host::Scroll) {
+        match s.phase {
+            ScrollPhase::MayBegin => return,
+            ScrollPhase::Began | ScrollPhase::None => self.cancelled = false,
+            ScrollPhase::Cancelled => {
+                self.cancelled = true;
+                return;
+            }
+            ScrollPhase::MomentumBegan | ScrollPhase::Momentum | ScrollPhase::MomentumEnded
+                if self.cancelled =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        let lines = if s.unit == ScrollUnit::Lines {
+            self.line_height
+        } else {
+            1.0
+        };
+        // content that moves down is the view that moves up
+        self.surface.scroll_by(-s.delta.1 * lines);
+    }
+
+    /// Applies a key; returns whether the view used it.
+    fn key(&mut self, key: Key, view_height: f32) -> bool {
+        match key {
+            Key::PageUp => self.surface.scroll_by(-0.9 * view_height),
+            Key::PageDown => self.surface.scroll_by(0.9 * view_height),
+            Key::Up => self.surface.scroll_by(-self.line_height),
+            Key::Down => self.surface.scroll_by(self.line_height),
+            Key::Home => self.surface.scroll_to_top(),
+            Key::End => self.surface.scroll_to(Anchor::Tail),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Lays the surface out for the node's rectangle and draws it. Call it
+    /// from `App::paint`.
+    pub fn paint(&mut self, cx: &mut PaintCx) {
+        let Some(rect) = cx.rect(self.full) else {
+            return;
+        };
+        let budget = inline_budget(self.budget, cx.remaining(), self.margin);
+        let layout = self.surface.layout(rect, cx.scale(), budget);
+        if layout.needs_frame {
+            cx.request_frame();
+        }
+        self.surface.paint(cx.frame());
+        // the row under the pointer may have moved with the scroll
+        self.hover = self.pointer.and_then(|p| self.surface.hit(p));
+        if let (Some(paint), Some(hover)) = (self.highlight, &self.hover)
+            && let Some(row) = self.surface.row_rect(hover.id)
+        {
+            let clip = row.intersect(rect);
+            let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
+            cx.frame().mid(Instance::quad(row, paint), slot);
+        }
+        self.last = Some(layout);
+    }
+
+    /// The rectangle the view was last laid out in.
+    pub fn rect(&self, cx: &PaintCx) -> Option<Rect> {
+        cx.rect(self.full)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_is_what_is_left_less_the_margin_and_never_negative() {
+        let ms = Duration::from_millis;
+        assert_eq!(inline_budget(ms(2), ms(8), ms(1)), ms(2));
+        assert_eq!(inline_budget(ms(2), ms(2), ms(1)), ms(1));
+        assert_eq!(inline_budget(ms(2), ms(1), ms(1)), Duration::ZERO);
+        assert_eq!(inline_budget(ms(2), Duration::ZERO, ms(1)), Duration::ZERO);
+    }
+}
