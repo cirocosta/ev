@@ -453,8 +453,7 @@ describes the journal.
 
 ## Try prompt changes without a rebuild
 
-This is for contributors who change ev's own prompt text. Set
-`EV_PROMPT_LAB` to a directory in the environment of the server:
+For contributors: start the server with `EV_PROMPT_LAB` set to a directory.
 
 ```sh
 mkdir -p /tmp/lab
@@ -467,12 +466,13 @@ EV_PROMPT_LAB=/tmp/lab ev serve
 | `system.md` | The first section of the system prompt |
 | `codemode.md` | The code mode section |
 | `codemode-tool.md` | The description of the code mode tool |
+| `memory.md` | The memory section |
+| `consolidate.txt` | The instructions of a memory consolidation run |
 
-A file that is missing or unreadable leaves the built-in text in place.
-The other sections cannot be replaced. ev reads the files each time it
-builds a request, so an edit applies to the next model call without a
-restart. Use a separate server with its own `EV_STATE` for such
-experiments; [CONTRIBUTING.md](../CONTRIBUTING.md) shows how.
+A missing or unreadable file leaves the built-in text; other sections
+cannot be replaced. ev reads the files for each model call, so an edit
+needs no restart. Use a separate server with its own `EV_STATE`, as
+[CONTRIBUTING.md](../CONTRIBUTING.md) shows.
 
 ## For contributors
 

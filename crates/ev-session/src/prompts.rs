@@ -81,7 +81,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
         section(&mut result, &prompt_text(lab, "codemode.md", CODEMODE));
     }
     if offers("memory") {
-        section(&mut result, MEMORY);
+        section(&mut result, &prompt_text(lab, "memory.md", MEMORY));
     }
     section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {
@@ -759,6 +759,7 @@ mod tests {
             ("system.md", "LAB-SYSTEM"),
             ("codemode.md", "LAB-CODEMODE"),
             ("codemode-tool.md", "LAB-CODEMODE-TOOL"),
+            ("memory.md", "LAB-MEMORY"),
         ] {
             std::fs::write(lab.join(name), text).unwrap();
         }
@@ -766,8 +767,16 @@ mod tests {
         let request = session.request(&crate::Settings::default(), &session.toolset());
         let instructions = &request.instructions;
         assert!(instructions.starts_with("LAB-SYSTEM\n\n"), "{instructions}");
-        assert!(instructions.contains("\n\nLAB-CODEMODE\n\n"), "{instructions}");
+        assert!(
+            instructions.contains("\n\nLAB-CODEMODE\n\n"),
+            "{instructions}"
+        );
         assert!(!instructions.contains(CODEMODE.trim()));
+        assert!(
+            instructions.contains("\n\nLAB-MEMORY\n\n"),
+            "{instructions}"
+        );
+        assert!(!instructions.contains(MEMORY.trim()));
         let tool = request
             .tools
             .iter()

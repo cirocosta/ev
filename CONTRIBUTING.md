@@ -134,8 +134,9 @@ Configure provider access ([First session](README.md#first-session)) only
 for deliberate live model checks.
 
 To compare prompts without a rebuild, set `EV_PROMPT_LAB` to a directory when
-starting the server. `system.md` and `codemode.md` there replace those system
-prompt sections, and `codemode-tool.md` replaces the tool description.
+starting the server. `system.md`, `codemode.md` and `memory.md` there replace
+those system prompt sections, `codemode-tool.md` replaces the tool
+description, and `consolidate.txt` replaces the memory consolidation prompt.
 
 ## Checks
 

@@ -223,7 +223,12 @@ impl Background {
         store.check_writable().map_err(store_unavailable)?;
         let request = ev_provider::Request {
             session: format!("consolidate/{}", scope.target),
-            instructions: INSTRUCTIONS.into(),
+            instructions: ev_tools::codemode::prompt_text(
+                self.manager.config.prompt_lab.as_deref(),
+                "consolidate.txt",
+                INSTRUCTIONS,
+            )
+            .into_owned(),
             messages: vec![Arc::new(model::Message {
                 role: "user".into(),
                 text: scope.prompt()?,
