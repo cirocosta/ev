@@ -315,6 +315,8 @@ impl Core {
             .strings
             .push_str(&prev.strings[strings_from as usize..strings_to as usize]);
         let mut dups = Vec::new();
+        self.table.hot.reserve(pe - ps);
+        self.table.decl.reserve(pe - ps);
         for i in ps..pe {
             let (h, mut dd) = (prev.hot[i], prev.decl[i]);
             let style = &mut self.style_map[usize::from(h.style)];

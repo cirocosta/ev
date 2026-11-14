@@ -505,8 +505,10 @@ fn position_tree(t: &mut Table, root: usize, scale: f32) {
 /// and no node reaches past its parent: rounding is monotonic, and the
 /// exact edges were already nested.
 fn snap(t: &mut Table, scale: f32) {
+    let inverse = 1.0 / scale;
     let edges = |at: f32, extent: f32| {
-        let (lo, hi) = (px(at, scale), px(at + extent, scale));
+        let lo = (at * scale).round() * inverse;
+        let hi = ((at + extent) * scale).round() * inverse;
         (lo, hi - lo)
     };
     for i in 0..t.len() {
@@ -515,10 +517,17 @@ fn snap(t: &mut Table, scale: f32) {
         let (y, h) = edges(t.pos[i][1], t.size[i][1]);
         t.pos[i] = [x, y];
         t.size[i] = [w, h];
-        let c = t.clip[i];
-        let (cx, cw) = edges(c.x, c.w);
-        let (cy, ch) = edges(c.y, c.h);
-        t.clip[i] = Rect::new(cx, cy, cw, ch);
+        // a node that neither clips nor roots a tree shows what its
+        // parent shows, which is already rounded
+        let parent = t.decl[i].parent as usize;
+        if t.hot[i].flags & (flag::CLIP | flag::FLOAT) == 0 && parent < i {
+            t.clip[i] = t.clip[parent];
+        } else {
+            let c = t.clip[i];
+            let (cx, cw) = edges(c.x, c.w);
+            let (cy, ch) = edges(c.y, c.h);
+            t.clip[i] = Rect::new(cx, cy, cw, ch);
+        }
     }
 }
 
