@@ -202,16 +202,16 @@ fn check(nodes: &[Gen], rig: &Rig, tolerance: f32, seed: u64) {
                 let size = r[axis];
                 match sizing {
                     Sizing::Fixed(v) => assert!(
-                        (size - v).abs() < 1e-3,
+                        (size - v).abs() <= tolerance,
                         "seed {seed}: node {i} fixed {v} got {size}"
                     ),
                     Sizing::Fit { min, max } | Sizing::Grow { min, max, .. } => {
                         assert!(
-                            size >= min - 1e-3,
+                            size >= min - tolerance,
                             "seed {seed}: node {i} {size} below min {min}"
                         );
                         assert!(
-                            size <= max + 1e-3,
+                            size <= max + tolerance,
                             "seed {seed}: node {i} {size} above max {max}"
                         );
                     }

@@ -127,10 +127,10 @@ fn grow_shares_the_rest_by_weight() {
             );
         });
     });
-    // 320 - 50 - 2 * 10 = 250, split 1:3; C starts at 132.5, which
-    // rounds to the device pixel 133 while sizes keep their fractions
-    assert_rect(&rig, B, [60.0, 0.0, 62.5, 20.0]);
-    assert_rect(&rig, C, [133.0, 0.0, 187.5, 20.0]);
+    // 320 - 50 - 2 * 10 = 250, split 1:3: B spans 60..122.5 and C
+    // 132.5..320; both edges round to device pixels, the gap stays 10
+    assert_rect(&rig, B, [60.0, 0.0, 63.0, 20.0]);
+    assert_rect(&rig, C, [133.0, 0.0, 187.0, 20.0]);
 }
 
 #[test]
@@ -640,9 +640,26 @@ fn positions_round_to_device_pixels() {
     // at scale 2 half pixels are device pixels
     let at2 = Rig::new(400.0, 300.0, 2.0, build);
     assert_rect(&at2, A, [33.5, 20.5, 33.0, 10.0]);
-    // at 1.5, 33.5 * 1.5 = 50.25 -> 50 device pixels = 33.333... logical
+    // at 1.5 both edges round: 50.25 -> 50 and 99.75 -> 100 device pixels
     let at15 = Rig::new(400.0, 300.0, 1.5, build);
-    assert_rect(&at15, A, [50.0 / 1.5, 31.0 / 1.5, 33.0, 10.0]);
+    assert_rect(&at15, A, [50.0 / 1.5, 31.0 / 1.5, 50.0 / 1.5, 10.0]);
+}
+
+#[test]
+fn siblings_tile_exactly_and_stay_inside_their_parent() {
+    // three Grow children in 100 px: 33.33 each. Rounding both edges gives
+    // 33, 34 and 33 wide at 0, 33 and 67, not 33.33 wide at 0, 33, 67
+    let rig = rig(|ui| {
+        ui.container(BOX, &fixed(100.0, 10.0), |ui| {
+            for id in [A, B, C] {
+                let style = Style::row().size(Sizing::GROW, Sizing::Fixed(10.0));
+                ui.container(id, &style, |_| {});
+            }
+        });
+    });
+    assert_rect(&rig, A, [0.0, 0.0, 33.0, 10.0]);
+    assert_rect(&rig, B, [33.0, 0.0, 34.0, 10.0]);
+    assert_rect(&rig, C, [67.0, 0.0, 33.0, 10.0]);
 }
 
 #[test]
@@ -651,7 +668,7 @@ fn a_grow_child_counts_its_content_in_a_fit_parent() {
     let item = |ui: &mut Ui, id: Id, label: &str| {
         let style = Style::row().size(Sizing::GROW, Sizing::FIT);
         ui.container(id, &style, |ui| {
-            ui.label(Id::new("l"), label, &text(), false)
+            ui.label(Id::new("l"), label, &text(), false);
         });
     };
     let rig = rig(move |ui| {

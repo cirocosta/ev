@@ -69,7 +69,7 @@ fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
     v.max(lo).min(hi)
 }
 
-/// Rounds a position to a device pixel.
+/// Rounds a length to a device pixel.
 fn px(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale
 }
@@ -367,8 +367,8 @@ fn align(align: Align, free: f32) -> f32 {
     }
 }
 
-/// Positions the children of `i` (absolute, device-pixel rounded), their
-/// clips, and the scroll offset of `i` if it scrolls.
+/// Positions the children of `i` (absolute, exact), their clips, and the
+/// scroll offset of `i` if it scrolls. `snap` rounds the results later.
 fn position_children(t: &mut Table, i: usize, scale: f32) {
     let style = t.style(i);
     let m = style.direction.axis();
@@ -406,8 +406,8 @@ fn position_children(t: &mut Table, i: usize, scale: f32) {
     let mut cursor = start;
     let mut kids = Kids::of(t, i);
     while let Some(k) = kids.advance(t) {
-        t.pos[k][m] = px(at[m] + cursor, scale);
-        t.pos[k][c] = px(at[c] + pcs + align(align_c, avail_c - t.size[k][c]), scale);
+        t.pos[k][m] = at[m] + cursor;
+        t.pos[k][c] = at[c] + pcs + align(align_c, avail_c - t.size[k][c]);
         t.clip[k] = if t.hot[k].flags & flag::CLIP != 0 {
             clip.intersect(t.rect(k))
         } else {
@@ -428,6 +428,27 @@ fn position_tree(t: &mut Table, root: usize, scale: f32) {
         }
         position_children(t, i, scale);
         i += 1;
+    }
+}
+
+/// Rounds both edges of every node (and of its clip) to device pixels and
+/// takes the size from them, so siblings tile without gaps or overlaps
+/// and no node reaches past its parent: rounding is monotonic, and the
+/// exact edges were already nested.
+fn snap(t: &mut Table, scale: f32) {
+    let edges = |at: f32, extent: f32| {
+        let (lo, hi) = (px(at, scale), px(at + extent, scale));
+        (lo, hi - lo)
+    };
+    for i in 0..t.len() {
+        let (x, w) = edges(t.pos[i][0], t.size[i][0]);
+        let (y, h) = edges(t.pos[i][1], t.size[i][1]);
+        t.pos[i] = [x, y];
+        t.size[i] = [w, h];
+        let c = t.clip[i];
+        let (cx, cw) = edges(c.x, c.w);
+        let (cy, ch) = edges(c.y, c.h);
+        t.clip[i] = Rect::new(cx, cy, cw, ch);
     }
 }
 
@@ -558,10 +579,11 @@ pub(crate) fn run(
         // near edges in regardless
         let x = p.x.min(env.window.w - own.w).max(0.0);
         let y = p.y.min(env.window.h - own.h).max(0.0);
-        table.pos[at] = [px(x, env.scale), px(y, env.scale)];
+        table.pos[at] = [x, y];
         table.clip[at] = full;
         position_tree(table, at, env.scale);
     }
+    snap(table, env.scale);
     used_prev.get()
 }
 
