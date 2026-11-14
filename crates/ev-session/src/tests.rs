@@ -912,8 +912,10 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
             // other session's links under its lock while it looks for
             // dependents; a later sweep finds it idle, as the next
             // background pass would.
+            let until = Instant::now() + Duration::from_secs(5);
             let mut unloaded = manager.unload_idle(Duration::ZERO);
             while unloaded.is_empty() {
+                assert!(Instant::now() < until, "the other session never unloaded");
                 unloaded = manager.unload_idle(Duration::ZERO);
             }
             assert_eq!(unloaded, [other_id.as_str()]);
