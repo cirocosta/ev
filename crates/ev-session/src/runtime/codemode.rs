@@ -101,7 +101,8 @@ impl Session {
         self.record(json!({"role":"tool","tool_call_id":outer.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}))
     }
 
-    fn program(
+    /// Runs the program without recording its outer result.
+    pub(crate) fn program(
         self: &Arc<Self>,
         tools: &ToolSet,
         outer: &ToolCall,
