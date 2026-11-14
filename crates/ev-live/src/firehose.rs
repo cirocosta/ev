@@ -28,7 +28,7 @@ use crate::directory::{
 };
 use crate::source::{BoxFuture, Signal, Source};
 
-mod journal;
+pub(crate) mod journal;
 
 use journal::{Journal, Rng};
 

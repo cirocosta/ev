@@ -31,3 +31,7 @@ ev-gauge.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "perf"
+required-features = ["perf"]
