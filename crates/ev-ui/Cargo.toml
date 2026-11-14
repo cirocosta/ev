@@ -35,6 +35,10 @@ name = "perf"
 required-features = ["perf"]
 
 [[example]]
+name = "perf_window"
+required-features = ["perf"]
+
+[[example]]
 name = "perf_surface"
 required-features = ["perf"]
 
