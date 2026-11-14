@@ -1429,12 +1429,12 @@ impl std::ops::Deref for Published {
     }
 }
 
-/// A subscription's queue, and whether it lets the session unload: a
-/// passive subscriber, such as a viewer, follows the session without
-/// keeping it loaded.
+/// A subscription's queue and its counts, which say whether it lets the
+/// session unload: a passive subscriber, such as a viewer, follows the
+/// session without keeping it loaded. As small as a queue and a flag, so
+/// `publish` walks no more memory per subscriber.
 struct Subscriber {
     sender: SyncSender<Published>,
-    passive: bool,
     lag: Arc<Lag>,
 }
 #[cfg(test)]
@@ -1443,7 +1443,6 @@ impl Subscriber {
     fn active() -> Self {
         Self {
             sender: flume::bounded(1).0,
-            passive: false,
             lag: Arc::default(),
         }
     }
@@ -1794,7 +1793,6 @@ impl Session {
             id,
             Subscriber {
                 sender,
-                passive,
                 lag: lag.clone(),
             },
         );
