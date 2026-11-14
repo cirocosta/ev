@@ -22,12 +22,52 @@ use tokio::sync::{Notify, mpsc as async_mpsc};
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod fast_envelope;
 use fast_envelope::FastEnvelope;
+#[cfg(test)]
+mod scripted;
+#[cfg(test)]
+use scripted::Script;
 
 #[derive(Clone)]
 pub struct Config {
     pub input: Option<PathBuf>,
-    pub endpoint: Option<String>,
-    pub auth: Arc<dyn crate::realtime::TokenSource>,
+    pub engine: Engine,
+}
+
+/// The recognizer that turns one dictation's audio into text: volatile text
+/// through `preview`, the final text as the result. An enum, not a trait:
+/// the set is closed (codex, the test script, and the planned apple engine),
+/// each takes different setup, and the loop polls it without boxing.
+#[derive(Clone)]
+pub enum Engine {
+    /// The subscription websocket. `auth` is read only once capture is ready.
+    Codex {
+        auth: Arc<dyn crate::realtime::TokenSource>,
+        endpoint: Option<String>,
+    },
+    #[cfg(test)]
+    Scripted(Script),
+}
+impl Engine {
+    async fn transcribe(
+        self,
+        audio: async_mpsc::Receiver<Audio>,
+        cancel: &AtomicBool,
+        preview: impl FnMut(String),
+    ) -> Result<String, Error> {
+        match self {
+            Self::Codex { auth, endpoint } => {
+                let credentials = crate::realtime::credentials(auth, false).await?;
+                Client {
+                    credentials,
+                    endpoint,
+                }
+                .stream(audio, cancel, preview)
+                .await
+            }
+            #[cfg(test)]
+            Self::Scripted(script) => script.run(audio, cancel, preview).await,
+        }
+    }
 }
 
 pub fn run_stdio(config: Config) -> Result<(), Error> {
@@ -464,11 +504,24 @@ async fn wait_ready(capture: &Capture, controls: &Controls) -> Result<bool, Erro
     Ok(true)
 }
 
-#[allow(clippy::too_many_lines)]
+/// A file input plays back in real time, one frame per 20 ms.
+const FILE_PACE: Duration = Duration::from_millis(20);
+
 async fn attempt(
     config: Config,
     controls: Controls,
     out: &mut impl Output,
+) -> Result<Option<String>, Error> {
+    attempt_paced(config, controls, out, FILE_PACE).await
+}
+
+/// `pace` lets tests read a file past the frame cap without waiting.
+#[allow(clippy::too_many_lines)]
+async fn attempt_paced(
+    config: Config,
+    controls: Controls,
+    out: &mut impl Output,
+    pace: Duration,
 ) -> Result<Option<String>, Error> {
     // control cancellation takes precedence over opening hardware or credentials.
     match controls.try_recv() {
@@ -479,6 +532,7 @@ async fn attempt(
     let updates = Arc::new(Updates::with_waveform(out.wants_waveform()));
     let mut capture = match Capture::start(
         config.input.as_deref(),
+        pace,
         updates.clone(),
         controls.state.clone(),
     )
@@ -503,16 +557,9 @@ async fn attempt(
     emit(out, &ready)?;
     let cancel = AtomicBool::new(false);
     let audio = capture.audio.take().expect("capture receiver owned once");
-    let transcription = async {
-        let credentials = crate::realtime::credentials(config.auth, false).await?;
-        let client = Client {
-            credentials,
-            endpoint: config.endpoint,
-        };
-        client
-            .stream(audio, &cancel, |text| updates.preview(text))
-            .await
-    };
+    let transcription = config
+        .engine
+        .transcribe(audio, &cancel, |text| updates.preview(text));
     tokio::pin!(transcription);
     let mut fast_poll = updates.fast.get().map(|_| {
         let mut interval = tokio::time::interval(Duration::from_millis(10));
@@ -598,6 +645,7 @@ impl Capture {
     )]
     async fn start(
         input: Option<&std::path::Path>,
+        pace: Duration,
         updates: Arc<Updates>,
         controls: Arc<ControlState>,
     ) -> Result<Self, Error> {
@@ -628,7 +676,7 @@ impl Capture {
                 let mut frames = 0;
                 let mut loudest = 0_f64;
                 while !stop.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(20));
+                    thread::sleep(pace);
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -928,8 +976,10 @@ mod authentication_tests {
         std::fs::write(&input, wav).unwrap();
         Config {
             input: Some(input),
-            endpoint: None,
-            auth,
+            engine: Engine::Codex {
+                auth,
+                endpoint: None,
+            },
         }
     }
     #[tokio::test]
@@ -1207,8 +1257,10 @@ mod session_tests {
                 attempt(
                     Config {
                         input: Some("/nonexistent/dictation.wav".into()),
-                        endpoint: None,
-                        auth: Arc::new(NeverAuth)
+                        engine: Engine::Codex {
+                            auth: Arc::new(NeverAuth),
+                            endpoint: None,
+                        },
                     },
                     rx,
                     &mut output
@@ -1231,10 +1283,14 @@ mod session_tests {
         let mut wav = audio::wav_header(u32::try_from(pcm.len()).unwrap()).to_vec();
         wav.extend_from_slice(&pcm);
         std::fs::write(&path, wav).unwrap();
-        let mut capture =
-            Capture::start(Some(&path), Arc::new(Updates::default()), channel().1.state)
-                .await
-                .unwrap();
+        let mut capture = Capture::start(
+            Some(&path),
+            FILE_PACE,
+            Arc::new(Updates::default()),
+            channel().1.state,
+        )
+        .await
+        .unwrap();
         tokio::time::timeout(Duration::from_secs(1), capture.changed.notified())
             .await
             .unwrap();
@@ -1242,5 +1298,126 @@ mod session_tests {
         assert_eq!(capture.audio.as_mut().unwrap().try_recv().unwrap().pcm, pcm);
         capture.stop().unwrap();
         assert!(capture.audio.as_mut().unwrap().recv().await.is_none());
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    fn input(root: &std::path::Path, frames: usize) -> PathBuf {
+        let path = root.join("input.wav");
+        let pcm = 1000_i16.to_le_bytes().repeat(frames * FRAME_BYTES / 2);
+        let mut wav = audio::wav_header(u32::try_from(pcm.len()).unwrap()).to_vec();
+        wav.extend_from_slice(&pcm);
+        std::fs::write(&path, wav).unwrap();
+        path
+    }
+    fn events(bytes: &[u8]) -> Vec<serde_json::Value> {
+        String::from_utf8(bytes.to_vec())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| event["type"] != "level")
+            .collect()
+    }
+    fn scripted(path: PathBuf, script: &Script) -> Config {
+        Config {
+            input: Some(path),
+            engine: Engine::Scripted(script.clone()),
+        }
+    }
+
+    #[test]
+    fn scripted_engine_streams_previews_and_the_final_text_without_credentials() {
+        let root = crate::private_tempdir().unwrap();
+        let (control, controls) = channel();
+        let script = Script {
+            previews: vec!["hel", "hello"],
+            text: "hello world",
+            command: Some((2, Command::Finish, control)),
+            ..Script::default()
+        };
+        let mut out = Vec::new();
+        run(scripted(input(root.path(), 3), &script), controls, &mut out).unwrap();
+        let events = events(&out);
+        assert_eq!(events[0]["type"], "ready");
+        assert_eq!(events[0]["source"], "file");
+        let preview = events.iter().position(|e| e["text"] == "hello").unwrap();
+        let finishing = events
+            .iter()
+            .position(|e| e["type"] == "finishing")
+            .unwrap();
+        assert!(preview < events.len() - 1 && finishing < events.len() - 1);
+        assert_eq!(
+            events.last().unwrap(),
+            &serde_json::json!({"type": "final", "text": "hello world"})
+        );
+        assert!(script.frames.load(Ordering::Acquire) >= 2);
+    }
+
+    #[test]
+    fn cancel_while_the_engine_streams_suppresses_the_final_text() {
+        let root = crate::private_tempdir().unwrap();
+        let (control, controls) = channel();
+        let script = Script {
+            previews: vec!["hel"],
+            text: "hello",
+            command: Some((1, Command::Cancel, control)),
+            ..Script::default()
+        };
+        let mut out = Vec::new();
+        run(scripted(input(root.path(), 3), &script), controls, &mut out).unwrap();
+        let events = events(&out);
+        assert_eq!(events[0]["type"], "ready");
+        assert!(
+            events
+                .iter()
+                .all(|e| e["type"] != "final" && e["type"] != "error"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn an_engine_error_ends_the_dictation_with_its_message() {
+        let root = crate::private_tempdir().unwrap();
+        let script = Script {
+            previews: vec!["hel"],
+            error: Some("fixture recognizer failed"),
+            text: "hello",
+            ..Script::default()
+        };
+        let mut out = Vec::new();
+        run(
+            scripted(input(root.path(), 3), &script),
+            channel().1,
+            &mut out,
+        )
+        .unwrap();
+        let events = events(&out);
+        assert_eq!(
+            events.last().unwrap(),
+            &serde_json::json!({"type": "error", "text": "", "error": "fixture recognizer failed; try again"})
+        );
+        assert!(events.iter().all(|e| e["type"] != "final"));
+        assert_eq!(script.frames.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn the_engine_receives_at_most_five_minutes_of_frames() {
+        let root = crate::private_tempdir().unwrap();
+        let (control, controls) = channel();
+        let script = Script {
+            text: "capped",
+            command: Some((15_000, Command::Finish, control)),
+            ..Script::default()
+        };
+        // the file outlasts the cap; it is read without real-time pacing.
+        let config = scripted(input(root.path(), 15_010), &script);
+        let text = attempt_paced(config, controls, &mut Vec::new(), Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(text.as_deref(), Some("capped"));
+        assert_eq!(script.frames.load(Ordering::Acquire), 15_000);
     }
 }
