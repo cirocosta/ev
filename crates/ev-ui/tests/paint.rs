@@ -190,3 +190,49 @@ fn the_geometry_table_is_complete() {
     assert!(go.rect().w > 0.0 && label.rect().x >= go.rect().x);
     assert_eq!(geo.node(0).expect("root").parent(), None);
 }
+
+#[test]
+fn a_clip_with_no_area_draws_nothing_instead_of_everything() {
+    // a panel collapsed to width 0: its clipped children must not show
+    let rig = Rig::new(400.0, 300.0, 1.0, |ui: &mut Ui| {
+        let panel = Style::row()
+            .size(Sizing::Fixed(0.0), Sizing::Fixed(60.0))
+            .clip();
+        ui.container(Id::new("panel"), &panel, |ui| {
+            let style = Style::row()
+                .size(Sizing::Fixed(50.0), Sizing::Fixed(20.0))
+                .fill(RED);
+            ui.container(BOX, &style, |_| {});
+            ui.label(Id::new("t"), "hidden", &text(), false);
+        });
+        ui.container(Id::new("after"), &Style::row().fill(RED), |ui| {
+            ui.spacer(Sizing::Fixed(10.0), Sizing::Fixed(10.0));
+        });
+    });
+    assert_eq!(drawn(&rig).len(), 1, "only the unclipped box draws");
+}
+
+#[test]
+fn a_clipped_unit_outside_its_ancestors_clip_is_skipped() {
+    let rig = Rig::new(400.0, 300.0, 1.0, |ui: &mut Ui| {
+        let viewport = Style::column()
+            .size(Sizing::Fixed(100.0), Sizing::Fixed(40.0))
+            .clip();
+        ui.container(Id::new("viewport"), &viewport, |ui| {
+            ui.spacer(Sizing::Fixed(100.0), Sizing::Fixed(100.0));
+            let inner = Style::row()
+                .size(Sizing::Fixed(100.0), Sizing::Fixed(20.0))
+                .clip();
+            ui.container(Id::new("inner"), &inner, |ui| {
+                ui.container(
+                    BOX,
+                    &Style::row()
+                        .size(Sizing::Fixed(50.0), Sizing::Fixed(10.0))
+                        .fill(RED),
+                    |_| {},
+                );
+            });
+        });
+    });
+    assert_eq!(drawn(&rig).len(), 0);
+}
