@@ -232,12 +232,16 @@ impl Session {
             let delegation = &delegations[place];
             (place, delegation.machine.clone(), delegation.terminal())
         };
-        let interrupted = |how: &str, flag: &AtomicBool| {
-            self.interrupt_child(&machine, child, flag)?;
+        // the turn's flag may be set by now, or while the request is sent,
+        // and the transport sends nothing under a set flag: the interrupt
+        // goes under the session's, which only a close or unload sets.
+        let lasting = self.observer_cancel.flag();
+        let interrupted = |how: &str| {
+            self.interrupt_child(&machine, child, lasting)?;
             Ok(delegation_result(child, "interrupted", how))
         };
         if now {
-            return interrupted("interrupted at once", cancel);
+            return interrupted("interrupted at once");
         }
         // a finished child has no turn to ask.
         let asked = if finished {
@@ -245,32 +249,30 @@ impl Session {
         } else {
             self.ask_to_stop(&machine, child, cancel)
         };
-        match asked {
-            Ok(true) => {}
-            Ok(false) => return interrupted("stop requested", cancel),
+        let reported = match asked {
+            Ok(true) => self.stopped_status(place, cancel, clock),
+            Ok(false) => return interrupted("stop requested"),
             // refused, as by a server that cannot take the request or for
             // a child another client controls.
-            Err(_) => return interrupted("interrupted at once", cancel),
-        }
-        if let Some(status) = self.stopped_status(place, cancel, clock) {
+            Err(_) => None,
+        };
+        if let Some(status) = reported {
             return Ok(delegation_result(
                 child,
                 &status,
                 &format!("its turn ended after the stop request; {DELIVERY}"),
             ));
         }
-        // the turn's flag may be set: the interrupt must still be sent.
-        let lasting = self.observer_cancel.flag();
         if cancel.load(Ordering::Acquire) {
-            return interrupted("interrupted with this turn, before it reported", lasting);
+            return interrupted("interrupted with this turn, before it reported");
         }
-        interrupted(
-            &format!(
-                "sent no report within {} s of the stop request; interrupted",
-                STOP_GRACE.as_secs()
-            ),
-            lasting,
-        )
+        if asked.is_err() {
+            return interrupted("interrupted at once");
+        }
+        interrupted(&format!(
+            "sent no report within {} s of the stop request; interrupted",
+            STOP_GRACE.as_secs()
+        ))
     }
     /// Send `child` the stop request, as steering input for the turn it
     /// runs. False, with nothing sent, when it runs none: the request
