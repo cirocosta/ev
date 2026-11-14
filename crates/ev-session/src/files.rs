@@ -437,7 +437,13 @@ impl Session {
         let saved = json!({"path":path,"content":content,"version":saved_version});
         // rename committed; failures from here must tell the editor to reload.
         let before_content = text(&before, "content");
-        let absolute = key;
+        // the key follows links, but the session and its tools name a file
+        // below cwd as cwd spells it, which differs when cwd is a link (on
+        // macOS, any path below /tmp or /var).
+        let absolute = &fs::canonicalize(cwd)
+            .ok()
+            .and_then(|real| Some(Path::new(cwd).join(key.strip_prefix(real).ok()?)))
+            .unwrap_or_else(|| key.to_path_buf());
         let mut facts = ev_tools::files::edit_facts(absolute, before_content, &content, false)
             .edit
             .expect("edit facts");
@@ -579,10 +585,14 @@ fn short_hash(bytes: &[u8]) -> String {
 /// Whether `path`, followed through any links, stays below `root`; a path
 /// that no longer exists is judged by its name.
 fn resolves_within(root: &Path, path: &Path) -> bool {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     match path.canonicalize() {
-        Ok(real) => real.starts_with(&root),
-        Err(_) => ev_tools::worker::inside(&root, path),
+        Ok(real) => real.starts_with(&real_root),
+        // the name may spell a linked root either way (on macOS, any root
+        // below /tmp or /var).
+        Err(_) => {
+            ev_tools::worker::inside(&real_root, path) || ev_tools::worker::inside(root, path)
+        }
     }
 }
 
