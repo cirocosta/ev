@@ -375,28 +375,23 @@ impl Store {
                 "use claude auth status to check the external CLI login".into(),
             ));
         }
-        let builtin = match c.adapter.as_str() {
-            "router" => "ai-model-router",
-            "openrouter" => "openrouter",
-            "typesafe" => "typesafe",
+        // only a built-in connection reads a key from the environment.
+        let variable = match (c.adapter.as_str(), c.id.as_str()) {
+            ("router", "ai-model-router") => "AI_MODEL_ROUTER_KEY",
+            ("openrouter", "openrouter") => "OPENROUTER_API_KEY",
             _ => "",
         };
-        if builtin.is_empty() || builtin != c.id {
-            return Err(Error::Credentials(
-                "save an API key for this connection".into(),
-            ));
-        }
-        let env = match c.adapter.as_str() {
-            "router" => "AI_MODEL_ROUTER_KEY",
-            "openrouter" => "OPENROUTER_API_KEY",
-            _ => "",
-        };
-        if let Some(key) = self.environment.get(env).filter(|v| !v.trim().is_empty()) {
+        if let Some(key) = self
+            .environment
+            .get(variable)
+            .filter(|v| !v.trim().is_empty())
+        {
             return Ok(("environment".into(), key.clone()));
         }
-        Err(Error::Credentials(
-            "configure an API key for this provider".into(),
-        ))
+        Err(Error::MissingKey {
+            connection: c.id.clone(),
+            variable,
+        })
     }
     fn overrides(&self, c: &mut Config) -> Vec<String> {
         let mut names = Vec::new();
@@ -896,6 +891,125 @@ mod tests {
             .set_auth(&rev, "openrouter", "logged-out", "")
             .unwrap();
         assert!(store.key_for(&c).is_err());
+    }
+    /// A store with the chat connection `custom` added and no key saved.
+    fn store_with_chat(temp: &tempfile::TempDir, environment: &[(&str, &str)]) -> Store {
+        let store = Store::new(
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
+            environment
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into()))
+                .collect(),
+        );
+        let (mut config, revision) = store.config().unwrap();
+        chat(&mut config, "https://first.example/v1");
+        store.save(&revision, config).unwrap();
+        store
+    }
+    #[test]
+    fn a_connection_without_a_key_names_itself_and_its_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        // another connection's key and a key left in an unselected record
+        // must not reach the text.
+        let store = store_with_chat(&temp, &[("AI_MODEL_ROUTER_KEY", "environment-secret")]);
+        replace(
+            &temp.path().join("provider-custom-auth.json"),
+            br#"{"source":"auto","key":"leftover-secret"}"#,
+        )
+        .unwrap();
+        let error = store
+            .key_for(&store.connection("custom").unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::MissingKey { connection, variable: "" } if connection == "custom"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "connection custom has no API key; save one in the viewer's settings or with PUT /v1/providers/custom/credentials"
+        );
+        // a built-in connection also takes its key from the server's environment.
+        let error = store
+            .key_for(&store.connection("openrouter").unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                Error::MissingKey { connection, variable: "OPENROUTER_API_KEY" }
+                    if connection == "openrouter"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "connection openrouter has no API key; save one in the viewer's settings or with PUT /v1/providers/openrouter/credentials, or set OPENROUTER_API_KEY in the server's environment"
+        );
+        // a turn's provider fails the same way, before any request.
+        let factory = crate::Factory {
+            home: temp.path().to_path_buf(),
+            codex_home: temp.path().join("codex"),
+            version: String::new(),
+            environment: BTreeMap::new(),
+        };
+        assert!(matches!(
+            factory.provider("custom", "", "").err(),
+            Some(Error::MissingKey { connection, .. }) if connection == "custom"
+        ));
+        let listing = store.read().unwrap().to_string();
+        assert!(listing.contains("connection custom has no API key"));
+        for secret in ["leftover-secret", "environment-secret"] {
+            assert!(!listing.contains(secret));
+        }
+    }
+    #[test]
+    fn other_credential_errors_keep_their_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_with_chat(&temp, &[]);
+        let text = |id: &str| {
+            store
+                .credentials(&store.connection(id).unwrap())
+                .unwrap_err()
+                .to_string()
+        };
+        let record = |id: &str, bytes: &[u8]| {
+            replace(&temp.path().join(format!("provider-{id}-auth.json")), bytes).unwrap();
+        };
+        assert_eq!(
+            text("claude"),
+            "use claude auth status to check the external CLI login"
+        );
+        let login = temp.path().join("codex/auth.json");
+        replace(&login, b"not json").unwrap();
+        assert_eq!(text("codex"), "check the Codex subscription login");
+        replace(&login, br#"{"tokens":{"access_token":""}}"#).unwrap();
+        assert_eq!(
+            text("codex"),
+            "run codex login to configure the subscription"
+        );
+        record(
+            "custom",
+            br#"{"source":"logged-out","adapter":"chat","destination":"https://first.example/v1"}"#,
+        );
+        assert_eq!(text("custom"), "provider is logged out; select credentials");
+        record(
+            "custom",
+            br#"{"source":"key","adapter":"chat","destination":"https://other.example/v1","key":"k"}"#,
+        );
+        assert_eq!(
+            text("custom"),
+            "credentials belong to another connection; select credentials again"
+        );
+        record(
+            "custom",
+            br#"{"source":"key","adapter":"chat","destination":"https://first.example/v1","key":" "}"#,
+        );
+        assert_eq!(text("custom"), "saved API key is empty");
+        record("custom", b"not json");
+        assert_eq!(
+            text("custom"),
+            "invalid provider credentials; select credentials again"
+        );
     }
     #[test]
     fn revision_covers_exact_bytes_and_unknown_fields_fail() {
