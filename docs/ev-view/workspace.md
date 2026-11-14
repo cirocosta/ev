@@ -268,6 +268,8 @@ at the next launch. Terminal tabs are restored by identity. A Changes tab
 is restored with its session's tab; one whose conversation tab is gone is
 dropped. It opens on its first file, as a new one does. File tabs are not
 restored. A workbench saved before Changes tabs existed loads unchanged.
+A viewer from before Changes tabs cannot read a workbench that holds one;
+it reports the record as unavailable, as described below.
 
 A draft larger than 64 KiB is stored as a recovery file instead of inline.
 After a restart the viewer reports `Oversized draft needs recovery`; open
