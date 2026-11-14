@@ -110,7 +110,7 @@ mod tests {
                 head.push(byte[0]);
             }
             let body = concat!(
-                "{\"type\":\"ping\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
+                "{\"type\":\"ping\"}\n",
                 "{\"seq\":1,\"type\":\"message\",\"time\":\"not a time\"}\n",
                 "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
             );
@@ -239,6 +239,44 @@ mod tests {
         open(&mut new, MESSAGE);
         assert_eq!(next(&received), "2 Connected");
         assert_eq!(next(&received), "2 event 1 message");
+    }
+
+    /// A reconnect whose replay starts at or before the last event skips
+    /// what was followed, so each event arrives once; a replay past it
+    /// still fails.
+    #[test]
+    fn a_replay_after_a_reconnect_delivers_each_event_once() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let mut stream = Stream::new(updates);
+        stream.set(client.clone(), "a".into(), 1);
+        let (_, mut dropped) = accept(&listener);
+        open(&mut dropped, MESSAGE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+        drop(dropped);
+        assert_eq!(next(&received), "1 lost");
+        let (path, mut again) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=1");
+        open(&mut again, &format!("{MESSAGE}{CLOSE}"));
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 2 close");
+
+        stream.set(client, "b".into(), 2);
+        let (_, mut dropped) = accept(&listener);
+        open(&mut dropped, MESSAGE);
+        assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 event 1 message");
+        drop(dropped);
+        assert_eq!(next(&received), "2 lost");
+        let (_, mut past) = accept(&listener);
+        let gap = "{\"seq\":3,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
+        open(&mut past, gap);
+        assert_eq!(next(&received), "2 Connected");
+        assert_eq!(
+            next(&received),
+            "2 failed: unexpected response: event 3 after 1"
+        );
     }
 
     /// A stream its server drops is asked for again after its last

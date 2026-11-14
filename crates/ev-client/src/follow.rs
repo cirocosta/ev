@@ -183,6 +183,8 @@ enum Decoded {
     Event(Box<Event>),
     /// A line this viewer cannot read, with the sequence it claims.
     Unreadable(Option<u64>, String),
+    /// A `ping` this viewer cannot read, which is a keep-alive all the same.
+    KeepAlive,
     TooLong,
 }
 
@@ -194,7 +196,9 @@ const PARALLEL_BYTES: usize = 256 << 10;
 const PART_BYTES: usize = 128 << 10;
 
 /// Hands each event of an NDJSON stream after `after` to `handle`,
-/// moving `after` past each persisted one. Returns whether it stopped,
+/// moving `after` past each persisted one. The stream's replay may start
+/// at or before `after`, as a reconnect's may: until the first event past
+/// `after`, the ones up to it are skipped. Returns whether it stopped,
 /// because the handler broke or the session closed, before the stream
 /// ended. This thread delivers the first block it reads itself; then a
 /// thread of its own reads the stream and
@@ -213,10 +217,11 @@ pub fn read_events(
     let Some(first) = next_block(&mut body)? else {
         return Ok(false);
     };
+    let mut boundary = true;
     let mut decoded = Vec::new();
     decode_lines(&first, &mut decoded);
     for line in decoded {
-        if deliver_decoded(line, after, &mut handle)? {
+        if deliver_decoded(line, after, &mut boundary, &mut handle)? {
             return Ok(true);
         }
     }
@@ -232,7 +237,7 @@ pub fn read_events(
         match decoded_rx.recv() {
             Ok(Ok(Some(decoded))) => {
                 for line in decoded {
-                    if deliver_decoded(line, after, &mut handle)? {
+                    if deliver_decoded(line, after, &mut boundary, &mut handle)? {
                         return Ok(true);
                     }
                 }
@@ -405,26 +410,32 @@ fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
         }
         out.push(match serde_json::from_slice::<Box<Event>>(line) {
             Ok(e) => Decoded::Event(e),
-            Err(err) => Decoded::Unreadable(unreadable_seq(line), err.to_string()),
+            Err(err) => undecodable(line, err.to_string()),
         });
     }
 }
 
 /// Delivers one decoded line, and returns whether the follow stops.
+/// While `boundary` holds, a persisted line up to `after` is skipped; the
+/// first one past it ends the boundary.
 fn deliver_decoded(
     line: Decoded,
     after: &mut u64,
+    boundary: &mut bool,
     handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
     match line {
-        Decoded::Event(e) => deliver(e, after, handle),
+        Decoded::Event(e) => deliver(e, after, boundary, handle),
+        Decoded::Unreadable(Some(seq), _) if *boundary && seq <= *after => Ok(false),
         Decoded::Unreadable(seq, error) => {
             let Some(seq) = seq.filter(|seq| *seq == *after + 1) else {
                 return Err(Error::Decode(error));
             };
             *after = seq;
+            *boundary = false;
             Ok(handle(Signal::Unreadable(seq, error)).is_break())
         }
+        Decoded::KeepAlive => Ok(handle(Signal::KeepAlive).is_break()),
         Decoded::TooLong => Err(Error::Decode("event exceeds the maximum frame size".into())),
     }
 }
@@ -440,19 +451,25 @@ fn line_end(buf: &[u8], end: usize) -> Option<usize> {
 
 /// Hands `e` to `handle`, a keep-alive as [`Signal::KeepAlive`], moving
 /// `after` past a persisted event, and returns whether the follow stops.
+/// While `boundary` holds, a persisted event up to `after` is skipped.
 fn deliver(
     e: Box<Event>,
     after: &mut u64,
+    boundary: &mut bool,
     handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
     if e.kind == TYPE_PING {
         return Ok(handle(Signal::KeepAlive).is_break());
     }
     if e.persisted() {
+        if *boundary && e.seq <= *after {
+            return Ok(false);
+        }
         if e.seq != *after + 1 {
             return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
         }
         *after = e.seq;
+        *boundary = false;
     }
     let closed = e.persisted() && e.kind == TYPE_CLOSE;
     Ok(handle(Signal::Event(e)).is_break() || closed)
@@ -563,10 +580,19 @@ fn lines_until<S>(
     }
 }
 
-/// The sequence number of a line that is JSON but not a readable event.
-fn unreadable_seq(line: &[u8]) -> Option<u64> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    value.get("seq")?.as_u64().filter(|seq| *seq > 0)
+/// What a line that is not a readable event is: any `ping`, which is a
+/// keep-alive whatever else it holds, or an unreadable line with the
+/// sequence it claims.
+fn undecodable(line: &[u8], error: String) -> Decoded {
+    let value: Option<serde_json::Value> = serde_json::from_slice(line).ok();
+    let field = |name| value.as_ref().and_then(|value| value.get(name));
+    if field("type").and_then(serde_json::Value::as_str) == Some(TYPE_PING) {
+        return Decoded::KeepAlive;
+    }
+    let seq = field("seq")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|seq| *seq > 0);
+    Decoded::Unreadable(seq, error)
 }
 
 /// A status a proxy answers with during a cut, which says nothing of the server.
@@ -584,7 +610,7 @@ mod tests {
     use std::io::BufReader;
     use std::ops::ControlFlow;
 
-    use super::{Signal, read_events, unreadable_seq};
+    use super::{Decoded, Signal, read_events, undecodable};
 
     fn shown(signal: Signal) -> String {
         match signal {
@@ -704,14 +730,33 @@ mod tests {
         assert!(ended.contains("trailing characters"), "{ended}");
     }
 
+    /// A keep-alive is one whatever else it holds: without a time, with
+    /// a field this client cannot read, or with a reason it does not know.
+    #[test]
+    fn any_ping_is_a_keep_alive() {
+        let lines = [
+            r#"{"type":"ping"}"#,
+            r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"missed":"x"}}"#,
+            r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"reason":"later"}}"#,
+            r#"{"seq":1,"time":"2026-11-13T10:00:00Z","type":"close"}"#,
+        ];
+        let (seen, ended) = alike(&lines.join("\n"));
+        assert_eq!(seen, ["KeepAlive", "KeepAlive", "KeepAlive", "1 close"]);
+        assert_eq!(ended, "Ok(true)");
+    }
+
     #[test]
     fn finds_the_sequence_of_an_unreadable_event() {
+        let seq = |line: &[u8]| match undecodable(line, String::new()) {
+            Decoded::Unreadable(seq, _) => seq,
+            _ => panic!("not unreadable"),
+        };
         assert_eq!(
-            unreadable_seq(br#"{"seq":7,"type":"compact","compact":{"start":-1}}"#),
+            seq(br#"{"seq":7,"type":"compact","compact":{"start":-1}}"#),
             Some(7)
         );
-        assert_eq!(unreadable_seq(br#"{"type":"status"}"#), None);
-        assert_eq!(unreadable_seq(b"not json"), None);
+        assert_eq!(seq(br#"{"type":"status"}"#), None);
+        assert_eq!(seq(b"not json"), None);
     }
 }
 
