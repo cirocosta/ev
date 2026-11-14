@@ -289,3 +289,110 @@ impl Shaper for NoShaper {
 
     fn rasterize(&self, _key: ev_draw::atlas::GlyphKey, _out: &mut ev_draw::atlas::Bitmap) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use ev_draw::color::Paint;
+    use ev_draw::text::{FixedShaper, FontId};
+
+    use super::*;
+
+    fn style() -> TextStyle {
+        TextStyle {
+            font: FontId(0),
+            size: 10.0,
+            line_height: 12.0,
+            paint: Paint::indexed(3),
+        }
+    }
+
+    #[test]
+    fn a_label_is_shaped_once_until_its_text_or_style_changes() {
+        let mut cache = TextCache::new();
+        let id = Id::new("a");
+        cache.begin();
+        cache.label(&FixedShaper, id, "hello", &style(), false);
+        assert_eq!(cache.shaped, 1);
+        cache.begin();
+        let sizes = cache.label(&FixedShaper, id, "hello", &style(), false);
+        assert_eq!((cache.shaped, cache.wrapped), (0, 0));
+        assert!((sizes.natural - 30.0).abs() < 1e-3 && (sizes.height - 12.0).abs() < 1e-3);
+        cache.begin();
+        cache.label(&FixedShaper, id, "hello!", &style(), false);
+        assert_eq!(cache.shaped, 1);
+        cache.begin();
+        let bigger = TextStyle {
+            size: 20.0,
+            ..style()
+        };
+        cache.label(&FixedShaper, id, "hello!", &bigger, false);
+        assert_eq!(cache.shaped, 1);
+    }
+
+    #[test]
+    fn the_minimum_width_is_the_longest_unbreakable_segment() {
+        let mut cache = TextCache::new();
+        let sizes = cache.label(&FixedShaper, Id::new("a"), "aa bbbb-cc ddd", &style(), true);
+        // "bbbb-" is the longest segment: 5 glyphs of 6
+        assert!(
+            (sizes.min_content - 30.0).abs() < 1e-3,
+            "{}",
+            sizes.min_content
+        );
+        assert!((sizes.natural - 84.0).abs() < 1e-3);
+        let across_lines = cache.label(&FixedShaper, Id::new("b"), "abcd\nef", &style(), true);
+        assert!((across_lines.min_content - 24.0).abs() < 1e-3);
+        let fixed = cache.label(&FixedShaper, Id::new("c"), "aa bb", &style(), false);
+        assert!(
+            (fixed.min_content - fixed.natural).abs() < 1e-3,
+            "no wrap, no shrinking"
+        );
+    }
+
+    #[test]
+    fn wrapping_reruns_only_when_the_effective_width_changes() {
+        let mut cache = TextCache::new();
+        cache.begin();
+        let slot = cache
+            .label(&FixedShaper, Id::new("a"), "aaaa bbbb cccc", &style(), true)
+            .slot;
+        assert!(
+            (cache.wrap_to(slot, 200.0) - 12.0).abs() < 1e-3,
+            "room for one line"
+        );
+        assert_eq!(cache.wrapped, 0, "the natural lines were already there");
+        assert!((cache.wrap_to(slot, 60.0) - 24.0).abs() < 1e-3);
+        assert_eq!(cache.wrapped, 1);
+        cache.wrap_to(slot, 60.0);
+        assert_eq!(cache.wrapped, 1, "same width");
+        let rev = cache.rev(slot);
+        cache.wrap_to(slot, 300.0);
+        cache.wrap_to(slot, 400.0);
+        assert_eq!(cache.wrapped, 2, "wider than the text: the same one line");
+        assert_ne!(cache.rev(slot), rev);
+        let before = cache.rev(slot);
+        cache.wrap_to(slot, 1000.0);
+        assert_eq!(cache.rev(slot), before);
+    }
+
+    #[test]
+    fn untouched_entries_are_swept_and_their_slots_reused() {
+        let mut cache = TextCache::new();
+        cache.begin();
+        let a = cache
+            .label(&FixedShaper, Id::new("a"), "x", &style(), false)
+            .slot;
+        cache.label(&FixedShaper, Id::new("b"), "y", &style(), false);
+        cache.sweep();
+        cache.begin();
+        cache.label(&FixedShaper, Id::new("b"), "y", &style(), false);
+        assert_eq!(cache.shaped, 0);
+        cache.sweep();
+        cache.begin();
+        let c = cache
+            .label(&FixedShaper, Id::new("c"), "z", &style(), false)
+            .slot;
+        assert_eq!(c, a, "the freed slot is reused");
+        assert_eq!(cache.shaped, 1);
+    }
+}

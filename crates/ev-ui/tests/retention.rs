@@ -1,0 +1,292 @@
+//! Retained painting: what is shaped, wrapped and rebuilt again, and what
+//! the frame draws.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use common::Rig;
+use common::events::{pointer_move, resized, scroll};
+use ev_draw::color::Paint;
+use ev_draw::text::{FixedShaper, FontId, TextStyle};
+use ev_host::Event;
+use ev_ui::{Anchor, Id, Role, Sizing, Style, Theme, Ui};
+
+const BAR: Id = Id::new("bar");
+const BODY: Id = Id::new("body");
+const LONG: Id = Id::new("long");
+const LONG_FIXED: Id = Id::new("long-fixed");
+const SHORT: Id = Id::new("short");
+const STATUS: Id = Id::new("status");
+const STATUS_TEXT: Id = Id::new("status-text");
+const MENU: Id = Id::new("menu");
+
+fn text() -> TextStyle {
+    TextStyle {
+        font: FontId(0),
+        size: 10.0,
+        line_height: 12.0,
+        paint: Paint::indexed(3),
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    status: RefCell<String>,
+    bar_height: Cell<f32>,
+    menu: Cell<bool>,
+}
+
+fn chrome(shared: Rc<Shared>) -> impl FnMut(&mut Ui) + 'static {
+    let long = "word ".repeat(20);
+    move |ui: &mut Ui| {
+        let bar = Style::row()
+            .layer()
+            .size(Sizing::GROW, Sizing::Fixed(shared.bar_height.get()))
+            .fill(Paint::indexed(5))
+            .gap(4.0);
+        ui.container(BAR, &bar, |ui| {
+            for (i, name) in ["one", "two", "three"].into_iter().enumerate() {
+                ui.button(Id::new("tab").with(i as u64), name);
+            }
+        });
+        ui.container(BODY, &Style::column().grow(), |ui| {
+            ui.label(LONG, &long, &text(), true);
+            ui.container(
+                Id::new("fixed"),
+                &Style::column().width(Sizing::Fixed(200.0)),
+                |ui| ui.label(LONG_FIXED, &long, &text(), true),
+            );
+            ui.label(SHORT, "short", &text(), true);
+        });
+        let status = Style::row()
+            .layer()
+            .size(Sizing::GROW, Sizing::Fixed(20.0))
+            .fill(Paint::indexed(1));
+        ui.container(STATUS, &status, |ui| {
+            ui.label(STATUS_TEXT, &shared.status.borrow(), &text(), false);
+        });
+        if shared.menu.get() {
+            ui.floating(
+                MENU,
+                Anchor::Point(ev_draw::geom::Point::new(10.0, 10.0)),
+                &Style::column().fill(Paint::indexed(2)).pad(4.0),
+                |ui| {
+                    ui.clickable(
+                        Id::new("item"),
+                        Role::MenuItem,
+                        "item",
+                        &Style::row().size(Sizing::Fixed(80.0), Sizing::Fixed(20.0)),
+                        |_, _| {},
+                    );
+                },
+            );
+        }
+    }
+}
+
+fn rig() -> (Rig, Rc<Shared>) {
+    let shared = Rc::new(Shared::default());
+    shared.status.replace("ready".into());
+    shared.bar_height.set(30.0);
+    let rig = Rig::new(400.0, 300.0, 1.0, chrome(shared.clone()));
+    (rig, shared)
+}
+
+/// Draws one more frame without changing anything.
+fn again(rig: &mut Rig) {
+    rig.send(Event::Visibility(true));
+    assert_eq!(rig.settle(), 1);
+}
+
+#[test]
+fn the_first_frame_shapes_and_builds_everything() {
+    let (rig, _) = rig();
+    let s = rig.stats();
+    // three button labels, three body texts, the status text
+    assert_eq!(s.texts_shaped, 7);
+    assert_eq!(s.layers_rebuilt, 3);
+    assert!(s.instances_emitted > 20);
+    assert_eq!(rig.driver().geometry().len(), s.nodes as usize);
+    let first = Rig::new(400.0, 300.0, 1.0, |ui: &mut Ui| {
+        ui.label(Id::new("a"), "x", &text(), false);
+    });
+    assert_eq!(first.stats().texts_shaped, 1);
+    assert_eq!(first.stats().layers_rebuilt, 1);
+}
+
+#[test]
+fn a_second_identical_frame_shapes_nothing_and_rebuilds_nothing() {
+    let (mut rig, _) = rig();
+    again(&mut rig);
+    let s = rig.stats();
+    assert_eq!(s.texts_shaped, 0);
+    assert_eq!(s.texts_wrapped, 0);
+    assert_eq!(s.layers_rebuilt, 0);
+    assert_eq!(s.instances_emitted, 0);
+    assert_eq!(s.layers, 3, "root, bar, status");
+    assert!(s.render.instances > 10, "the frame still draws everything");
+}
+
+#[test]
+fn changing_one_label_reshapes_one_text_and_rebuilds_one_layer() {
+    let (mut rig, shared) = rig();
+    shared.status.replace("working".into());
+    again(&mut rig);
+    let s = rig.stats();
+    assert_eq!(s.texts_shaped, 1);
+    assert_eq!(s.layers_rebuilt, 1, "only the status layer");
+    assert_eq!(s.texts_wrapped, 0);
+    // and back to a steady frame
+    again(&mut rig);
+    assert_eq!(rig.stats().texts_shaped, 0);
+    assert_eq!(rig.stats().layers_rebuilt, 0);
+}
+
+#[test]
+fn a_hover_rebuilds_no_layer() {
+    let (mut rig, _) = rig();
+    let tab = rig.rect(Id::new("tab").with(2)).expect("tab");
+    rig.send(pointer_move(tab.x + 2.0, tab.y + 2.0));
+    assert_eq!(rig.settle(), 1);
+    let s = rig.stats();
+    assert_eq!(s.layers_rebuilt, 0);
+    assert_eq!(s.instances_emitted, 1, "only the hover overlay");
+    // moving to another button: still nothing rebuilt
+    let other = rig.rect(Id::new("tab").with(1)).expect("tab");
+    rig.send(pointer_move(other.x + 2.0, other.y + 2.0));
+    rig.settle();
+    assert_eq!(rig.stats().layers_rebuilt, 0);
+    assert_eq!(rig.stats().texts_shaped, 0);
+}
+
+#[test]
+fn a_resize_wraps_only_the_texts_whose_width_changed() {
+    let (mut rig, _) = rig();
+    rig.send(resized(500.0, 300.0, 1.0));
+    assert_eq!(rig.settle(), 1);
+    let s = rig.stats();
+    assert_eq!(s.texts_shaped, 0);
+    // LONG grows with the window; LONG_FIXED has the same width; SHORT
+    // has room either way
+    assert_eq!(s.texts_wrapped, 1);
+}
+
+#[test]
+fn a_taller_bar_moves_the_layers_below_without_rebuilding_them() {
+    let (mut rig, shared) = rig();
+    shared.bar_height.set(50.0);
+    again(&mut rig);
+    let s = rig.stats();
+    // the bar's own size changed and the body's texts moved with it (root
+    // layer); the status layer only moved, so its chunk is drawn again
+    assert_eq!(s.layers_rebuilt, 2);
+    assert_eq!(s.texts_shaped, 0);
+}
+
+#[test]
+fn a_theme_switch_rebuilds_no_chunk() {
+    let (mut rig, _) = rig();
+    let light = Theme::light(&FixedShaper);
+    rig.driver_mut().set_theme(light);
+    again(&mut rig);
+    let s = rig.stats();
+    assert_eq!(s.layers_rebuilt, 0);
+    assert_eq!(s.texts_shaped, 0);
+}
+
+#[test]
+fn a_float_opens_and_closes_without_touching_other_layers() {
+    let (mut rig, shared) = rig();
+    shared.menu.set(true);
+    again(&mut rig);
+    assert_eq!(rig.stats().layers_rebuilt, 1, "the float's own chunk");
+    assert_eq!(rig.stats().layers, 4);
+    again(&mut rig);
+    assert_eq!(rig.stats().layers_rebuilt, 0);
+    shared.menu.set(false);
+    again(&mut rig);
+    assert_eq!(rig.stats().layers_rebuilt, 0);
+    assert_eq!(rig.stats().layers, 3);
+}
+
+#[test]
+fn scrolling_rebuilds_no_chunk() {
+    let mut rig = Rig::new(400.0, 300.0, 1.0, |ui: &mut Ui| {
+        ui.scroll(
+            Id::new("list"),
+            &Style::column().size(Sizing::Fixed(100.0), Sizing::Fixed(60.0)),
+            |ui| {
+                for i in 0..10u64 {
+                    ui.label(Id::new("row").with(i), "row", &text(), false);
+                }
+            },
+        );
+    });
+    rig.send(scroll(10.0, 10.0, 0.0, -30.0));
+    rig.settle();
+    let s = rig.stats();
+    assert_eq!(s.layers_rebuilt, 0, "the offset lives in the slot");
+    assert_eq!(s.texts_shaped, 0);
+}
+
+#[test]
+fn a_literal_fill_change_rebuilds_the_layer() {
+    let color = Rc::new(Cell::new(0xff_u32));
+    let shared = color.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        let fill = ev_draw::color::Rgba::hex(shared.get());
+        ui.container(
+            Id::new("box"),
+            &Style::row()
+                .layer()
+                .size(Sizing::Fixed(10.0), Sizing::Fixed(10.0))
+                .fill(fill),
+            |_| {},
+        );
+    });
+    color.set(0xff00);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(rig.stats().layers_rebuilt, 1);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(rig.stats().layers_rebuilt, 0);
+}
+
+#[test]
+fn a_changed_style_reshapes_and_an_unchanged_one_does_not() {
+    let size = Rc::new(Cell::new(10.0f32));
+    let shared = size.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        let style = TextStyle {
+            size: shared.get(),
+            ..text()
+        };
+        ui.label(Id::new("a"), "same text", &style, false);
+    });
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(rig.stats().texts_shaped, 0);
+    size.set(12.0);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(rig.stats().texts_shaped, 1);
+}
+
+#[test]
+fn a_label_that_disappears_is_forgotten_and_shaped_again_when_it_returns() {
+    let shown = Rc::new(Cell::new(true));
+    let flag = shown.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        if flag.get() {
+            ui.label(Id::new("a"), "here", &text(), false);
+        }
+    });
+    shown.set(false);
+    again(&mut rig);
+    shown.set(true);
+    again(&mut rig);
+    assert_eq!(rig.stats().texts_shaped, 1);
+}

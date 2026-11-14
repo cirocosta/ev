@@ -237,3 +237,85 @@ pub(crate) struct Float {
     pub node: u32,
     pub anchor: Anchor,
 }
+
+#[cfg(test)]
+mod tests {
+    use ev_draw::geom::Rect;
+
+    use super::*;
+
+    fn node(id: Id, flags: u16) -> Node {
+        Node {
+            id,
+            role: Role::None,
+            flags,
+            style: Style::default(),
+            parent: NONE,
+            end: 0,
+            unit: 0,
+            text: NONE,
+            label: (0, 0),
+            text_w: 0.0,
+            text_min: 0.0,
+            text_h: 0.0,
+            scroll: 0.0,
+            content: 0.0,
+            intrinsic: [0.0; 2],
+            min: [0.0; 2],
+            size: [10.0, 10.0],
+            pos: [0.0, 0.0],
+            clip: Rect::new(0.0, 0.0, 100.0, 100.0),
+            frozen: false,
+        }
+    }
+
+    fn table(ids: &[(&str, u16)]) -> Table {
+        let mut t = Table::new();
+        for &(key, flags) in ids {
+            let i = t.push(node(Id::new(key), flags));
+            t.nodes[i].end = u32::try_from(i + 1).unwrap_or(0);
+        }
+        t
+    }
+
+    #[test]
+    fn find_survives_an_insertion_by_learning_the_drift() {
+        let old = table(&[("a", 0), ("b", 0), ("c", 0), ("d", 0)]);
+        // "x" was inserted at the front of the new frame: every hint is one off
+        assert_eq!(old.find(Id::new("b"), 1), Some(1));
+        assert_eq!(old.find(Id::new("c"), 3), Some(2));
+        assert_eq!(old.find(Id::new("d"), 4), Some(3), "learned drift of -1");
+        assert_eq!(old.find(Id::new("zz"), 0), None);
+    }
+
+    #[test]
+    fn focus_steps_wrap_in_both_directions() {
+        let t = table(&[("a", flag::FOCUS), ("b", 0), ("c", flag::FOCUS)]);
+        let (a, c) = (Id::new("a"), Id::new("c"));
+        assert_eq!(t.focus_step(None, true), Some(a));
+        assert_eq!(t.focus_step(None, false), Some(c));
+        assert_eq!(t.focus_step(Some(a), true), Some(c));
+        assert_eq!(t.focus_step(Some(c), true), Some(a));
+        assert_eq!(t.focus_step(Some(a), false), Some(c));
+        assert_eq!(table(&[("a", 0)]).focus_step(None, true), None);
+        assert_eq!(t.focus_step(Some(Id::new("gone")), true), Some(a));
+    }
+
+    #[test]
+    fn hit_prefers_floats_then_later_nodes_and_respects_the_clip() {
+        let mut t = table(&[
+            ("under", flag::HIT),
+            ("over", flag::HIT),
+            ("float", flag::HIT | flag::FLOAT | flag::IN_FLOAT),
+            ("late", flag::HIT),
+        ]);
+        let p = Point::new(5.0, 5.0);
+        // the float sits before "late" in the array but above it
+        assert_eq!(t.hit(p), Some(2));
+        t.nodes[2].flags = 0;
+        assert_eq!(t.hit(p), Some(3));
+        t.nodes[3].clip = Rect::new(50.0, 50.0, 10.0, 10.0);
+        assert_eq!(t.hit(p), Some(1), "later siblings are above earlier ones");
+        assert_eq!(t.hit(Point::new(500.0, 5.0)), None);
+    }
+}
