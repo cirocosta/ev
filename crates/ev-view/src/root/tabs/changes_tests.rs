@@ -347,3 +347,28 @@ fn a_restored_tab_out_of_focus_leaves_the_keys_alone(cx: &mut TestAppContext) {
         assert_eq!(root.workbench.focused, Some(Surface::Session(key())));
     });
 }
+
+#[ev_gui::test]
+fn closing_the_session_beside_its_tab_does_not_reopen_it(cx: &mut TestAppContext) {
+    let (root, cx) = opened(cx);
+    root.update(cx, |root, cx| {
+        root.open_changes(&key(), cx);
+        root.activate_surface(&Surface::Session(key()), cx);
+        assert_eq!(
+            root.workbench.columns[0].tabs,
+            [Surface::Session(key()), changes()],
+            "the tab sits right after its session",
+        );
+        root.close_tab_by_reader(&key(), cx);
+    });
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.workbench.columns,
+            [] as [super::super::workbench::Column; 0]
+        );
+        assert_eq!(root.workbench.focused, None);
+        assert_eq!(root.selected, None);
+        assert!(!root.retained.contains_key(&key()), "nothing keeps it");
+    });
+}
