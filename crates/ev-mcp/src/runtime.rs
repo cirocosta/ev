@@ -63,10 +63,6 @@ struct Peer {
     failure: Option<String>,
     last: Option<String>,
     tools: Option<Catalog>,
-    /// When an earlier turn that used the server ended, or `None` once
-    /// this turn used it; it stays started for [`crate::idle::IDLE`]
-    /// after the end of the last turn that used it.
-    used: Option<Instant>,
 }
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
@@ -76,8 +72,8 @@ pub(crate) struct Catalog {
 
 /// A session's native turns own this manager in turn. Creation performs no
 /// disk or network work. Between turns its started servers wait in a
-/// pool, and the next turn takes back those whose definition and trust
-/// did not change.
+/// pool, which stops them once idle; a turn takes a server back at its
+/// first use, if its definition and trust did not change.
 pub struct Manager {
     /// Names this manager's servers in the pool.
     id: u64,
@@ -129,51 +125,32 @@ impl Manager {
                 .map_or(Ok(()), |s| Err(err(s.clone())));
         }
         self.loaded = true;
-        let mut kept = self.pool.claim(self.id);
         let result: Result<()> = (|| {
             self.config.workspace = self.config.canonical_workspace()?;
             for entry in self.config.usable()? {
-                if !entry.authorized() {
-                    continue;
+                if entry.authorized() {
+                    self.peers.insert(
+                        entry.name.clone(),
+                        Peer {
+                            entry,
+                            connection: None,
+                            attempted: false,
+                            revived: false,
+                            failure: None,
+                            last: None,
+                            tools: None,
+                        },
+                    );
                 }
-                // what revalidation compares: the same definition, still trusted.
-                let same = kept.iter().position(|k| {
-                    k.entry.name == entry.name
-                        && k.entry.source == entry.source
-                        && k.entry.fingerprint == entry.fingerprint
-                });
-                let peer = match same.map(|index| kept.swap_remove(index)) {
-                    Some(k) => Peer {
-                        // an HTTP server cannot say its list changed, so
-                        // each turn lists it once again.
-                        tools: k.tools.filter(|_| entry.transport != "http"),
-                        entry,
-                        connection: Some(k.connection),
-                        attempted: true,
-                        revived: false,
-                        failure: None,
-                        last: None,
-                        used: Some(k.used),
-                    },
-                    None => Peer {
-                        entry,
-                        connection: None,
-                        attempted: false,
-                        revived: false,
-                        failure: None,
-                        last: None,
-                        tools: None,
-                        used: None,
-                    },
-                };
-                self.peers.insert(peer.entry.name.clone(), peer);
             }
             Ok(())
         })();
-        // a server whose definition or trust changed, or that is gone.
-        for k in kept {
-            self.pool.retire(k.connection);
-        }
+        // a kept server whose definition or trust changed, or that is
+        // gone, stops; the others wait in the pool for their next use.
+        let peers = &self.peers;
+        self.pool.retain(self.id, |kept| {
+            result.is_ok() && peers.get(&kept.name).is_some_and(|p| same(&p.entry, kept))
+        });
         if let Err(error) = &result {
             self.problem = Some(error.to_string());
         }
@@ -192,6 +169,19 @@ impl Manager {
             .get_mut(name)
             .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
         self.config.revalidate(&peer.entry)?;
+        if !peer.attempted
+            && let Some(kept) = self.pool.take(self.id, name)
+        {
+            if same(&peer.entry, &kept.entry) {
+                peer.attempted = true;
+                peer.connection = Some(kept.connection);
+                // an HTTP server cannot say its list changed, so each
+                // turn lists it once again.
+                peer.tools = kept.tools.filter(|_| peer.entry.transport != "http");
+            } else {
+                self.pool.retire(self.id, kept.connection);
+            }
+        }
         // a server that exited between calls ran nothing of the next one,
         // so starting it again repeats nothing; an uncertain call already
         // left a failure that keeps it closed this turn.
@@ -201,12 +191,11 @@ impl Manager {
         {
             peer.revived = true;
             if let Some(dead) = peer.connection.take() {
-                self.pool.retire(dead);
+                self.pool.retire(self.id, dead);
             }
             peer.tools = None;
             peer.attempted = false;
         }
-        peer.used = None;
         if !peer.attempted {
             peer.attempted = true;
             match Connection::connect(
@@ -420,7 +409,7 @@ impl Manager {
             ),
         };
         if let Some(closed) = peer.connection.take() {
-            self.pool.retire(closed);
+            self.pool.retire(self.id, closed);
         }
         peer.failure = Some(format!(
             "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
@@ -477,16 +466,11 @@ impl Manager {
     /// the selections.
     pub fn close(&mut self) {
         self.closed = true;
-        let mut connections: Vec<Connection> = std::mem::take(&mut self.peers)
+        let connections = std::mem::take(&mut self.peers)
             .into_values()
             .filter_map(|p| p.connection)
-            .chain(self.pool.claim(self.id).into_iter().map(|k| k.connection))
             .collect();
-        // signal every server first so they exit together, not one by one.
-        for connection in &mut connections {
-            connection.terminate();
-        }
-        drop(connections);
+        self.pool.close(self.id, connections);
         self.pending.clear();
         self.active.clear();
     }
@@ -501,7 +485,7 @@ impl Manager {
             };
             // a failed server connects again next turn, as its error says.
             if peer.failure.is_some() {
-                self.pool.retire(connection);
+                self.pool.retire(self.id, connection);
                 continue;
             }
             self.pool.park(
@@ -510,7 +494,7 @@ impl Manager {
                     entry: peer.entry,
                     connection,
                     tools: peer.tools,
-                    used: peer.used.unwrap_or_else(Instant::now),
+                    used: Instant::now(),
                 },
             );
         }
@@ -530,6 +514,10 @@ impl Drop for Manager {
     fn drop(&mut self) {
         self.close();
     }
+}
+/// Whether a kept server still serves `entry`: what revalidation compares.
+fn same(entry: &Entry, kept: &Entry) -> bool {
+    entry.name == kept.name && entry.source == kept.source && entry.fingerprint == kept.fingerprint
 }
 fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> Result<Catalog> {
     let mut tools = BTreeMap::new();
@@ -1170,11 +1158,12 @@ done
         full.pause();
         late.search("echo", &off).unwrap();
         late.pause();
-        let kept = pool.claim(full.id);
-        assert_eq!(kept.len(), crate::idle::MAX_IDLE - 1);
         // the turn parked s0 first.
-        assert!(kept.iter().all(|k| k.entry.name != "s0"), "s0 was kept");
-        assert_eq!(pool.claim(late.id).len(), 1);
+        assert!(pool.take(full.id, "s0").is_none(), "s0 was kept");
+        for index in 1..crate::idle::MAX_IDLE {
+            assert!(pool.take(full.id, &format!("s{index}")).is_some());
+        }
+        assert!(pool.take(late.id, "late").is_some());
     }
     #[test]
     fn a_kept_server_that_died_while_idle_starts_again_on_next_use() {
@@ -1258,6 +1247,57 @@ done
         // the list the server said changed is not trusted for the next call.
         let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(error.to_string().contains("schema changed"), "{error}");
+        manager.close();
+    }
+    #[test]
+    fn close_waits_for_a_server_the_pool_is_still_stopping() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // it takes the whole grace period, and then SIGKILL.
+        let body = fs::read_to_string(&script).unwrap();
+        fs::write(&script, format!("trap '' TERM\n{body}")).unwrap();
+        config.save("local", server.clone()).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config.clone(), BTreeMap::new(), own_pool());
+        manager.select("local", "echo", &off).unwrap();
+        manager.pause();
+        let old = lines(&dir.path().join("pids")).remove(0);
+        let mut changed = server;
+        changed.env.insert("CHANGED".into(), "1".into());
+        config.save("local", changed).unwrap();
+        manager.renew();
+        // the changed server goes to the pool's thread to stop.
+        assert!(manager.available());
+        manager.close();
+        assert!(!alive(&old), "close returned before its server stopped");
+    }
+    #[test]
+    fn a_turn_that_uses_no_mcp_leaves_kept_servers_to_expire() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), pool);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.pause();
+        let ended = Instant::now();
+        // the next turn builds its model requests and calls nothing.
+        manager.renew();
+        assert!(manager.available());
+        assert_eq!(manager.definitions().len(), 1);
+        // while that turn runs, the server's idle time passes.
+        let expired = pool.expire(ended + crate::idle::IDLE);
+        assert_eq!(expired.len(), 1, "a turn that used no MCP kept the server");
+        drop(expired);
+        manager.pause();
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
         manager.close();
     }
     #[test]

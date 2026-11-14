@@ -107,14 +107,14 @@ cover, applies once the server stops.
 ev stops a session's server:
 
 - 5 minutes after the end of the last turn that searched it, selected
-  from it, or called it;
+  from it, or called it, even while a turn that does not use it runs;
 - when more than 32 servers wait between turns on the ev server, the one
   idle longest first;
 - at the next turn, when its definition or trust changed or it was
   removed or disabled;
 - when the session unloads, closes, or is archived, and when the ev
-  server shuts down. These stop the servers that the session keeps
-  before they return.
+  server shuts down. These return once the session's servers have
+  exited, including those that ev was already stopping.
 
 ev reads the configuration again at the start of each turn, so a change
 applies to the next turn. A call that meets a change made during its turn
