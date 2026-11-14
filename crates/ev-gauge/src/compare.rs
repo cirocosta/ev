@@ -14,8 +14,12 @@ const MAX_FLOOR_NS: u64 = 1_000_000;
 const MAX_MIN_SAMPLES: u64 = 20;
 /// Allocation growth beyond this percent ...
 const ALLOCS_PERCENT: u64 = 1;
-/// ... and this many allocations.
+/// ... and this many allocations, unless the baseline median is zero.
 const ALLOCS_FLOOR: u64 = 2;
+/// A max allocation count this many times the baseline max ...
+const ALLOCS_MAX_FACTOR: u64 = 2;
+/// ... and this many over it is a new burst.
+const ALLOCS_MAX_FLOOR: u64 = 8;
 /// Instruction growth beyond this percent ...
 const INSTR_PERCENT: u64 = 10;
 /// ... and this many instructions.
@@ -37,6 +41,8 @@ pub(crate) enum Finding {
     Max,
     OverBudget,
     Allocs,
+    /// An allocation in a case declared allocation-free.
+    ZeroAlloc,
     Instr,
 }
 
@@ -46,7 +52,7 @@ impl Finding {
             Self::Slower => "SLOWER",
             Self::Max => "MAX",
             Self::OverBudget => "OVER BUDGET",
-            Self::Allocs => "ALLOCS",
+            Self::Allocs | Self::ZeroAlloc => "ALLOCS",
             Self::Instr => "INSTR",
         }
     }
@@ -65,6 +71,18 @@ pub(crate) struct Outcome {
     pub failures: Vec<Finding>,
     pub warnings: Vec<Finding>,
     pub new: bool,
+    /// Extra text for the report, such as how many samples allocated.
+    pub detail: Option<String>,
+}
+
+/// What a case declares and what its timed samples did, besides `Stats`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Declared {
+    pub zero_alloc: bool,
+    /// Timed samples with a non-zero allocation count ...
+    pub allocating: u64,
+    /// ... out of this many timed samples.
+    pub timed: u64,
 }
 
 impl Outcome {
@@ -88,7 +106,13 @@ impl Outcome {
 }
 
 /// Checks `stats` against its budget and, when there is one, `base`.
-pub(crate) fn compare(stats: &Stats, base: Option<&Stats>, budget_ns: u64, env: Env) -> Outcome {
+pub(crate) fn compare(
+    stats: &Stats,
+    base: Option<&Stats>,
+    budget_ns: u64,
+    declared: Declared,
+    env: Env,
+) -> Outcome {
     let mut out = Outcome {
         new: base.is_none(),
         ..Outcome::default()
@@ -115,11 +139,15 @@ pub(crate) fn compare(stats: &Stats, base: Option<&Stats>, budget_ns: u64, env: 
     if stats.p95_ns > budget_ns {
         out.failures.push(Finding::OverBudget);
     }
+    if env.counting && declared.zero_alloc && stats.allocs_max > 0 {
+        out.failures.push(Finding::ZeroAlloc);
+        out.detail = Some(format!(
+            "zero_alloc: {} of {} samples allocated, max {}",
+            declared.allocating, declared.timed, stats.allocs_max
+        ));
+    }
     if let Some(base) = base {
-        if env.counting
-            && stats.allocs * 100 > base.allocs * (100 + ALLOCS_PERCENT)
-            && stats.allocs > base.allocs + ALLOCS_FLOOR
-        {
+        if env.counting && allocs_grew(stats, base) && !out.failures.contains(&Finding::ZeroAlloc) {
             out.failures.push(Finding::Allocs);
         }
         if env.instructions
@@ -132,6 +160,19 @@ pub(crate) fn compare(stats: &Stats, base: Option<&Stats>, budget_ns: u64, env: 
         }
     }
     out
+}
+
+/// The median grew, or the max shows a new burst. Any growth from a
+/// zero median counts; an old baseline without a max falls back to its
+/// median.
+fn allocs_grew(stats: &Stats, base: &Stats) -> bool {
+    let floor = if base.allocs == 0 { 0 } else { ALLOCS_FLOOR };
+    let median = stats.allocs * 100 > base.allocs * (100 + ALLOCS_PERCENT)
+        && stats.allocs > base.allocs + floor;
+    let base_max = base.allocs_max.max(base.allocs);
+    let burst = stats.allocs_max > base_max * ALLOCS_MAX_FACTOR
+        && stats.allocs_max > base_max + ALLOCS_MAX_FLOOR;
+    median || burst
 }
 
 #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
@@ -175,7 +216,7 @@ mod tests {
         let base = stats();
         let mut now = stats();
         edit(&mut now);
-        compare(&now, Some(&base), BUDGET, env)
+        compare(&now, Some(&base), BUDGET, Declared::default(), env)
     }
 
     #[test]
@@ -195,7 +236,7 @@ mod tests {
         base.p95_ns = 15_000;
         let mut now = stats();
         tiny(&mut now);
-        assert!(!compare(&now, Some(&base), BUDGET, CALM).failed());
+        assert!(!compare(&now, Some(&base), BUDGET, Declared::default(), CALM).failed());
     }
 
     #[test]
@@ -216,9 +257,12 @@ mod tests {
 
     #[test]
     fn budget_applies_without_baseline() {
-        let out = compare(&stats(), None, 100_000, CALM);
+        let out = compare(&stats(), None, 100_000, Declared::default(), CALM);
         assert_eq!(out.word(), "OVER BUDGET");
-        assert_eq!(compare(&stats(), None, BUDGET, CALM).word(), "new");
+        assert_eq!(
+            compare(&stats(), None, BUDGET, Declared::default(), CALM).word(),
+            "new"
+        );
     }
 
     #[test]
@@ -226,14 +270,87 @@ mod tests {
         assert!(!run(|s| s.allocs = 101, CALM).failed());
         assert!(!run(|s| s.allocs = 102, CALM).failed());
         assert_eq!(run(|s| s.allocs = 103, CALM).word(), "ALLOCS");
-        // zero base: more than 2 allocations is a failure.
+    }
+
+    fn quiet_base() -> Stats {
         let mut base = stats();
         base.allocs = 0;
-        let mut now = stats();
-        now.allocs = 2;
-        assert!(!compare(&now, Some(&base), BUDGET, CALM).failed());
-        now.allocs = 3;
-        assert!(compare(&now, Some(&base), BUDGET, CALM).failed());
+        base.allocs_max = 0;
+        base
+    }
+
+    fn against(base: &Stats, edit: impl FnOnce(&mut Stats), declared: Declared) -> Outcome {
+        let mut now = base.clone();
+        edit(&mut now);
+        compare(&now, Some(base), BUDGET, declared, CALM)
+    }
+
+    #[test]
+    fn growth_from_a_zero_median_fails() {
+        let base = quiet_base();
+        assert!(!against(&base, |_| {}, Declared::default()).failed());
+        let out = against(&base, |s| s.allocs = 1, Declared::default());
+        assert_eq!(out.word(), "ALLOCS");
+    }
+
+    #[test]
+    fn burst_is_caught_by_the_max() {
+        let mut base = stats();
+        base.allocs = 2;
+        base.allocs_max = 10;
+        // twice the base max but not 8 over it, and 8 over but not twice.
+        assert!(!against(&base, |s| s.allocs_max = 19, Declared::default()).failed());
+        base.allocs_max = 100;
+        assert!(!against(&base, |s| s.allocs_max = 200, Declared::default()).failed());
+        // more than twice and more than 8 over.
+        base.allocs_max = 10;
+        let out = against(&base, |s| s.allocs_max = 40, Declared::default());
+        assert_eq!(out.word(), "ALLOCS");
+        // a burst against a zero max.
+        let quiet = quiet_base();
+        assert!(!against(&quiet, |s| s.allocs_max = 8, Declared::default()).failed());
+        assert!(against(&quiet, |s| s.allocs_max = 9, Declared::default()).failed());
+    }
+
+    #[test]
+    fn old_baseline_max_falls_back_to_its_median() {
+        let mut base = stats();
+        base.allocs_max = 0;
+        assert!(!against(&base, |s| s.allocs_max = 150, Declared::default()).failed());
+        assert!(against(&base, |s| s.allocs_max = 209, Declared::default()).failed());
+    }
+
+    #[test]
+    fn zero_alloc_fails_on_one_allocating_sample_of_300() {
+        let declared = Declared {
+            zero_alloc: true,
+            allocating: 1,
+            timed: 300,
+        };
+        let base = quiet_base();
+        let out = against(&base, |s| s.allocs_max = 1, declared);
+        assert_eq!(out.word(), "ALLOCS");
+        assert!(out.detail.unwrap().contains("1 of 300 samples"));
+        // regardless of a baseline, and with a baseline that allows it.
+        let mut noisy = stats();
+        noisy.allocs_max = 5;
+        let mut now = noisy.clone();
+        now.allocs_max = 5;
+        assert!(compare(&now, Some(&noisy), BUDGET, declared, CALM).failed());
+        assert!(compare(&now, None, BUDGET, declared, CALM).failed());
+        // under load too.
+        let loaded = Env {
+            loaded: true,
+            ..CALM
+        };
+        assert!(compare(&now, None, BUDGET, declared, loaded).failed());
+        // quiet samples pass.
+        assert!(!against(&base, |_| {}, declared).failed());
+        // without the declaration the same stats are not a failure.
+        assert_eq!(
+            compare(&now, None, BUDGET, Declared::default(), CALM).word(),
+            "new"
+        );
     }
 
     #[test]
@@ -277,7 +394,7 @@ mod tests {
         assert_eq!(out.word(), "warn:slower,warn:max");
         // counts and budget still fail under load.
         assert!(run(|s| s.allocs = 500, env).failed());
-        assert!(compare(&stats(), None, 1, env).failed());
+        assert!(compare(&stats(), None, 1, Declared::default(), env).failed());
     }
 
     #[test]

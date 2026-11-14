@@ -139,19 +139,30 @@ fn run_all(selected: &[&Case], baseline: &Baseline, opts: &args::Options, env: E
     };
     for case in selected {
         match runner::run_case(case, opts.rounds) {
-            Ok(stats) => {
+            Ok(runner::Measured {
+                stats,
+                allocating,
+                timed,
+            }) => {
+                let declared = compare::Declared {
+                    zero_alloc: case.zero_alloc,
+                    allocating,
+                    timed,
+                };
                 let base = baseline.cases.get(case.name);
                 let budget_ns = u64::try_from(case.budget.as_nanos()).unwrap_or(u64::MAX);
-                let outcome = compare::compare(&stats, base, budget_ns, env);
-                // a baseline write accepts the new numbers; only the budget still gates.
+                let outcome = compare::compare(&stats, base, budget_ns, declared, env);
+                // a baseline write accepts the new numbers; only the budget
+                // and a declared zero_alloc still gate.
                 let gating = if opts.write_baseline {
                     outcome.failures.contains(&Finding::OverBudget)
+                        || outcome.failures.contains(&Finding::ZeroAlloc)
                 } else {
                     outcome.failed()
                 };
                 pass.failures += usize::from(gating);
                 pass.rows
-                    .push(report::row(case.name, &stats, base, &outcome.word(), env));
+                    .push(report::row(case.name, &stats, base, &outcome, env));
                 pass.stats.insert(case.name.to_string(), stats);
             }
             Err(e) => {

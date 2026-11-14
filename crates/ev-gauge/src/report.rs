@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::compare::{Env, percent_change};
+use crate::compare::{Env, Outcome, percent_change};
 use crate::stats::Stats;
 
 /// Column titles; `ROW` cells follow the same order.
@@ -50,7 +50,7 @@ pub(crate) fn row(
     name: &str,
     stats: &Stats,
     base: Option<&Stats>,
-    word: &str,
+    outcome: &Outcome,
     env: Env,
 ) -> Vec<String> {
     let dash = || "-".to_string();
@@ -58,13 +58,14 @@ pub(crate) fn row(
         .notes
         .iter()
         .map(|(k, v)| format!("{k}={}", note_value(*v)))
+        .chain(outcome.detail.clone())
         .collect();
     let (base_p95, p95_chg) = base.map_or((dash(), dash()), |b| {
         (duration(b.p95_ns), percent(stats.p95_ns, b.p95_ns))
     });
     let (allocs, allocs_chg) = if env.counting {
         (
-            stats.allocs.to_string(),
+            allocs_text(stats),
             base.map_or_else(dash, |b| signed(stats.allocs, b.allocs)),
         )
     } else {
@@ -94,8 +95,17 @@ pub(crate) fn row(
         instr,
         instr_chg,
         notes.join(" "),
-        word.to_string(),
+        outcome.word(),
     ]
+}
+
+/// The median allocations, with the max beside it when they differ.
+fn allocs_text(stats: &Stats) -> String {
+    if stats.allocs_max > stats.allocs {
+        format!("{} (max {})", stats.allocs, stats.allocs_max)
+    } else {
+        stats.allocs.to_string()
+    }
 }
 
 /// A row for a case that failed to produce stats.
@@ -215,7 +225,7 @@ mod tests {
         base.p95_ns = 4000;
         base.allocs = 3;
         base.instructions = 10_000;
-        let cells = row("a", &stats(), Some(&base), "ok", ENV);
+        let cells = row("a", &stats(), Some(&base), &Outcome::default(), ENV);
         assert_eq!(cells[8], "4.00us");
         assert_eq!(cells[9], "-50.0%");
         assert_eq!(cells[11], "+0");
@@ -223,6 +233,21 @@ mod tests {
         assert_eq!(cells[13], "-50.0%");
         assert_eq!(cells[14], "n=4 rate=12.500");
         assert_eq!(cells[15], "ok");
+        assert_eq!(cells[10], "3");
+    }
+
+    #[test]
+    fn row_shows_the_max_when_it_differs() {
+        let mut s = stats();
+        s.allocs = 0;
+        s.allocs_max = 3;
+        let out = Outcome {
+            detail: Some("zero_alloc: 1 of 9 samples allocated, max 3".into()),
+            ..Outcome::default()
+        };
+        let cells = row("a", &s, None, &out, ENV);
+        assert_eq!(cells[10], "0 (max 3)");
+        assert!(cells[14].contains("1 of 9"));
     }
 
     #[test]
@@ -232,7 +257,7 @@ mod tests {
             instructions: false,
             loaded: false,
         };
-        let cells = row("a", &stats(), None, "new", env);
+        let cells = row("a", &stats(), None, &Outcome::default(), env);
         assert_eq!((cells[10].as_str(), cells[12].as_str()), ("-", "-"));
         assert_eq!(cells[8], "-");
     }
@@ -240,8 +265,14 @@ mod tests {
     #[test]
     fn table_aligns_columns() {
         let rows = vec![
-            row("short", &stats(), None, "new", ENV),
-            row("a.much.longer.name", &stats(), None, "ok", ENV),
+            row("short", &stats(), None, &Outcome::default(), ENV),
+            row(
+                "a.much.longer.name",
+                &stats(),
+                None,
+                &Outcome::default(),
+                ENV,
+            ),
         ];
         let text = table(&rows);
         let lines: Vec<&str> = text.lines().collect();

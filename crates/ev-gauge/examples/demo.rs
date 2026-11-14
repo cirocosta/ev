@@ -23,7 +23,7 @@ fn quiet(run: &mut Run) {
 fn main() {
     let cases = [
         Case::new("demo.allocating", 1_000, allocating),
-        Case::new("demo.quiet", 1_000, quiet),
+        Case::new("demo.quiet", 1_000, quiet).zero_alloc(),
     ];
     let path = std::env::var("EV_GAUGE_BASELINE")
         .unwrap_or_else(|_| "/tmp/ev-gauge-demo-baseline.json".into());
