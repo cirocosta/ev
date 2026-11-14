@@ -66,7 +66,9 @@ pub enum Returns {
     Data,
 }
 
-/// Read scheduling is independent from permission approval.
+/// Which calls may run beside others. The owner runs those without asking
+/// for their effect, so only a call that names none is anything but
+/// `Serial`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadPolicy {
     Serial,
@@ -111,6 +113,8 @@ pub trait ToolExtension: Send + Sync {
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>>;
     fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult>;
+    /// How a call that names no effect may run beside others. The tool set
+    /// keeps a call with an effect serial whatever this answers.
     fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
         None
     }
@@ -391,10 +395,15 @@ impl ToolSet {
                     _ => ReadPolicy::Serial,
                 }
             }
+            // the calls above name no effect. An extension's schedule holds
+            // only for a call that names none either: one with an effect,
+            // or whose effect cannot be told, must reach the owner's gate,
+            // and calls that run together skip it.
             _ => self
                 .extensions
                 .iter()
                 .find_map(|extension| extension.read_policy(call))
+                .filter(|_| matches!(self.effect(call), Ok(None)))
                 .unwrap_or(ReadPolicy::Serial),
         }
     }
@@ -1694,6 +1703,70 @@ mod tests {
             tools.read_policy(&call("shell", json!({"action":"run","command":"true"}))),
             ReadPolicy::Serial
         );
+    }
+    /// Calls scheduled together run without the owner's gate, so none may
+    /// name an effect: neither a core call nor an extension's, whatever
+    /// schedule the extension claims.
+    #[test]
+    fn only_a_call_without_an_effect_is_scheduled_beside_others() {
+        struct Claims;
+        impl ToolExtension for Claims {
+            fn specs(&self) -> Vec<Tool> {
+                Vec::new()
+            }
+            fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
+                match call.name.as_str() {
+                    "reads" => Some(Ok(None)),
+                    "acts" => Some(Ok(Some("act".into()))),
+                    "unsure" => Some(Err(ToolError("invalid arguments".into()))),
+                    _ => None,
+                }
+            }
+            fn read_policy(&self, call: &ToolCall) -> Option<ReadPolicy> {
+                Some(if call.arguments["shared"] == true {
+                    ReadPolicy::Resource("shared".into())
+                } else {
+                    ReadPolicy::Independent
+                })
+            }
+            fn execute(&self, _: &ToolCall, _: &AtomicBool) -> Option<ToolResult> {
+                None
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path())
+            .with_skills(vec![ev_protocol::Skill::default()])
+            .with_extension(Arc::new(Claims));
+        for shared in [false, true] {
+            let arguments = json!({"shared":shared});
+            let claimed = if shared {
+                ReadPolicy::Resource("shared".into())
+            } else {
+                ReadPolicy::Independent
+            };
+            assert_eq!(
+                tools.read_policy(&call("reads", arguments.clone())),
+                claimed
+            );
+            for name in ["acts", "unsure", "unknown"] {
+                assert_eq!(
+                    tools.read_policy(&call(name, arguments.clone())),
+                    ReadPolicy::Serial,
+                    "{name}"
+                );
+            }
+        }
+        for core in [
+            call("read_file", json!({"path":"a"})),
+            call("glob_files", json!({"pattern":"*"})),
+            call("grep_files", json!({"pattern":"a"})),
+            call("skill", json!({"location":"/a/SKILL.md"})),
+            call("shell", json!({"action":"list"})),
+            call("shell", json!({"action":"poll","id":"sh01"})),
+        ] {
+            assert_ne!(tools.read_policy(&core), ReadPolicy::Serial, "{core:?}");
+            assert_eq!(tools.effect(&core).unwrap(), None, "{core:?}");
+        }
     }
     #[test]
     fn shell_observations_consume_new_output_and_reserve_historical_handles() {
