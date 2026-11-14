@@ -68,7 +68,7 @@ impl SessionView {
     fn close_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preview) = self.diagram_preview.take() {
             if self.files.visible
-                || self.changing.open
+                || self.changes_in_feed()
                 || self.draft.is_some()
                 || self.prompt_inspector.is_some()
             {

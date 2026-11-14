@@ -484,7 +484,7 @@ impl SessionView {
                 .font_family(theme::MONO)
                 .text_xs()
                 .hover(|button| button.bg(theme::hover()))
-                .when(self.changing.open, |button| button.bg(theme::selected()))
+                .when(self.changing.open(), |button| button.bg(theme::selected()))
                 .text_color(theme::faint())
                 .child(text),
             "changes-toggle",
@@ -874,7 +874,7 @@ mod tests {
             let changes = cx.debug_bounds("changes-toggle").unwrap().center();
             for expected in [true, false] {
                 cx.simulate_click(changes, ev_gui::Modifiers::default());
-                assert_eq!(view.read_with(cx, |view, _| view.changing.open), expected);
+                assert_eq!(view.read_with(cx, |view, _| view.changing.open()), expected);
             }
         }
     }
@@ -903,7 +903,7 @@ mod tests {
                         }
                     }),
                 );
-                assert!(!view.changing.open);
+                assert!(!view.changing.open());
                 assert_eq!(view.changes_label(), expected);
                 assert_eq!(view.change_totals(), totals);
                 assert_eq!(view.changes_model().totals(), totals);
@@ -953,7 +953,7 @@ mod tests {
         with_background(|view, cx| {
             view.replayed = true;
             // Changes follows every child, finished and folded ones too.
-            view.changing.open = true;
+            view.open_changes(cx);
             apply(
                 view,
                 cx,
@@ -979,14 +979,14 @@ mod tests {
             );
             let expected = view.changes_model().totals();
             assert!(expected.0 > 0);
-            view.changing.open = true;
+            view.open_changes(cx);
             view.sync_children(cx);
             view.relayout(false);
             assert_eq!(view.change_totals(), expected);
             assert_eq!(view.changes_model().totals(), expected);
             // with Changes closed, a finished, folded child is no longer
             // followed: opening a session must not replay every subagent.
-            view.changing.open = false;
+            view.close_changes(cx);
             view.sync_children(cx);
             view.relayout(false);
             assert!(view.children.is_empty());

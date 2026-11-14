@@ -133,14 +133,14 @@ fn edit_draft_precedes_slash_routing_and_hidden_composer_actions_are_refused(
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             assert!(view.draft.is_some());
-            assert!(!view.changing.open, "EditDraft must not execute /changes");
+            assert!(!view.changing.open(), "EditDraft must not execute /changes");
             for (queue, take) in [(false, false), (true, false), (false, true)] {
                 view.send(queue, take, cx);
             }
             assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
             assert!(view.attaching.pending.is_empty());
             assert_eq!(view.editor.read(cx).text(), "/changes");
-            assert!(!view.changing.open);
+            assert!(!view.changing.open());
         });
     });
 }
@@ -215,9 +215,9 @@ fn back_closes_visible_changes_before_the_retained_draft(cx: &mut TestAppContext
     cx.simulate_keystrokes("escape");
     cx.update(|window, cx| view.update(cx, |view, cx| view.toggle_changes(window, cx)));
     view.update(cx, |view, cx| {
-        assert!(view.changing.open);
+        assert!(view.changing.open());
         assert!(view.close_overlay(cx));
-        assert!(!view.changing.open);
+        assert!(!view.changing.open());
         assert!(view.dirty_draft(cx));
     });
     // root's Back action also restores focus to the visible session surface.

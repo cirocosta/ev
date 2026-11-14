@@ -926,7 +926,7 @@ fn changes_window(cx: &mut App) -> WindowHandle<SessionView> {
                 Transcript::from_events(&super::fixture::diff_session_in(CHANGED, 2, &dir));
             view.children.insert((0, 1000 + kid), child);
         }
-        view.changing.open = true;
+        view.open_changes(cx);
         view.changing.steps = true;
     });
     bench::window(cx, |_, _| view)

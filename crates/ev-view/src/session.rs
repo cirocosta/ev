@@ -322,6 +322,19 @@ pub struct OpenConnectionSettings {
 
 impl EventEmitter<PresentFile> for SessionView {}
 pub(crate) struct PresentFile;
+/// Asks the workbench to open this session's Changes tab, or focus it.
+impl EventEmitter<PresentChanges> for SessionView {}
+pub(crate) struct PresentChanges;
+/// Asks the workbench to show this session's conversation tab.
+impl EventEmitter<PresentConversation> for SessionView {}
+pub(crate) struct PresentConversation;
+
+impl SessionView {
+    /// The Changes tab's view, while it is open.
+    pub(crate) fn changes_tab(&self) -> Option<&Entity<changing::ChangesTab>> {
+        self.changing.tab.as_ref()
+    }
+}
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<OpenAt> for SessionView {}
@@ -354,7 +367,7 @@ type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 impl SessionView {
     /// Whether neither the file editor nor Changes covers the conversation.
     fn conversation_in_front(&self) -> bool {
-        (!self.files.visible || self.presentation.managed) && !self.changing.open
+        (!self.files.visible || self.presentation.managed) && !self.changes_in_feed()
     }
 
     /// Whether another surface hides the message box: the file editor,
@@ -381,6 +394,13 @@ impl SessionView {
 
     /// Puts the cursor in the surface in front, or else the message box.
     pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
+        if self.presentation.managed
+            && self.presentation.focus == pane::Focus::Changes
+            && let Some(tab) = &self.changing.tab
+        {
+            tab.read(cx).focus.focus(window);
+            return;
+        }
         if self.presentation.managed && self.file_focused() {
             self.focus_open_file(window, cx);
             return;
@@ -404,8 +424,13 @@ impl SessionView {
         if self.commenting() {
             ev_gui::Focusable::focus_handle(self.reviewing.comment_editor.read(cx), cx)
                 .focus(window);
-        } else if self.changing.open {
-            self.changing.focus.focus(window);
+        } else if let Some(tab) = self
+            .changing
+            .tab
+            .as_ref()
+            .filter(|_| self.changes_in_feed())
+        {
+            tab.read(cx).focus.focus(window);
         } else if let Some(draft) = &self.draft {
             draft.focus(window, cx);
         } else if let Some(search) = &self.feed_search {
@@ -578,7 +603,7 @@ impl SessionView {
             follow_task,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
-            changing: changing::Changing::new(cx),
+            changing: changing::Changing::new(),
             files: files::Files::default(),
             prompt_inspector: None,
             goal_markdown: inspector::GoalMarkdown::default(),
@@ -726,8 +751,13 @@ impl SessionView {
         let transcript = if !self.presentation.managed && self.files.visible {
             self.file_pane(window, cx)
                 .unwrap_or_else(|| self.panes.transcript())
-        } else if self.changing.open {
-            self.render_changes(&view)
+        } else if let Some(tab) = self
+            .changing
+            .tab
+            .as_ref()
+            .filter(|_| self.changes_in_feed())
+        {
+            ev_gui::AnyView::from(tab.clone()).into_any_element()
         } else {
             self.panes.transcript()
         };

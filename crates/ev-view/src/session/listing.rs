@@ -239,9 +239,7 @@ impl SessionView {
         self.rows.truncate(kept);
         self.rows.extend(rows);
         self.changing.forget_model();
-        if self.changing.open {
-            self.relayout_pane();
-        }
+        self.relayout_pane();
     }
 
     /// Live activity is transient: never replay it as conversation history.

@@ -181,7 +181,7 @@ fn rejected_search_command_preserves_its_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     view.update(cx, |view, cx| {
         view.set_box("/search", cx);
-        view.changing.open = true;
+        view.open_changes(cx);
         let before = view.editor.read(cx).draft_snapshot().unwrap();
         view.command(crate::commands::Command::Search, None, cx);
         assert!(view.feed_search.is_none());
@@ -239,13 +239,17 @@ fn retained_search_does_not_take_focus_from_visible_changes(cx: &mut TestAppCont
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.start_feed_search(window, cx);
-            view.changing.open = true;
+            view.open_changes(cx);
             for editing in [true, false] {
                 view.feed_search.as_mut().unwrap().editing = editing;
                 window.focus(&cx.focus_handle());
                 view.focus_box(window, cx);
                 assert!(
-                    view.changing.focus.is_focused(window),
+                    view.changes_tab()
+                        .unwrap()
+                        .read(cx)
+                        .focus
+                        .is_focused(window),
                     "visible Changes keeps focus when retained search editing={editing}"
                 );
             }

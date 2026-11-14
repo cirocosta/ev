@@ -293,6 +293,21 @@ impl Root {
                 root.focus_composer(cx);
             },
         ));
+        events.push(cx.subscribe(
+            &session,
+            |root, view, _: &crate::session::PresentChanges, cx| {
+                let owner = view.read(cx).key();
+                root.open_changes(&owner, cx);
+            },
+        ));
+        events.push(cx.subscribe(
+            &session,
+            |root, view, _: &crate::session::PresentConversation, cx| {
+                let owner = view.read(cx).key();
+                root.activate_surface(&super::workbench::Surface::Session(owner), cx);
+                root.focus_composer(cx);
+            },
+        ));
         events.push(cx.observe(&session, move |root, view, cx| {
             let next = view.read(cx).file_tab(cx);
             let closed = next.is_none();

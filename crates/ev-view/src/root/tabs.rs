@@ -163,11 +163,13 @@ impl Root {
     }
 
     /// what the close button promises to do to this tab.
-    fn close_hint(terminal: bool, file: bool) -> &'static str {
-        if terminal {
+    fn close_hint(surface: &Surface, file: bool) -> &'static str {
+        if matches!(surface, Surface::Terminal { .. }) {
             "Close terminal"
         } else if file {
             "Close file"
+        } else if matches!(surface, Surface::Changes { .. }) {
+            "Close changes"
         } else {
             "Close tab (keeps the conversation)"
         }
@@ -183,6 +185,9 @@ impl Root {
             && let Some(file) = self.file_tabs.get(owner)
         {
             return file_name(&file.path).to_owned();
+        }
+        if matches!(surface, Surface::Changes { .. }) {
+            return changes_title(self.tab_title(surface.owner()));
         }
         self.tab_title(surface.owner()).to_owned()
     }
@@ -290,14 +295,16 @@ impl Root {
         let key = surface.owner();
         let select = surface.clone();
         let terminal = self.terminal_title(surface, cx);
-        let title = terminal
-            .clone()
-            .unwrap_or_else(|| self.tab_title(key).to_owned());
+        let title = match (&terminal, surface) {
+            (Some(title), _) => title.clone(),
+            (None, Surface::Changes { .. }) => changes_title(self.tab_title(key)),
+            (None, _) => self.tab_title(key).to_owned(),
+        };
         let file = matches!(surface, Surface::File { .. })
             .then(|| self.file_tabs.get(key).cloned())
             .flatten();
         let hint = tab_hint(&title, key, file.as_ref());
-        let close_hint = Self::close_hint(terminal.is_some(), file.is_some());
+        let close_hint = Self::close_hint(surface, file.is_some());
         let mark = self.tab_mark(key);
         let preview = TabPreview {
             title: title.clone(),
@@ -308,6 +315,7 @@ impl Root {
         let debug_key = key.1.clone();
         let is_file = matches!(surface, Surface::File { .. });
         let is_terminal = matches!(surface, Surface::Terminal { .. });
+        let is_changes = matches!(surface, Surface::Changes { .. });
         let dragging = cx
             .active_drag::<super::workbench_ui::PaneTab>()
             .is_some_and(|tab| tab.0 == *surface);
@@ -318,6 +326,8 @@ impl Root {
                     format!("file-tab-{debug_key}")
                 } else if is_terminal {
                     format!("terminal-tab-{debug_key}")
+                } else if is_changes {
+                    format!("changes-tab-{debug_key}")
                 } else if peer {
                     format!("peer-tab-{debug_key}")
                 } else {
@@ -397,11 +407,14 @@ impl Root {
         let close = key.clone();
         let close_debug = key.owner().1.clone();
         let is_file = matches!(key, Surface::File { .. });
+        let is_changes = matches!(key, Surface::Changes { .. });
         div()
             .id(crate::cards::hashed("close-conversation-tab", key))
             .debug_selector(move || {
                 if is_file {
                     format!("file-close-{close_debug}")
+                } else if is_changes {
+                    format!("changes-close-{close_debug}")
                 } else if peer {
                     format!("peer-close-{close_debug}")
                 } else {
@@ -462,6 +475,17 @@ impl Root {
                     return;
                 }
             }
+            Surface::Changes { owner } => {
+                if !self.reveal_surface(surface, owner, cx) {
+                    return;
+                }
+                // a restored tab opens its view the first time it is shown.
+                if let Some(view) = self.retained.get(owner) {
+                    view.update(cx, |view, cx| {
+                        view.open_changes(cx);
+                    });
+                }
+            }
         }
         self.sync_surface_focus(cx);
         // only the terminal on screen redraws the window when its shell talks.
@@ -500,13 +524,14 @@ impl Root {
         for (key, view) in &self.retained {
             let session = self.workbench.focused_session() == Some(key);
             let focused = self.workbench.focused.as_ref();
-            let file = !session
-                && focused.is_some_and(|surface| {
-                    matches!(surface, Surface::File { .. }) && surface.owner() == key
-                });
+            let owned =
+                |surface: &Surface| !session && focused.is_some_and(|focused| focused == surface);
+            let file = owned(&Surface::File { owner: key.clone() });
+            let changes = owned(&Surface::Changes { owner: key.clone() });
             view.update(cx, |view, cx| {
                 view.workbench_mode(session, cx);
                 view.set_file_focused(file, cx);
+                view.set_changes_focused(changes, cx);
             });
         }
     }
@@ -526,7 +551,46 @@ impl Root {
                     }
                 }
             }
+            Surface::Changes { owner } => self.close_changes(owner, cx),
         }
+    }
+
+    /// Opens a session's Changes tab in the focused column, or focuses it.
+    pub(super) fn open_changes(&mut self, owner: &Key, cx: &mut Context<Self>) {
+        if !self.retained.contains_key(owner) {
+            return;
+        }
+        let changes = self.workbench.open_changes(owner);
+        self.activate_surface(&changes, cx);
+    }
+
+    /// Closes a session's Changes tab; the conversation takes its place
+    /// when the tab was focused.
+    pub(super) fn close_changes(&mut self, owner: &Key, cx: &mut Context<Self>) {
+        if let Some(view) = self.retained.get(owner) {
+            view.update(cx, crate::session::SessionView::close_changes);
+        }
+        let surface = Surface::Changes {
+            owner: owner.clone(),
+        };
+        if !self.workbench.contains(&surface) {
+            return;
+        }
+        let focused = self.workbench.focused.as_ref() == Some(&surface);
+        self.workbench.remove(&surface);
+        if focused {
+            let conversation = Surface::Session(owner.clone());
+            if self.workbench.contains(&conversation) {
+                self.workbench.focus(&conversation);
+            }
+            self.selected = None;
+            self.session = None;
+            if let Some(next) = self.workbench.focused.clone() {
+                self.activate_surface(&next, cx);
+                self.focus_composer(cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn finish_terminal_close(&mut self, surface: &Surface, cx: &mut Context<Self>) {
@@ -720,7 +784,14 @@ impl Root {
                 .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
                 .cloned()
         });
-        let closes_selection = self.workbench.focused_session() == Some(key);
+        let changes = Surface::Changes { owner: key.clone() };
+        let closes_selection = self.workbench.focused_session() == Some(key)
+            || self.workbench.focused.as_ref() == Some(&changes);
+        // a session's Changes tab closes with it.
+        if let Some(view) = self.retained.get(key) {
+            view.update(cx, crate::session::SessionView::close_changes);
+        }
+        self.workbench.remove(&changes);
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
@@ -871,6 +942,11 @@ impl Root {
             None => self.sync_focus(cx),
         }
     }
+}
+
+/// A Changes tab names its session, so two sessions' tabs differ.
+fn changes_title(session: &str) -> String {
+    format!("Changes: {session}")
 }
 
 struct TabHint(String);
