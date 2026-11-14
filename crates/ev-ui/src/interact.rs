@@ -396,7 +396,7 @@ impl Interaction {
         let delta = if along.is_finite() { along * unit } else { 0.0 };
         let content = table.scroll_of(i).map_or(0.0, |s| s.content);
         let max = (content - table.size[i][axis]).max(0.0);
-        let state = states.get::<ScrollState>(table.id(i));
+        let state = states.get::<ScrollState>(&[], table.id(i));
         let next = (state.offset - delta).clamp(0.0, max);
         let moved = (next - state.offset).abs() > 1e-3;
         state.offset = next;

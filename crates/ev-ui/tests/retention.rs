@@ -351,3 +351,84 @@ fn a_fill_and_a_border_change_that_xor_to_nothing_still_rebuild_the_layer() {
     assert_eq!(rig.settle(), 1);
     assert_eq!(rig.stats().layers_rebuilt, 1, "the pixels changed");
 }
+
+/// A tab with a scroll container, shown or hidden by the test; `retain`
+/// is what an application does for an inactive tab.
+fn tab_rig(shown: &Rc<Cell<bool>>, retain: &Rc<Cell<bool>>) -> Rig {
+    let (shown, retain) = (shown.clone(), retain.clone());
+    Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        if retain.get() {
+            ui.retain_scope(Id::new("tab"));
+        }
+        if shown.get() {
+            ui.container(Id::new("tab"), &Style::column(), |ui| {
+                ui.scroll(
+                    Id::new("list"),
+                    &Style::column().size(Sizing::Fixed(100.0), Sizing::Fixed(100.0)),
+                    |ui| {
+                        for i in 0..10u64 {
+                            let row = Style::row().size(Sizing::Fixed(100.0), Sizing::Fixed(30.0));
+                            ui.container(Id::new("row").with(i), &row, |_| {});
+                        }
+                    },
+                );
+            });
+        }
+    })
+}
+
+fn first_row_y(rig: &Rig) -> Option<f32> {
+    let list = Id::within(Id::new("tab"), Id::new("list"));
+    rig.rect(Id::within(list, Id::new("row").with(0)))
+        .map(|r| r.y)
+}
+
+fn frames_hidden(rig: &mut Rig, shown: &Cell<bool>, n: usize) {
+    shown.set(false);
+    for _ in 0..n {
+        rig.send(Event::Visibility(true));
+        rig.settle();
+    }
+    shown.set(true);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+}
+
+#[test]
+fn a_scroll_offset_survives_one_frame_with_its_scope_hidden() {
+    let (shown, retain) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let mut rig = tab_rig(&shown, &retain);
+    rig.send(scroll(10.0, 10.0, 0.0, -40.0));
+    rig.settle();
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(first_row_y(&rig), Some(-40.0));
+    frames_hidden(&mut rig, &shown, 1);
+    assert_eq!(
+        first_row_y(&rig),
+        Some(-40.0),
+        "one absent frame is not enough"
+    );
+}
+
+#[test]
+fn a_scroll_offset_is_dropped_after_two_hidden_frames_unless_the_scope_is_retained() {
+    let (shown, retain) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let mut rig = tab_rig(&shown, &retain);
+    rig.send(scroll(10.0, 10.0, 0.0, -40.0));
+    rig.settle();
+    frames_hidden(&mut rig, &shown, 3);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(first_row_y(&rig), Some(0.0), "forgotten");
+
+    // an inactive tab the application retains keeps its offset
+    let (shown, retain) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+    let mut rig = tab_rig(&shown, &retain);
+    rig.send(scroll(10.0, 10.0, 0.0, -40.0));
+    rig.settle();
+    frames_hidden(&mut rig, &shown, 20);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(first_row_y(&rig), Some(-40.0), "retained");
+}
