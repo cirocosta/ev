@@ -3,12 +3,18 @@
 //! draws. See docs/ev-desk/README.md.
 
 pub mod directory;
+pub mod row;
+pub mod session;
 pub mod slot;
+pub mod source;
 pub mod tree;
 
 pub use directory::{
     Directory, DirectorySnap, DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary,
     SummaryChange,
 };
+pub use row::{Row, RowBody, RowId, ToolState};
+pub use session::{Folder, SessionSnap, Status};
 pub use slot::{Slot, Wakes};
+pub use source::{BoxFuture, Signal, Source};
 pub use tree::{Change, Tree};
