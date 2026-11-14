@@ -128,6 +128,28 @@ fn draw_order_is_backs_then_mid_then_fores_then_over() {
 }
 
 #[test]
+fn a_chunk_dropped_after_it_was_drawn_keeps_its_range_until_its_frame_is_done() {
+    let mut env = env();
+    let a = chunk(&env, &[1.0], &[]);
+    let a_range = a.back();
+    let mut frame = Frame::new();
+    begin(&mut frame);
+    let s = slot_at(&mut frame, 0.0);
+    frame.draw(&a, s);
+    // the owner drops the chunk after the frame was assembled, before it renders
+    drop(a);
+    env.renderer.render(&frame, &Palette::default());
+    // that frame may still read the range, so a new chunk must go elsewhere
+    let b = chunk(&env, &[2.0], &[]);
+    assert_ne!(b.back(), a_range);
+    // the next frame treats the previous as complete, and frees the range
+    begin(&mut frame);
+    env.renderer.render(&frame, &Palette::default());
+    let c = chunk(&env, &[3.0], &[]);
+    assert_eq!(c.back(), a_range);
+}
+
+#[test]
 fn the_index_list_is_reused_while_the_spans_do_not_change() {
     let mut env = env();
     let a = chunk(&env, &[1.0], &[2.0]);
@@ -197,6 +219,9 @@ fn dropping_a_chunk_frees_its_ranges_after_a_later_frame_completes() {
     let s = slot_at(&mut frame, 0.0);
     frame.draw(&c, s);
     env.renderer.render(&frame, &Palette::default()); // frame 2: frame 1 is done
+    // the drop came after frame 1 began, so frame 2 might have drawn it
+    assert_eq!(env.arena.stats().pending, 3);
+    env.renderer.render(&frame, &Palette::default()); // frame 3: frame 2 is done
     assert_eq!(env.arena.stats().pending, 0);
     let d = chunk(&env, &[6.0, 7.0], &[]);
     assert_eq!(d.back(), a_range, "the freed range is reused");
