@@ -1366,9 +1366,6 @@ pub struct Session {
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
-    /// The children whose stop a thread of this session sees through:
-    /// one each, however many stops ask.
-    stops: Mutex<HashSet<String>>,
     /// Bumped, under `inner`, after a change `summarize` shows.
     summary_version: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
@@ -1509,7 +1506,6 @@ impl Session {
             manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),
             observer_cancel: Arc::default(),
-            stops: Mutex::default(),
             summary_version: AtomicU64::new(0),
             summary: Mutex::new(None),
             summaries_read: manager.summaries_read.clone(),
