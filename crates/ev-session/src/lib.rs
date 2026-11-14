@@ -307,7 +307,7 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
-        let parent_id = local_parent(&description);
+        let parent_id = self.local_parent(&description);
         let (reservation, mut running, parent) = loop {
             let operation = self.admit(&id);
             if self.stopped.load(Ordering::Acquire) {
@@ -391,7 +391,7 @@ impl Manager {
             }
         }
         let mut parent = None;
-        if let Some(parent_id) = local_parent(&description) {
+        if let Some(parent_id) = self.local_parent(&description) {
             let loaded = self.loaded(parent_id);
             parent = Some(match loaded {
                 Some(parent) => parent,
@@ -405,6 +405,18 @@ impl Manager {
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
         Ok(session)
+    }
+    /// The parent session on this server that a new session's description
+    /// names, if any: one with no machine, or with this server's own name.
+    /// A parent on another machine cannot be read here, so its child is
+    /// admitted on the caller's word.
+    fn local_parent<'a>(&self, description: &'a Value) -> Option<&'a str> {
+        let parent = &description["parent"];
+        let machine = text(parent, "machine");
+        (parent.is_object()
+            && (machine.is_empty()
+                || machine.eq_ignore_ascii_case(&peers::machine_name(&self.config))))
+        .then(|| text(parent, "session"))
     }
     /// Check a new session's description; returns its id.
     fn check_new(&self, description: &Value) -> Result<String> {
@@ -2929,13 +2941,6 @@ fn stamp(metadata: &fs::Metadata) -> String {
     }
     #[cfg(not(unix))]
     format!("{}:{:?}", metadata.len(), metadata.modified())
-}
-
-/// The parent session on this server that a new session's description
-/// names, if any.
-fn local_parent(description: &Value) -> Option<&str> {
-    (description["parent"].is_object() && text(&description["parent"], "machine").is_empty())
-        .then(|| text(&description["parent"], "session"))
 }
 
 /// Refuse a child while its parent is closing or closed.

@@ -668,6 +668,49 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A parent on this server is the same parent when the request names it
+/// through this machine's own name, so the mode still binds its child.
+#[test]
+fn a_parent_named_through_this_machine_still_binds_its_child() {
+    let root = std::env::temp_dir().join(format!("ev-read-only-named-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(vec![])));
+    config.machine = Some(Arc::new(|| "here".into()));
+    let manager = Manager::open(config).unwrap();
+    let directory = root.to_str().unwrap();
+    let parent = manager
+        .create(&new_id(), directory, vec![], read_only(), None)
+        .unwrap();
+    let child = |call: &str, machine: &str, settings: Settings| {
+        manager.create(
+            &ev_protocol::child_id(&parent.id(), call),
+            directory,
+            vec![],
+            settings,
+            Some(Parent {
+                session: parent.id(),
+                call: call.into(),
+                machine: machine.into(),
+            }),
+        )
+    };
+    for (call, machine) in [("exact", "here"), ("other-case", "HERE")] {
+        let error = child(call, machine, settings_for_test())
+            .err()
+            .expect(machine);
+        assert_eq!(error.code, ErrorCode::Invalid, "{machine}: {error}");
+        assert!(error.message.contains("read-only"), "{error}");
+        let admitted = child(call, machine, read_only()).unwrap();
+        assert_eq!(
+            admitted.events()[0]["session"]["settings"]["permissions"],
+            "read-only"
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// The server's `approvals.sessions` policy can ask a person before a
 /// session reads outside its task tree. A read-only session asks no one,
 /// so it is refused those reads rather than left waiting.
