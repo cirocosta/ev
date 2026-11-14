@@ -47,6 +47,9 @@ use crate::node::{Node, Table, Unit, UnitKind, flag};
 use crate::text_cache::TextCache;
 use crate::theme::Theme;
 
+/// The slot of a unit that was not drawn.
+const SKIPPED: SlotId = SlotId(u32::MAX);
+
 struct ChunkEntry {
     hash: u64,
     seen: u64,
@@ -102,6 +105,11 @@ fn paint_code(p: Option<Paint>) -> u64 {
             2 << 40 | u64::from(index.0) << 8 | u64::from(alpha)
         }
     }
+}
+
+/// Whether a clip shows nothing.
+fn empty(r: Rect) -> bool {
+    !(r.w > 0.0 && r.h > 0.0)
 }
 
 fn decorated(n: &Node) -> bool {
@@ -268,6 +276,11 @@ impl Painter {
             if unit.in_float != floats {
                 continue;
             }
+            // `Slot` reads an empty clip as no clip: skip what nothing shows
+            self.slots[u] = SKIPPED;
+            if empty(unit.clip) {
+                continue;
+            }
             let slot = frame.slot(Slot::new(unit.origin, unit.clip, 1.0));
             self.slots[u] = slot;
             if let Some(entry) = self.chunks.get(&unit.id) {
@@ -297,8 +310,9 @@ impl Painter {
             Some(id) => overlay(id, theme.press),
             None => inter.hover.and_then(|id| overlay(id, theme.hover)),
         };
-        if let Some((n, paint)) = shown {
-            let (rect, slot) = self.local(env, n);
+        if let Some(((rect, slot), n, paint)) =
+            shown.and_then(|(n, p)| Some((self.local(env, n)?, n, p)))
+        {
             let quad = Instance::quad(rect, paint).radius(n.style.radius);
             if n.has(flag::IN_FLOAT) {
                 frame.over(quad, slot);
@@ -309,7 +323,9 @@ impl Painter {
         }
         if let Some(i) = inter.focus.and_then(|id| table.find(id, 0)) {
             let n = &table.nodes[i];
-            let (rect, slot) = self.local(env, n);
+            let Some((rect, slot)) = self.local(env, n) else {
+                return;
+            };
             let ring = Instance::quad(rect, Paint::Literal(Rgba::TRANSPARENT))
                 .radius(n.style.radius)
                 .border(theme.focus_width, theme.focus);
@@ -318,14 +334,18 @@ impl Painter {
         }
     }
 
-    /// A node's rectangle in its unit's coordinates, and the unit's slot.
-    fn local(&self, env: &PaintEnv, n: &Node) -> (Rect, SlotId) {
+    /// A node's rectangle in its unit's coordinates, and the unit's slot;
+    /// `None` when nothing of the node shows.
+    fn local(&self, env: &PaintEnv, n: &Node) -> Option<(Rect, SlotId)> {
         let o = env.units[n.unit as usize].origin;
         let slot = self.slots[n.unit as usize];
-        (
+        if slot == SKIPPED || empty(n.clip) {
+            return None;
+        }
+        Some((
             Rect::new(n.pos[0] - o.x, n.pos[1] - o.y, n.size[0], n.size[1]),
             slot,
-        )
+        ))
     }
 }
 
