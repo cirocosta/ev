@@ -173,6 +173,10 @@ impl SessionView {
 
     /// What comments and the composer add to a row's shape.
     pub(super) fn comment_shape(&self, row: Row) -> u64 {
+        // every row of a layout asks, and most sessions have no comments.
+        if self.reviewing.composing.is_none() && self.reviewing.placement.is_empty() {
+            return 0;
+        }
         let Some(key) = row_key(row) else { return 0 };
         let composing = self
             .reviewing

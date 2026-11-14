@@ -313,6 +313,11 @@ impl Placement {
         placement
     }
 
+    /// Whether no row shows a comment.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// The shape comments give a row; zero when it has none.
     pub fn row_shape(&self, row: (usize, usize, RowPart)) -> u64 {
         self.rows.get(&row).copied().unwrap_or(0)
