@@ -4,11 +4,26 @@ use std::time::Duration;
 
 use crate::cpu;
 
-/// A 1-minute load average above this makes timings unreliable.
-pub(crate) const HIGH_LOAD: f64 = 4.0;
+/// The least load average that makes timings unreliable.
+const MIN_HIGH_LOAD: f64 = 4.0;
+/// Load per logical cpu above which timings are unreliable.
+const LOAD_PER_CPU: f64 = 0.5;
 /// How long to wait for the load to fall.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_secs(1);
+
+/// The 1-minute load average above which timings are unreliable: 4, or
+/// half a load per logical cpu on bigger machines, where a fixed 4
+/// fires on ordinary background work.
+pub(crate) fn high_load() -> f64 {
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    threshold(cpus)
+}
+
+#[allow(clippy::cast_precision_loss)] // a cpu count is far below 2^52
+fn threshold(cpus: usize) -> f64 {
+    MIN_HIGH_LOAD.max(cpus as f64 * LOAD_PER_CPU)
+}
 
 /// The load when the gate closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,9 +33,10 @@ pub(crate) struct Gate {
 }
 
 /// Waits up to `max_wait` for `read` to report a load at or below
-/// `HIGH_LOAD`, polling each second through `sleep`. Unreadable load
+/// `high_load`, polling each second through `sleep`. Unreadable load
 /// counts as calm.
 pub(crate) fn settle(
+    high_load: f64,
     mut read: impl FnMut() -> Option<f64>,
     mut sleep: impl FnMut(Duration),
     max_wait: Duration,
@@ -28,7 +44,7 @@ pub(crate) fn settle(
     let mut waited = Duration::ZERO;
     loop {
         let load = read();
-        let high = load.is_some_and(|l| l > HIGH_LOAD);
+        let high = load.is_some_and(|l| l > high_load);
         if !high || waited >= max_wait {
             return Gate { load, high };
         }
@@ -38,14 +54,15 @@ pub(crate) fn settle(
 }
 
 /// Waits on the real load average and the real clock.
-pub(crate) fn wait_for_calm() -> Gate {
+pub(crate) fn wait_for_calm(high_load: f64) -> Gate {
     let mut announced = false;
     settle(
+        high_load,
         cpu::load_average,
         |d| {
             if !announced {
                 eprintln!(
-                    "load is above {HIGH_LOAD}: waiting up to {}s",
+                    "load is above {high_load}: waiting up to {}s",
                     MAX_WAIT.as_secs()
                 );
                 announced = true;
@@ -89,9 +106,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn threshold_scales_with_cores() {
+        assert!((threshold(1) - 4.0).abs() < f64::EPSILON);
+        assert!((threshold(8) - 4.0).abs() < f64::EPSILON);
+        assert!((threshold(14) - 7.0).abs() < f64::EPSILON);
+        assert!(high_load() >= 4.0);
+    }
+
+    #[test]
     fn calm_machine_does_not_wait() {
         let mut slept = 0;
-        let gate = settle(|| Some(1.0), |_| slept += 1, MAX_WAIT);
+        let gate = settle(4.0, || Some(1.0), |_| slept += 1, MAX_WAIT);
         assert_eq!(
             gate,
             Gate {
@@ -106,7 +131,7 @@ mod tests {
     fn waits_until_load_falls() {
         let mut loads = vec![5.0, 4.5, 3.0].into_iter();
         let mut slept = 0;
-        let gate = settle(|| loads.next(), |_| slept += 1, MAX_WAIT);
+        let gate = settle(4.0, || loads.next(), |_| slept += 1, MAX_WAIT);
         assert_eq!(
             gate,
             Gate {
@@ -120,7 +145,7 @@ mod tests {
     #[test]
     fn gives_up_after_the_limit() {
         let mut slept = 0;
-        let gate = settle(|| Some(9.0), |_| slept += 1, Duration::from_secs(3));
+        let gate = settle(4.0, || Some(9.0), |_| slept += 1, Duration::from_secs(3));
         assert_eq!(
             gate,
             Gate {
@@ -132,7 +157,13 @@ mod tests {
     }
 
     #[test]
+    fn the_threshold_is_a_parameter() {
+        assert!(!settle(7.0, || Some(6.5), |_| {}, MAX_WAIT).high);
+        assert!(settle(7.0, || Some(7.5), |_| {}, Duration::ZERO).high);
+    }
+
+    #[test]
     fn unreadable_load_is_calm() {
-        assert!(!settle(|| None, |_| {}, MAX_WAIT).high);
+        assert!(!settle(4.0, || None, |_| {}, MAX_WAIT).high);
     }
 }
