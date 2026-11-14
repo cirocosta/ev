@@ -84,7 +84,7 @@ fn header(
                         .truncate()
                         .font_family(theme::MONO)
                         .text_xs()
-                        .text_color(theme::muted())
+                        .text_color(target_color())
                         .child(inline.to_string()),
                 ),
         );

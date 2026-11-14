@@ -574,9 +574,9 @@ fn file_path(hint: String) -> Div {
         .font_family(theme::MONO)
         .font_weight(FontWeight::NORMAL)
         .text_xs()
-        .text_color(theme::muted())
+        .text_color(target_color())
         .debug_selector(|| "file-path".into())
-        .child(PathText::new(hint).directory_color(theme::faint()))
+        .child(PathText::new(hint))
 }
 
 /// What `tool` did, as its row words it. Most verbs are static, so
@@ -585,17 +585,20 @@ fn verb(tool: &ToolCallItem) -> SharedString {
     tools::call_verb(&tool.call, tool.result.as_ref()).into()
 }
 
-/// Neutral verbs stay darker than their targets in both palettes.
+/// Neutral verbs take the activity group title's tone; outcomes retain
+/// their color.
 pub(crate) fn action_color(color: ev_gui::Rgba) -> ev_gui::Rgba {
     if color == theme::text() || color == theme::muted() || color == theme::faint() {
-        if theme::is_dark() {
-            theme::faint()
-        } else {
-            theme::text()
-        }
+        theme::muted()
     } else {
         color
     }
+}
+
+/// What a neutral verb acts on takes the group breakdown's tone, a step
+/// quieter than the verb.
+pub(crate) fn target_color() -> ev_gui::Rgba {
+    theme::faint()
 }
 
 /// An action prefix within one shaped label, without another layout node.
@@ -642,7 +645,8 @@ fn call_text(name: &str, verb: impl Into<SharedString>, hint: String, color: ev_
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_color(theme::muted());
+        .debug_selector(|| "activity-target".into())
+        .text_color(target_color());
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
         file_path(hint).ml_1().flex_1()
     } else if name == "memory" {
@@ -681,7 +685,7 @@ fn activity_text(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(theme::muted())
+                    .text_color(target_color())
                     .child(tools::display_hint_in(tool, cwd)),
             )
             .when(tools::ask_count(&tool.call) > 1, |row| {
@@ -735,7 +739,7 @@ fn command_preview(tool: &ToolCallItem, key: Option<Key>, views: &ToolCache) -> 
         .truncate()
         .font_family(theme::MONO)
         .text_xs()
-        .text_color(theme::muted())
+        .text_color(target_color())
         .debug_selector(|| "activity-command-preview".into())
         // a call without its own key is shown uncached, never
         // cached under an unrelated group key.
@@ -810,7 +814,7 @@ fn agent_label(
                         .min_w_0()
                         .flex()
                         .overflow_hidden()
-                        .text_color(theme::muted())
+                        .text_color(target_color())
                         .debug_selector(|| "activity-child-task".into())
                         .child(path::PathText::plain(
                             task.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -1012,7 +1016,7 @@ fn issue_activity_label(tool: &ToolCallItem, label: String, color: ev_gui::Rgba)
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_color(theme::muted())
+        .text_color(target_color())
         .debug_selector(|| "jira-activity-label".into())
         .child(ev_gui::StyledText::new(label).with_highlights([
             (
@@ -1303,7 +1307,7 @@ fn skill_tool(
         .items_center()
         .h(px(24.))
         .text_size(px(theme::ACTIVITY_TEXT))
-        .text_color(theme::muted())
+        .text_color(target_color())
         .pl(px(DISCLOSURE_WIDTH))
         .child(mark(status, Icon::Bookmark))
         .child(verb_cell(verb(tool), theme::faint(), "activity-action"))
@@ -1373,7 +1377,7 @@ pub fn tests(
         .child(
             div()
                 .flex_none()
-                .text_color(theme::muted())
+                .text_color(target_color())
                 .debug_selector(|| "activity-title".into())
                 .child(action_label(ran, 3, theme::faint())),
         )
@@ -1392,7 +1396,7 @@ pub fn tests(
                 .truncate()
                 .font_family(theme::MONO)
                 .text_xs()
-                .text_color(theme::muted())
+                .text_color(target_color())
                 .child(tools::hint(&tool.call)),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
@@ -1484,7 +1488,7 @@ pub fn test_file(
         div()
             .min_w_0()
             .truncate()
-            .text_color(theme::muted())
+            .text_color(target_color())
             .child(if file.is_path {
                 file_path(test_file_label(&file.name, true, cwd)).into_any_element()
             } else {
@@ -1739,6 +1743,7 @@ pub fn activity(
                 .truncate()
                 .text_color(theme::faint())
                 .text_xs()
+                .debug_selector(|| "activity-tally".into())
                 .child(if calls.is_empty() {
                     String::new()
                 } else {
@@ -1817,7 +1822,7 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
             .flex_none()
             .flex()
             .text_size(px(theme::ACTIVITY_TEXT))
-            .text_color(theme::muted())
+            .text_color(target_color())
             .child(action_label(ran, 3, theme::faint()))
             .when(failed > 0, |d| {
                 d.child(
@@ -2305,7 +2310,8 @@ pub fn peer_sent(
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_color(theme::muted())
+        .text_color(target_color())
+        .debug_selector(|| "peer-sent-header".into())
         .child(verb_cell(verb(tool), action, "activity-action"));
     if let Some([recipient]) = recipients.map(Vec::as_slice)
         && let Some(link) = peer_recipient(key, recipient, machine, view)

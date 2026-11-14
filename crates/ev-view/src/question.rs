@@ -474,7 +474,7 @@ fn line(question: &Question, state: &str, color: ev_gui::Rgba) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_color(theme::muted())
+                .text_color(cards::target_color())
                 .child(cards::action_label(
                     asked(question.questions.len()),
                     5,
