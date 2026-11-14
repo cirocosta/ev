@@ -19,6 +19,8 @@ pub enum Kind {
     Histogram,
     /// A monotonic total since the server started.
     Counter,
+    /// The largest duration seen since the session loaded.
+    Maximum,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
@@ -38,7 +40,7 @@ const fn metric(name: &'static str, kind: Kind, unit: Unit, meaning: &'static st
 /// Every metric the route reports, each declared once. The response
 /// takes each metric's key from here, and the docs list exactly these.
 pub const METRICS: &[Metric] = {
-    use Kind::{Counter, Histogram};
+    use Kind::{Counter, Histogram, Maximum};
     use Unit::{Count, Nanoseconds};
     &[
         metric(
@@ -46,6 +48,12 @@ pub const METRICS: &[Metric] = {
             Histogram,
             Nanoseconds,
             "The duration of each journal sync.",
+        ),
+        metric(
+            "worst_sync_ns",
+            Maximum,
+            Nanoseconds,
+            "A session's longest sync of its written records since it loaded.",
         ),
         metric(
             "lock_wait",
@@ -167,11 +175,14 @@ pub struct RequestTiming {
     pub route: String,
     pub time: Histogram,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct SessionTiming {
     pub id: String,
     pub turn: Regimes,
+    /// The longest sync of the session's written records since it
+    /// loaded; none from a server that predates it.
+    pub worst_sync_ns: Option<u64>,
     pub fanout: Fanout,
     /// The session's subscriptions, by subscription id.
     pub subscribers: Vec<SubscriberTiming>,
@@ -254,6 +265,24 @@ impl Serialize for Timing {
         out.serialize_field("sessions", sessions)?;
         out.serialize_field("fanout", fanout)?;
         out.serialize_field(const { declared("requests") }, requests)?;
+        out.end()
+    }
+}
+impl Serialize for SessionTiming {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            id,
+            turn,
+            worst_sync_ns,
+            fanout,
+            subscribers,
+        } = self;
+        let mut out = serializer.serialize_struct("SessionTiming", 5)?;
+        out.serialize_field("id", id)?;
+        out.serialize_field("turn", turn)?;
+        out.serialize_field(const { declared("worst_sync_ns") }, worst_sync_ns)?;
+        out.serialize_field("fanout", fanout)?;
+        out.serialize_field("subscribers", subscribers)?;
         out.end()
     }
 }
@@ -341,6 +370,7 @@ mod tests {
             sessions: vec![SessionTiming {
                 id: "s".into(),
                 turn: regimes(20),
+                worst_sync_ns: Some(25),
                 fanout: fanout(30),
                 subscribers: vec![SubscriberTiming {
                     id: 7,
@@ -397,6 +427,15 @@ mod tests {
     }
 
     #[test]
+    fn a_session_row_from_an_older_server_has_no_worst_sync() {
+        let row: SessionTiming =
+            serde_json::from_value(serde_json::json!({"id": "s", "turn": {"model_ns": 5}}))
+                .unwrap();
+        assert_eq!((row.id.as_str(), row.turn.model_ns), ("s", 5));
+        assert_eq!(row.worst_sync_ns, None);
+    }
+
+    #[test]
     fn metric_names_are_unique() {
         for (at, metric) in METRICS.iter().enumerate() {
             assert!(
@@ -412,6 +451,7 @@ mod tests {
         let kind = match metric.kind {
             Kind::Histogram => "histogram",
             Kind::Counter => "counter",
+            Kind::Maximum => "maximum",
         };
         let unit = match metric.unit {
             Unit::Nanoseconds => "ns",

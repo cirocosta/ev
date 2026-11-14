@@ -3,7 +3,7 @@
 use super::{AppendClass, Journal, Storage};
 use crate::perf::{self, Mix, Sample, Timer};
 use serde_json::Value;
-use std::{fs::File, hint::black_box, io::Write, sync::Arc};
+use std::{fs::File, hint::black_box, io::Write, sync::Arc, time::Duration};
 
 /// A real file whose sync does nothing: write cost without the flush.
 struct Unsynced(File);
@@ -19,8 +19,8 @@ impl Storage for Unsynced {
     fn truncate(&mut self, size: u64) -> std::io::Result<()> {
         Storage::truncate(&mut self.0, size)
     }
-    fn sync(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn sync(&mut self) -> std::io::Result<Duration> {
+        Ok(Duration::ZERO)
     }
 }
 
@@ -40,8 +40,9 @@ impl Storage for Synced {
     fn truncate(&mut self, size: u64) -> std::io::Result<()> {
         Storage::truncate(&mut self.0, size)
     }
-    fn sync(&mut self) -> std::io::Result<()> {
-        (self.1)(&self.0)
+    // untimed: a clock pair would add to the sync it measures.
+    fn sync(&mut self) -> std::io::Result<Duration> {
+        (self.1)(&self.0).map(|()| Duration::ZERO)
     }
 }
 
@@ -61,22 +62,13 @@ impl Storage for Memory {
         self.0.truncate(usize::try_from(size).expect("bounded"));
         Ok(())
     }
-    fn sync(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn sync(&mut self) -> std::io::Result<Duration> {
+        Ok(Duration::ZERO)
     }
 }
 
 fn journal(storage: Box<dyn Storage>) -> Journal {
-    Journal {
-        storage,
-        size: 0,
-        lines: Vec::new(),
-        ends: Vec::new(),
-        pending: None,
-        fail_sync: false,
-        fail_write_after: None,
-        syncs: 0,
-    }
+    Journal::from_parts(storage, 0, Vec::new(), Vec::new())
 }
 
 /// Append each of `events` (cycling) once, timing every append alone.

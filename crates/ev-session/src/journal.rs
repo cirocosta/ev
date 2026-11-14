@@ -9,6 +9,8 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
     sync::Arc,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    time::Duration,
 };
 
 pub(crate) const MAX_LOG_BYTES: u64 = 64 << 20;
@@ -46,7 +48,8 @@ impl EncodedRecord<'_> {
 
 trait Storage: Write + Send {
     fn truncate(&mut self, size: u64) -> std::io::Result<()>;
-    fn sync(&mut self) -> std::io::Result<()>;
+    /// Make the written bytes durable, returning how long that took.
+    fn sync(&mut self) -> std::io::Result<Duration>;
     fn unlock(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -57,7 +60,7 @@ impl Storage for File {
         self.seek(SeekFrom::Start(size))?;
         Ok(())
     }
-    fn sync(&mut self) -> std::io::Result<()> {
+    fn sync(&mut self) -> std::io::Result<Duration> {
         #[cfg(feature = "perf")]
         crate::perf::counters::record_sync();
         #[cfg(test)]
@@ -89,7 +92,7 @@ impl Storage for Detached {
     fn truncate(&mut self, _: u64) -> std::io::Result<()> {
         Err(detached())
     }
-    fn sync(&mut self) -> std::io::Result<()> {
+    fn sync(&mut self) -> std::io::Result<Duration> {
         Err(detached())
     }
 }
@@ -115,6 +118,9 @@ pub(crate) struct Journal {
     ends: Vec<u64>,
     /// The records of an uncertain write, one or a group, in order.
     pending: Option<Vec<Bytes>>,
+    /// The longest sync of written records, in nanoseconds, shared so the
+    /// timing route reads it without the session's lock.
+    worst_sync: Arc<AtomicU64>,
     #[cfg(test)]
     fail_sync: bool,
     /// Write only this many bytes of the next write, then fail.
@@ -141,6 +147,7 @@ impl Journal {
             lines,
             ends,
             pending: None,
+            worst_sync: Arc::default(),
             #[cfg(test)]
             fail_sync: false,
             #[cfg(test)]
@@ -381,8 +388,10 @@ impl Journal {
         if std::mem::take(&mut self.fail_sync) {
             return Err(std::io::Error::other("injected sync failure").into());
         }
-        self.storage.sync()?;
+        let took = self.storage.sync()?;
         drop(journal);
+        let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+        self.worst_sync.fetch_max(ns, Relaxed);
         #[cfg(test)]
         {
             self.syncs += 1;
@@ -406,6 +415,10 @@ impl Journal {
     }
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+    /// The longest sync of written records so far, in nanoseconds.
+    pub(crate) fn worst_sync(&self) -> Arc<AtomicU64> {
+        self.worst_sync.clone()
     }
     /// Replace an uncertain write with the exact pending bytes, one record
     /// or a whole group; returns each record now durable with its line, in
@@ -522,14 +535,15 @@ pub(crate) fn encode(event: &Value) -> Result<Bytes> {
 /// for `F_FULLFSYNC`, which also survives power loss but costs milliseconds per
 /// record. Without it the drive may lose its last acknowledged writes when
 /// power fails.
-pub(crate) fn sync(file: &File) -> std::io::Result<()> {
+pub(crate) fn sync(file: &File) -> std::io::Result<Duration> {
     let start = std::time::Instant::now();
     #[cfg(target_vendor = "apple")]
     let synced = rustix::fs::fsync(file).map_err(Into::into);
     #[cfg(not(target_vendor = "apple"))]
     let synced = file.sync_all();
-    crate::timing::SYNC.record(start.elapsed());
-    synced
+    let took = start.elapsed();
+    crate::timing::SYNC.record(took);
+    synced.map(|()| took)
 }
 
 fn open_bounded(path: &Path) -> Result<File> {
@@ -773,13 +787,13 @@ mod tests {
                 .truncate(usize::try_from(size).expect("bounded fixture size"));
             Ok(())
         }
-        fn sync(&mut self) -> io::Result<()> {
+        fn sync(&mut self) -> io::Result<Duration> {
             self.calls.lock().unwrap().push("sync");
             if self.fail_sync {
                 self.fail_sync = false;
                 Err(io::Error::other("injected sync failure"))
             } else {
-                Ok(())
+                Ok(Duration::ZERO)
             }
         }
     }
@@ -1078,6 +1092,44 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Storage whose syncs take the given times, the last one first; a
+    /// sync after them fails.
+    struct Timed(Vec<Duration>);
+    impl Write for Timed {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Storage for Timed {
+        fn truncate(&mut self, _: u64) -> io::Result<()> {
+            Ok(())
+        }
+        fn sync(&mut self) -> io::Result<Duration> {
+            self.0
+                .pop()
+                .ok_or_else(|| io::Error::other("injected sync failure"))
+        }
+    }
+    #[test]
+    fn the_worst_sync_is_the_longest_sync_of_written_records() {
+        let ms = Duration::from_millis;
+        let storage = Timed(vec![ms(2), ms(7), ms(3)]);
+        let mut journal = Journal::from_parts(Box::new(storage), 0, Vec::new(), Vec::new());
+        let worst = journal.worst_sync();
+        assert_eq!(worst.load(Relaxed), 0);
+        let event = Arc::new(serde_json::json!({"seq":1}));
+        journal.append(&event, AppendClass::Normal).unwrap();
+        assert_eq!(worst.load(Relaxed), 3_000_000);
+        journal.append(&event, AppendClass::Normal).unwrap();
+        journal.append(&event, AppendClass::Normal).unwrap();
+        assert_eq!(worst.load(Relaxed), 7_000_000);
+        // a failed sync is no sync of a written record.
+        assert!(journal.append(&event, AppendClass::Normal).is_err());
+        assert_eq!(worst.load(Relaxed), 7_000_000);
     }
     #[test]
     fn appended_lines_are_kept_as_written_and_decode_on_read() {

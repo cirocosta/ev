@@ -59,9 +59,11 @@ double from 1 us; the last starts at 2^32 ns (about 4.3 s). The regime
 totals (`*_ns` counters) sit under `turn`, and the subscriber counts
 under `fanout`. Both appear for the whole server and in each row of
 `sessions`, which lists loaded sessions by `id`; each session row also
-lists its `subscribers` by `id`, with a `passive` flag and their own
-`fanout`, where `removed` is 1 once the session removed it. Clients
-ignore fields they do not know, and a missing field reads as empty.
+holds `worst_sync_ns` and lists its `subscribers` by `id`, with a
+`passive` flag and their own `fanout`, where `removed` is 1 once the
+session removed it. Clients ignore fields they do not know, and a
+missing field reads as empty: a server that predates `worst_sync_ns`
+leaves it out.
 
 `requests` is a list of `{"route", "time"}` objects, each `time` a
 histogram: one per route that has served a request, in route table
@@ -80,6 +82,7 @@ it. A request whose caller leaves before then is not counted.
 | Metric | Kind | Unit | Meaning |
 | --- | --- | --- | --- |
 | `journal_sync` | histogram | ns | The duration of each journal sync. |
+| `worst_sync_ns` | maximum | ns | A session's longest sync of its written records since it loaded. |
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
 | `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
