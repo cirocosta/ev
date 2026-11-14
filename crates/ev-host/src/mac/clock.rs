@@ -11,7 +11,9 @@
 //! - A request while the link runs waits for its tick. With a frame lead
 //!   the tick arms a timer and the frame comes at `target - lead`.
 //! - A size change delivers a `Resize` frame at once, in the same turn,
-//!   with `presentsWithTransaction` set. During a live resize the link's
+//!   with `presentsWithTransaction` set. A size change that `Window::set_size`
+//!   made does not: its `Resized` event asks for an ordinary frame, because
+//!   transaction frames sent in one turn use up the layer's two drawables. During a live resize the link's
 //!   ticks deliver nothing, because every frame must go through the
 //!   transaction and the resize frames already do.
 //! - An immediate frame that came less than half an interval before a tick,
