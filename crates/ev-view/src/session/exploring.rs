@@ -1079,7 +1079,7 @@ pub(super) mod tests {
                 Ok(listing(&[("read.md", false), ("unread.md", false)])),
             );
             v.exploring.selected = Some("read.md".into());
-            v.summary.reads.insert("read.md".into(), activity(8));
+            std::sync::Arc::make_mut(&mut v.summary.reads).insert("read.md".into(), activity(8));
             let row = v.exploring.rows()[0].clone();
             assert_eq!(v.explorer_read(&row).unwrap().count, 8);
             let mut directory = row.clone();

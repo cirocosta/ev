@@ -3,6 +3,7 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 mod reads;
 pub use reads::ReadActivity;
@@ -28,8 +29,11 @@ pub struct Summary {
     pub tools: Vec<(String, usize)>,
     /// Files in the order first touched, with what happened to them.
     pub files: Vec<(String, Touch)>,
-    /// Successful reads, keyed by lexical workspace-relative path.
-    pub reads: HashMap<String, ReadActivity>,
+    /// Successful reads, keyed by lexical workspace-relative path. Shared
+    /// with the memo until a read changes them: every event summarizes
+    /// again, and copying the map cost its table and each path
+    /// (delegation.long: 3 allocations an event).
+    pub reads: Arc<HashMap<String, ReadActivity>>,
     /// Subagent sessions: machine (empty for this one), id, status.
     pub children: Vec<(String, String, String)>,
 }
@@ -356,6 +360,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_summary_shares_the_memos_reads_while_no_running_turn_reads() {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (mut t, mut memo) = (Transcript::default(), Memo::default());
+        let mut shared = 0;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let e: Event = serde_json::from_str(line).unwrap();
+            t.push(&e);
+            let summary = summarize_with(&t, now(), &mut memo);
+            let reading = t.turns_from(memo.turns).any(|turn| {
+                let mut items = turn.items.iter();
+                items.any(|item| matches!(item, Item::Tool(tool) if tool.call.name == "read_file"))
+            });
+            if !reading {
+                assert!(
+                    Arc::ptr_eq(&summary.reads, &memo.summary.reads),
+                    "after event {}",
+                    e.seq
+                );
+                shared += usize::from(!summary.reads.is_empty());
+            }
+        }
+        assert!(shared > 0, "no event shared any read");
     }
 
     #[test]

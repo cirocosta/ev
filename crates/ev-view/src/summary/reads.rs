@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ev_protocol::ToolCallItem;
 
@@ -17,7 +18,7 @@ pub struct ReadActivity {
 }
 
 pub(super) fn add(
-    reads: &mut HashMap<String, ReadActivity>,
+    reads: &mut Arc<HashMap<String, ReadActivity>>,
     tool: &ToolCallItem,
     turn: usize,
     cwd: &str,
@@ -42,7 +43,8 @@ pub(super) fn add(
     let lines = read
         .filter(|read| read.start > 0 && read.end >= read.start)
         .map(|read| (read.start, read.end));
-    let activity = reads.entry(path).or_insert(ReadActivity {
+    // a summary shares the map with its memo; only a read copies it.
+    let activity = Arc::make_mut(reads).entry(path).or_insert(ReadActivity {
         count: 0,
         turn,
         lines,
@@ -134,7 +136,7 @@ mod tests {
                 "other" => tool.call.name = "write_file".into(),
                 _ => {}
             }
-            let mut reads = HashMap::new();
+            let mut reads = Arc::default();
             add(&mut reads, &tool, 1, "/workspace");
             assert_eq!(reads.len(), usize::from(status == "success"), "{status}");
         }
@@ -142,7 +144,7 @@ mod tests {
 
     #[test]
     fn aliases_merge_and_latest_read_replaces_location() {
-        let mut reads = HashMap::new();
+        let mut reads = Arc::default();
         add(
             &mut reads,
             &tool(
@@ -307,7 +309,7 @@ mod tests {
         a.result.as_mut().unwrap().seq = 5;
         b.result.as_mut().unwrap().seq = 4;
         b.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
-        let mut reads = HashMap::new();
+        let mut reads = Arc::default();
         add(&mut reads, &a, 1, "/workspace");
         add(&mut reads, &b, 1, "/workspace");
         assert_eq!(reads["file"].count, 2);
@@ -319,7 +321,7 @@ mod tests {
         let mut earlier_call = tool("file", json!({"read":{"path":"file","start":8,"end":9}}));
         let later_call = tool("file", json!({"read":{"path":"file","start":2,"end":3}}));
         earlier_call.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
-        let mut reads = HashMap::new();
+        let mut reads = Arc::default();
         add(&mut reads, &earlier_call, 1, "/workspace");
         add(&mut reads, &later_call, 1, "/workspace");
         assert_eq!(reads["file"].count, 2);
