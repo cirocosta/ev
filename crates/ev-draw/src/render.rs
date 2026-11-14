@@ -21,7 +21,10 @@ const TRANSIENT: u32 = 1 << 31;
 /// What a render pass did, or would have done on a GPU.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderStats {
-    /// One per atlas page in use, and none for an empty frame.
+    /// Draws issued: one per non-empty layer (`back`, `mid`, `fore`,
+    /// `over`), and one more for each run of consecutive spans that
+    /// switches to another arena block. All atlas pages are bound at once,
+    /// so paint order never splits a draw.
     pub draw_calls: u32,
     pub instances: u32,
     /// Index bytes written this frame: everything after a change of
@@ -47,13 +50,14 @@ pub struct NullRenderer {
     blocks: Arc<HeapBlocks>,
     atlas: Atlas,
     updates: AtlasUpdates,
-    pages: u32,
     // the index list, in draw order: back, mid, fore, over
     back: Vec<(u32, u32)>,
     mid: Vec<(u32, u32)>,
     fore: Vec<(u32, u32)>,
     over: Vec<(u32, u32)>,
     signature: Option<u64>,
+    draws_back: u32,
+    draws_fore: u32,
     // the span lists the index list was built from, to confirm a signature
     spans_back: Vec<Span>,
     spans_fore: Vec<Span>,
@@ -70,12 +74,13 @@ impl NullRenderer {
             blocks,
             atlas,
             updates: AtlasUpdates::default(),
-            pages: 0,
             back: Vec::new(),
             mid: Vec::new(),
             fore: Vec::new(),
             over: Vec::new(),
             signature: None,
+            draws_back: 0,
+            draws_fore: 0,
             spans_back: Vec::new(),
             spans_fore: Vec::new(),
             transient: Vec::new(),
@@ -134,14 +139,23 @@ impl NullRenderer {
         }
     }
 
-    fn index_spans(list: &mut Vec<(u32, u32)>, spans: &[Span], capacity: u32) {
+    /// Fills `list` and returns the draws it takes: one per run of spans in
+    /// the same block.
+    fn index_spans(list: &mut Vec<(u32, u32)>, spans: &[Span], capacity: u32) -> u32 {
         list.clear();
+        let mut draws = 0;
+        let mut block = None;
         for span in spans {
+            if block != Some(span.range.block) {
+                block = Some(span.range.block);
+                draws += 1;
+            }
             let base = u32::from(span.range.block) * capacity + span.range.start;
             debug_assert!(base + span.range.len < TRANSIENT);
             let slot = span.slot.0;
             list.extend((0..span.range.len).map(|i| (base + i, slot)));
         }
+        draws
     }
 
     fn index_transients(
@@ -165,7 +179,6 @@ impl Renderer for NullRenderer {
         let serial = self.arena.begin_frame();
         self.arena.collect(serial - 1);
         self.atlas.take_updates(&mut self.updates);
-        self.pages += u32::try_from(self.updates.new_pages.len()).unwrap_or(0);
 
         self.slots.clear();
         self.slots.extend_from_slice(frame.slots());
@@ -179,8 +192,8 @@ impl Renderer for NullRenderer {
             && self.spans_back == frame.back()
             && self.spans_fore == frame.fore();
         if !reused {
-            Self::index_spans(&mut self.back, frame.back(), capacity);
-            Self::index_spans(&mut self.fore, frame.fore(), capacity);
+            self.draws_back = Self::index_spans(&mut self.back, frame.back(), capacity);
+            self.draws_fore = Self::index_spans(&mut self.fore, frame.fore(), capacity);
             self.signature = Some(frame.spans_signature());
             self.spans_back.clear();
             self.spans_back.extend_from_slice(frame.back());
@@ -199,7 +212,10 @@ impl Renderer for NullRenderer {
             instances as usize
         };
         RenderStats {
-            draw_calls: if instances == 0 { 0 } else { self.pages.max(1) },
+            draw_calls: self.draws_back
+                + self.draws_fore
+                + u32::from(!frame.mid_instances().is_empty())
+                + u32::from(!frame.over_instances().is_empty()),
             instances,
             index_bytes: count(written * size_of::<(u32, u32)>()),
             slot_bytes: count(self.slots.len() * size_of::<Slot>()),

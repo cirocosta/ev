@@ -123,7 +123,7 @@ fn draw_order_is_backs_then_mid_then_fores_then_over() {
     assert_eq!(stats.instances, 10);
     assert_eq!(stats.slot_bytes, 64);
     assert_eq!(stats.index_bytes, 80);
-    assert_eq!(stats.draw_calls, 1);
+    assert_eq!(stats.draw_calls, 4, "back, mid, fore, over");
     assert!(!stats.index_list_reused);
 }
 
@@ -180,6 +180,29 @@ fn the_index_list_is_reused_while_the_spans_do_not_change() {
     frame.draw(&b, s);
     assert!(!env.renderer.render(&frame, &palette).index_list_reused);
     assert_eq!(env.renderer.resolved().count(), 3);
+}
+
+#[test]
+fn draw_calls_count_layers_and_block_switches() {
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 4);
+    let mut renderer = NullRenderer::new(arena.clone(), heap, Atlas::new(64));
+    let mut chunks = Vec::new();
+    for _ in 0..3 {
+        // three instances fill most of a block of four, so each chunk opens one
+        let mut b = ChunkBuilder::new();
+        for id in 0..3u8 {
+            b.back(tag(f32::from(id)));
+        }
+        chunks.push(b.finish(Size::new(10.0, 10.0), &arena));
+    }
+    let mut frame = Frame::new();
+    begin(&mut frame);
+    let s = slot_at(&mut frame, 0.0);
+    chunks.iter().for_each(|c| frame.draw(c, s));
+    assert_eq!(renderer.render(&frame, &Palette::default()).draw_calls, 3);
+    frame.over(tag(1.0), s);
+    assert_eq!(renderer.render(&frame, &Palette::default()).draw_calls, 4);
 }
 
 #[test]
@@ -322,7 +345,7 @@ fn emoji_use_color_bitmaps_and_the_atlas_uploads_once() {
     frame.draw(&c, s);
     let first = env.renderer.render(&frame, &Palette::default());
     assert!(first.atlas_bytes > 0);
-    assert_eq!(first.draw_calls, 2, "a mask page and a color page");
+    assert_eq!(first.draw_calls, 1, "one fore draw: pages never split a layer");
     let flags: Vec<bool> = env
         .renderer
         .resolved()
