@@ -6,7 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -61,10 +61,21 @@ impl Shared {
     }
 
     fn fail(&self, error: impl Into<String>) {
-        let mut owner = self.error.lock().expect("audio failure mutex");
-        if owner.is_none() {
-            *owner = Some(error.into());
+        {
+            let mut owner = self.error.lock().expect("audio failure mutex");
+            if owner.is_none() {
+                *owner = Some(error.into());
+            }
         }
+        self.close();
+    }
+
+    fn close(&self) {
+        // the playback worker checks `closed` and then waits, both under the
+        // queue mutex. a store and wake that land between the two are never
+        // heard, and the join in `Device::close` then never returns. close
+        // also runs from drop, so it passes a poisoned queue, not panics.
+        let _queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.closed.store(true, Ordering::Release);
         self.changed.notify_all();
     }
@@ -288,8 +299,7 @@ impl Device {
             .clone()
     }
     pub fn close(&mut self) -> Result<(), Error> {
-        self.shared.closed.store(true, Ordering::Release);
-        self.shared.changed.notify_all();
+        self.shared.close();
         #[cfg(target_os = "macos")]
         if let Some(mut process) = self.process.take() {
             if let Ok(pid) = i32::try_from(process.id()) {
@@ -509,6 +519,32 @@ mod readiness_tests {
                 .to_string(),
             "fixture native startup failed"
         );
+        assert!(device.close().is_err());
+    }
+    #[test]
+    fn closing_holds_the_queue_so_the_playback_worker_cannot_miss_it() {
+        let mut device = Device::open(Config {
+            discard_output: true,
+            ..Config::default()
+        })
+        .unwrap();
+        let shared = device.shared.clone();
+        // stand where the worker stands between its check and its wait.
+        let queue = shared.queue.lock().unwrap();
+        assert!(!shared.closed.load(Ordering::Acquire));
+        thread::scope(|scope| {
+            scope.spawn(|| shared.fail("fixture native startup failed"));
+            // the failure is recorded before the close; wait for that state.
+            while shared.error.lock().unwrap().is_none() {
+                thread::yield_now();
+            }
+            assert!(
+                !shared.closed.load(Ordering::Acquire),
+                "closed without the queue mutex: the worker's wake can be lost"
+            );
+            drop(queue);
+        });
+        assert!(shared.closed.load(Ordering::Acquire));
         assert!(device.close().is_err());
     }
     #[test]
