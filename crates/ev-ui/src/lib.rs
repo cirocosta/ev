@@ -36,10 +36,10 @@ mod text_cache;
 mod theme;
 mod ui;
 
-pub use driver::{App, Driver, EventCx, FrameStats, PhaseTimes};
+pub use driver::{App, Driver, EventCx, FRAME_TIMER, FrameStats, PhaseTimes};
 pub use geometry::{GeoNode, Geometry};
 pub use id::Id;
-pub use input::{Drag, Input, KeyPress, Response};
+pub use input::{Drag, DropState, Input, KeyPress, Response, UiEvent};
 pub use paint::PaintCx;
 pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style};
 pub use theme::{Theme, slot};

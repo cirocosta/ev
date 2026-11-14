@@ -1,25 +1,37 @@
 //! Input resolved against the geometry table of the frame on screen.
 //!
 //! Each event is applied the moment it arrives, in order, so a down and
-//! an up that both come between two frames still produce one click. The
-//! result is interaction state (hover, press, focus, drag) plus edge
-//! events (clicks) that the next build turns into [`Response`]s and the
-//! end of that build clears. Every method reports whether it changed
-//! anything the screen can show, which is what lets the driver stay idle.
+//! an up that both come between two frames still produce one click, and
+//! two clicks between frames produce two. The result is interaction state
+//! (hover, press, focus, drag) plus edge events (clicks) that the next
+//! build turns into [`Response`]s and the end of that build clears. Every
+//! method reports whether it changed anything the screen can show, which
+//! is what lets the driver stay idle.
 //!
 //! Rules: the pressed node captures the pointer, so only it can be hovered
-//! until the button goes up; a click needs the pointer still over the
-//! pressed node on release; Tab and Shift-Tab walk focusable nodes in
-//! declaration order and wrap; Enter and Space click the focused node.
+//! until the button goes up; a drag starts once the pointer is more than
+//! the theme's `drag_threshold` away from the press point, and a press
+//! that became a drag does not click; a click needs the pointer still over
+//! the pressed node on release; a double click is a click with the host's
+//! click count of two or more on the node the previous click was on; Tab
+//! and Shift-Tab walk focusable nodes in declaration order and wrap;
+//! Enter and Space click the focused node.
+//!
+//! A drag with a payload (`Ui::set_drag_payload`) keeps resolving the node
+//! under the pointer as a drop target, survives its source node going
+//! away, and ends at the release, which names the node it landed on.
+//!
+//! A modal float blocks pointer and wheel input below it, confines Tab to
+//! itself, and takes Escape as a dismissal.
 //!
 //! Limits: one pressed node (the primary button); the secondary button
-//! only clicks. Focus is not trapped inside a dialog.
+//! only clicks.
 
-use ev_draw::geom::Point;
+use ev_draw::geom::{Point, Rect};
 use ev_host::{Button, Key, KeyEvent, KeyState, Pointer, PointerKind, Scroll, ScrollUnit};
 
 use crate::id::Id;
-use crate::input::{Drag, Input, KeyPress, Response};
+use crate::input::{Drag, DropState, Input, Response};
 use crate::node::{Table, flag};
 use crate::state::{ScrollState, StateStore};
 
@@ -36,13 +48,10 @@ struct DragState {
     start: Point,
     current: Point,
     reported: Point,
+    /// The pointer went past the threshold.
+    started: bool,
     ended: bool,
-}
-
-impl DragState {
-    fn moved(&self) -> bool {
-        self.start != self.current
-    }
+    payload: Option<u64>,
 }
 
 #[derive(PartialEq)]
@@ -51,10 +60,11 @@ struct Snapshot {
     pressed: Option<Id>,
     focus: Option<Id>,
     drag: Option<DragState>,
+    drop_hover: Option<Id>,
     edges: usize,
 }
 
-/// Where an event went.
+/// What became of a key or a scroll.
 pub(crate) enum Routed {
     /// The toolkit used it; `changed` says whether pixels may differ.
     Consumed { changed: bool },
@@ -67,10 +77,22 @@ pub(crate) struct Interaction {
     pub hover: Option<Id>,
     pub pressed: Option<Id>,
     pub focus: Option<Id>,
+    /// A focus request for a node that may be declared later, with the
+    /// frames it may still wait for.
+    pub pending_focus: Option<(Id, u8)>,
+    /// The modal float that Escape asked to close, until the frame's end.
+    pub dismissed: Option<Id>,
     secondary: Option<Id>,
     press_clicks: u8,
     drag: Option<DragState>,
+    /// The node under the pointer while a drag with a payload runs.
+    drop_hover: Option<Id>,
+    /// Where the last drag ended: the node, and the payload.
+    dropped: Option<(Id, u64)>,
+    last_click: Option<Id>,
     edges: Vec<(Id, Edge)>,
+    /// Where pointer buttons went down since the last frame.
+    downs: Vec<Point>,
 }
 
 fn point((x, y): (f32, f32)) -> Point {
@@ -82,16 +104,26 @@ fn point((x, y): (f32, f32)) -> Point {
     }
 }
 
+fn distance(a: Point, b: Point) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
 impl Interaction {
     pub fn new() -> Self {
         Self {
             hover: None,
             pressed: None,
             focus: None,
+            pending_focus: None,
+            dismissed: None,
             secondary: None,
             press_clicks: 0,
             drag: None,
+            drop_hover: None,
+            dropped: None,
+            last_click: None,
             edges: Vec::new(),
+            downs: Vec::new(),
         }
     }
 
@@ -101,12 +133,13 @@ impl Interaction {
             pressed: self.pressed,
             focus: self.focus,
             drag: self.drag,
+            drop_hover: self.drop_hover,
             edges: self.edges.len(),
         }
     }
 
     /// The `HIT` node under `at`, if the topmost thing there is one.
-    fn target(table: &Table, at: Point) -> Option<Id> {
+    pub fn target(table: &Table, at: Point) -> Option<Id> {
         let i = table.hit(at)?;
         table.has(i, flag::HIT).then(|| table.id(i))
     }
@@ -118,27 +151,43 @@ impl Interaction {
             Some(p) => (under == Some(p)).then_some(p),
             None => under,
         };
+        self.drop_hover = self.dragging_payload().then_some(under).flatten();
+    }
+
+    /// Whether a drag that started carries a payload.
+    fn dragging_payload(&self) -> bool {
+        self.drag
+            .is_some_and(|d| d.started && !d.ended && d.payload.is_some())
     }
 
     /// A pointer event. Returns whether anything visible changed.
-    pub fn pointer(&mut self, table: &Table, input: &mut Input, p: &Pointer) -> bool {
+    pub fn pointer(
+        &mut self,
+        table: &Table,
+        input: &mut Input,
+        p: &Pointer,
+        threshold: f32,
+    ) -> bool {
         let before = self.snapshot();
         let at = point(p.position);
         input.modifiers = p.modifiers;
         match p.kind {
             PointerKind::Moved | PointerKind::Entered => {
                 input.pointer = Some(at);
-                self.retarget(table, at);
                 if let (Some(_), Some(d)) = (self.pressed, &mut self.drag) {
                     d.current = at;
+                    d.started |= distance(d.start, at) > threshold;
                 }
+                self.retarget(table, at);
             }
             PointerKind::Left => {
                 input.pointer = None;
                 self.hover = None;
+                self.drop_hover = None;
             }
             PointerKind::Down => {
                 input.pointer = Some(at);
+                self.downs.push(at);
                 match p.button {
                     Some(Button::Left) | None => self.press(table, at, p.clicks),
                     Some(Button::Right) => {
@@ -151,7 +200,7 @@ impl Interaction {
             PointerKind::Up => {
                 input.pointer = Some(at);
                 match p.button {
-                    Some(Button::Left) | None => self.release(table, at),
+                    Some(Button::Left) | None => self.release(table, at, threshold),
                     Some(Button::Right) => {
                         let under = Self::target(table, at);
                         if let Some(id) = self.secondary.take().filter(|&s| Some(s) == under) {
@@ -171,12 +220,15 @@ impl Interaction {
         self.pressed = target.map(|i| table.id(i));
         self.press_clicks = clicks;
         self.hover = self.pressed;
+        self.dropped = None;
         self.drag = self.pressed.map(|id| DragState {
             id,
             start: at,
             current: at,
             reported: at,
+            started: false,
             ended: false,
+            payload: None,
         });
         // a press on something that cannot take focus lets go of focus
         self.focus = target
@@ -184,41 +236,93 @@ impl Interaction {
             .map(|i| table.id(i));
     }
 
-    fn release(&mut self, table: &Table, at: Point) {
+    fn release(&mut self, table: &Table, at: Point, threshold: f32) {
         let Some(pressed) = self.pressed.take() else {
             return;
         };
-        if Self::target(table, at) == Some(pressed) {
-            self.edges.push((pressed, Edge::Click));
-            if self.press_clicks >= 2 {
-                self.edges.push((pressed, Edge::Double));
-            }
-        }
-        if let Some(d) = &mut self.drag {
+        let started = self.drag.as_mut().is_some_and(|d| {
             d.current = at;
+            d.started |= distance(d.start, at) > threshold;
             d.ended = true;
-            if !d.moved() {
-                self.drag = None;
+            d.started
+        });
+        if started {
+            if let Some(payload) = self.drag.and_then(|d| d.payload) {
+                self.dropped = Self::target(table, at).map(|id| (id, payload));
+            }
+        } else {
+            self.drag = None;
+            if Self::target(table, at) == Some(pressed) {
+                self.edges.push((pressed, Edge::Click));
+                if self.press_clicks >= 2 && self.last_click == Some(pressed) {
+                    self.edges.push((pressed, Edge::Double));
+                }
+                self.last_click = Some(pressed);
             }
         }
+        self.drop_hover = None;
         self.retarget(table, at);
     }
 
+    /// Sets the payload of the drag in progress.
+    pub fn set_payload(&mut self, payload: u64) {
+        if let Some(d) = &mut self.drag {
+            d.payload = Some(payload);
+        }
+    }
+
+    /// What a drop target at `id` sees: `None` when no drag carries a
+    /// payload.
+    pub fn drop_state(&self, id: Id) -> Option<DropState> {
+        if let Some((target, payload)) = self.dropped {
+            return Some(DropState {
+                hovered: false,
+                released: target == id,
+                payload,
+            });
+        }
+        if !self.dragging_payload() {
+            return None;
+        }
+        let payload = self.drag.and_then(|d| d.payload)?;
+        Some(DropState {
+            hovered: self.drop_hover == Some(id),
+            released: false,
+            payload,
+        })
+    }
+
+    /// Whether a pointer button went down since the last frame outside
+    /// the subtree of `id` and outside the floats anchored to it, in the
+    /// frame `table` shows.
+    pub fn pressed_outside(&self, table: &Table, id: Id) -> bool {
+        if self.downs.is_empty() {
+            return false;
+        }
+        let inside = |root: usize, p: Point| {
+            (root..table.end(root)).any(|i| table.clip[i].contains(p) && table.rect(i).contains(p))
+        };
+        let own = table.find(id);
+        self.downs.iter().any(|&p| {
+            let in_own = own.is_some_and(|i| inside(i, p));
+            let in_float = table.floats.iter().any(|f| {
+                matches!(f.anchor, crate::style::Anchor::Node { id: a, .. } if a == id)
+                    && inside(f.node as usize, p)
+            });
+            !in_own && !in_float
+        })
+    }
+
     /// A key event: Tab moves focus, Enter and Space click the focused
-    /// node, the rest is for the application.
+    /// node, Escape dismisses a modal float, the rest is for the
+    /// application.
     pub fn key(&mut self, table: &Table, input: &mut Input, k: &KeyEvent) -> Routed {
         let before = self.snapshot();
         input.modifiers = k.modifiers;
         let down = k.state == KeyState::Down;
-        if down {
-            input.keys.push(KeyPress {
-                key: k.key,
-                modifiers: k.modifiers,
-                repeat: k.repeat,
-            });
-        }
         let plain = !(k.modifiers.ctrl() || k.modifiers.alt() || k.modifiers.meta());
         let focused = self.focus.and_then(|id| table.find(id));
+        let modal = table.modal_root();
         match k.key {
             Key::Tab if plain => {
                 let next = table.focus_step(self.focus, !k.modifiers.shift());
@@ -234,6 +338,12 @@ impl Interaction {
             {
                 if let (true, Some(id)) = (down && !k.repeat, self.focus) {
                     self.edges.push((id, Edge::Click));
+                    self.last_click = Some(id);
+                }
+            }
+            Key::Escape if modal.is_some() => {
+                if let (true, Some(root)) = (down, modal) {
+                    self.dismissed = Some(table.id(root));
                 }
             }
             _ => return Routed::ToApp { target: self.focus },
@@ -295,11 +405,25 @@ impl Interaction {
         }
     }
 
-    /// Re-resolves hover and drops state that points at nodes the new
-    /// table lacks. Returns whether hover changed, which needs a frame.
+    /// Resolves a focus request against `table`, re-resolves hover and
+    /// drops state that points at nodes the table lacks (a drag that has
+    /// started and carries a payload outlives its node). Returns whether
+    /// pressed or focus changed, which needs a frame; hover that moved
+    /// is already right for the frame being painted.
     pub fn refresh(&mut self, table: &Table, input: &Input) -> bool {
         let before = self.snapshot();
-        if self.pressed.is_some_and(|id| table.find(id).is_none()) {
+        if let Some((id, frames)) = self.pending_focus {
+            if table.find(id).is_some() {
+                self.focus = Some(id);
+                self.pending_focus = None;
+            } else {
+                self.pending_focus = frames.checked_sub(1).map(|f| (id, f));
+            }
+        }
+        if let Some(id) = self.pressed
+            && table.find(id).is_none()
+            && !self.dragging_payload()
+        {
             self.pressed = None;
             self.drag = None;
         }
@@ -309,7 +433,7 @@ impl Interaction {
         if let Some(at) = input.pointer {
             self.retarget(table, at);
         }
-        before.hover != self.hover || before.pressed != self.pressed || before.focus != self.focus
+        before.pressed != self.pressed || before.focus != self.focus
     }
 
     /// Cancels the press, as when the window loses key focus.
@@ -318,22 +442,45 @@ impl Interaction {
         self.pressed = None;
         self.secondary = None;
         self.drag = None;
+        self.drop_hover = None;
         before != self.snapshot()
     }
 
+    /// Whether anything of the frame being built was asked for the node
+    /// at `range` of `table`, which is how `interacted_within` reads it.
+    pub fn touches(&self, table: &Table, range: std::ops::Range<usize>) -> bool {
+        let inside = |id: Option<Id>| {
+            id.and_then(|id| table.find(id))
+                .is_some_and(|i| range.contains(&i))
+        };
+        inside(self.hover)
+            || inside(self.pressed)
+            || inside(self.focus)
+            || self.edges.iter().any(|&(id, _)| inside(Some(id)))
+    }
+
     /// The response for a node, from the state the events produced.
-    pub fn response(&self, id: Id, rect: Option<ev_draw::geom::Rect>) -> Response {
-        let edge = |e: Edge| self.edges.iter().any(|&(i, k)| i == id && k == e);
+    pub fn response(&self, id: Id, rect: Option<Rect>) -> Response {
+        let count = |e: Edge| {
+            let n = self
+                .edges
+                .iter()
+                .filter(|&&(i, k)| i == id && k == e)
+                .count();
+            u32::try_from(n).unwrap_or(u32::MAX)
+        };
+        let clicks = count(Edge::Click);
         Response {
             id,
             rect,
             hovered: self.hover == Some(id),
             pressed: self.pressed == Some(id),
-            clicked: edge(Edge::Click),
-            double_clicked: edge(Edge::Double),
-            secondary_clicked: edge(Edge::Secondary),
+            clicks,
+            clicked: clicks > 0,
+            double_clicked: count(Edge::Double) > 0,
+            secondary_clicked: count(Edge::Secondary) > 0,
             focused: self.focus == Some(id),
-            drag: self.drag.filter(|d| d.id == id && d.moved()).map(|d| Drag {
+            drag: self.drag.filter(|d| d.id == id && d.started).map(|d| Drag {
                 start: d.start,
                 current: d.current,
                 delta: Point::new(d.current.x - d.reported.x, d.current.y - d.reported.y),
@@ -346,6 +493,9 @@ impl Interaction {
     /// finished drag goes away.
     pub fn end_frame(&mut self) {
         self.edges.clear();
+        self.downs.clear();
+        self.dismissed = None;
+        self.dropped = None;
         if let Some(d) = &mut self.drag {
             d.reported = d.current;
             if d.ended {

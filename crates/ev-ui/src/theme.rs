@@ -68,6 +68,9 @@ pub struct Theme {
     pub scroll_line: f32,
     /// Width of the focus ring.
     pub focus_width: f32,
+    /// How far in logical pixels the pointer must move from where it
+    /// went down before a press becomes a drag.
+    pub drag_threshold: f32,
 }
 
 fn indexed(index: u8) -> Paint {
@@ -109,6 +112,7 @@ impl Theme {
             radius: 6.0,
             scroll_line: 40.0,
             focus_width: 2.0,
+            drag_threshold: 3.0,
         }
     }
 

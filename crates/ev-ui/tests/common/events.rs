@@ -99,3 +99,8 @@ pub fn scroll_lines(x: f32, y: f32, dy: f32) -> Event {
         modifiers: Modifiers::NONE,
     })
 }
+
+/// Text from the input method, committed.
+pub fn text_commit(text: &str) -> Event {
+    Event::Text(ev_host::TextEvent::Commit(text.to_string()))
+}

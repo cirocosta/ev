@@ -1,27 +1,36 @@
 //! The driver joins a host window, a renderer and an [`App`]: it
 //! implements `ev_host::Handler`.
 //!
-//! A frame, in order: **input** (events are resolved the moment they
-//! arrive against the geometry table of the frame on screen), **build**
-//! (`App::build` declares nodes), **layout** (three passes), **paint**
-//! (retained chunks, then `App::paint`, then floats and transients),
-//! **commit** (the geometry table is replaced by this frame's), then the
-//! frame goes to the renderer.
+//! A frame, in order: **input** (pointer, wheel and Tab are resolved the
+//! moment they arrive against the geometry table of the frame on screen;
+//! every event also goes into the frame's ordered queue), **build**
+//! (`App::build` declares nodes; widgets consume the events they use),
+//! **layout**, **hover** (re-resolved against the new layout, so the
+//! frame shows the right one), **paint** (retained chunks, then
+//! `App::paint`, then floats and transients), **commit** (the geometry
+//! table is replaced by this frame's), the frame goes to the renderer,
+//! and last the events nobody consumed go to `App::event`.
 //!
 //! Scheduling (an idle window draws nothing). The driver asks the host
 //! for a frame only when something can change pixels:
 //!
 //! - an input event changed interaction state (hover, press, focus, a
-//!   drag, a click, a scroll offset) or was delivered to the application;
+//!   drag, a click, a scroll offset) or is queued for the application;
 //! - `App::wake` returned true, or `App::command` ran;
 //! - the last frame called `Ui::request_frame` or `PaintCx::request_frame`;
+//! - a time asked for with `request_frame_at` arrived: the driver keeps
+//!   the earliest and arms one host timer ([`FRAME_TIMER`]), so tooltips,
+//!   caret blink and delays do not spin frames;
 //! - the window was resized, changed scale, or became visible, or the
 //!   appearance changed;
-//! - the layout of a frame moved a different node under a stationary
-//!   pointer.
+//! - a layout change moved a different node under a stationary pointer
+//!   (that frame already shows the new hover; a focus or press change
+//!   asks for one more).
 //!
 //! A pointer move that changes no hover state requests nothing, and a
-//! frame with none of these reasons requests no next frame.
+//! frame with none of these reasons requests no next frame. The cursor
+//! follows the hovered node's `Style::cursor` on every pointer move
+//! without a frame.
 //!
 //! Limits: one window; the first `Resized` event of the window starts the
 //! first frame.
@@ -35,20 +44,31 @@ use ev_draw::frame::Frame;
 use ev_draw::geom::{Point, Scale, Size};
 use ev_draw::render::{RenderStats, Renderer};
 use ev_draw::text::Shaper;
-use ev_host::{Command, Event, Handler, Host, Window, WindowId, WindowOptions};
+use ev_host::{Command, Cursor, Event, Handler, Host, Time, Window, WindowId, WindowOptions};
 
 use crate::core::Core;
 use crate::geometry::Geometry;
 use crate::id::Id;
-use crate::interact::Routed;
+use crate::input::UiEvent;
+use crate::interact::{Interaction, Routed};
 use crate::layout::{self, Env};
+use crate::node::flag;
 use crate::paint::{PaintCx, PaintEnv, Painter};
 use crate::theme::Theme;
 use crate::ui::Ui;
 
+/// The host timer token the driver uses for `request_frame_at`. The
+/// application must not use it for its own timers; the driver does not
+/// pass it to `App::command`.
+pub const FRAME_TIMER: u64 = u64::MAX;
+
+/// How many events a window keeps while no frame drains them (it is
+/// hidden, say): the oldest go first.
+const EVENT_LIMIT: usize = 4096;
+
 /// What the application implements.
 pub trait App {
-    /// Declares this frame's chrome.
+    /// Declares this frame's chrome. [`Ui::window`] names the window.
     fn build(&mut self, ui: &mut Ui);
 
     /// Draws custom content (surfaces) into the rectangles `build`
@@ -56,10 +76,13 @@ pub trait App {
     /// layers.
     fn paint(&mut self, _cx: &mut PaintCx) {}
 
-    /// An event the toolkit did not consume (keys with no focused widget
+    /// An event nobody consumed during the build (keys with no widget
     /// that wants them, scroll over a reserved node, files dropped, text
     /// from the input method, appearance changes), with the id of the node
-    /// under the pointer or holding focus.
+    /// under the pointer or holding focus. Pointer events are not
+    /// delivered: their meaning is in the responses. It runs after the
+    /// frame is on its way, so what it changes shows in the next frame,
+    /// which delivering an event requests.
     fn event(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
     /// Another thread woke the UI: check published state and return true
@@ -77,6 +100,7 @@ pub struct EventCx<'a> {
     host: &'a mut dyn Host,
     window: WindowId,
     request: bool,
+    request_at: Option<Time>,
     handled: bool,
     theme: Option<Theme>,
     focus: Option<Id>,
@@ -88,9 +112,19 @@ impl EventCx<'_> {
         self.host
     }
 
-    /// The driver's window.
-    pub fn window(&mut self) -> Option<&mut dyn Window> {
+    /// The window the event is for.
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    /// The host's window, for its title, size and the like.
+    pub fn native_window(&mut self) -> Option<&mut dyn Window> {
         self.host.window(self.window)
+    }
+
+    /// The host's current time.
+    pub fn now(&self) -> Time {
+        self.host.now()
     }
 
     /// Asks for a frame. Delivering an event to the application already
@@ -99,8 +133,14 @@ impl EventCx<'_> {
         self.request = true;
     }
 
-    /// Moves keyboard focus to a node; it takes effect before the next
-    /// build.
+    /// Asks for a frame at `time`: the driver keeps the earliest such
+    /// time and arms one host timer for it.
+    pub fn request_frame_at(&mut self, time: Time) {
+        self.request_at = Some(self.request_at.map_or(time, |t| t.min(time)));
+    }
+
+    /// Moves keyboard focus to a node; it takes effect when the next
+    /// frame commits, which finds a node declared in that frame too.
     pub fn focus(&mut self, id: Id) {
         self.focus = Some(id);
     }
@@ -126,7 +166,7 @@ pub struct PhaseTimes {
     pub input: u64,
     /// `App::build`.
     pub build: u64,
-    /// The three layout passes.
+    /// The layout passes.
     pub layout: u64,
     /// Hashing the paint units.
     pub hash: u64,
@@ -151,6 +191,9 @@ pub struct FrameStats {
     /// first; release builds give the later node a derived id and count
     /// it here.
     pub duplicate_ids: u32,
+    /// Nodes copied from the frame before by `Ui::cached` instead of
+    /// declared.
+    pub nodes_cached: u32,
     /// Paint units in the frame.
     pub layers: u32,
     /// Chunks rebuilt because their hash changed or they were new.
@@ -184,7 +227,10 @@ pub struct Driver<A: App, R: Renderer> {
     size: Size,
     scale: Scale,
     stats: FrameStats,
-    cursor: Option<ev_host::Cursor>,
+    cursor: Option<Cursor>,
+    text_input: Option<ev_host::TextInput>,
+    /// When the host timer for `request_frame_at` fires, if armed.
+    timer: Option<Time>,
     input_nanos: u64,
     oldest_input: Option<ev_host::Time>,
 }
@@ -229,6 +275,8 @@ impl<A: App, R: Renderer> Driver<A, R> {
             scale: Scale::default(),
             stats: FrameStats::default(),
             cursor: None,
+            text_input: None,
+            timer: None,
             input_nanos: 0,
             oldest_input: None,
         }
@@ -281,6 +329,17 @@ impl<A: App, R: Renderer> Driver<A, R> {
         }
     }
 
+    /// Wakes a frame at `at`: now when it is not in the future, else
+    /// through the one host timer, kept at the earliest time asked.
+    fn schedule(&mut self, host: &mut dyn Host, at: Time) {
+        if at <= host.now() {
+            self.want(host);
+        } else if self.timer.is_none_or(|armed| at < armed) {
+            host.set_timer(at, FRAME_TIMER);
+            self.timer = Some(at);
+        }
+    }
+
     fn deliver(&mut self, host: &mut dyn Host, target: Option<Id>, event: &Event) -> bool {
         let Some(window) = self.window else {
             return false;
@@ -289,6 +348,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
             host,
             window,
             request: true,
+            request_at: None,
             handled: false,
             theme: None,
             focus: None,
@@ -296,6 +356,7 @@ impl<A: App, R: Renderer> Driver<A, R> {
         self.app.event(&mut cx, target, event);
         let EventCx {
             request,
+            request_at,
             handled,
             theme,
             focus,
@@ -305,12 +366,63 @@ impl<A: App, R: Renderer> Driver<A, R> {
             self.core.theme = theme;
         }
         if let Some(id) = focus {
-            self.core.inter.focus = Some(id);
+            self.core.inter.pending_focus = Some((id, 1));
+        }
+        if let Some(at) = request_at {
+            self.schedule(host, at);
         }
         if request {
             self.want(host);
         }
         handled
+    }
+
+    /// Hands the application what nobody consumed, and empties the queue.
+    fn deliver_events(&mut self, host: &mut dyn Host) {
+        let mut events = std::mem::take(&mut self.core.events);
+        for e in &events {
+            if !e.consumed() && !matches!(e.event, Event::Pointer(_)) {
+                self.deliver(host, e.target, &e.event);
+            }
+        }
+        events.clear();
+        self.core.events = events;
+    }
+
+    fn queue(&mut self, event: &Event, target: Option<Id>, consumed: bool) {
+        let events = &mut self.core.events;
+        if events.len() >= EVENT_LIMIT {
+            events.remove(0);
+        }
+        events.push(UiEvent::new(event.clone(), target, consumed));
+    }
+
+    /// The cursor for the node under the pointer, from the frame on
+    /// screen: its own, else its nearest ancestor's, else the pointing
+    /// hand for clickable nodes.
+    fn cursor_for(&self, hover: Option<Id>) -> Cursor {
+        let t = &self.core.prev;
+        let mut at = hover.and_then(|id| t.find(id));
+        while let Some(i) = at {
+            if let Some(c) = t.style(i).cursor {
+                return c;
+            }
+            if t.has(i, flag::HIGHLIGHT) {
+                return Cursor::PointingHand;
+            }
+            let parent = t.decl[i].parent;
+            at = (parent != crate::node::NONE).then_some(parent as usize);
+        }
+        Cursor::Arrow
+    }
+
+    fn set_cursor(&mut self, host: &mut dyn Host, cursor: Cursor) {
+        if self.cursor != Some(cursor) {
+            if let Some(w) = self.window.and_then(|id| host.window(id)) {
+                w.set_cursor(cursor);
+            }
+            self.cursor = Some(cursor);
+        }
     }
 
     fn input(&mut self, host: &mut dyn Host, event: &Event) {
@@ -321,30 +433,65 @@ impl<A: App, R: Renderer> Driver<A, R> {
         let core = &mut self.core;
         match event {
             Event::Pointer(p) => {
-                if core.inter.pointer(&core.prev, &mut core.input, p) {
+                let hover = core.inter.hover;
+                let threshold = core.theme.drag_threshold;
+                let changed = core
+                    .inter
+                    .pointer(&core.prev, &mut core.input, p, threshold);
+                let at = core.input.pointer;
+                let target = at.and_then(|at| Interaction::target(&core.prev, at));
+                let hover_changed = hover != core.inter.hover;
+                // a press may close a menu: with floats about, someone
+                // may want to know even when nothing under it changed
+                let outside = p.kind == ev_host::PointerKind::Down && !core.prev.floats.is_empty();
+                if changed || outside {
+                    // moves that change nothing are not worth queueing
+                    self.queue(event, target, false);
                     self.want(host);
+                }
+                if hover_changed {
+                    let cursor = self.cursor_for(self.core.inter.hover);
+                    self.set_cursor(host, cursor);
                 }
             }
             Event::Scroll(s) => {
                 let line = core.theme.scroll_line;
-                match core
-                    .inter
-                    .scroll(&core.prev, &mut core.states, &mut core.input, s, line)
-                {
-                    Routed::Consumed { changed: true } => self.want(host),
-                    Routed::Consumed { changed: false } => {}
+                let routed =
+                    core.inter
+                        .scroll(&core.prev, &mut core.states, &mut core.input, s, line);
+                let target = core
+                    .input
+                    .pointer
+                    .and_then(|at| Interaction::target(&core.prev, at));
+                match routed {
+                    Routed::Consumed { changed } => {
+                        self.queue(event, target, true);
+                        if changed {
+                            self.want(host);
+                        }
+                    }
                     Routed::ToApp { target } => {
-                        self.deliver(host, target, event);
+                        self.queue(event, target, false);
+                        self.want(host);
                     }
                 }
             }
-            Event::Key(k) => match core.inter.key(&core.prev, &mut core.input, k) {
-                Routed::Consumed { changed: true } => self.want(host),
-                Routed::Consumed { changed: false } => {}
-                Routed::ToApp { target } => {
-                    self.deliver(host, target, event);
+            Event::Key(k) => {
+                let routed = core.inter.key(&core.prev, &mut core.input, k);
+                match routed {
+                    Routed::Consumed { changed } => {
+                        let focus = self.core.inter.focus;
+                        self.queue(event, focus, true);
+                        if changed || self.core.inter.dismissed.is_some() {
+                            self.want(host);
+                        }
+                    }
+                    Routed::ToApp { target } => {
+                        self.queue(event, target, false);
+                        self.want(host);
+                    }
                 }
-            },
+            }
             _ => {}
         }
         self.input_nanos += nanos(started);
@@ -352,18 +499,19 @@ impl<A: App, R: Renderer> Driver<A, R> {
 
     /// Where a position falls, for events that carry one.
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Id> {
-        let table = &self.core.prev;
-        let i = table.hit(Point::new(x, y))?;
-        table.has(i, crate::node::flag::HIT).then(|| table.id(i))
+        Interaction::target(&self.core.prev, Point::new(x, y))
     }
 
     fn run_frame(&mut self, host: &mut dyn Host, now: ev_host::Time) {
+        let Some(window) = self.window else {
+            return;
+        };
         let mut phases = PhaseTimes {
             input: std::mem::take(&mut self.input_nanos),
             ..PhaseTimes::default()
         };
         let t = Instant::now();
-        self.core.begin(self.size, self.scale, now);
+        self.core.begin(self.size, self.scale, now, window);
         {
             let mut ui = Ui {
                 core: &mut self.core,
@@ -389,6 +537,8 @@ impl<A: App, R: Renderer> Driver<A, R> {
             env,
             &mut self.laid,
         );
+        // hover follows the new layout before anything is painted
+        let moved = core.inter.refresh(&core.table, &core.input);
         phases.layout = nanos(t);
 
         let t = Instant::now();
@@ -412,11 +562,15 @@ impl<A: App, R: Renderer> Driver<A, R> {
             .begin(self.size, self.scale, core.theme.clear_color());
         self.painter.draw(&paint_env, &mut self.frame, false);
         let mut paint_request = false;
+        let mut paint_at = None;
         self.app.paint(&mut PaintCx {
             table: &core.table,
             frame: &mut self.frame,
             scale: self.scale,
             request: &mut paint_request,
+            request_at: &mut paint_at,
+            window,
+            now,
         });
         self.painter.draw(&paint_env, &mut self.frame, true);
         self.painter
@@ -426,10 +580,11 @@ impl<A: App, R: Renderer> Driver<A, R> {
         self.stats.texts_shaped = core.texts.shaped;
         self.stats.texts_wrapped = core.texts.wrapped;
         self.stats.duplicate_ids = core.duplicate_ids;
+        self.stats.nodes_cached = core.nodes_cached;
         self.stats.layers = u32::try_from(core.table.units.len()).unwrap_or(u32::MAX);
         self.stats.layers_rebuilt = self.painter.rebuilt;
         self.stats.instances_emitted = self.painter.emitted;
-        let hover_moved = core.commit();
+        core.commit();
         phases.paint = nanos(t);
 
         let t = Instant::now();
@@ -439,17 +594,38 @@ impl<A: App, R: Renderer> Driver<A, R> {
         self.stats.frames += 1;
         self.stats.phases = phases;
         self.stats.oldest_input = self.oldest_input.take();
-        let cursor = core.cursor;
-        let again = core.request || paint_request || hover_moved;
-        if let Some(w) = self.window.and_then(|id| host.window(id)) {
-            if self.cursor != Some(cursor) {
-                w.set_cursor(cursor);
-                self.cursor = Some(cursor);
+        let again = core.request || paint_request || moved;
+        self.after_frame(host, again, paint_at);
+    }
+
+    /// What follows a frame that is on its way to the screen: the next
+    /// frame and timer, the cursor, the input method, and the events
+    /// nobody consumed.
+    fn after_frame(&mut self, host: &mut dyn Host, again: bool, paint_at: Option<Time>) {
+        let core = &mut self.core;
+        let wake_at = [core.wake_at.take(), paint_at].into_iter().flatten().min();
+        let override_cursor = core.cursor.take();
+        let published = core.text_input.take();
+        let focus = core.inter.focus;
+        let hover = core.inter.hover;
+        let cursor = override_cursor.unwrap_or_else(|| self.cursor_for(hover));
+        self.set_cursor(host, cursor);
+        let wanted = published
+            .filter(|(id, _)| Some(*id) == focus)
+            .map(|(_, input)| input);
+        if wanted != self.text_input {
+            if let Some(w) = self.window.and_then(|id| host.window(id)) {
+                w.set_text_input(wanted.clone());
             }
-            if again {
-                w.request_frame();
-            }
+            self.text_input = wanted;
         }
+        if again {
+            self.want(host);
+        }
+        if let Some(at) = wake_at {
+            self.schedule(host, at);
+        }
+        self.deliver_events(host);
     }
 }
 
@@ -482,14 +658,17 @@ impl<A: App, R: Renderer> Handler for Driver<A, R> {
             Event::Visibility(false) => {}
             Event::FilesDropped { position, .. } | Event::FilesHover { position } => {
                 let target = self.target_at(*position);
-                self.deliver(host, target, &event);
+                self.queue(&event, target, false);
+                self.want(host);
             }
             Event::Text(_) => {
                 let target = self.core.inter.focus;
-                self.deliver(host, target, &event);
+                self.queue(&event, target, false);
+                self.want(host);
             }
             Event::FilesLeft | Event::Appearance(_) => {
-                self.deliver(host, None, &event);
+                self.queue(&event, None, false);
+                self.want(host);
             }
             Event::CloseRequested => {
                 if !self.deliver(host, None, &event) {
@@ -507,7 +686,11 @@ impl<A: App, R: Renderer> Handler for Driver<A, R> {
     }
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
-        self.app.command(command);
+        if command == Command::Timer(FRAME_TIMER) {
+            self.timer = None;
+        } else {
+            self.app.command(command);
+        }
         self.want(host);
     }
 }

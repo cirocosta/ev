@@ -337,7 +337,7 @@ fn layout_only(run: &mut Run) {
     let mut core = Core::new(Theme::dark(&shaper));
     let size = Size::new(WIDTH, HEIGHT);
     let mut app = Chrome::new(40);
-    core.begin(size, Scale(2.0), ev_host::Time::from_nanos(0));
+    core.begin(size, Scale(2.0), ev_host::Time::from_nanos(0), WindowId(1));
     {
         let mut ui = Ui {
             core: &mut core,

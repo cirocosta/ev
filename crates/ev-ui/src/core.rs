@@ -6,10 +6,10 @@
 //! them and keeps their capacity, so a steady frame allocates nothing.
 
 use ev_draw::geom::{Point, Rect, Scale, Size};
-use ev_host::{Cursor, Time};
+use ev_host::{Cursor, Event, KeyState, TextInput, Time, WindowId};
 
 use crate::id::{Id, ROOT};
-use crate::input::{Input, Response};
+use crate::input::{Input, KeyPress, Response, UiEvent};
 use crate::interact::Interaction;
 use crate::node::{Decl, Float, Hot, NONE, ScrollNode, Table, Unit, UnitKind, flag};
 use crate::state::{ScrollState, StateStore};
@@ -28,6 +28,7 @@ pub(crate) struct Spec<'a> {
     pub style: &'a Style,
     pub label: &'a str,
     pub anchor: Option<Anchor>,
+    pub modal: bool,
 }
 
 /// An open node: its index, whether it started a unit, and the id scope
@@ -51,11 +52,22 @@ pub(crate) struct Core {
     open: Vec<Open>,
     unit_stack: Vec<u32>,
     scope: Id,
+    /// The events since the last frame, in arrival order.
+    pub events: Vec<UiEvent>,
     /// An animation or a state change needs another frame.
     pub request: bool,
-    pub cursor: Cursor,
+    /// The earliest time a frame was asked for this frame.
+    pub wake_at: Option<Time>,
+    /// The cursor the application set for this frame, over the one the
+    /// hovered node's style gives.
+    pub cursor: Option<Cursor>,
+    /// The input method description a node published this frame.
+    pub text_input: Option<(Id, TextInput)>,
+    pub window: WindowId,
     /// Ids that were declared twice under one parent this frame.
     pub duplicate_ids: u32,
+    /// Nodes this frame copied from the one before.
+    pub nodes_cached: u32,
 }
 
 impl Core {
@@ -71,15 +83,20 @@ impl Core {
             open: Vec::new(),
             unit_stack: Vec::new(),
             scope: ROOT,
+            events: Vec::new(),
             request: false,
-            cursor: Cursor::Arrow,
+            wake_at: None,
+            cursor: None,
+            text_input: None,
+            window: WindowId(0),
             duplicate_ids: 0,
+            nodes_cached: 0,
         }
     }
 
     /// Starts a frame and declares the root, a column as large as the
     /// window.
-    pub fn begin(&mut self, size: Size, scale: Scale, now: Time) {
+    pub fn begin(&mut self, size: Size, scale: Scale, now: Time, window: WindowId) {
         self.table.clear();
         self.open.clear();
         self.unit_stack.clear();
@@ -90,8 +107,26 @@ impl Core {
         self.input.size = size;
         self.input.scale = scale;
         self.request = false;
-        self.cursor = Cursor::Arrow;
+        self.wake_at = None;
+        self.cursor = None;
+        self.text_input = None;
+        self.window = window;
         self.duplicate_ids = 0;
+        self.nodes_cached = 0;
+        // the keys of the frame are the key presses nobody consumed yet
+        self.input.keys.clear();
+        for e in &self.events {
+            if let Event::Key(k) = &e.event
+                && k.state == KeyState::Down
+                && !e.consumed()
+            {
+                self.input.keys.push(KeyPress {
+                    key: k.key,
+                    modifiers: k.modifiers,
+                    repeat: k.repeat,
+                });
+            }
+        }
         let style = Style {
             direction: Direction::Column,
             width: Sizing::Fixed(size.w),
@@ -105,6 +140,7 @@ impl Core {
             style: &style,
             label: "",
             anchor: None,
+            modal: false,
         });
         // top-level ids stay as the application wrote them
         self.scope = ROOT;
@@ -214,6 +250,7 @@ impl Core {
             self.table.floats.push(Float {
                 node: index,
                 anchor,
+                modal: spec.modal,
             });
         }
         if flags & flag::SCROLL != 0 {
@@ -294,10 +331,10 @@ impl Core {
         self.states.get::<ScrollState>(id).offset
     }
 
-    /// Ends the frame's bookkeeping after layout, paint and the commit of
-    /// the geometry table: writes back applied scroll offsets, drops what
-    /// nothing used, and swaps the tables. Returns whether hover changed.
-    pub fn commit(&mut self) -> bool {
+    /// Ends the frame's bookkeeping after layout and paint: writes back
+    /// applied scroll offsets, drops what nothing used, and swaps the
+    /// tables, so the frame just built is the one input resolves against.
+    pub fn commit(&mut self) {
         for s in &self.table.scrolls {
             let id = self.table.decl[s.node as usize].id;
             self.states.get::<ScrollState>(id).offset = s.offset;
@@ -305,7 +342,5 @@ impl Core {
         self.texts.sweep();
         self.states.sweep();
         std::mem::swap(&mut self.table, &mut self.prev);
-        self.input.keys.clear();
-        self.inter.refresh(&self.prev, &self.input)
     }
 }

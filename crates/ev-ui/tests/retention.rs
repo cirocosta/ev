@@ -315,3 +315,39 @@ fn a_color_change_repaints_the_text_without_shaping_it_again() {
         "every glyph has the new color"
     );
 }
+
+#[test]
+fn a_fill_and_a_border_change_that_xor_to_nothing_still_rebuild_the_layer() {
+    use ev_draw::color::Rgba;
+    // find two literal colors whose packed words differ in the one bit
+    // that a border's palette index lands on when rotated by 21
+    let color = |v: u8, channel: usize| {
+        let mut c = [0u8, 0, 0, 255];
+        c[channel] = v;
+        Rgba::new(c[0], c[1], c[2], c[3])
+    };
+    let pair = (0..4)
+        .flat_map(|ch| (1..=255u8).map(move |v| (ch, v)))
+        .find(|&(ch, v)| (color(v, ch).pack() ^ color(0, ch).pack()) == 1 << 29)
+        .expect("a channel holds bit 29");
+    let (with, without) = (color(pair.1, pair.0), color(0, pair.0));
+    let state = Rc::new(Cell::new(true));
+    let flag = state.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        let (fill, border) = if flag.get() {
+            (with, Paint::indexed(1))
+        } else {
+            (without, Paint::indexed(0))
+        };
+        let style = Style::row()
+            .size(Sizing::Fixed(50.0), Sizing::Fixed(20.0))
+            .layer()
+            .fill(fill)
+            .border(1.0, border);
+        ui.container(Id::new("box"), &style, |_| {});
+    });
+    state.set(false);
+    rig.send(Event::Visibility(true));
+    assert_eq!(rig.settle(), 1);
+    assert_eq!(rig.stats().layers_rebuilt, 1, "the pixels changed");
+}

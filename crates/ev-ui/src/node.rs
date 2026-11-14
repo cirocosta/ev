@@ -378,9 +378,13 @@ impl Table {
     /// earlier ones, later nodes over earlier ones within a unit. A node
     /// only counts where it is visible.
     fn topmost(&self, p: Point, bits: u16) -> Option<usize> {
+        // below a modal float nothing takes input
+        let floor = self
+            .modal_root()
+            .map_or(0, |root| self.decl[root].unit as usize);
         for in_float in [true, false] {
             for (u, unit) in self.units.iter().enumerate().rev() {
-                if unit.in_float != in_float {
+                if unit.in_float != in_float || u < floor {
                     continue;
                 }
                 let root = unit.root as usize;
@@ -411,18 +415,34 @@ impl Table {
         self.topmost(p, flag::SCROLL | flag::WHEEL | flag::FLOAT)
     }
 
+    /// The root of the topmost modal float, if the frame has one.
+    pub fn modal_root(&self) -> Option<usize> {
+        self.floats
+            .iter()
+            .rev()
+            .find(|f| f.modal)
+            .map(|f| f.node as usize)
+    }
+
     /// The next focusable node after `from` in declaration order, wrapping
-    /// around; `None` when no node is focusable.
+    /// around; `None` when no node is focusable. A modal float confines
+    /// the walk to its own nodes.
     pub fn focus_step(&self, from: Option<Id>, forward: bool) -> Option<Id> {
-        let n = self.len();
-        let at = from.and_then(|id| self.find(id));
+        let (lo, hi) = self
+            .modal_root()
+            .map_or((0, self.len()), |root| (root, self.end(root)));
+        let n = hi - lo;
+        let at = from
+            .and_then(|id| self.find(id))
+            .filter(|i| (lo..hi).contains(i))
+            .map(|i| i - lo);
         for step in 1..=n {
             let i = match (forward, at) {
                 (true, Some(a)) => (a + step) % n,
                 (true, None) => step - 1,
                 (false, Some(a)) => (a + n - step % n) % n,
                 (false, None) => n - step,
-            };
+            } + lo;
             if self.has(i, flag::FOCUS) {
                 return Some(self.decl[i].id);
             }
@@ -461,6 +481,8 @@ pub(crate) struct Unit {
 pub(crate) struct Float {
     pub node: u32,
     pub anchor: Anchor,
+    /// Input below the float is blocked and Tab stays inside it.
+    pub modal: bool,
 }
 
 #[cfg(test)]

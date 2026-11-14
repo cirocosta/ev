@@ -11,11 +11,12 @@
 //! without callbacks.
 
 use ev_draw::text::{Shaper, TextStyle};
-use ev_host::Cursor;
+use ev_host::TextInput;
+use ev_host::{Cursor, Time, WindowId};
 
 use crate::core::{Core, Spec};
 use crate::id::Id;
-use crate::input::{Input, Response};
+use crate::input::{DropState, Input, Response, UiEvent};
 use crate::node::{Label, NONE, flag};
 use crate::style::{Anchor, Edges, Role, Sizing, Style};
 use crate::theme::Theme;
@@ -36,6 +37,7 @@ impl Ui<'_> {
             style,
             label,
             anchor: None,
+            modal: false,
         }
     }
 
@@ -135,9 +137,6 @@ impl Ui<'_> {
         }
         let at = self.core.open(&Self::spec(id, role, flags, style, label));
         let response = self.core.response(at);
-        if response.hovered {
-            self.core.cursor = Cursor::PointingHand;
-        }
         children(self, &response);
         self.core.close();
         response
@@ -158,6 +157,18 @@ impl Ui<'_> {
         if let Some(s) = self.core.table.scroll_of_mut(at) {
             s.offset = offset;
         }
+        children(self);
+        self.core.close();
+    }
+
+    /// A modal layer above the tree: like [`Ui::floating`], and input
+    /// below it is blocked, Tab stays inside it, and Escape is reported
+    /// to its owner as [`Ui::dismissed`]. The topmost modal float wins.
+    pub fn modal(&mut self, id: Id, anchor: Anchor, style: &Style, children: impl FnOnce(&mut Ui)) {
+        let mut spec = Self::spec(id, Role::Dialog, 0, style, "");
+        spec.anchor = Some(anchor);
+        spec.modal = true;
+        self.core.open(&spec);
         children(self);
         self.core.close();
     }
@@ -234,9 +245,11 @@ impl Ui<'_> {
         self.core.request = true;
     }
 
-    /// Moves keyboard focus to a node of this frame or the next.
+    /// Moves keyboard focus to a node. The request is resolved when the
+    /// frame commits, so the node may be declared later in this frame or
+    /// in the next one; a node that appears in neither is forgotten.
     pub fn focus(&mut self, id: Id) {
-        self.core.inter.focus = Some(self.core.scoped(id));
+        self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
     }
 
     /// The node holding keyboard focus.
@@ -244,10 +257,86 @@ impl Ui<'_> {
         self.core.inter.focus
     }
 
-    /// Sets the pointer's shape for this frame; it resets to the arrow at
-    /// the start of every frame, and buttons set the pointing hand while
-    /// hovered.
+    /// Sets the pointer's shape for this frame, over the one the hovered
+    /// node's `Style::cursor` gives. It lasts one frame.
     pub fn set_cursor(&mut self, cursor: Cursor) {
-        self.core.cursor = cursor;
+        self.core.cursor = Some(cursor);
+    }
+
+    /// The events since the last frame (pointer events that changed
+    /// something, wheel, keys, text, files, appearance) in arrival order.
+    /// A widget that handles one calls [`UiEvent::consume`]; the
+    /// application gets the rest in `App::event` after the build, except
+    /// pointer events.
+    pub fn events(&self) -> impl Iterator<Item = &UiEvent> {
+        self.core.events.iter()
+    }
+
+    /// When the frame started, in the host's timebase.
+    pub fn now(&self) -> Time {
+        self.core.input.time
+    }
+
+    /// The window being built.
+    pub fn window(&self) -> WindowId {
+        self.core.window
+    }
+
+    /// Asks for a frame at `time` (tooltips, caret blink, delays). The
+    /// driver keeps the earliest time asked and arms one host timer for
+    /// it, so nothing spins frames meanwhile. A time in the past asks for
+    /// a frame now. Later times are forgotten: ask again in the frame
+    /// that wakes if the application still waits for one.
+    pub fn request_frame_at(&mut self, time: Time) {
+        let at = &mut self.core.wake_at;
+        *at = Some(at.map_or(time, |t| t.min(time)));
+    }
+
+    /// Tells the host's input method where the caret is and what text
+    /// surrounds it, for the node `id`, which must hold focus to count.
+    /// The driver forwards it after the frame, and sends `None` when no
+    /// focused node published one.
+    pub fn set_text_input(&mut self, id: Id, input: TextInput) {
+        self.core.text_input = Some((self.core.scoped(id), input));
+    }
+
+    /// Whether a pointer button went down since the last frame outside
+    /// node `id`'s subtree and outside the floats anchored to it, which
+    /// is how a menu or a popover learns to close.
+    pub fn pressed_outside(&self, id: Id) -> bool {
+        let id = self.core.scoped(id);
+        self.core.inter.pressed_outside(&self.core.prev, id)
+    }
+
+    /// What a drop target `id` sees while a drag that carries a payload
+    /// runs, and in the frame it ends; `None` when there is no such drag.
+    pub fn drop_target(&self, id: Id) -> Option<DropState> {
+        self.core.inter.drop_state(self.core.scoped(id))
+    }
+
+    /// Sets the payload of the drag in progress; call it from the
+    /// dragging widget while its `Response::drag` is `Some`. Hover keeps
+    /// resolving drop targets, and the drag survives its node going away,
+    /// until the button goes up.
+    pub fn set_drag_payload(&mut self, payload: u64) {
+        self.core.inter.set_payload(payload);
+    }
+
+    /// Whether something happened to the node `id` or inside its subtree
+    /// (hover, press, focus, a click) according to the frame on screen.
+    /// A cached subtree is not rebuilt, so its widgets' responses are not
+    /// seen: fold this into the cache key to rebuild it when the user
+    /// touches it.
+    pub fn interacted_within(&self, id: Id) -> bool {
+        let id = self.core.scoped(id);
+        let t = &self.core.prev;
+        t.find(id)
+            .is_some_and(|i| self.core.inter.touches(t, i..t.end(i)))
+    }
+
+    /// Whether Escape asked to close the modal float `id` since the last
+    /// frame.
+    pub fn dismissed(&self, id: Id) -> bool {
+        self.core.inter.dismissed == Some(self.core.scoped(id))
     }
 }
