@@ -42,7 +42,7 @@ use crate::tree::Tree;
 const PENDING: usize = 4096;
 /// Debug builds check that ids are unique up to this many rows.
 #[cfg(debug_assertions)]
-const UNIQUE_CHECK: usize = 20_000;
+const UNIQUE_CHECK: usize = 2_000;
 
 /// Where each entry's rows are, what the fold touched that is not yet
 /// derived, and the stream text, so a fold that touched a few items

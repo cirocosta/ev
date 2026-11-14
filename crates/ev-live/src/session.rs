@@ -14,7 +14,8 @@
 //! A replay publishes once at its end (the `live` frame), or every 50 ms
 //! when it runs longer. A batch of more than [`CHUNK`] signals is folded
 //! in chunks with a yield between them, so a long replay does not hold a
-//! worker thread against other follows.
+//! worker thread against other follows. A replay also derives its rows a
+//! chunk at a time, not all at once when it publishes.
 //!
 //! `lag` is the time from the arrival (at the source) of the oldest event
 //! that made unpublished state to the publish that shows it. A keep-alive
@@ -53,9 +54,10 @@ use crate::tree::Tree;
 /// How often a replay that runs long publishes.
 const REPLAY_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Signals folded between two yields to the runtime. At a replay's
-/// 2.5 million events a second this is under a millisecond of work.
-pub const CHUNK: usize = 2048;
+/// Signals folded, and during a replay derived into rows, between two
+/// yields to the runtime. At a replay's 1.5 million events a second this
+/// is well under a millisecond of work.
+pub const CHUNK: usize = 128;
 
 /// Where a follow's connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,11 +164,15 @@ impl SessionSnap {
 
 /// What happened since the last snapshot.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // independent flags of what a snapshot owes
 struct Pending {
     /// Signals arrived that made news.
     news: bool,
     /// The streamed text changed.
     stream: bool,
+    /// The transcript or the streamed text changed since the rows were
+    /// derived.
+    rows: bool,
     /// A change a reader should see at once: a status change, the end of
     /// a replay.
     urgent: bool,
@@ -289,6 +295,7 @@ impl Folder {
                     self.transcript.unreadable(seq, why.to_string());
                     self.seq = self.seq.max(seq);
                     self.pending.news = true;
+                    self.pending.rows = true;
                 }
                 Signal::KeepAlive => {}
             }
@@ -309,6 +316,7 @@ impl Folder {
         self.touched.clear();
         self.streamed = Streamed::default();
         self.pending.stream = true;
+        self.pending.rows = true;
         self.index.reset();
         self.status = Status::Replaying;
         self.closed = false;
@@ -328,6 +336,7 @@ impl Folder {
         if self.streamed.apply(&event) {
             self.pending.stream = true;
             self.pending.news = true;
+            self.pending.rows = true;
         }
         match event.kind.as_str() {
             ev_protocol::TYPE_LIVE => {
@@ -362,6 +371,7 @@ impl Folder {
             self.seq = self.seq.max(event.seq);
             self.events += 1;
             self.pending.news = true;
+            self.pending.rows = true;
             drop(self.transcript.fold_owned(event));
         }
     }
@@ -405,6 +415,31 @@ impl Folder {
         self.events > 0 || self.status == Status::Live
     }
 
+    /// Derives the rows of what changed so far, without publishing: a
+    /// long replay does it a chunk at a time, so that no one snapshot
+    /// derives the work of a whole replay interval in one go and holds a
+    /// worker thread from the other follows.
+    pub fn catch_up(&mut self) {
+        if !self.stale {
+            self.derive_rows();
+        }
+    }
+
+    fn derive_rows(&mut self) {
+        if !self.pending.rows {
+            return;
+        }
+        derive(
+            &self.transcript,
+            &self.streamed,
+            self.pending.stream,
+            &mut self.rows,
+            &mut self.index,
+        );
+        self.pending.rows = false;
+        self.pending.stream = false;
+    }
+
     /// Derives the rows of what changed and returns a snapshot. `lag` is
     /// how long the oldest event in it waited.
     pub fn snapshot(&mut self, lag: Duration) -> SessionSnap {
@@ -426,17 +461,8 @@ impl Folder {
             self.rows = Tree::new();
             self.index.reset();
         }
-        if self.pending.news {
-            derive(
-                &self.transcript,
-                &self.streamed,
-                self.pending.stream,
-                &mut self.rows,
-                &mut self.index,
-            );
-            self.pending.news = false;
-            self.pending.stream = false;
-        }
+        self.derive_rows();
+        self.pending.news = false;
         if self.title.is_none() {
             self.title = first_prompt(&self.transcript);
         }
@@ -593,6 +619,9 @@ pub async fn follow(
                 loop {
                     let was_pending = state.folder.has_pending();
                     state.folder.apply(rest.by_ref().take(CHUNK));
+                    if state.folder.replaying() {
+                        state.folder.catch_up();
+                    }
                     state.settled(was_pending, received);
                     if rest.len() == 0 {
                         break;
