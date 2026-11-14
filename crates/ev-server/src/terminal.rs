@@ -121,7 +121,15 @@ impl Default for Manager {
     }
 }
 impl Manager {
-    fn create(&self, request: wire::Create, cwd: String) -> Result<wire::Info, ServerError> {
+    /// Starts the terminal `request` names, showing `appearance`. The same
+    /// creation sent again gets the first one's answer, whatever appearance
+    /// it names: only attachment changes the appearance of a terminal.
+    fn create(
+        &self,
+        request: wire::Create,
+        cwd: String,
+        appearance: wire::Appearance,
+    ) -> Result<wire::Info, ServerError> {
         if !ev_protocol::is_lower_hex(&request.id, 32) || !request.size.valid() {
             return Err(ServerError::invalid(
                 "terminal requires a 32-character lowercase hex id and bounded size",
@@ -172,6 +180,7 @@ impl Manager {
             cwd.clone(),
             request.session.clone(),
             request.size,
+            appearance,
             self.shell.clone(),
         );
         let mut registry = self.registry.lock().unwrap();
@@ -307,7 +316,11 @@ pub(crate) fn create(call: &Call) -> Reply {
         return Err(ev_session::SessionError::closed().into());
     }
     session.verify_workspace()?;
-    let info = call.app.terminals.create(request, session.cwd())?;
+    let appearance = wire::Appearance::parse(call.query(wire::APPEARANCE_QUERY));
+    let info = call
+        .app
+        .terminals
+        .create(request, session.cwd(), appearance)?;
     Ok(json_response(
         serde_json::to_value(info).map_err(|e| ServerError::internal(e.to_string()))?,
     ))
@@ -340,6 +353,7 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             .uri("/")
             .body(())
             .map_err(|e| ServerError::invalid(e.to_string()))?;
+        let appearance = wire::Appearance::parse(call.query(wire::APPEARANCE_QUERY));
         *request.headers_mut() = call.headers;
         let deflate = request.headers().contains_key(wire::DEFLATE_HEADER);
         let handshake = tungstenite::handshake::server::create_response(&request).map_err(|e| {
@@ -364,13 +378,18 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             }
             tokio::select! {
                 _ = stop.changed() => {}
-                () = attached(upgrade, handle, Deflate::new(deflate)) => {}
+                () = attached(upgrade, handle, appearance, Deflate::new(deflate)) => {}
             }
         });
         let (head, ()) = handshake.into_parts();
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
         *response.headers_mut() = head.headers;
+        // the viewer may change the appearance of this attachment later.
+        response.headers_mut().insert(
+            wire::APPEARANCE_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
         if deflate {
             response.headers_mut().insert(
                 wire::DEFLATE_HEADER,
@@ -385,6 +404,7 @@ pub(crate) fn attach(mut call: Call) -> Pending {
 async fn attached(
     upgrade: hyper::upgrade::OnUpgrade,
     handle: Arc<owner::Handle>,
+    appearance: wire::Appearance,
     mut deflate: Deflate,
 ) {
     let limit = std::time::Duration::from_secs(5);
@@ -398,7 +418,7 @@ async fn attached(
         .max_write_buffer_size(wire::MAX_FRAME + 1024);
     let io = hyper_util::rt::TokioIo::new(io);
     let mut ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
-    match handle.attach().await {
+    match handle.attach(appearance).await {
         Ok(attachment) => connection(ws, handle, attachment, deflate).await,
         Err(error) => {
             let Ok(Ok(bytes)) = wire::Frame::Error(error)

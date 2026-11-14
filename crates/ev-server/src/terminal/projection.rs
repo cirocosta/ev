@@ -22,6 +22,8 @@ pub(super) struct Projection {
     alternate: bool,
     reset: bool,
     colors: Vec<u32>,
+    /// the default colors the controlling viewer asked for.
+    pub appearance: wire::Appearance,
     /// whether the viewer still lacks history rows the screen retains.
     pub behind: bool,
 }
@@ -202,7 +204,7 @@ impl Projection {
             .into_iter()
             .map(|id| self.id(id))
             .collect();
-        let colors = colors(screen);
+        let colors = colors(screen, self.appearance);
         let update_colors = if full || colors != self.colors {
             self.colors.clone_from(&colors);
             colors
@@ -332,34 +334,68 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
 fn packed(c: fux_vt::Rgb) -> u32 {
     u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
 }
-pub(super) fn default_color(number: u8) -> u32 {
-    match number {
-        11 | 14 | 17 | 19 => 0x0019_1919,
-        12 => 0x00e0_ac69,
-        _ => 0x00e8_e6e1,
+/// The dynamic color `number` (10 foreground, 11 background, 12 cursor) of
+/// `appearance` while the program has not set it.
+pub(super) fn default_color(appearance: wire::Appearance, number: u8) -> u32 {
+    match (appearance, number) {
+        (wire::Appearance::Dark, 11 | 14 | 17 | 19) => 0x0019_1919,
+        (wire::Appearance::Dark, 12) => 0x00e0_ac69,
+        (wire::Appearance::Dark, _) => 0x00e8_e6e1,
+        // the viewer's light ground, text and accent (ev-view-ui theme.rs).
+        (wire::Appearance::Light, 11 | 14 | 17 | 19) => 0x00f7_f6f2,
+        (wire::Appearance::Light, 12) => 0x00b0_7426,
+        (wire::Appearance::Light, _) => 0x002a_2926,
     }
 }
-pub(super) fn palette(index: u8) -> u32 {
-    const ANSI: [u32; 16] = [
-        0x0042_3f3a,
-        0x00c0_4a3e,
-        0x004f_8a5a,
-        0x00a8_7a2e,
-        0x003f_6689,
-        0x0090_5a94,
-        0x003f_7f86,
-        0x00bf_bab0,
-        0x0068_645d,
-        0x00dc_5f52,
-        0x006d_ab78,
-        0x00dc_a55c,
-        0x006f_9ac2,
-        0x00c0_8ac4,
-        0x006f_a8b0,
-        0x00e8_e6e1,
-    ];
+const DARK: [u32; 16] = [
+    0x0042_3f3a,
+    0x00c0_4a3e,
+    0x004f_8a5a,
+    0x00a8_7a2e,
+    0x003f_6689,
+    0x0090_5a94,
+    0x003f_7f86,
+    0x00bf_bab0,
+    0x0068_645d,
+    0x00dc_5f52,
+    0x006d_ab78,
+    0x00dc_a55c,
+    0x006f_9ac2,
+    0x00c0_8ac4,
+    0x006f_a8b0,
+    0x00e8_e6e1,
+];
+/// colors that read on the light ground: the viewer theme's light text,
+/// removed, added, accent, link, planning and goal roles, with darker
+/// bright variants. White is gray, since white text on it would vanish.
+const LIGHT: [u32; 16] = [
+    0x002a_2926,
+    0x00b0_3e33,
+    0x002d_7a46,
+    0x0087_5a17,
+    0x0035_67ad,
+    0x0070_50a0,
+    0x000f_6f68,
+    0x0072_6f68,
+    0x0052_4f49,
+    0x0093_3127,
+    0x0023_6439,
+    0x0070_4a12,
+    0x0023_5e96,
+    0x005b_3d88,
+    0x000b_5a54,
+    0x00a3_a099,
+];
+/// Palette entry `index` of `appearance` while the program has not set it.
+/// Only the 16 ANSI colors follow the appearance; the cube and the gray
+/// ramp are the same in both.
+pub(super) fn palette(appearance: wire::Appearance, index: u8) -> u32 {
     if index < 16 {
-        return ANSI[usize::from(index)];
+        let ansi = match appearance {
+            wire::Appearance::Dark => &DARK,
+            wire::Appearance::Light => &LIGHT,
+        };
+        return ansi[usize::from(index)];
     }
     let i = u32::from(index);
     if i >= 232 {
@@ -370,14 +406,18 @@ pub(super) fn palette(index: u8) -> u32 {
     let step = |v| if v == 0 { 0 } else { 55 + v * 40 };
     step(n / 36) << 16 | step(n / 6 % 6) << 8 | step(n % 6)
 }
-fn colors(screen: &Screen) -> Vec<u32> {
+fn colors(screen: &Screen, appearance: wire::Appearance) -> Vec<u32> {
     let mut colors: Vec<_> = (10..13)
         .map(|n| {
             screen
                 .dynamic_color(n)
-                .map_or_else(|| default_color(n), packed)
+                .map_or_else(|| default_color(appearance, n), packed)
         })
         .collect();
-    colors.extend((0..=255).map(|i| screen.palette_color(i).map_or_else(|| palette(i), packed)));
+    colors.extend((0..=255).map(|i| {
+        screen
+            .palette_color(i)
+            .map_or_else(|| palette(appearance, i), packed)
+    }));
     colors
 }

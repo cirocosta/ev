@@ -109,7 +109,10 @@ struct Pending {
     attachment: Option<u64>,
 }
 enum Request {
-    Attach(oneshot::Sender<Result<Attachment, String>>),
+    Attach(
+        oneshot::Sender<Result<Attachment, String>>,
+        wire::Appearance,
+    ),
     Input(Command, Credit),
 }
 pub(super) struct Output {
@@ -187,10 +190,12 @@ impl Handle {
         self.closed.store(true, Ordering::Release);
         self.wake();
     }
-    pub async fn attach(&self) -> Result<Attachment, String> {
+    /// Takes control for a new viewer, whose `appearance` the terminal
+    /// shows from then on.
+    pub async fn attach(&self, appearance: wire::Appearance) -> Result<Attachment, String> {
         let (send, recv) = oneshot::channel();
         self.commands
-            .try_send(Request::Attach(send))
+            .try_send(Request::Attach(send, appearance))
             .map_err(|_| "terminal owner unavailable".to_owned())?;
         self.wake();
         tokio::time::timeout(Duration::from_secs(5), recv)
@@ -229,6 +234,7 @@ pub(super) fn spawn(
     cwd: String,
     session: String,
     size: wire::Size,
+    appearance: wire::Appearance,
     shell: Option<(String, Vec<String>)>,
 ) -> io::Result<(Arc<Handle>, std::thread::JoinHandle<()>)> {
     let (wake, reader) = UnixStream::pair()?;
@@ -256,7 +262,7 @@ pub(super) fn spawn(
                 .as_ref()
                 .map(|(program, _)| (program.as_str(), args.as_slice()));
             let start = Pty::spawn(&cwd, &session, size, shell).and_then(|pty| {
-                Engine::new(size, owner.budget.clone()).map(|engine| (pty, engine))
+                Engine::new(size, appearance, owner.budget.clone()).map(|engine| (pty, engine))
             });
             match start {
                 Ok((mut pty, mut engine)) => {
@@ -319,7 +325,11 @@ struct Engine {
     shrunk: u64,
 }
 impl Engine {
-    fn new(size: wire::Size, budget: Arc<Budget>) -> io::Result<Self> {
+    fn new(
+        size: wire::Size,
+        appearance: wire::Appearance,
+        budget: Arc<Budget>,
+    ) -> io::Result<Self> {
         let options = [
             Feature::Events,
             Feature::ExtendedReplies,
@@ -336,15 +346,13 @@ impl Engine {
             options,
         )
         .map_err(io::Error::other)?;
-        parser.set_host_palette(std::array::from_fn(|i| {
-            let n = palette(u8::try_from(i).unwrap_or(0));
-            let [_, r, g, b] = n.to_be_bytes();
-            Some(fux_vt::Rgb { r, g, b })
-        }));
+        set_host_palette(&mut parser, appearance);
         set_graphics(&mut parser, size);
+        let mut projection = Projection::default();
+        projection.appearance = appearance;
         Ok(Self {
             parser,
-            projection: Projection::default(),
+            projection,
             size,
             queue: VecDeque::new(),
             budget,
@@ -366,6 +374,7 @@ impl Engine {
     }
     fn parse(&mut self, bytes: &[u8]) -> Result<usize, String> {
         let mut sink = Replies {
+            appearance: self.projection.appearance,
             queue: &mut self.queue,
             budget: &self.budget,
             title: &mut self.title,
@@ -389,10 +398,15 @@ impl Engine {
         self.output = Instant::now();
         Ok(used)
     }
-    fn attach(&mut self, answer: oneshot::Sender<Result<Attachment, String>>) {
+    fn attach(
+        &mut self,
+        answer: oneshot::Sender<Result<Attachment, String>>,
+        appearance: wire::Appearance,
+    ) {
         if answer.is_closed() {
             return;
         }
+        self.appear(appearance);
         self.attachment += 1;
         self.last_sequence = 0;
         self.unseen.clear();
@@ -483,6 +497,10 @@ impl Engine {
             }
             // a report reaches the owner through its handle, never this queue.
             Input::Seen(_) => return Ok(()),
+            Input::Appearance(appearance) => {
+                self.appear(appearance);
+                Vec::new()
+            }
         };
         if bytes.len() > credit.bytes {
             self.refuse(
@@ -499,6 +517,17 @@ impl Engine {
             });
         }
         Ok(())
+    }
+    /// Shows `appearance`'s default colors: in query replies from now on,
+    /// and in the next state's palette. Rows name colors symbolically, so
+    /// none is sent again.
+    fn appear(&mut self, appearance: wire::Appearance) {
+        if appearance == self.projection.appearance {
+            return;
+        }
+        self.projection.appearance = appearance;
+        set_host_palette(&mut self.parser, appearance);
+        self.dirty = true;
     }
     /// The viewer took every state up to `revision`. How long the one it names
     /// took, against the least any took lately, says whether states queue on
@@ -728,12 +757,12 @@ fn run(
         }
         for _ in 0..16 {
             match commands.try_recv() {
-                Ok(Request::Attach(answer)) => {
+                Ok(Request::Attach(answer, appearance)) => {
                     // a report belongs to the viewer that made it: left in
                     // place, one too high would stand for every later viewer
                     // and switch their flow control off.
                     owner.seen.store(0, Ordering::Release);
-                    engine.attach(answer);
+                    engine.attach(answer, appearance);
                 }
                 Ok(Request::Input(command, credit)) => engine.command(command, credit, pty)?,
                 Err(_) => break,
@@ -868,9 +897,9 @@ fn finish(
     while !owner.closed.load(Ordering::Acquire) {
         for _ in 0..16 {
             match commands.try_recv() {
-                Ok(Request::Attach(answer)) => {
+                Ok(Request::Attach(answer, appearance)) => {
                     owner.seen.store(0, Ordering::Release);
-                    engine.attach(answer);
+                    engine.attach(answer, appearance);
                     sent = false;
                 }
                 Ok(Request::Input(_, credit)) => drop(credit),
@@ -914,6 +943,7 @@ fn finish(
 }
 
 struct Replies<'a> {
+    appearance: wire::Appearance,
     queue: &'a mut VecDeque<Pending>,
     budget: &'a Arc<Budget>,
     title: &'a mut String,
@@ -938,7 +968,7 @@ impl Sink for Replies<'_> {
                 text[..text.floor_char_boundary(4096.min(text.len()))].clone_into(self.title);
             }
             Event::ColorQuery { number, bel } => {
-                let color = default_color(number);
+                let color = default_color(self.appearance, number);
                 let end = if bel { "\x07" } else { "\x1b\\" };
                 self.reply(
                     format!(
@@ -954,6 +984,14 @@ impl Sink for Replies<'_> {
             _ => {}
         }
     }
+}
+/// Tells the parser the ANSI colors of `appearance`, which answer a
+/// program's query of an entry it has not set.
+fn set_host_palette(parser: &mut Parser, appearance: wire::Appearance) {
+    parser.set_host_palette(std::array::from_fn(|i| {
+        let [_, r, g, b] = palette(appearance, u8::try_from(i).unwrap_or(0)).to_be_bytes();
+        Some(fux_vt::Rgb { r, g, b })
+    }));
 }
 fn set_graphics(parser: &mut Parser, size: wire::Size) {
     parser.set_host_graphics(
@@ -975,7 +1013,7 @@ mod tests {
         }
     }
     fn engine() -> Engine {
-        Engine::new(size(), Arc::default()).unwrap()
+        Engine::new(size(), wire::Appearance::Dark, Arc::default()).unwrap()
     }
     fn feed(engine: &mut Engine, bytes: &[u8]) {
         let mut offset = 0;
@@ -1095,7 +1133,7 @@ mod tests {
         )
         .unwrap();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let old = recv.await.unwrap().unwrap();
         let old_key = Command {
             attachment: old.epoch,
@@ -1106,7 +1144,7 @@ mod tests {
         e.command(old_key, credit, &pty).unwrap();
         assert_eq!(queued(&e), b"OLD");
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let mut new = recv.await.unwrap().unwrap();
         assert!(e.queue.is_empty());
         let output = new.frames.recv().await.unwrap();
@@ -1158,12 +1196,160 @@ mod tests {
         .unwrap();
         assert_eq!(queued(&e), b"\x1bOA\x1b[200~a\nbc\x1b[201~");
     }
+    /// The state a viewer receives next, decoded.
+    async fn next_state(attachment: &mut Attachment) -> wire::State {
+        let output = attachment.frames.recv().await.unwrap();
+        let Frame::State(state) = Frame::decode(&output.bytes).unwrap() else {
+            panic!("expected a state")
+        };
+        state
+    }
+    fn reply(color: u32) -> String {
+        let [_, r, g, b] = color.to_be_bytes();
+        format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}")
+    }
+    #[test]
+    fn color_queries_and_the_palette_follow_the_appearance_and_overrides_win() {
+        use wire::Appearance::{Dark, Light};
+        let mut e = Engine::new(size(), Light, Arc::default()).unwrap();
+        // what a login shell asks before anyone attaches.
+        feed(
+            &mut e,
+            b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b]4;1;?\x07",
+        );
+        let replies = String::from_utf8(queued(&e)).unwrap();
+        for color in [
+            default_color(Light, 10),
+            default_color(Light, 11),
+            default_color(Light, 12),
+            palette(Light, 1),
+        ] {
+            assert!(replies.contains(&reply(color)), "{replies}");
+        }
+        let colors = state(&mut e, true).colors;
+        assert_eq!(
+            colors[..4],
+            [
+                default_color(Light, 10),
+                default_color(Light, 11),
+                default_color(Light, 12),
+                palette(Light, 0)
+            ]
+        );
+        assert_eq!(colors[3 + 200], palette(Dark, 200), "the cube is shared");
+        // the program's own colors survive a change; the rest follow it.
+        feed(&mut e, b"\x1b]11;rgb:12/34/56\x07\x1b]4;1;rgb:ab/cd/ef\x07");
+        e.queue.clear();
+        e.appear(Dark);
+        let colors = state(&mut e, false).colors;
+        assert_eq!(colors[0], default_color(Dark, 10));
+        assert_eq!(colors[1], 0x0012_3456);
+        assert_eq!(colors[3 + 1], 0x00ab_cdef);
+        assert_eq!(colors[3 + 2], palette(Dark, 2));
+        feed(&mut e, b"\x1b]4;2;?\x07\x1b]10;?\x07");
+        let replies = String::from_utf8(queued(&e)).unwrap();
+        assert!(replies.contains(&reply(palette(Dark, 2))), "{replies}");
+        assert!(
+            replies.contains(&reply(default_color(Dark, 10))),
+            "{replies}"
+        );
+        // a reset returns to the current appearance's default.
+        e.queue.clear();
+        feed(&mut e, b"\x1b]104;1\x07\x1b]111\x07");
+        let colors = state(&mut e, false).colors;
+        assert_eq!(colors[1], default_color(Dark, 11));
+        assert_eq!(colors[3 + 1], palette(Dark, 1));
+    }
+    #[test]
+    fn the_light_ansi_colors_read_on_the_light_background() {
+        fn luminance(color: u32) -> f64 {
+            let [_, r, g, b] = color.to_be_bytes();
+            let linear = |c: u8| {
+                let c = f64::from(c) / 255.0;
+                if c <= 0.039_28 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        let background = luminance(default_color(wire::Appearance::Light, 11));
+        // bright white is the one meant to recede.
+        for index in 0..15 {
+            let contrast =
+                (background + 0.05) / (luminance(palette(wire::Appearance::Light, index)) + 0.05);
+            assert!(contrast >= 4.5, "color {index}: {contrast:.2}");
+        }
+        let foreground = luminance(default_color(wire::Appearance::Light, 10));
+        assert!((background + 0.05) / (foreground + 0.05) >= 7.0);
+    }
+    #[tokio::test]
+    async fn only_the_controller_changes_the_appearance_and_only_the_palette_is_sent() {
+        use wire::Appearance::{Dark, Light};
+        let mut e = engine();
+        let pty = Pty::spawn(
+            std::env::temp_dir().to_str().unwrap(),
+            "test",
+            size(),
+            Some(("/bin/cat", &[])),
+        )
+        .unwrap();
+        feed(&mut e, b"\x1b[31mred\x1b[m\r\nplain");
+        let (send, recv) = oneshot::channel();
+        e.attach(send, Light);
+        let mut old = recv.await.unwrap().unwrap();
+        let baseline = next_state(&mut old).await;
+        assert_eq!(baseline.colors[1], default_color(Light, 11));
+        assert_ne!(baseline.rows.len(), 0);
+        let appearance = |attachment, sequence, appearance| Command {
+            attachment,
+            sequence,
+            input: Input::Appearance(appearance),
+        };
+        let credit = e.budget.take(64, USER_BYTES).unwrap();
+        e.command(appearance(old.epoch, 1, Dark), credit, &pty)
+            .unwrap();
+        e.publish(true);
+        let change = next_state(&mut old).await;
+        assert_eq!(change.base, baseline.revision);
+        assert_eq!(change.epoch, baseline.epoch);
+        assert!(change.rows.is_empty() && change.history_add.is_empty());
+        assert_eq!(change.history_drop, 0);
+        assert_eq!(change.colors[1], default_color(Dark, 11));
+        assert_eq!(change.colors[3 + 1], palette(Dark, 1));
+        // the same appearance again is no change at all.
+        let credit = e.budget.take(64, USER_BYTES).unwrap();
+        e.command(appearance(old.epoch, 2, Dark), credit, &pty)
+            .unwrap();
+        assert!(!e.dirty);
+        // a takeover shows the new controller's appearance at once.
+        let (send, recv) = oneshot::channel();
+        e.attach(send, Light);
+        let mut new = recv.await.unwrap().unwrap();
+        let baseline = next_state(&mut new).await;
+        assert_eq!(baseline.colors[0], default_color(Light, 10));
+        // the earlier controller's change, however late, is not applied.
+        let credit = e.budget.take(64, USER_BYTES).unwrap();
+        e.command(appearance(old.epoch, 3, Dark), credit, &pty)
+            .unwrap();
+        assert_eq!(e.projection.appearance, Light);
+        assert!(!e.dirty);
+        feed(&mut e, b"\x1b]11;?\x07");
+        assert!(
+            String::from_utf8(queued(&e))
+                .unwrap()
+                .contains(&reply(default_color(Light, 11)))
+        );
+        assert_eq!(e.budget.0.load(Ordering::Acquire), queued(&e).len());
+    }
     #[tokio::test]
     async fn final_output_and_status_survive_a_short_lived_child_and_a_reattach() {
         let (handle, task) = spawn(
             std::env::temp_dir().to_string_lossy().into_owned(),
             "test".into(),
             size(),
+            wire::Appearance::Dark,
             Some((
                 "/bin/sh".into(),
                 // the query's reply has no reader once the shell is gone; it
@@ -1172,7 +1358,7 @@ mod tests {
             )),
         )
         .unwrap();
-        let mut attachment = handle.attach().await.unwrap();
+        let mut attachment = handle.attach(wire::Appearance::Dark).await.unwrap();
         let mut found = false;
         let mut ended = false;
         while let Some(output) =
@@ -1198,7 +1384,7 @@ mod tests {
         }
         assert!(found && ended);
         drop(attachment);
-        let mut again = handle.attach().await.unwrap();
+        let mut again = handle.attach(wire::Appearance::Dark).await.unwrap();
         let output = again.frames.recv().await.unwrap();
         let Frame::State(s) = Frame::decode(&output.bytes).unwrap() else {
             panic!()
@@ -1424,7 +1610,7 @@ mod tests {
     async fn sustained_output_is_held_to_the_frame_interval_but_an_echo_is_not() {
         let mut e = engine();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let mut attachment = recv.await.unwrap().unwrap();
         let mut states = 0;
         let start = Instant::now();
@@ -1491,7 +1677,7 @@ mod tests {
         }
         let mut e = engine();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let mut attachment = recv.await.unwrap().unwrap();
         let baseline = revision(&attachment.frames.recv().await.unwrap());
         assert_eq!(e.window, None, "nothing is held back before a report");
@@ -1584,7 +1770,7 @@ mod tests {
         let mut e = engine();
         let (send, recv) = oneshot::channel();
         drop(recv);
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         assert_eq!(e.attachment, 0);
         assert!(e.viewer.is_none());
     }
@@ -1592,7 +1778,7 @@ mod tests {
     async fn a_viewer_with_two_states_outstanding_gets_the_newest_when_it_has_room() {
         let mut e = engine();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let mut attachment = recv.await.unwrap().unwrap();
         // Keep the baseline in flight, so channel capacity alone cannot count it.
         let initial = attachment.frames.recv().await.unwrap();
@@ -1631,7 +1817,7 @@ mod tests {
     async fn takeover_completes_only_partially_started_front_paste() {
         let mut e = engine();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let _old = recv.await.unwrap().unwrap();
         for (bytes, offset, attachment) in [
             (b"\x1b[200~old\x1b[201~".to_vec(), 8, Some(1)),
@@ -1647,7 +1833,7 @@ mod tests {
             });
         }
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let new = recv.await.unwrap().unwrap();
         assert_eq!(queued(&e), b"d\x1b[201~REPLY");
         let root = tempfile::tempdir().unwrap();
@@ -1683,7 +1869,7 @@ mod tests {
         )
         .unwrap();
         let (send, recv) = oneshot::channel();
-        e.attach(send);
+        e.attach(send, wire::Appearance::Dark);
         let mut attachment = recv.await.unwrap().unwrap();
         let initial = attachment.frames.recv().await.unwrap();
         let Frame::State(first) = Frame::decode(&initial.bytes).unwrap() else {
@@ -1840,7 +2026,10 @@ mod tests {
             });
             let _credit = if full_commands {
                 let (send, _recv) = oneshot::channel();
-                handle.commands.try_send(Request::Attach(send)).unwrap();
+                handle
+                    .commands
+                    .try_send(Request::Attach(send, wire::Appearance::Dark))
+                    .unwrap();
                 None
             } else {
                 Some(handle.budget.take(USER_BYTES, USER_BYTES).unwrap())
@@ -1896,7 +2085,7 @@ mod tests {
             Input::Text("beyond credit".into()),
         ] {
             let (send, recv) = oneshot::channel();
-            e.attach(send);
+            e.attach(send, wire::Appearance::Dark);
             let mut attachment = recv.await.unwrap().unwrap();
             drop(attachment.frames.recv().await.unwrap());
             let credit = e.budget.take(1, USER_BYTES).unwrap();
@@ -1929,6 +2118,7 @@ mod tests {
             root.path().to_string_lossy().into_owned(),
             "test".into(),
             size(),
+            wire::Appearance::Dark,
             Some((
                 "/bin/sh".into(),
                 vec![
@@ -1939,7 +2129,7 @@ mod tests {
             )),
         )
         .unwrap();
-        let mut old = handle.attach().await.unwrap();
+        let mut old = handle.attach(wire::Appearance::Dark).await.unwrap();
         handle
             .input(Command {
                 attachment: old.epoch,
@@ -1965,7 +2155,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let mut new = handle.attach().await.unwrap();
+        let mut new = handle.attach(wire::Appearance::Dark).await.unwrap();
         handle
             .input(Command {
                 attachment: new.epoch,
@@ -2006,6 +2196,7 @@ mod tests {
             root.path().to_string_lossy().into_owned(),
             "test".into(),
             size(),
+            wire::Appearance::Dark,
             Some(("/bin/sleep".into(), vec!["60".into()])),
         )
         .unwrap();
@@ -2014,7 +2205,7 @@ mod tests {
         let mut server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let attachment = server_handle.attach().await.unwrap();
+            let attachment = server_handle.attach(wire::Appearance::Dark).await.unwrap();
             super::super::connection(
                 ws,
                 server_handle,
