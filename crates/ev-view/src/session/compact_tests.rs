@@ -215,3 +215,40 @@ fn toggling_clears_exceptions_of_a_restore_still_to_land(cx: &mut TestAppContext
         );
     });
 }
+
+#[ev_gui::test]
+fn a_release_keeps_the_group_open_in_restores_still_to_land(cx: &mut TestAppContext) {
+    let view = turns(3, cx);
+    view.update(cx, SessionView::toggle_compact);
+    view.update(cx, |view, cx| {
+        let saved = super::local::LocalState {
+            folds: view.folds.clone(),
+            ..Default::default()
+        };
+        view.replayed = false;
+        view.restore_local(saved, "", cx);
+        view.search.restore = Some((
+            super::search_ui::Reading {
+                folds: view.folds.clone(),
+                top: ev_gui::ListOffset::default(),
+                row: None,
+                tail: false,
+                intent_generation: 0,
+            },
+            0,
+        ));
+        let keys = view.activity_keys();
+        view.toggle_activity(keys[1], cx);
+        let reading = &view.search.restore.as_ref().unwrap().0.folds;
+        assert!(!reading.compact && !reading.activity_collapsed(keys[1]));
+        assert!(reading.activity_collapsed(keys[0]) && reading.activity_collapsed(keys[2]));
+        view.replayed = true;
+        view.apply_restored_anchor(cx);
+        assert!(!view.folds.compact);
+        assert!(
+            !view.folds.activity_collapsed(keys[1]),
+            "the restore closed it again"
+        );
+        assert!(view.folds.activity_collapsed(keys[0]) && view.folds.activity_collapsed(keys[2]));
+    });
+}

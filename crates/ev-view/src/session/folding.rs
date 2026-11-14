@@ -249,6 +249,19 @@ impl SessionView {
             // opening one by hand ends the mode; the others stay as they show.
             let keys = self.activity_keys();
             self.set_compact_folds(false, Some(&keys));
+            // a restore still to land keeps the group open too.
+            let restores = [
+                self.search
+                    .restore
+                    .as_mut()
+                    .map(|(reading, _)| &mut reading.folds),
+                self.restore_anchor
+                    .as_mut()
+                    .map(|(local, _)| &mut local.folds),
+            ];
+            for folds in restores.into_iter().flatten() {
+                folds.reveal_activity(key);
+            }
             crate::layout::Panes::release_compact(cx);
             let bar = self.panes.bar_id();
             let app: &mut ev_gui::App = cx;
