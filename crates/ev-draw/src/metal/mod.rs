@@ -152,8 +152,18 @@ pub struct MetalRenderer {
     completion: Arc<Completion>,
     serial: u64,
     track_presented: bool,
+    text_contrast: f32,
     error: Option<MetalError>,
 }
+
+/// The text contrast the renderer starts with, see
+/// [`MetalRenderer::set_text_contrast`].
+///
+/// Measured on 70 characters of system UI text at 26 px against
+/// `CTLineDraw` (see `tests/text_contrast.rs`): ink relative to CoreGraphics is
+/// 0.841 white on black and 0.966 black on white with no correction, and
+/// 0.996 and 1.007 at 1.5.
+pub const DEFAULT_TEXT_CONTRAST: f32 = 1.5;
 
 /// What a vertex buffer binding holds, to skip rebinding the same thing.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -263,6 +273,7 @@ impl MetalRenderer {
             completion: Arc::new(Completion::default()),
             serial: 0,
             track_presented: false,
+            text_contrast: DEFAULT_TEXT_CONTRAST,
             error: None,
             device,
         })
@@ -281,6 +292,28 @@ impl MetalRenderer {
         layer.setDevice(Some(&self.device));
         layer.setPixelFormat(PIXEL_FORMAT);
         layer.setFramebufferOnly(true);
+    }
+
+    /// Sets how much lighter text is thickened, so that it weighs what
+    /// CoreGraphics draws. A coverage mask is made without knowing its text
+    /// color, and CoreGraphics draws light text on a dark ground about 15%
+    /// heavier than dark text on a light one, so the fragment stage raises
+    /// the coverage of mask glyphs to the power `1 / (1 + strength *
+    /// luma)`, where `luma` is the text color's luminance in gamma space:
+    /// black text is untouched, white text gets the full effect. Zero turns
+    /// the correction off; negative and non-finite values count as zero.
+    /// Applies from the next frame.
+    pub fn set_text_contrast(&mut self, strength: f32) {
+        self.text_contrast = if strength.is_finite() {
+            strength.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// The strength set by [`MetalRenderer::set_text_contrast`].
+    pub fn text_contrast(&self) -> f32 {
+        self.text_contrast
     }
 
     /// GPU time of the most recent completed frame.
@@ -410,7 +443,7 @@ impl MetalRenderer {
             (texture.width() as f32).to_bits(),
             (texture.height() as f32).to_bits(),
             scale.to_bits(),
-            0,
+            self.text_contrast.to_bits(),
             self.pages.slot_base(),
             self.pages.slot_count(),
         ];
