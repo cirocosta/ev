@@ -240,10 +240,7 @@ impl Connection {
                     if remaining.is_zero() {
                         return Err(timed_out(timeout).into());
                     }
-                    let value = match process
-                        .receiver
-                        .recv_timeout(remaining.min(Duration::from_millis(25)))
-                    {
+                    let value = match process.receiver.recv_timeout(remaining.min(CANCEL_RECHECK)) {
                         Ok(value) => value?,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(_) => return Err(err(STDIO_CLOSED).into()),
@@ -451,6 +448,9 @@ fn rpc_result(mut value: Value) -> Result<Value> {
         .and_then(|value| value.remove("result"))
         .ok_or_else(|| err("MCP response omitted result"))
 }
+/// How often a stdio wait checks again for a cancel flag, which has no
+/// wake of its own.
+const CANCEL_RECHECK: Duration = Duration::from_millis(25);
 /// Where a stdio server's reason for exiting can be read.
 const STDIO_CLOSED: &str = "MCP stdio connection closed; the server's stderr goes to the ev server's stderr (server.log when ev started it)";
 impl Process {
@@ -542,13 +542,15 @@ impl Process {
             match input.write(remaining) {
                 Ok(0) => return Err(err("MCP short write")),
                 Ok(n) => remaining = &remaining[n..],
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    thread::sleep(Duration::from_millis(5));
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    // the server reading or exiting wakes the wait.
+                    let wait = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(CANCEL_RECHECK);
+                    let mut ready = [PollFd::new(input.as_fd(), PollFlags::POLLOUT)];
+                    let millis = u8::try_from(wait.as_micros().div_ceil(1000)).unwrap_or(u8::MAX);
+                    let _ = poll(&mut ready, millis);
                 }
                 // a server that exited closes its stdin: say where it said why.
                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
@@ -1060,5 +1062,76 @@ mod stream_tests {
         assert!(stopping.elapsed() < Duration::from_secs(5));
         reader.child.kill().unwrap();
         reader.child.wait().unwrap();
+    }
+    /// A process whose server runs `script`, with no reader.
+    fn writer_to(script: &str) -> Process {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        fcntl(&input, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        Process {
+            child: Some(child),
+            input: Some(input),
+            receiver: mpsc::sync_channel(0).1,
+            reader: None,
+            stop: Arc::default(),
+            wake: std::io::pipe().unwrap().1,
+            terminated: None,
+        }
+    }
+    /// A request of about `bytes`, which a pipe cannot take at once.
+    fn large_request(bytes: usize) -> Value {
+        json!({"jsonrpc":"2.0","id":1,"method":"fill","params":"x".repeat(bytes)})
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_write_to_a_full_pipe_sleeps_until_the_server_reads() {
+        let mut process = writer_to("sleep 10");
+        let status = Path::new("/proc")
+            .join(std::fs::read_link("/proc/thread-self").unwrap())
+            .join("status");
+        let before = voluntary_switches(&status);
+        // the deadline is a measurement window: it spans many of the old
+        // 5 ms retries and a few cancel rechecks.
+        let deadline = Instant::now() + Duration::from_millis(350);
+        let sent = process.send(&large_request(1 << 20), deadline, &AtomicBool::new(false));
+        let woke = voluntary_switches(&status) - before;
+        assert_eq!(sent.unwrap_err().to_string(), "MCP write timed out");
+        assert!(woke <= 20, "a write to a full pipe woke {woke} times");
+    }
+    #[test]
+    fn a_large_write_arrives_whole_as_the_server_reads() {
+        let mut process = writer_to("wc -c");
+        let request = large_request(256 << 10);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        process
+            .send(&request, deadline, &AtomicBool::new(false))
+            .unwrap();
+        process.input.take();
+        let mut counted = String::new();
+        let child = process.child.as_mut().unwrap();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut counted)
+            .unwrap();
+        let line = serde_json::to_vec(&request).unwrap().len() + 1;
+        assert_eq!(counted.trim().parse::<usize>().unwrap(), line);
+    }
+    #[test]
+    fn a_server_that_closes_its_input_ends_a_blocked_write() {
+        let mut process = writer_to("exec 0<&-; sleep 10");
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(10);
+        let sent = process.send(&large_request(1 << 20), deadline, &AtomicBool::new(false));
+        assert_eq!(sent.unwrap_err().to_string(), STDIO_CLOSED);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
