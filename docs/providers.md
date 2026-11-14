@@ -457,6 +457,27 @@ session approvals from <path>`.
 | `notification_sounds` | Boolean. Viewer notification sounds | `true` | [Viewer](ev-view/README.md) |
 | `preview` | Object with file-preview Mermaid diagram, byte, and structural-mark limits | 50 diagrams, 16384 bytes, 768 marks | [Documents](ev-view/documents.md#the-file-preview) |
 
+## What a call says of the prompt cache
+
+A provider reads a cached prompt only as far as a request repeats the
+one before it. Next to its [usage](context.md#token-usage-and-cost),
+the `call` of an assistant `message` event records what the adapter
+knows about that:
+
+| Field of `call` | Meaning |
+| --- | --- |
+| `cache_reported` | `read` and `write`: whether the answer held a count of the input read from the cache, and of the input written to it. The journal leaves a count of zero out of `usage`, so `false` means the provider sent no count, and `true` without a count means it counted zero |
+| `images_left_out` | How many images, the earliest, the request replaced with a note to fit its limits. A request shows at most 8 images and 18 MiB of them, and images leave four at a time. A change from the call before means the request rewrote its history from the first of those images on, so the provider read less of it from its cache |
+| `cache_breakpoints` | `marked`: the request marked cache breakpoints, as ev does for Anthropic models on `openrouter` and `router`. `unmarked`: the connection asks for none. `refused`: it asks for them, its endpoint refused them, and the request went without |
+| `record_end` | On a turn's reply: how many message records the session held when it built the request, which sent none after them |
+
+The `codex`, `chat`, `openrouter`, and `router` adapters fill the first
+three, also on a finished `compact.attempt`. A `claude` session records
+no `call`, and a journal from before these fields has none of them. An
+absent field means unknown: it is not a zero and not `false`. After
+retries, `usage` sums every attempt, and these fields describe the
+attempt that answered.
+
 ## HTTP routes
 
 The viewer's settings use these routes, and you can call them yourself.

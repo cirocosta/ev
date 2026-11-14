@@ -363,14 +363,14 @@ Every model call reports usage, and ev records it in the journal.
 | --- | --- |
 | `input_tokens` | Tokens the provider counted in the request |
 | `output_tokens` | Tokens the model produced |
-| `cached_input_tokens` | Input tokens the provider read from its prompt cache |
-| `cache_write_tokens` | Input tokens the provider wrote to its prompt cache, when it says |
+| `cached_input_tokens` | Input tokens the provider read from its prompt cache; left out when zero or not reported |
+| `cache_write_tokens` | Input tokens the provider wrote to its prompt cache; left out when zero or not reported |
 | `reasoning_tokens` | Output tokens spent on reasoning |
 | `cost_usd` | The cost in US dollars, when the provider reports one |
 
 | Where | What it holds |
 | --- | --- |
-| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, and retries |
+| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, retries, and [what it says of the prompt cache](providers.md#what-a-call-says-of-the-prompt-cache), which tells a zero from a count not reported |
 | `call.usage` of a finished `compact.attempt` event | One compaction attempt |
 | `usage` of a `turn.end` event | The sum for the turn: replies, compaction, and diagram repair |
 | `call` of an `observation` event | The model call that wrote a session label: its `model` and `usage` |
