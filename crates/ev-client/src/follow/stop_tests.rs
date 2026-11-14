@@ -165,24 +165,49 @@ fn a_stop_wakes_a_wait() {
 }
 
 /// A stream out of sequence ends the follow with the error, where
-/// [`Client::follow`] reconnects.
+/// [`Client::follow`] reconnects, and closes its connection.
 #[test]
 fn a_stream_out_of_sequence_ends_the_follow() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
     let seen = following(Client::new(endpoint, "follower"), Stop::new());
     let mut skipped = accepted(listener.accept().unwrap().0);
-    open(
-        &mut skipped,
-        "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
-    );
+    open(&mut skipped, MESSAGE);
     assert_eq!(next(&seen), "Connected");
+    assert_eq!(next(&seen), "1 message");
+    // a chunk after the first block, which the reader thread reads.
+    let gap = "{\"seq\":3,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
+    write!(skipped, "{:x}\r\n{gap}\r\n", gap.len()).unwrap();
     let ended = next(&seen);
     assert_eq!(
         ended,
         format!(
             "ended {:?}",
-            Err::<(), _>(Error::Decode("event 2 after 0".into()))
+            Err::<(), _>(Error::Decode("event 3 after 1".into()))
         )
     );
+    // the follow that ended closes its connection, which no thread reads.
+    skipped.set_read_timeout(Some(WITHIN)).unwrap();
+    assert_eq!(skipped.read(&mut [0]).unwrap(), 0);
+}
+
+/// A stop ends a remote stream that stopped inside a line, which the
+/// follow reads on to its end.
+#[test]
+fn a_stop_ends_a_remote_stream_inside_a_line() {
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::Remote {
+        url: format!("http://{}", tcp.local_addr().unwrap()),
+        token: String::new(),
+    };
+    let stop = Stop::new();
+    let seen = following(Client::new(endpoint, "follower"), stop.clone());
+    let mut cut = accepted(tcp.accept().unwrap().0);
+    // the rest of the cut line stays buffered, so the next read of the
+    // body is inside the read of that line, whenever the stop comes.
+    open(&mut cut, &format!("{MESSAGE}{{\"seq\":2,"));
+    assert_eq!(next(&seen), "Connected");
+    assert_eq!(next(&seen), "1 message");
+    stop.stop();
+    assert_eq!(next(&seen), "ended Ok(())");
 }
