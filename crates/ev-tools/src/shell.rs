@@ -7,7 +7,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -278,6 +278,8 @@ struct Process {
     child: Arc<Mutex<Option<Child>>>,
     stopped: Mutex<bool>,
     publication: Arc<Publication>,
+    /// Wakes the output reader for a stop; see [`stop_reader`].
+    wake: PipeWriter,
 }
 struct Registry {
     next: u64,
@@ -532,6 +534,7 @@ struct SpawnGuard {
     child: Arc<Mutex<Option<Child>>>,
     state: Arc<(Mutex<State>, Condvar)>,
     reader: Option<JoinHandle<()>>,
+    wake: Option<PipeWriter>,
     armed: bool,
 }
 impl Drop for SpawnGuard {
@@ -542,8 +545,9 @@ impl Drop for SpawnGuard {
         // keep the unreaped child until the final group signal, including
         // failure to create the waiter that normally owns that responsibility.
         let _ = killpg(self.pid, Signal::SIGKILL);
-        lock(&self.state.0).stop_reader = Some(Instant::now());
-        self.state.1.notify_all();
+        if let Some(wake) = &self.wake {
+            stop_reader(&self.state, wake);
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -613,6 +617,7 @@ impl Process {
         let started_wall = chrono::Utc::now().into();
         let publication = Arc::new(Publication::default());
         let (reader, writer) = std::io::pipe()?;
+        let (woken, wake) = std::io::pipe()?;
         let child = Command::new(program("bash", directory, environment))
             .args(["-c", command])
             .current_dir(directory)
@@ -652,13 +657,14 @@ impl Process {
             child: child.clone(),
             state: state.clone(),
             reader: None,
+            wake: Some(wake),
             armed: true,
         };
         let output_state = state.clone();
         provisional.reader = Some(
             thread::Builder::new()
                 .name("ev-shell-output".into())
-                .spawn(move || read_output(reader, &output_state))?,
+                .spawn(move || read_output(reader, &woken, &output_state))?,
         );
         let exit_state = state.clone();
         let gate = publication.clone();
@@ -713,6 +719,7 @@ impl Process {
             threads: Mutex::new(vec![output_reader, waiter]),
             child,
             stopped: Mutex::new(false),
+            wake: provisional.wake.take().expect("unused reader wake"),
         })
     }
     fn running(&self) -> bool {
@@ -837,8 +844,7 @@ impl Process {
         // descendants can survive the group leader; always signal the entire group.
         let _ = killpg(self.pid, Signal::SIGKILL);
         // an escaped descendant can retain the pipe; shutdown closes our reader.
-        lock(&self.state.0).stop_reader = Some(Instant::now());
-        self.state.1.notify_all();
+        stop_reader(&self.state, &self.wake);
         let threads = std::mem::take(&mut *lock(&self.threads));
         for thread in threads {
             let _ = thread.join();
@@ -857,23 +863,54 @@ impl Drop for Process {
     }
 }
 
-fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Condvar)) {
+/// How long the output reader keeps reading after a stop: the group's
+/// last output arrives within it, and an escaped descendant that keeps the
+/// pipe open cannot hold the reader past it.
+const READER_GRACE: Duration = Duration::from_millis(100);
+
+/// Tell the output reader to stop within [`READER_GRACE`].
+fn stop_reader(state: &(Mutex<State>, Condvar), wake: &PipeWriter) {
+    lock(&state.0).stop_reader = Some(Instant::now());
+    state.1.notify_all();
+    // the state is the truth; the byte wakes a reader asleep on a quiet
+    // pipe. the write can fail only once the reader is gone.
+    let _ = (&*wake).write(&[0]);
+}
+
+/// Read the group's output until the pipe ends or [`stop_reader`] is
+/// called. Output and the wake end the reader's sleep, so a quiet pipe
+/// costs no wakeups.
+fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex<State>, Condvar)) {
     let mut buffer = vec![0; 32 << 10];
     loop {
-        if lock(&output_state.0)
-            .stop_reader
-            .is_some_and(|stopped| stopped.elapsed() >= Duration::from_millis(100))
-        {
-            break;
-        }
-        let mut descriptors = [PollFd::new(
-            reader.as_fd(),
-            PollFlags::POLLIN | PollFlags::POLLHUP,
-        )];
-        match poll(&mut descriptors, 100u16) {
+        let stopped = lock(&output_state.0).stop_reader;
+        let timeout = match stopped {
+            None => None,
+            Some(at) => {
+                let left = READER_GRACE.saturating_sub(at.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                // rounded up, so the grace ends in the wait and not in a spin.
+                Some(u16::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u16::MAX))
+            }
+        };
+        let mut descriptors = [
+            PollFd::new(reader.as_fd(), PollFlags::POLLIN | PollFlags::POLLHUP),
+            PollFd::new(woken.as_fd(), PollFlags::POLLIN),
+        ];
+        // a stopping reader leaves out the wake, which stays readable.
+        let watched = if stopped.is_some() { 1 } else { 2 };
+        match poll(&mut descriptors[..watched], timeout) {
             Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
             Err(_) => break,
             Ok(_) => {}
+        }
+        if descriptors[0]
+            .revents()
+            .is_none_or(|events| events.is_empty())
+        {
+            continue;
         }
         match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -1410,5 +1447,99 @@ mod construction_tests {
             nix::sys::signal::kill(Pid::from_raw(pid), None),
             Err(nix::errno::Errno::ESRCH)
         );
+    }
+
+    struct TracedReader {
+        state: Arc<(Mutex<State>, Condvar)>,
+        wake: PipeWriter,
+        /// The reader thread's `/proc` status file.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        status: PathBuf,
+        thread: JoinHandle<()>,
+    }
+    /// The output reader of `pipe` on a thread of its own.
+    fn traced_reader(pipe: PipeReader) -> TracedReader {
+        let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let (woken, wake) = std::io::pipe().unwrap();
+        let output_state = state.clone();
+        let (task, named) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            // only linux has the link; elsewhere no test reads the status.
+            task.send(std::fs::read_link("/proc/thread-self").unwrap_or_default())
+                .unwrap();
+            read_output(pipe, &woken, &output_state);
+        });
+        let status = Path::new("/proc")
+            .join(named.recv().unwrap())
+            .join("status");
+        TracedReader {
+            state,
+            wake,
+            status,
+            thread,
+        }
+    }
+    /// The state once the reader has drained; a reader that never does
+    /// fails the test instead of hanging it.
+    fn drained(state: &(Mutex<State>, Condvar)) -> std::sync::MutexGuard<'_, State> {
+        let (state, timeout) = state
+            .1
+            .wait_timeout_while(lock(&state.0), Duration::from_secs(10), |s| !s.drained)
+            .unwrap();
+        assert!(!timeout.timed_out(), "the output reader did not end");
+        state
+    }
+    #[cfg(target_os = "linux")]
+    fn voluntary_switches(status: &Path) -> u64 {
+        let status = std::fs::read_to_string(status).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_quiet_output_reader_does_not_wake() {
+        let (pipe, writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        let before = voluntary_switches(&reader.status);
+        // a measurement window, not a wait for an event: it spans several
+        // of the reader's old 100 ms polls. one switch is the reader
+        // blocking for the first time.
+        thread::sleep(Duration::from_millis(350));
+        let woke = voluntary_switches(&reader.status) - before;
+        assert!(woke <= 1, "a reader of a quiet pipe woke {woke} times");
+        drop(writer);
+        drop(drained(&reader.state));
+        reader.thread.join().unwrap();
+    }
+    #[test]
+    fn output_arrives_in_order_and_a_closed_pipe_ends_the_reader() {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        writer.write_all(b"first\n").unwrap();
+        writer.write_all(b"second\n").unwrap();
+        drop(writer);
+        let state = drained(&reader.state);
+        assert_eq!(state.head, b"first\nsecond\n");
+        assert_eq!(state.newlines, 2);
+        drop(state);
+        reader.thread.join().unwrap();
+    }
+    #[test]
+    fn a_stop_ends_a_reader_whose_pipe_stays_open_and_keeps_its_output() {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        // an escaped descendant keeps `writer` open past the stop.
+        writer.write_all(b"last words").unwrap();
+        stop_reader(&reader.state, &reader.wake);
+        let state = drained(&reader.state);
+        assert_eq!(state.head, b"last words");
+        drop(state);
+        reader.thread.join().unwrap();
+        drop(writer);
     }
 }
