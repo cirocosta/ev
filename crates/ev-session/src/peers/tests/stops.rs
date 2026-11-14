@@ -626,12 +626,11 @@ fn now_interrupts_a_remote_child_whatever_the_turn_flag_says() {
     remote.close();
 }
 
-#[test]
-fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
-    let remote = TwoServers::new();
+/// `remote` after its parent recorded a stop and sent the request, and its
+/// server went down until the grace had passed, with nothing left to end
+/// the grace.
+fn restarted_after_the_grace(remote: TwoServers) -> TwoServers {
     let id = id_of(&remote.child);
-    // what a stop does before the request reaches the child, and then the
-    // parent's server goes down, with nothing left to end the grace.
     let status = status_of(&remote.parent, &id);
     remote
         .parent
@@ -646,13 +645,18 @@ fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
     let turn = lock(&remote.child.inner).state.turn.clone().unwrap();
     let asked = crate::delegation::stop_request(&id, &turn);
     remote.child.submit("parent", asked).unwrap();
-    // the grace passed while the server was down.
     let past = (chrono::Utc::now() - chrono::TimeDelta::minutes(5)).to_rfc3339();
-    let remote = remote.restart_near(|record| {
+    remote.restart_near(|record| {
         if record["delegation"]["stop"] == true {
             record["time"] = json!(past);
         }
-    });
+    })
+}
+
+#[test]
+fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
+    let remote = restarted_after_the_grace(TwoServers::new());
+    let id = id_of(&remote.child);
     let (parent, child) = (&remote.parent, &remote.child);
     wait(|| turn_ends(child) == ["interrupted"]);
     wait(|| status_of(parent, &id) == "interrupted");
@@ -664,5 +668,43 @@ fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
     let ended = recorded(child, |e| text(e, "type") == "turn.end");
     assert!(withdrawn.is_some_and(|at| Some(at) < ended));
     assert_eq!(kinds(child, "turn.start").len(), 1);
+    remote.close();
+}
+
+#[test]
+fn a_restarted_parent_tries_the_interrupt_again_until_it_lands() {
+    let remote = TwoServers::new();
+    // the child's machine is out of reach for the first tries.
+    remote.machines.5.store(2, Ordering::Release);
+    let remote = restarted_after_the_grace(remote);
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
+    assert_eq!(kinds(child, "turn.start").len(), 1);
+    remote.close();
+}
+
+#[test]
+fn a_stop_whose_interrupt_fails_tries_it_again() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    // the request is refused, then the interrupt does not reach the machine.
+    remote.machines.3.store(true, Ordering::Release);
+    remote.machines.5.store(1, Ordering::Release);
+    let failed = delegate(parent, "stop", stop(&id));
+    assert!(failed.failed);
+    assert!(
+        failed
+            .text
+            .ends_with("no machine reached; the server tries the interrupt again"),
+        "{}",
+        failed.text
+    );
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
     remote.close();
 }
