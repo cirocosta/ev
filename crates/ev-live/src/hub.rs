@@ -7,6 +7,11 @@
 //! block on the runtime. Every task runs under one tracker, so `close`
 //! cancels a follow's tasks promptly and `shutdown` joins all of them.
 //!
+//! A follow's source runs under a supervisor that keeps it going while the
+//! session does not exist yet (see `supervise`). `shutdown` waits up to
+//! `Config::shutdown_grace` for the tasks to end, then drops them, so a
+//! source that ignores cancellation cannot hang it.
+//!
 //! Limits: a session that is open keeps its follow; closed follows stay
 //! for `retain_closed` closes (LRU) so a tab reopened soon shows at once.
 
@@ -28,10 +33,8 @@ use crate::pace::Pace;
 use crate::session::{self, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
+use crate::supervise::{CHANNEL, supervise};
 use crate::tree::Tree;
-
-/// Batches in flight between a source and its folder: the back-pressure.
-const CHANNEL: usize = 8;
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -72,6 +75,8 @@ pub struct Config {
     pub publish_interval: Duration,
     /// Closed follows kept alive, newest first.
     pub retain_closed: usize,
+    /// How long `shutdown` waits for tasks to end before it drops them.
+    pub shutdown_grace: Duration,
 }
 
 impl Default for Config {
@@ -81,6 +86,7 @@ impl Default for Config {
             workers: (cores / 3).clamp(2, 4),
             publish_interval: Duration::from_millis(8),
             retain_closed: 4,
+            shutdown_grace: Duration::from_secs(2),
         }
     }
 }
@@ -207,7 +213,12 @@ impl Hub {
         let cancel = inner.cancel.child_token();
         let (tx, rx) = mpsc::channel(CHANNEL);
         inner.tasks.spawn_on(
-            inner.source.follow(session.clone(), 0, cancel.clone(), tx),
+            supervise(
+                Arc::clone(&inner.source),
+                session.clone(),
+                cancel.clone(),
+                tx,
+            ),
             &inner.handle,
         );
         inner.tasks.spawn_on(
@@ -275,12 +286,16 @@ impl Hub {
         self.inner.garbage.wake.notify_one();
     }
 
-    /// Cancels everything and waits for every task to end.
+    /// Cancels everything and waits for the tasks to end, at most
+    /// `shutdown_grace`. Tasks still running then (a source that ignores
+    /// its cancellation) are dropped with the runtime.
     pub fn shutdown(mut self) {
         self.inner.cancel.cancel();
         self.inner.tasks.close();
         if let Some(runtime) = self.runtime.take() {
-            runtime.block_on(self.inner.tasks.wait());
+            let grace = self.inner.config.shutdown_grace;
+            let tasks = &self.inner.tasks;
+            let _ = runtime.block_on(async { tokio::time::timeout(grace, tasks.wait()).await });
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
     }

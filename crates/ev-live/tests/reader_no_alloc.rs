@@ -21,16 +21,14 @@ fn row(id: u64, text: &str) -> Row {
 }
 
 fn snapshot(rows: Tree<Row>) -> Arc<SessionSnap> {
-    Arc::new(SessionSnap {
-        id: "s".into(),
-        rows,
-        status: Status::Live,
-        seq: 1,
-        running: false,
-        title: "t".into(),
-        events: 1,
-        lag: Duration::ZERO,
-    })
+    let mut snap = SessionSnap::connecting("s".into());
+    snap.rows = rows;
+    snap.status = Status::Live;
+    snap.seq = 1;
+    snap.title = "t".into();
+    snap.events = 1;
+    snap.lag = Duration::ZERO;
+    Arc::new(snap)
 }
 
 fn body_len(row: &Row) -> usize {

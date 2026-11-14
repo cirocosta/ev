@@ -28,6 +28,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 ev-gauge.workspace = true
+# a paused clock makes the time-sensitive tests deterministic.
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

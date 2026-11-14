@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::directory::{
     DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary, SummaryChange,
 };
-use crate::source::{BoxFuture, Signal, Source};
+use crate::source::{Batch, BoxFuture, Signal, Source};
 
 pub(crate) mod journal;
 
@@ -175,7 +175,7 @@ impl Source for Firehose {
         session: SessionKey,
         after: u64,
         cancel: CancellationToken,
-        out: Sender<Vec<Signal>>,
+        out: Sender<Batch>,
     ) -> BoxFuture<'static, ()> {
         let params = self.params.clone();
         let shared = Arc::clone(&self.shared);
@@ -244,7 +244,7 @@ async fn stream(
     session: &SessionKey,
     after: u64,
     delivered: &AtomicU64,
-    out: &Sender<Vec<Signal>>,
+    out: &Sender<Batch>,
 ) {
     let mut seed = Rng::new(params.seed);
     // each session gets its own stream from its id.
@@ -253,7 +253,7 @@ async fn stream(
         .bytes()
         .fold(seed.next(), |h, b| h.rotate_left(5) ^ u64::from(b));
     let mut journal = Journal::new(mix, &session.id, "/work/firehose");
-    if out.send(vec![Signal::Connected]).await.is_err() {
+    if out.send(Batch::now(vec![Signal::Connected])).await.is_err() {
         return;
     }
     let mut batch = Vec::with_capacity(REPLAY_BATCH);
@@ -263,7 +263,11 @@ async fn stream(
             batch.push(Signal::Event(Box::new(event)));
         }
         if batch.len() == REPLAY_BATCH {
-            if out.send(std::mem::take(&mut batch)).await.is_err() {
+            if out
+                .send(Batch::now(std::mem::take(&mut batch)))
+                .await
+                .is_err()
+            {
                 return;
             }
             batch.reserve(REPLAY_BATCH);
@@ -271,7 +275,7 @@ async fn stream(
         }
     }
     batch.push(Signal::Event(Box::new(live_frame(&journal))));
-    if out.send(batch).await.is_err() {
+    if out.send(Batch::now(batch)).await.is_err() {
         return;
     }
     delivered.store(journal.seq(), Ordering::Release);
@@ -298,7 +302,7 @@ async fn stream(
         if batch.is_empty() {
             continue;
         }
-        if out.send(batch).await.is_err() {
+        if out.send(Batch::now(batch)).await.is_err() {
             return;
         }
         delivered.store(journal.seq(), Ordering::Release);

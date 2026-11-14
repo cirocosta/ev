@@ -376,14 +376,18 @@ fn unchanged_rows_keep_their_text_allocation() {
 }
 
 #[test]
-fn a_reset_starts_the_rows_over() {
+fn a_reset_starts_the_rows_over_once_the_replay_shows() {
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&load("multiturn")));
-    assert!(folder.snapshot(Duration::ZERO).rows.len() > 20);
+    let before = folder.snapshot(Duration::ZERO);
+    assert!(before.rows.len() > 20);
     folder.apply(vec![Signal::Reset]);
-    let empty = folder.snapshot(Duration::ZERO);
-    assert!(empty.rows.is_empty());
-    assert_eq!((empty.seq, empty.events), (0, 0));
+    // no empty feed between the reset and the replay.
+    let held = folder.snapshot(Duration::ZERO);
+    assert_eq!(held.rows.len(), before.rows.len());
+    assert_eq!(held.status, ev_live::Status::Replaying);
     folder.apply(signals(&load("shell")));
-    assert_eq!(shape(&folder.snapshot(Duration::ZERO).rows), "TUXAXAE");
+    let replayed = folder.snapshot(Duration::ZERO);
+    assert_eq!(shape(&replayed.rows), "TUXAXAE");
+    assert_eq!((replayed.seq, replayed.events), (10, 10));
 }

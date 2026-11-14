@@ -1,9 +1,10 @@
 //! The synthetic source as a consumer sees it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ev_live::{DirectoryUpdate, Firehose, Params, Signal, Source, SummaryChange};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 fn per_sec(count: u64, over: Duration) -> f64 {
@@ -37,7 +38,7 @@ fn summaries_are_deterministic_and_a_third_are_children() {
     assert_ne!(other.summaries(), sa);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_followed_session_replays_then_goes_live_at_its_rate() {
     let firehose = Firehose::new(params());
     let key = firehose.key(3).expect("key").clone();
@@ -45,14 +46,14 @@ async fn a_followed_session_replays_then_goes_live_at_its_rate() {
     let cancel = CancellationToken::new();
     let task = tokio::spawn(firehose.follow(key.clone(), 0, cancel.clone(), tx));
 
-    assert_eq!(rx.recv().await.expect("batch"), [Signal::Connected]);
+    assert_eq!(rx.recv().await.expect("batch").signals, [Signal::Connected]);
     let mut last_seq = 0;
     let mut live_at = None;
     let started = Instant::now();
     let (mut persisted_live, mut frames) = (0u64, 0u64);
     while started.elapsed() < Duration::from_millis(700) {
         let Some(batch) = rx.recv().await else { break };
-        for signal in batch {
+        for signal in batch.signals {
             let Signal::Event(event) = signal else {
                 panic!("only events follow");
             };
@@ -90,7 +91,7 @@ async fn a_followed_session_replays_then_goes_live_at_its_rate() {
         .expect("task");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_directory_lists_everything_then_changes_at_its_rate() {
     let firehose = Firehose::new(params());
     let (tx, mut rx) = mpsc::channel(8);
