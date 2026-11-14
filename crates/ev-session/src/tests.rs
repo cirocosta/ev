@@ -881,6 +881,7 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
             None,
         )
         .unwrap();
+    let other_id = text(&other.info(), "id").to_owned();
     // nothing reads either subscription: 1024 control frames fill its
     // queue and the next 100 are dropped.
     for session in [&held, &other] {
@@ -906,7 +907,17 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
                 last = dropped;
             }
         });
-        scope.spawn(|| assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1));
+        scope.spawn(|| {
+            // a sweep skips a session in use, and the delete reads the
+            // other session's links under its lock while it looks for
+            // dependents; a later sweep finds it idle, as the next
+            // background pass would.
+            let mut unloaded = manager.unload_idle(Duration::ZERO);
+            while unloaded.is_empty() {
+                unloaded = manager.unload_idle(Duration::ZERO);
+            }
+            assert_eq!(unloaded, [other_id.as_str()]);
+        });
         manager.delete(&id).unwrap();
         let dropped = manager.timing().fanout.dropped;
         assert!(
