@@ -1,3 +1,4 @@
+use crate::model::{Breakpoints, CacheReported};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
@@ -931,6 +932,22 @@ pub struct ModelCall {
     pub retry_wait_ms: i64,
     #[serde(default)]
     pub usage: Usage,
+    /// Whether the answer carried its cache counts, so that a zero in
+    /// `usage` is a count or a gap. This and the three fields after it
+    /// come from servers and adapters that say; none is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reported: Option<CacheReported>,
+    /// How many images, the earliest, the request left out to fit its
+    /// image limits. A change from the call before rewrote the history
+    /// after the first of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_left_out: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_breakpoints: Option<Breakpoints>,
+    /// How many message records the session held when it built the
+    /// request, which sent none after them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_end: Option<usize>,
 }
 
 impl ModelCall {
