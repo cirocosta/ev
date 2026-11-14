@@ -910,6 +910,28 @@ fn a_scope_needs_a_new_task_and_short_one_line_items() {
     }
     // nothing was started.
     assert_eq!(lock(&parent.inner).state.view.delegations.len(), 1);
+    // an empty list names nothing, and an item is measured trimmed. the
+    // child is finished first, so the wait returns at once.
+    parent
+        .append(
+            &mut lock(&parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":"report"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let early = delegate(
+        &parent,
+        "early",
+        json!({"session":child,"owns":[],"excludes":null}),
+    );
+    assert!(!early.failed, "{}", early.text);
+    let padded = format!(" {} ", "x".repeat(200));
+    let start = delegate(&parent, "padded", json!({"task":"work","owns":[padded]}));
+    assert!(!start.failed, "{}", start.text);
+    let owned = &lock(&parent.inner).state.view.delegations[1].owns;
+    assert_eq!(owned, &["x".repeat(200)]);
 }
 
 #[test]

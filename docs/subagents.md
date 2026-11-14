@@ -152,9 +152,10 @@ delegation".
 
 A new task can name the questions or deliverables the child owns, in
 `owns`, and what it must leave alone, in `excludes`. Each is a list of at
-most 16 items; an item is one line of 1 to 200 bytes, trimmed. Any other
-call that names either list fails. The server adds the lists to the end
-of the task text in a fixed form:
+most 16 items; an item is one line of 1 to 200 bytes once trimmed. Any
+other call that names a non-empty list fails. The server adds the lists
+to the end of the task text, after the 32768-byte limit is checked, in a
+fixed form:
 
 ```text
 TASK
