@@ -729,7 +729,24 @@ fn session_details(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
         if let Some(cost) = theme::cost(s.usage.cost_usd) {
             line = format!("{line} · {cost}");
         }
-        rows.push(note(line));
+        rows.push(
+            div()
+                .debug_selector(|| "session-usage".into())
+                .child(note(line))
+                .into_any_element(),
+        );
+    }
+    // what the label companion's calls used, which the totals leave out.
+    let companion = crate::cards::companion_usage(&s.companion_usage, theme::tokens);
+    if !companion.is_empty() {
+        rows.push(
+            div()
+                .debug_selector(|| "session-companion-usage".into())
+                .flex()
+                .flex_col()
+                .children(companion.into_iter().map(note))
+                .into_any_element(),
+        );
     }
     rows
 }

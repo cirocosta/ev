@@ -214,6 +214,50 @@ pub fn turn_header(
     .into_any_element()
 }
 
+/// A session's companion usage as lines of text, none when no call is
+/// recorded: the total, which names the model when one made every call,
+/// else followed by a line for each model. `count` writes a token count.
+/// A cost is the sum the provider reported, and left out when it
+/// reported none.
+pub fn companion_usage(
+    figure: &ev_protocol::CompanionUsage,
+    count: impl Fn(i64) -> String,
+) -> Vec<String> {
+    let part = |calls: u64, usage: &ev_protocol::model::Usage| {
+        let mut part = format!(
+            "{calls} {} · {} in · {} out",
+            if calls == 1 { "call" } else { "calls" },
+            count(usage.input_tokens),
+            count(usage.output_tokens)
+        );
+        if let Some(cost) = theme::cost(usage.cost_usd) {
+            part = format!("{part} · {cost}");
+        }
+        part
+    };
+    if figure.is_empty() {
+        return Vec::new();
+    }
+    let total = part(figure.calls, &figure.usage);
+    match figure.models.as_slice() {
+        [only] if !only.model.is_empty() => {
+            vec![format!("Companion usage · {} · {total}", only.model)]
+        }
+        // a call recorded without its model has no name to show.
+        [_] => vec![format!("Companion usage · {total}")],
+        models => std::iter::once(format!("Companion usage · {total}"))
+            .chain(models.iter().map(|m| {
+                let model = if m.model.is_empty() {
+                    "unnamed model"
+                } else {
+                    &m.model
+                };
+                format!("{model} · {}", part(m.calls, &m.usage))
+            }))
+            .collect(),
+    }
+}
+
 /// The line under a finished turn: how long it took, what it cost, and
 /// the error that ended it.
 pub fn turn_end(turn: &Turn) -> AnyElement {
