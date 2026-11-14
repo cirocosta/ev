@@ -157,10 +157,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                             Ok(bytes) => (Bytes::from(bytes), true),
                             Err(_) => return,
                         },
-                        Some(frame) => {
-                            subscription.note_depth();
-                            forward(subscription, frame, &mut next)
-                        }
+                        Some(frame) => forward(subscription, frame, &mut next),
                     };
                     if !bytes.is_empty() && !send_bytes(&sender, bytes).await {
                         return;
@@ -187,7 +184,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             if let ev_session::Attached::Live(subscription) = &attached
                 && let Some(missed) = subscription.behind()
             {
-                let Ok(bytes) = line(&slow(missed)) else {
+                let Ok(bytes) = slow(missed).and_then(|ping| line(&ping)) else {
                     return;
                 };
                 if !send(&sender, bytes).await {
@@ -221,10 +218,13 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
 /// The `ping` that tells a stream's client the session removed its
 /// subscriber for a full queue, after `missed` transient frames. Clients
 /// that know no reason in a ping take it as a keep-alive.
-fn slow(missed: u64) -> Value {
+fn slow(missed: u64) -> Result<Value, serde_json::Error> {
     let mut ping = crate::ping();
-    ping["ping"] = json!({"reason":"slow","missed":missed});
-    ping
+    ping["ping"] = serde_json::to_value(ev_protocol::Ping {
+        reason: ev_protocol::AttachReason::Slow,
+        missed,
+    })?;
+    Ok(ping)
 }
 /// Send journaled `replay` pieces as they are, then the `live` frame.
 async fn send_replay(
@@ -328,7 +328,11 @@ fn forward(
     next: &mut u64,
 ) -> (Bytes, bool) {
     let mut in_order = true;
+    // the frames taken at once stand for the queue's depth; reading its
+    // length would take the lock `publish` sends under.
+    let mut taken = 0;
     let mut advance = |published: ev_session::Published| {
+        taken += 1;
         let seq = published["seq"].as_u64().unwrap_or(0);
         in_order = seq == 0 || seq == *next + 1;
         if in_order && seq > 0 {
@@ -342,6 +346,7 @@ fn forward(
     let bytes = coalesce(first, || {
         subscription.receiver.try_recv().ok().and_then(&mut advance)
     });
+    subscription.note_depth(taken);
     (bytes, in_order)
 }
 /// `first` and what `ready` yields after it, up to 64 KB, as one write: a

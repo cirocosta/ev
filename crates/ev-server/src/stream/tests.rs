@@ -188,6 +188,11 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
     }
     assert_eq!(&received[live..], lines);
     assert!(writes < 50, "{writes} writes for 100 frames");
+    // a write that joined frames took them from the queue at once.
+    let timing = app.sessions.timing();
+    let row = timing.sessions.iter().find(|row| row.id == session_id());
+    let deepest = row.unwrap().fanout.deepest;
+    assert!((2..=100).contains(&deepest), "{deepest}");
     drop(body);
     drop(witness);
     app.sessions.shutdown().unwrap();

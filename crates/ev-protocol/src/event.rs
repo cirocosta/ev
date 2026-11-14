@@ -286,7 +286,11 @@ pub struct Event {
     pub control: Option<Control>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_activity: Option<Box<ChildActivity>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ping: Option<Box<Ping>>,
 }
 
@@ -2426,6 +2430,9 @@ mod tests {
         let newer =
             ping(r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"reason":"moved"}}"#);
         assert_eq!(newer.unwrap().reason, AttachReason::Other);
+        // a payload this client cannot read leaves the ping a keep-alive.
+        let odd = r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"missed":"x"}}"#;
+        assert_eq!(ping(odd), None);
         assert_eq!(
             ping(r#"{"time":"2026-11-13T10:00:00Z","type":"ping"}"#),
             None

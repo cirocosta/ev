@@ -881,12 +881,15 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
         for offset in 0..1026 {
             session.broadcast(&mut owner, delta(offset));
             quick.receiver.try_recv().unwrap();
-            quick.note_depth();
+            quick.note_depth(1);
             taken += 1;
         }
         // the slow queue took 1024 and dropped the last two.
         assert!(owner.subscribers.contains_key(&slow.id));
-        assert_eq!(slow.behind(), None);
+    }
+    assert_eq!(slow.behind(), None);
+    {
+        let mut owner = lock(&session.inner);
         session
             .append(
                 &mut owner,
@@ -904,9 +907,6 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     // the queued frames still arrive, then the reason.
     let mut depth = 0;
     while let Ok(event) = slow.receiver.try_recv() {
-        if depth == 0 {
-            slow.note_depth();
-        }
         depth += 1;
         assert_eq!(event["type"], "text");
     }
@@ -932,8 +932,9 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
             deepest: 1024,
         }
     );
-    // the process total keeps a session's counts after it goes.
-    drop((slow, quick, resumed));
+    // the process total keeps a session's counts after it goes, though
+    // a subscription still holds them.
+    drop((slow, quick));
     let loaded = manager.timing().fanout;
     assert!(
         loaded.sent >= fanout.sent && loaded.removed >= 1,
@@ -941,6 +942,9 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     );
     drop(session);
     assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1);
+    // an unload ends a subscription without a reason.
+    assert!(resumed.receiver.is_disconnected());
+    assert_eq!(resumed.behind(), None);
     let gone = manager.timing();
     assert!(gone.sessions.iter().all(|row| row.id != id));
     let gone = gone.fanout;
