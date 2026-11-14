@@ -24,6 +24,7 @@ flowchart LR
 | [Sessions](sessions.md) | A session's life from the command line: start, inputs, list, resume, close, delete. |
 | [Model providers and settings](providers.md) | How the server picks a provider and model, credentials, and the configuration files. |
 | [Context](context.md) | What the model receives: instruction files such as `AGENTS.md`, compaction, and token usage. |
+| [Prompt cache](prompt-cache.md) | What each model call records about the provider's prompt cache. |
 | [Session tools](tools.md) | Every tool the model can call, approvals, shell processes, skills, code mode, and the browser. |
 | [Goals](goals.md) | An objective a session works toward across turns until an independent judge verifies it. |
 | [Subagents](subagents.md) | Child sessions, their shared budget, and how sessions read and message each other. |
