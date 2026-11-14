@@ -823,6 +823,7 @@ mod tests {
             root.new_terminal(cx);
         });
         cx.run_until_parked();
+        theme::set_dark(true);
         let timeout = std::time::Duration::from_secs(5);
         let create = requests.recv_timeout(timeout).unwrap();
         let attach = requests.recv_timeout(timeout).unwrap();
@@ -864,6 +865,7 @@ mod tests {
             root.follow_appearance(cx);
             // the window reports one change more than once.
             root.follow_appearance(cx);
+            theme::set_dark(true);
         });
         assert_eq!(
             *sent.borrow(),

@@ -240,6 +240,7 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     // the shell asked before anything could change the appearance.
     let viewer = client.attach_terminal(&id, Light).unwrap();
     until_text(&viewer, "GOT:]11;rgb:f7f7/f6f6/f2f2").await;
+    drop(viewer);
     let viewer = client.attach_terminal(&id, Light).unwrap();
     assert_eq!(until_colors(&viewer).await.colors[1], 0x00f7_f6f2);
     // a live change through the server's agreement reaches the owner.

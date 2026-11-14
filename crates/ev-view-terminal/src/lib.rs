@@ -352,6 +352,7 @@ impl Terminal {
             intent,
             Intent::Key { .. } | Intent::Text(_) | Intent::Paste(_)
         );
+        let appearance = matches!(intent, Intent::Appearance { .. });
         let result = self.input.as_ref().map_or_else(
             || Err("Terminal not ready or disconnected; input was not sent. Wait for attachment or reconnect.".into()),
             |input| input(intent),
@@ -373,9 +374,12 @@ impl Terminal {
                 if user {
                     self.input_error = Some(error);
                 } else {
-                    self.internal_error = Some(format!(
-                        "Terminal size/synchronization update failed: {error}"
-                    ));
+                    let what = if appearance {
+                        "color"
+                    } else {
+                        "size/synchronization"
+                    };
+                    self.internal_error = Some(format!("Terminal {what} update failed: {error}"));
                 }
                 cx.notify();
                 false
