@@ -947,6 +947,9 @@ struct Machines(
     Mutex<Vec<String>>,
     /// Set for servers that cannot take a stop request.
     AtomicBool,
+    /// Set to cancel the caller's turn while a stop request fails, as a
+    /// reply lost to the parent's interrupt does.
+    AtomicBool,
 );
 impl Machines {
     fn manager(&self, machine: &str) -> Result<Manager> {
@@ -1035,11 +1038,15 @@ impl crate::RemoteChildren for Machines {
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
     }
-    fn request_stop(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<bool> {
+    fn request_stop(&self, handle: &crate::RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
         if self.3.load(Ordering::Acquire) {
             return Err(SessionError::unavailable(
                 "this server takes no stop request",
             ));
+        }
+        if self.4.load(Ordering::Acquire) {
+            cancel.store(true, Ordering::Release);
+            return Err(SessionError::unavailable("the reply was lost to a cancel"));
         }
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
         let Some(turn) = lock(&session.inner).state.turn.clone() else {
@@ -1051,7 +1058,13 @@ impl crate::RemoteChildren for Machines {
         )?;
         Ok(true)
     }
-    fn stop(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
+    fn stop(&self, handle: &crate::RemoteHandle, cancel: &AtomicBool) -> Result<()> {
+        // as the transport does: nothing is sent under a set flag.
+        if cancel.load(Ordering::Acquire) {
+            return Err(SessionError::unavailable(
+                "remote child operation cancelled",
+            ));
+        }
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
         session.interrupt("parent", "")
     }

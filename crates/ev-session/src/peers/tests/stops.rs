@@ -526,3 +526,45 @@ fn a_remote_child_whose_server_refuses_the_request_is_interrupted() {
     assert_eq!(remote.worker().requests().len(), 1);
     remote.close();
 }
+
+#[test]
+fn a_cancel_while_the_request_fails_still_interrupts_a_remote_child() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    remote.machines.4.store(true, Ordering::Release);
+    let clock = Clock::new();
+    let cancel = AtomicBool::new(false);
+    let result = parent
+        .stop_child(&id, false, &cancel, &|| clock.now())
+        .unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    assert_eq!(
+        result.text,
+        format!(
+            "subagent {id}: interrupted with this turn, before it reported; status interrupted"
+        )
+    );
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    remote.close();
+}
+
+#[test]
+fn now_interrupts_a_remote_child_whatever_the_turn_flag_says() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    let clock = Clock::new();
+    // the parent's turn was cancelled as the stop began.
+    let cancel = AtomicBool::new(true);
+    let result = parent
+        .stop_child(&id, true, &cancel, &|| clock.now())
+        .unwrap();
+    assert_eq!(
+        result.text,
+        format!("subagent {id}: interrupted at once; status interrupted")
+    );
+    wait(|| turn_ends(child) == ["interrupted"]);
+    remote.close();
+}
