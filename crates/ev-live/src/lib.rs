@@ -8,6 +8,7 @@ pub mod hub;
 mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
+pub mod request;
 pub mod row;
 pub mod session;
 pub mod slot;
@@ -21,6 +22,7 @@ pub use directory::{
 };
 pub use firehose::{Firehose, Params};
 pub use hub::{Config, Hub, Retired};
+pub use request::{Command, RequestError, RequestFailure, RequestId, Requests, SessionRequests};
 pub use row::{Row, RowBody, RowId, ToolState};
 pub use session::{Controller, Folder, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};

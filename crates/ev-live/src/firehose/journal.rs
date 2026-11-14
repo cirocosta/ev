@@ -5,14 +5,19 @@
 //! result), a closing assistant message and `turn.end`. Persisted
 //! sequence numbers rise by one. With frames on, streamed `text` frames
 //! (seq 0) come before each assistant message, as a live stream has
-//! them. Events are typed values cloned from templates built once, so
+//! them. A journal can also ask for approvals and answers: the call is
+//! followed by an `approval` (or, for an `ask` call, a `question`), and
+//! once live the journal waits there until [`Journal::handle`] gets the
+//! decision or the answer; a replay decides at once, as history would.
+//! `handle` also takes a submitted input, an interrupt, and a claim. Events are typed values cloned from templates built once, so
 //! generating one costs a few string copies, not a JSON parse.
 
 use std::fmt::Write as _;
 
-use ev_protocol::{Event, Time};
+use ev_protocol::{Event, Reply, Time};
 use serde_json::{Value, json};
 
+use crate::request::Command;
 use crate::source::Signal;
 
 /// xorshift64*, seeded: the same seed gives the same journal.
@@ -78,9 +83,32 @@ enum Step {
     TurnStart,
     Prompt,
     Call,
+    /// The approval a call waits for.
+    Approval,
+    /// Its decision: the wait, once live.
+    Decision,
+    /// The question an `ask` call puts.
+    Ask,
+    /// Its answer: the wait, once live.
+    Reply,
     Result,
     Answer,
     TurnEnd,
+}
+
+/// Which waits a journal makes: every `approval_every`th tool round asks
+/// for an approval and every `question_every`th asks a question (an
+/// approval wins when both are due). Zero is never.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Waits {
+    pub(crate) approval_every: u32,
+    pub(crate) question_every: u32,
+}
+
+/// What a wait was resolved with.
+enum Resolution {
+    Decision { approved: bool, reason: String },
+    Reply(Vec<Reply>),
 }
 
 struct Templates {
@@ -144,6 +172,23 @@ pub(crate) struct Journal {
     /// Rounds per turn and most output lines per result, when a case
     /// wants long turns instead of the usual few.
     shape: Option<(u32, usize)>,
+    waits: Waits,
+    /// Tool rounds made, to place the waits.
+    rounds_made: u64,
+    /// The next call is an `ask`.
+    asking: bool,
+    /// Once live, a wait blocks until it is resolved; before, history
+    /// resolves it at once.
+    live: bool,
+    /// The id of the approval or question the journal waits on.
+    waiting_on: String,
+    resolution: Option<Resolution>,
+    /// An input a client submitted: its id and text, for the next turn.
+    next_input: Option<(String, String)>,
+    /// The text of the turn's prompt.
+    prompt: String,
+    /// The last call's approval was denied: its result says so.
+    denied: bool,
     /// The text streamed since the last assistant message.
     streamed: String,
     /// Persisted events whose turn has started, for tests.
@@ -167,6 +212,15 @@ impl Journal {
             call_id: String::new(),
             rounds_left: 0,
             shape: None,
+            waits: Waits::default(),
+            rounds_made: 0,
+            asking: false,
+            live: false,
+            waiting_on: String::new(),
+            resolution: None,
+            next_input: None,
+            prompt: String::new(),
+            denied: false,
             streamed: String::new(),
             turns: 0,
             calls: 0,
@@ -179,6 +233,22 @@ impl Journal {
     pub(crate) fn shaped(mut self, rounds: u32, lines: usize) -> Self {
         self.shape = Some((rounds.max(1), lines.max(1)));
         self
+    }
+
+    /// Makes the journal ask for approvals and answers.
+    pub(crate) fn with_waits(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
+    /// Ends the replay: from now a wait blocks for its resolution.
+    pub(crate) fn go_live(&mut self) {
+        self.live = true;
+    }
+
+    /// Whether the journal is blocked on a decision or an answer.
+    pub(crate) fn waiting(&self) -> bool {
+        self.live && self.resolution.is_none() && matches!(self.step, Step::Decision | Step::Reply)
     }
 
     /// The sequence number of the last persisted event made.
@@ -228,6 +298,9 @@ impl Journal {
     /// Appends the next persisted event to `out`, preceded by streamed
     /// frames when `frames` is set and the event is an assistant message.
     pub(crate) fn step(&mut self, out: &mut Vec<Signal>, frames: bool) {
+        if self.waiting() {
+            return;
+        }
         let streams = matches!(self.step, Step::Call | Step::Answer);
         if frames && streams {
             for _ in 0..=self.rng.below(3) {
@@ -235,6 +308,76 @@ impl Journal {
                 out.push(Signal::Event(Box::new(frame)));
             }
         }
+        let event = self.persisted();
+        out.push(Signal::Event(Box::new(event)));
+    }
+
+    /// Applies a command a client sent, appending the events it makes to
+    /// `out`. A decision or an answer resolves the wait it names and its
+    /// event comes at once; a submitted input starts the next turn; an
+    /// interrupt ends the open turn; a claim is a `control` frame naming
+    /// `client`.
+    ///
+    /// # Errors
+    /// Why the journal cannot take the command.
+    pub(crate) fn handle(
+        &mut self,
+        command: Command,
+        client: &str,
+        out: &mut Vec<Signal>,
+    ) -> Result<(), String> {
+        match command {
+            Command::Decide {
+                approval,
+                approved,
+                reason,
+            } => {
+                if !self.waiting() || self.step != Step::Decision || self.waiting_on != approval {
+                    return Err(format!("no approval waits with id {approval}"));
+                }
+                self.resolution = Some(Resolution::Decision { approved, reason });
+                self.emit_now(out);
+            }
+            Command::Answer { question, answers } => {
+                if !self.waiting() || self.step != Step::Reply || self.waiting_on != question {
+                    return Err(format!("no question waits with id {question}"));
+                }
+                self.resolution = Some(Resolution::Reply(answers));
+                self.emit_now(out);
+            }
+            Command::Submit { text, id } => self.next_input = Some((id, text)),
+            Command::Interrupt { turn } => {
+                let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
+                if !open {
+                    return Err("no turn is running".into());
+                }
+                if !turn.is_empty() && turn != self.turn_id {
+                    return Err(format!("turn {turn} is not the one that runs"));
+                }
+                self.seq += 1;
+                let mut event = self.templates.turn_end.clone();
+                if let Some(end) = event.turn_end.as_mut() {
+                    end.id.clone_from(&self.turn_id);
+                    "interrupted".clone_into(&mut end.status);
+                }
+                self.stamp(&mut event);
+                out.push(Signal::Event(Box::new(event)));
+                self.step = Step::Input;
+                self.resolution = None;
+                self.streamed.clear();
+            }
+            Command::Claim => {
+                let mut frame = template(json!({"seq": 0, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "control", "control": {"client": client}}));
+                self.stamp_live(&mut frame);
+                out.push(Signal::Event(Box::new(frame)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends the next persisted event to `out`, whatever else is due.
+    fn emit_now(&mut self, out: &mut Vec<Signal>) {
         let event = self.persisted();
         out.push(Signal::Event(Box::new(event)));
     }
@@ -252,6 +395,11 @@ impl Journal {
             }
             if let Some(call) = message.tool_calls.first_mut() {
                 call.id.clone_from(&self.call_id);
+                if self.asking {
+                    "ask".clone_into(&mut call.name);
+                    call.arguments = json!({});
+                    return event;
+                }
                 let mut command = String::from("cargo test -p ");
                 let bytes = 45 + self.rng.below(50);
                 words(&mut self.rng, &mut command, bytes);
@@ -267,6 +415,16 @@ impl Journal {
         let mut event = self.templates.result.clone();
         if let Some(message) = event.message.as_mut() {
             message.tool_call_id.clone_from(&self.call_id);
+            if std::mem::take(&mut self.denied) {
+                message.failed = true;
+                "the reader denied this call".clone_into(&mut message.text);
+                return event;
+            }
+            if self.asking {
+                self.asking = false;
+                "answered".clone_into(&mut message.text);
+                return event;
+            }
             let most = self.shape.map_or(200, |(_, lines)| lines);
             for line in 0..=self.rng.below(most) {
                 message.text.push_str(LINES[self.rng.below(LINES.len())]);
@@ -274,6 +432,79 @@ impl Journal {
             }
         }
         event
+    }
+
+    /// The input that opens a turn: the one a client submitted, else a
+    /// made-up one.
+    fn input_event(&mut self) -> Event {
+        self.input_id = self.rng.hex();
+        self.turn_id = self.rng.hex();
+        self.turns += 1;
+        self.rounds_left = self.shape.map_or_else(
+            || 1 + u32::try_from(self.rng.below(4)).unwrap_or(0),
+            |(rounds, _)| rounds,
+        );
+        self.prompt.clear();
+        let bytes = 40 + self.rng.below(120);
+        words(&mut self.rng, &mut self.prompt, bytes);
+        if let Some((id, text)) = self.next_input.take() {
+            self.input_id = id;
+            self.prompt = text;
+        }
+        let mut event = self.templates.input.clone();
+        if let Some(input) = event.input.as_mut() {
+            input.id.clone_from(&self.input_id);
+            input.text.clone_from(&self.prompt);
+        }
+        event
+    }
+
+    /// The events around a wait: the approval and its decision, the
+    /// question and its answer. Before the journal is live a decision or
+    /// an answer is made at once.
+    fn wait_event(&mut self) -> (Event, Step) {
+        match self.step {
+            Step::Approval => {
+                self.waiting_on = self.rng.hex();
+                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "approval", "approval": {"id": self.waiting_on,
+                        "call_id": self.call_id, "tool": "shell",
+                        "effect": "runs a command in the workspace"}}));
+                (event, Step::Decision)
+            }
+            Step::Decision => {
+                let (approved, reason) = match self.resolution.take() {
+                    Some(Resolution::Decision { approved, reason }) => (approved, reason),
+                    _ => (true, String::new()),
+                };
+                self.denied = !approved;
+                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "decision", "decision": {"approval": self.waiting_on,
+                        "approved": approved, "reason": reason}}));
+                (event, Step::Result)
+            }
+            Step::Ask => {
+                self.waiting_on = self.rng.hex();
+                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "question", "question": {"id": self.waiting_on,
+                        "call_id": self.call_id, "questions": [
+                            {"question": "Which way?", "options": [
+                                {"title": "one", "recommended": true}, {"title": "two"}]}]}}));
+                (event, Step::Reply)
+            }
+            _ => {
+                let answers = match self.resolution.take() {
+                    Some(Resolution::Reply(answers)) => answers,
+                    _ => vec![Reply {
+                        options: vec![0],
+                        text: String::new(),
+                    }],
+                };
+                let event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "answer", "answer": {"question": self.waiting_on, "answers": answers}}));
+                (event, Step::Result)
+            }
+        }
     }
 
     /// The next persisted event, with no frames.
@@ -288,22 +519,7 @@ impl Journal {
                 }
                 (event, Step::Input)
             }
-            Step::Input => {
-                self.input_id = self.rng.hex();
-                self.turn_id = self.rng.hex();
-                self.turns += 1;
-                self.rounds_left = self.shape.map_or_else(
-                    || 1 + u32::try_from(self.rng.below(4)).unwrap_or(0),
-                    |(rounds, _)| rounds,
-                );
-                let mut event = self.templates.input.clone();
-                if let Some(input) = event.input.as_mut() {
-                    input.id.clone_from(&self.input_id);
-                    let bytes = 40 + self.rng.below(120);
-                    words(&mut self.rng, &mut input.text, bytes);
-                }
-                (event, Step::TurnStart)
-            }
+            Step::Input => (self.input_event(), Step::TurnStart),
             Step::TurnStart => {
                 let mut event = self.templates.turn_start.clone();
                 if let Some(start) = event.turn_start.as_mut() {
@@ -315,12 +531,28 @@ impl Journal {
                 let mut event = self.templates.message.clone();
                 if let Some(message) = event.message.as_mut() {
                     message.input.clone_from(&self.input_id);
-                    let bytes = 40 + self.rng.below(120);
-                    words(&mut self.rng, &mut message.text, bytes);
+                    message.text.clone_from(&self.prompt);
                 }
                 (event, Step::Call)
             }
-            Step::Call => (self.call_event(), Step::Result),
+            Step::Call => {
+                self.rounds_made += 1;
+                let (n, waits) = (self.rounds_made, self.waits);
+                let approving =
+                    waits.approval_every > 0 && n % u64::from(waits.approval_every) == 0;
+                self.asking = !approving
+                    && waits.question_every > 0
+                    && n % u64::from(waits.question_every) == 0;
+                let next = if approving {
+                    Step::Approval
+                } else if self.asking {
+                    Step::Ask
+                } else {
+                    Step::Result
+                };
+                (self.call_event(), next)
+            }
+            Step::Approval | Step::Decision | Step::Ask | Step::Reply => self.wait_event(),
             Step::Result => {
                 let event = self.result_event();
                 self.rounds_left -= 1;
@@ -365,7 +597,7 @@ impl Journal {
 
 #[cfg(test)]
 mod tests {
-    use ev_protocol::{Entry, Item, Note, Transcript};
+    use ev_protocol::{Entry, Item, Note, Reply, Transcript};
 
     use super::*;
 
@@ -467,5 +699,269 @@ mod tests {
         }
         assert!(seen.iter().all(|n| (1..=200).contains(n)));
         assert!(seen.len() > 50, "output lengths vary");
+    }
+
+    fn folded(signals: Vec<Signal>) -> Transcript {
+        let mut transcript = Transcript::default();
+        for signal in signals {
+            if let Signal::Event(event) = signal {
+                drop(transcript.fold_owned(event));
+            }
+        }
+        transcript
+    }
+
+    fn items(transcript: &Transcript) -> Vec<&Item> {
+        transcript
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .flat_map(|turn| &turn.items)
+            .collect()
+    }
+
+    fn no_errors(transcript: &Transcript) {
+        let errors = items(transcript)
+            .into_iter()
+            .filter(|item| matches!(item, Item::Note(Note::Error(_))))
+            .count();
+        assert_eq!(errors, 0, "the journal folds cleanly");
+        assert!(
+            transcript
+                .entries
+                .iter()
+                .all(|entry| !matches!(entry, Entry::Note(Note::Error(_))))
+        );
+    }
+
+    fn waiting_journal(waits: Waits) -> Journal {
+        let mut journal = Journal::new(3, "abc", "/w").with_waits(waits);
+        journal.go_live();
+        journal
+    }
+
+    /// Steps until the journal blocks on a wait; the id it waits on.
+    fn until_waiting(journal: &mut Journal, out: &mut Vec<Signal>) -> String {
+        for _ in 0..500 {
+            if journal.waiting() {
+                return journal.waiting_on.clone();
+            }
+            journal.step(out, false);
+        }
+        panic!("the journal never waited");
+    }
+
+    const DECIDE_EVERY: Waits = Waits {
+        approval_every: 2,
+        question_every: 0,
+    };
+
+    #[test]
+    fn a_replay_decides_and_answers_its_waits_at_once() {
+        let mut journal = Journal::new(3, "abc", "/w").with_waits(Waits {
+            approval_every: 3,
+            question_every: 5,
+        });
+        let mut out = Vec::new();
+        while journal.seq() < 5000 || !journal.at_boundary() {
+            journal.step(&mut out, false);
+        }
+        let transcript = folded(out);
+        no_errors(&transcript);
+        let all = items(&transcript);
+        let approvals = all
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Item::Approval {
+                        decision: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        let questions = all
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Item::Question {
+                        answer: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(approvals > 100 && questions > 50, "{approvals} {questions}");
+        assert!(
+            !all.iter().any(|i| matches!(
+                i,
+                Item::Approval { decision: None, .. } | Item::Question { answer: None, .. }
+            )),
+            "none is left waiting"
+        );
+    }
+
+    #[test]
+    fn a_live_journal_waits_for_its_decision() {
+        let mut journal = waiting_journal(DECIDE_EVERY);
+        let mut out = Vec::new();
+        let id = until_waiting(&mut journal, &mut out);
+        let waiting_at = out.len();
+        journal.step(&mut out, true);
+        assert_eq!(out.len(), waiting_at, "a waiting journal writes nothing");
+        let wrong = journal.handle(
+            Command::Decide {
+                approval: "nope".into(),
+                approved: true,
+                reason: String::new(),
+            },
+            "me",
+            &mut out,
+        );
+        assert!(wrong.is_err() && out.len() == waiting_at);
+        journal
+            .handle(
+                Command::Decide {
+                    approval: id.clone(),
+                    approved: false,
+                    reason: "no".into(),
+                },
+                "me",
+                &mut out,
+            )
+            .expect("the decision");
+        assert_eq!(out.len(), waiting_at + 1, "the decision event, at once");
+        assert!(!journal.waiting());
+        for _ in 0..40 {
+            journal.step(&mut out, false);
+        }
+        let transcript = folded(out);
+        no_errors(&transcript);
+        assert!(items(&transcript).iter().any(|item| matches!(item,
+            Item::Approval { approval, decision: Some(d), .. } if approval.id == id && !d.approved)));
+        // the denied call's result says so.
+        assert!(items(&transcript).iter().any(|item| matches!(item,
+            Item::Tool(tool) if tool.result.as_ref().is_some_and(|r| r.failed))));
+    }
+
+    #[test]
+    fn a_live_journal_waits_for_its_answer() {
+        let mut journal = waiting_journal(Waits {
+            approval_every: 0,
+            question_every: 1,
+        });
+        let mut out = Vec::new();
+        let id = until_waiting(&mut journal, &mut out);
+        journal
+            .handle(
+                Command::Answer {
+                    question: id.clone(),
+                    answers: vec![Reply {
+                        options: vec![1],
+                        text: "two".into(),
+                    }],
+                },
+                "me",
+                &mut out,
+            )
+            .expect("the answer");
+        for _ in 0..30 {
+            journal.step(&mut out, false);
+        }
+        let transcript = folded(out);
+        no_errors(&transcript);
+        assert!(items(&transcript).iter().any(|item| matches!(item,
+            Item::Question { question, answer: Some(a), .. }
+                if question.id == id && a.answers[0].options == [1])));
+    }
+
+    #[test]
+    fn an_interrupt_ends_the_open_turn_and_the_journal_goes_on() {
+        let mut journal = waiting_journal(DECIDE_EVERY);
+        let mut out = Vec::new();
+        // not while no turn runs.
+        assert!(
+            journal
+                .handle(
+                    Command::Interrupt {
+                        turn: String::new()
+                    },
+                    "me",
+                    &mut out
+                )
+                .is_err()
+        );
+        until_waiting(&mut journal, &mut out);
+        journal
+            .handle(
+                Command::Interrupt {
+                    turn: String::new(),
+                },
+                "me",
+                &mut out,
+            )
+            .expect("an open turn");
+        assert!(!journal.waiting());
+        // later turns would wait again at the next approval.
+        journal.waits = Waits::default();
+        for _ in 0..200 {
+            journal.step(&mut out, false);
+        }
+        let transcript = folded(out);
+        no_errors(&transcript);
+        let ended: Vec<_> = transcript
+            .turns()
+            .filter_map(|t| t.end.as_ref().map(|(_, end)| end.status.clone()))
+            .collect();
+        assert_eq!(ended[0], "interrupted");
+        assert!(ended.len() > 1, "later turns ran: {ended:?}");
+    }
+
+    #[test]
+    fn a_submitted_input_starts_the_next_turn_with_its_text() {
+        let mut journal = waiting_journal(Waits::default());
+        let mut out = Vec::new();
+        journal
+            .handle(
+                Command::Submit {
+                    text: "do the thing".into(),
+                    id: "in-7".into(),
+                },
+                "me",
+                &mut out,
+            )
+            .expect("accepted");
+        while journal.seq() < 30 || !journal.at_boundary() {
+            journal.step(&mut out, false);
+        }
+        let transcript = folded(out);
+        no_errors(&transcript);
+        let first = transcript.turns().next().expect("a turn");
+        assert_eq!(first.prompt(), Some("do the thing"));
+        assert!(items(&transcript).iter().any(|item| matches!(item,
+            Item::User { input, .. } if input == "in-7")));
+    }
+
+    #[test]
+    fn a_claim_is_a_control_frame() {
+        let mut journal = waiting_journal(Waits::default());
+        let mut out = Vec::new();
+        journal
+            .handle(Command::Claim, "me", &mut out)
+            .expect("claim");
+        let Some(Signal::Event(frame)) = out.first() else {
+            panic!("a frame");
+        };
+        assert_eq!(frame.kind, "control");
+        assert!(!frame.persisted());
+        assert_eq!(
+            frame.control.as_ref().map(|c| c.client.as_str()),
+            Some("me")
+        );
     }
 }

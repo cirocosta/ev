@@ -18,6 +18,7 @@ fn params() -> Params {
         summary_changes_per_sec: 2000.0,
         replay_events: 2000,
         events_per_sec: 1000.0,
+        ..Params::default()
     }
 }
 
@@ -126,4 +127,248 @@ async fn the_directory_lists_everything_then_changes_at_its_rate() {
         .await
         .expect("cancel is prompt")
         .expect("task");
+}
+
+mod commands {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ev_live::{Batch, Command, Firehose, Params, SessionKey, Signal, Source};
+    use ev_protocol::{Event, Reply};
+    use tokio::sync::mpsc;
+    use tokio::task::JoinHandle;
+    use tokio_util::sync::CancellationToken;
+
+    /// A followed firehose session, read through its channel.
+    struct Follow {
+        firehose: Arc<Firehose>,
+        key: SessionKey,
+        rx: mpsc::Receiver<Batch>,
+        cancel: CancellationToken,
+        task: JoinHandle<()>,
+        /// Every event received so far, in order.
+        seen: Vec<Event>,
+    }
+
+    fn follow(params: Params) -> Follow {
+        let firehose = Arc::new(Firehose::new(params));
+        let key = firehose.key(0).expect("key").clone();
+        let (tx, rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(firehose.follow(key.clone(), 0, cancel.clone(), tx));
+        Follow {
+            firehose,
+            key,
+            rx,
+            cancel,
+            task,
+            seen: Vec::new(),
+        }
+    }
+
+    impl Follow {
+        /// Reads until the stream is quiet for 100 ms of virtual time.
+        async fn until_quiet(&mut self) {
+            while let Ok(Some(batch)) =
+                tokio::time::timeout(Duration::from_millis(100), self.rx.recv()).await
+            {
+                for signal in batch.signals {
+                    if let Signal::Event(event) = signal {
+                        self.seen.push(*event);
+                    }
+                }
+            }
+        }
+
+        /// Reads until the live frame that ends the replay.
+        async fn until_live(&mut self) {
+            while !self.seen.iter().any(|e| e.kind == "live") {
+                let batch = self.rx.recv().await.expect("the stream goes on");
+                for signal in batch.signals {
+                    if let Signal::Event(event) = signal {
+                        self.seen.push(*event);
+                    }
+                }
+            }
+        }
+
+        async fn request(&self, command: Command) -> Result<(), ev_live::RequestError> {
+            self.firehose.request(self.key.clone(), command).await
+        }
+
+        fn last(&self, kind: &str) -> Option<&Event> {
+            self.seen.iter().rev().find(|e| e.kind == kind)
+        }
+
+        async fn stop(self) {
+            self.cancel.cancel();
+            self.task.await.expect("task");
+        }
+    }
+
+    fn params() -> Params {
+        Params {
+            seed: 11,
+            sessions: 1,
+            replay_events: 60,
+            events_per_sec: 1000.0,
+            ..Params::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_asks_waits_until_decided() {
+        let mut f = follow(Params {
+            approval_every: 1,
+            ..params()
+        });
+        f.until_quiet().await;
+        let approval = f.last("approval").expect("an approval").approval.clone();
+        let approval = approval.expect("payload");
+        assert!(f.seen.last().is_some_and(|e| e.kind == "approval"));
+        let before = f.seen.len();
+        f.until_quiet().await;
+        assert_eq!(f.seen.len(), before, "nothing flows while it waits");
+
+        // a wrong id is refused and changes nothing.
+        let wrong = f
+            .request(Command::Decide {
+                approval: "nope".into(),
+                approved: true,
+                reason: String::new(),
+            })
+            .await;
+        assert!(wrong.is_err(), "{wrong:?}");
+
+        f.request(Command::Decide {
+            approval: approval.id.clone(),
+            approved: false,
+            reason: "not now".into(),
+        })
+        .await
+        .expect("the decision");
+        f.until_quiet().await;
+        let decision = f
+            .seen
+            .iter()
+            .filter_map(|e| e.decision.as_deref())
+            .find(|d| d.approval == approval.id)
+            .expect("a decision event for it");
+        assert_eq!(
+            (decision.approval.as_str(), decision.approved),
+            (approval.id.as_str(), false)
+        );
+        assert_eq!(decision.reason, "not now");
+        // the session goes on to its next wait.
+        assert!(
+            f.last("approval")
+                .expect("approval")
+                .approval
+                .as_ref()
+                .is_some_and(|a| a.id != approval.id)
+        );
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_waits_for_its_answer() {
+        let mut f = follow(Params {
+            question_every: 1,
+            ..params()
+        });
+        f.until_quiet().await;
+        let question = f
+            .last("question")
+            .and_then(|e| e.question.clone())
+            .expect("a question");
+        f.request(Command::Answer {
+            question: question.id.clone(),
+            answers: vec![Reply {
+                options: vec![0],
+                text: String::new(),
+            }],
+        })
+        .await
+        .expect("the answer");
+        f.until_quiet().await;
+        let answer = f
+            .last("answer")
+            .and_then(|e| e.answer.clone())
+            .expect("an answer event");
+        assert_eq!(answer.question, question.id);
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_submit_starts_a_turn_with_the_clients_input() {
+        let mut f = follow(params());
+        f.until_live().await;
+        f.request(Command::Submit {
+            text: "hello from the viewer".into(),
+            id: "in-1".into(),
+        })
+        .await
+        .expect("accepted");
+        // the live generator reaches the next turn within a few turns.
+        for _ in 0..20 {
+            f.firehose.resume_live();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Ok(batch) = f.rx.try_recv() {
+                for signal in batch.signals {
+                    if let Signal::Event(event) = signal {
+                        f.seen.push(*event);
+                    }
+                }
+            }
+            if f.seen
+                .iter()
+                .any(|e| e.input.as_ref().is_some_and(|i| i.id == "in-1"))
+            {
+                break;
+            }
+        }
+        let input = f
+            .seen
+            .iter()
+            .find_map(|e| e.input.as_ref().filter(|i| i.id == "in-1"))
+            .expect("the submitted input became an event");
+        assert_eq!(input.text, "hello from the viewer");
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupt_ends_the_turn_and_a_claim_names_the_client() {
+        let mut f = follow(Params {
+            approval_every: 1,
+            client: "viewer-1".into(),
+            ..params()
+        });
+        f.until_quiet().await;
+        f.request(Command::Interrupt {
+            turn: String::new(),
+        })
+        .await
+        .expect("a turn runs");
+        f.request(Command::Claim).await.expect("claim");
+        f.until_quiet().await;
+        let end = f
+            .last("turn.end")
+            .and_then(|e| e.turn_end.as_deref())
+            .expect("a turn end");
+        assert_eq!(end.status, "interrupted");
+        let control = f
+            .last("control")
+            .and_then(|e| e.control.as_ref())
+            .expect("a control frame");
+        assert_eq!(control.client, "viewer-1");
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_is_not_followed_refuses_commands() {
+        let firehose = Firehose::new(params());
+        let key = firehose.key(0).expect("key").clone();
+        let outcome = firehose.request(key, Command::Claim).await;
+        assert!(outcome.is_err());
+    }
 }

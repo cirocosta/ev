@@ -7,7 +7,8 @@
 //! block on the runtime. Every task runs under one tracker, so `close`
 //! cancels a follow's tasks promptly and `shutdown` joins all of them.
 //!
-//! A follow's source runs under a supervisor that keeps it going while the
+//! `request` queues a command to the runtime and returns its id at once;
+//! see `request`. A follow's source runs under a supervisor that keeps it going while the
 //! session does not exist yet (see `supervise`). `shutdown` waits up to
 //! `Config::shutdown_grace` for the tasks to end, then drops them, so a
 //! source that ignores cancellation cannot hang it.
@@ -17,19 +18,21 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::Notify;
-use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::pace::Pace;
+use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
 use crate::session::{self, Folder, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
@@ -97,6 +100,8 @@ impl Default for Config {
 struct Entry {
     slot: Slot<SessionSnap>,
     cancel: CancellationToken,
+    /// The queue of the session's commands, made with the first.
+    queue: Option<Sender<Queued>>,
     /// How many opens are not yet closed.
     opened: u32,
 }
@@ -114,6 +119,9 @@ struct Inner {
     wakes: Wakes,
     config: Config,
     directory: Slot<DirectorySnap>,
+    requests: Slot<Requests>,
+    notes: UnboundedSender<Note>,
+    next_request: AtomicU64,
     follows: Mutex<Follows>,
     garbage: Garbage,
     tasks: TaskTracker,
@@ -140,10 +148,14 @@ impl Hub {
             .build()
             .unwrap_or_else(|e| panic!("ev-live: cannot start the runtime: {e}"));
         let empty = DirectorySnap::empty();
+        let (notes, outcomes) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             handle: runtime.handle().clone(),
             source,
             directory: Slot::new(Arc::new(empty), &wakes),
+            requests: Slot::new(Arc::new(Requests::default()), &wakes),
+            notes,
+            next_request: AtomicU64::new(0),
             wakes,
             config,
             follows: Mutex::new(Follows::default()),
@@ -166,6 +178,10 @@ impl Hub {
             ),
             &inner.handle,
         );
+        inner.tasks.spawn_on(
+            request::publish(outcomes, inner.requests.clone(), inner.cancel.clone()),
+            &inner.handle,
+        );
         inner
             .tasks
             .spawn_on(garbage_task(Arc::clone(&inner)), &inner.handle);
@@ -185,8 +201,9 @@ impl Hub {
         &self.inner.wakes
     }
 
-    /// Runtime tasks alive: three of the hub's own (the directory's
-    /// source and folder, and the garbage), and two per follow.
+    /// Runtime tasks alive: four of the hub's own (the directory's source
+    /// and folder, the outcomes of commands, and the garbage), two per
+    /// follow, and one per session that has sent a command.
     pub fn tasks(&self) -> usize {
         self.inner.tasks.len()
     }
@@ -233,10 +250,71 @@ impl Hub {
             Entry {
                 slot: slot.clone(),
                 cancel,
+                queue: None,
                 opened: 1,
             },
         );
         slot
+    }
+
+    /// The outcomes of commands: how many of each session wait, and the
+    /// last that failed.
+    pub fn requests(&self) -> Slot<Requests> {
+        self.inner.requests.clone()
+    }
+
+    /// Sends `command` to `session` and returns its id at once; it never
+    /// waits for the runtime or the source. The command is queued behind
+    /// the session's earlier ones and sent in order; its outcome comes
+    /// back in [`Hub::requests`], never as a change of the transcript
+    /// (that changes when the server's event arrives). A session that is
+    /// not open fails at once, and a full queue refuses the command.
+    pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
+        let inner = &self.inner;
+        let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
+        let refuse = |counted: bool, why: &str| {
+            let _ = inner.notes.send(Note::Failed {
+                session: session.clone(),
+                id,
+                error: RequestError::new(why),
+                counted,
+            });
+        };
+        let mut follows = inner.follows.lock();
+        let Some(entry) = follows.by_key.get_mut(session).filter(|e| e.opened > 0) else {
+            drop(follows);
+            refuse(false, "the session is not open");
+            return id;
+        };
+        let cancel = entry.cancel.clone();
+        let queue = entry.queue.get_or_insert_with(|| {
+            let (queue, waiting) = mpsc::channel(request::QUEUE);
+            inner.tasks.spawn_on(
+                request::worker(
+                    session.clone(),
+                    Arc::clone(&inner.source),
+                    waiting,
+                    cancel,
+                    inner.notes.clone(),
+                ),
+                &inner.handle,
+            );
+            queue
+        });
+        // counted first, so the publisher never sees an outcome before it.
+        let _ = inner.notes.send(Note::Queued(session.clone()));
+        let sent = queue.try_send(Queued { id, command });
+        drop(follows);
+        if let Err(error) = sent {
+            refuse(
+                true,
+                match error {
+                    mpsc::error::TrySendError::Full(_) => "too many commands are waiting",
+                    mpsc::error::TrySendError::Closed(_) => "the session was closed",
+                },
+            );
+        }
+        id
     }
 
     /// Releases one open of `session`. When none is left the follow

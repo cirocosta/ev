@@ -11,6 +11,14 @@
 //! `text` frames a live model call sends in between (they come on top of
 //! the rate). Limits: the rate is best effort; a slow consumer gets fewer
 //! events, never a queue.
+//!
+//! Commands: `request` answers a followed session's commands with the
+//! events the server would write. A submit starts the next turn with the
+//! client's input id and text; an interrupt ends the open turn; a claim
+//! makes a `control` frame naming `Params::client`. `approval_every` and
+//! `question_every` make the journal ask: after that many tool rounds it
+//! writes an `approval` (or a `question`) and, once live, waits there
+//! until a decide (or an answer) comes; the replay decides at once.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,18 +27,20 @@ use std::time::Duration;
 use ev_protocol::Event;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{self, Sender, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{
     DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary, SummaryChange,
 };
+use crate::request::{Command, RequestError};
 use crate::source::{Batch, BoxFuture, Signal, Source};
 
 pub(crate) mod journal;
 
-use journal::{Journal, Rng};
+use journal::{Journal, Rng, Waits};
 
 /// How long a live batch spans: within the 1 to 5 ms of a real stream.
 const BATCH_EVERY: Duration = Duration::from_millis(2);
@@ -50,6 +60,14 @@ pub struct Params {
     pub replay_events: usize,
     /// Persisted events a second a followed session gets once live.
     pub events_per_sec: f64,
+    /// Every this many tool rounds a session asks for an approval; zero
+    /// is never.
+    pub approval_every: u32,
+    /// Every this many tool rounds a session asks a question; zero is
+    /// never.
+    pub question_every: u32,
+    /// The client id a claim names as the controller.
+    pub client: String,
 }
 
 impl Default for Params {
@@ -60,6 +78,9 @@ impl Default for Params {
             summary_changes_per_sec: 0.0,
             replay_events: 1000,
             events_per_sec: 100.0,
+            approval_every: 0,
+            question_every: 0,
+            client: "firehose".into(),
         }
     }
 }
@@ -68,6 +89,26 @@ struct Shared {
     paused: AtomicBool,
     /// Persisted events delivered so far, per followed session.
     delivered: Mutex<FxHashMap<SessionKey, Arc<AtomicU64>>>,
+    /// Where the commands of each followed session go.
+    calls: Mutex<FxHashMap<SessionKey, UnboundedSender<Call>>>,
+}
+
+/// A command and where to say how it went.
+struct Call {
+    command: Command,
+    reply: oneshot::Sender<Result<(), RequestError>>,
+}
+
+/// Takes a session's command queue out when its follow ends.
+struct Registered<'a> {
+    shared: &'a Shared,
+    session: &'a SessionKey,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.shared.calls.lock().remove(self.session);
+    }
 }
 
 /// The synthetic source.
@@ -97,6 +138,7 @@ impl Firehose {
             shared: Arc::new(Shared {
                 paused: AtomicBool::new(false),
                 delivered: Mutex::new(FxHashMap::default()),
+                calls: Mutex::new(FxHashMap::default()),
             }),
         }
     }
@@ -188,6 +230,23 @@ impl Source for Firehose {
         })
     }
 
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let queue = self.shared.calls.lock().get(&session).cloned();
+        Box::pin(async move {
+            let ended = || RequestError::new("the follow ended");
+            let Some(queue) = queue else {
+                return Err(RequestError::new("the session is not followed"));
+            };
+            let (reply, outcome) = oneshot::channel();
+            queue.send(Call { command, reply }).map_err(|_| ended())?;
+            outcome.await.unwrap_or_else(|_| Err(ended()))
+        })
+    }
+
     fn watch(
         &self,
         cancel: CancellationToken,
@@ -267,7 +326,13 @@ async fn stream(
         .id
         .bytes()
         .fold(seed.next(), |h, b| h.rotate_left(5) ^ u64::from(b));
-    let mut journal = Journal::new(mix, &session.id, "/work/firehose");
+    let mut journal = Journal::new(mix, &session.id, "/work/firehose").with_waits(Waits {
+        approval_every: params.approval_every,
+        question_every: params.question_every,
+    });
+    let (calls, mut commands) = mpsc::unbounded_channel();
+    shared.calls.lock().insert(session.clone(), calls);
+    let _registered = Registered { shared, session };
     if out.send(Batch::now(vec![Signal::Connected])).await.is_err() {
         return;
     }
@@ -294,6 +359,7 @@ async fn stream(
         return;
     }
     delivered.store(journal.seq(), Ordering::Release);
+    journal.go_live();
 
     let mut tick = tokio::time::interval(BATCH_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -305,22 +371,32 @@ async fn stream(
         owed +=
             (params.events_per_sec * (now - last).as_secs_f64()).min(params.events_per_sec / 10.0);
         last = now;
+        let mut batch = Vec::new();
+        // commands come first, so a decision is not behind a flood.
+        let mut replies = Vec::new();
+        while let Ok(Call { command, reply }) = commands.try_recv() {
+            let outcome = journal
+                .handle(command, &params.client, &mut batch)
+                .map_err(|why| RequestError::new(&why));
+            replies.push((reply, outcome));
+        }
         if shared.paused.load(Ordering::Acquire) {
             owed = 0.0;
-            continue;
         }
-        let mut batch = Vec::new();
         while owed >= 1.0 {
             owed -= 1.0;
             journal.step(&mut batch, true);
         }
-        if batch.is_empty() {
-            continue;
+        if !batch.is_empty() {
+            if out.send(Batch::now(batch)).await.is_err() {
+                return;
+            }
+            delivered.store(journal.seq(), Ordering::Release);
         }
-        if out.send(Batch::now(batch)).await.is_err() {
-            return;
+        // the events are on their way before the command is answered.
+        for (reply, outcome) in replies {
+            let _ = reply.send(outcome);
         }
-        delivered.store(journal.seq(), Ordering::Release);
     }
 }
 
