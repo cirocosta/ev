@@ -150,6 +150,7 @@ fn decodes_alike(e: &Event) -> bool {
         live,
         control,
         child_activity,
+        ping: _,
     } = e;
     session.is_none()
         && project_association.is_none()
@@ -196,6 +197,7 @@ fn float_free() {
     eq::<crate::Answer>();
     eq::<crate::MetaChange>();
     eq::<crate::Planning>();
+    eq::<crate::Ping>();
     eq::<String>(); // a prompt's texts.
 }
 

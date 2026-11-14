@@ -292,6 +292,132 @@ async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
     app.sessions.shutdown().unwrap();
 }
 
+/// What a viewer's stream sends when its subscription filled before the
+/// stream read any of it: 1024 control frames fill the queue, two more
+/// are dropped, and the next record removes it. The bytes run to the
+/// end of the attach after that, with the cursor before it and the
+/// journaled record it replays.
+async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<u8>) {
+    let session = app.sessions.get(&session_id()).unwrap();
+    let after = records(&journal(root)).len() as u64;
+    let attached = app.sessions.attach(&session_id(), after).unwrap();
+    for _ in 0..1026 {
+        session.claim("client").unwrap();
+    }
+    let change = MetaChange {
+        title: Some("after the queue filled".into()),
+        ..MetaChange::default()
+    };
+    session.set_meta("client", change).unwrap();
+    let mut journaled = records(&journal(root));
+    assert_eq!(journaled.len() as u64, after + 1);
+    let mut body = follow(app.clone(), session_id(), attached).into_body();
+    let mut received = Vec::new();
+    read_records(&mut body, &mut received, 1).await;
+    (received, after, journaled.pop().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
+    let (root, app, session) = fixture();
+    let (received, _, record) = slow_viewer(&app, &root).await;
+    let raw: Vec<&[u8]> = received.split_inclusive(|byte| *byte == b'\n').collect();
+    let lines: Vec<Value> = raw
+        .iter()
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let kinds: Vec<&str> = lines
+        .iter()
+        .map(|line| line["type"].as_str().unwrap())
+        .collect();
+    let tail = kinds.last_chunk::<3>();
+    assert_eq!(kinds.len(), 1 + 1024 + 1 + 1 + 1, "{tail:?}");
+    assert_eq!(kinds[0], "live");
+    assert!(kinds[1..=1024].iter().all(|kind| *kind == "control"));
+    // the reason comes after the queued frames, before the replay.
+    let reason = &lines[1025];
+    assert_eq!(reason["type"], "ping");
+    assert_eq!(reason["ping"], json!({"reason":"slow","missed":2}));
+    assert!(reason["seq"].is_null() && reason["time"].is_string());
+    assert_eq!(raw[1026], record);
+    assert_eq!(kinds[1027], "live");
+    let fanout = app
+        .sessions
+        .timing()
+        .sessions
+        .into_iter()
+        .find(|row| row.id == session_id())
+        .unwrap()
+        .fanout;
+    assert_eq!(
+        fanout,
+        ev_protocol::timing::Fanout {
+            sent: 1024,
+            dropped: 2,
+            removed: 1,
+            reattached: 1,
+            deepest: 1024,
+        }
+    );
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_knows_no_reason_follows_past_it() {
+    let (root, app, session) = fixture();
+    let (received, after, _) = slow_viewer(&app, &root).await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            received.len()
+        )
+        .unwrap();
+        stream.write_all(&received).unwrap();
+    });
+    // the async follow, which refuses a frame without a sequence of a type
+    // it does not know, is the strictest client there is.
+    let client = ev_client::Client::new(ev_client::Endpoint::Tcp(address.to_string()), "older");
+    let mut signals = Vec::new();
+    client
+        .follow_events_with_status(
+            &session_id(),
+            after,
+            tokio_util::sync::CancellationToken::new(),
+            |signal| {
+                let done = matches!(&signal, ev_client::Signal::Event(event) if event.seq > 0);
+                signals.push(signal);
+                async move {
+                    Ok(if done {
+                        std::ops::ControlFlow::Break(())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    })
+                }
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(signals.len(), 1 + 1024 + 1 + 1);
+    assert!(matches!(signals[1025], ev_client::Signal::KeepAlive));
+    assert!(matches!(&signals[1026], ev_client::Signal::Event(event) if event.seq == after + 1));
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn forwarding_stops_at_a_record_out_of_order() {
     let (_root, app, session) = fixture();
