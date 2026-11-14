@@ -126,53 +126,6 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
 }
 
 #[test]
-fn visible_turn_handles_empty_non_turn_rows_and_pending_tail() {
-    with_fixture("shell", |view, _cx| {
-        view.rows.clear();
-        view.list.reset(0);
-        assert_eq!(view.visible_turn(), None);
-        view.transcript.entries = vec![view.transcript.entries[0].clone()];
-        let time = chrono::Utc::now().fixed_offset();
-        view.transcript
-            .entries
-            .push(Entry::Setup(Box::new(ev_protocol::Setup {
-                start: time,
-                end: None,
-                repository: String::new(),
-                base_ref: String::new(),
-                path: String::new(),
-                branch: String::new(),
-                commit: String::new(),
-                skills: vec![],
-                instructions: String::new(),
-                instruction_sources: vec![],
-                failed: false,
-                error: None,
-            })));
-        view.transcript
-            .entries
-            .push(Entry::Note(ev_protocol::Note::Discard {
-                time,
-                text: String::new(),
-                reason: String::new(),
-                input: String::new(),
-            }));
-        for row in [Row::Setup(1), Row::SetupDetails(1), Row::Note(2)] {
-            view.rows = vec![(row, 0)];
-            view.list.reset(1);
-            assert_eq!(view.visible_turn(), None);
-        }
-        view.rows = vec![(Row::Turn(0), 0), (Row::TurnEnd(0), 0)];
-        view.list.reset(2);
-        view.list.scroll_to(ListOffset {
-            item_ix: 2,
-            offset_in_item: px(0.),
-        });
-        assert_eq!(view.visible_turn(), Some(0));
-    });
-}
-
-#[test]
 fn later_shell_completion_refreshes_an_earlier_activity_header() {
     with_fixture("shell", |view, _cx| {
         let events: Vec<ev_protocol::Event> =
@@ -244,7 +197,7 @@ fn activity_folds_reveal_compact_and_child_collapse_anchor() {
         // a jump opens its group and leaves the mode on.
         view.reveal((0, 1), cx);
         assert!(view.folds.compact);
-        assert!(crate::layout::Panes::of(cx).compact);
+        assert!(crate::layout::Panes::of(cx).compact.on());
         assert!(!view.folds.activity_collapsed(parent));
         assert!(view.folds.activity_collapsed(child));
         view.toggle_compact(cx);
@@ -370,9 +323,9 @@ fn opening_a_group_by_hand_releases_compact_and_keeps_the_others() {
         let keys = view.activity_keys();
         assert_eq!(keys.len(), 3);
         view.toggle_activity(keys[1], cx);
-        let panes = crate::layout::Panes::of(cx);
-        assert!(
-            !panes.compact && panes.compact_released,
+        assert_eq!(
+            crate::layout::Panes::of(cx).compact,
+            crate::layout::Compact::Released,
             "released, and saved off"
         );
         assert!(!view.folds.compact);

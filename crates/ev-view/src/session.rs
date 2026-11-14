@@ -542,7 +542,7 @@ impl SessionView {
             compaction_clock: None,
             connection: Connection::Connecting,
             folds: Folds {
-                compact: crate::layout::Panes::of(cx).compact,
+                compact: crate::layout::Panes::of(cx).compact.on(),
                 ..Folds::default()
             },
             closed_sections: inspector::FOLDED.into_iter().collect(),

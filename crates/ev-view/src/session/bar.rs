@@ -386,7 +386,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
             view.read_with(cx, |view, cx| {
                 assert_eq!(view.folds.compact, compact);
-                assert_eq!(crate::layout::Panes::of(cx).compact, compact);
+                assert_eq!(crate::layout::Panes::of(cx).compact.on(), compact);
                 assert!(view.folds.activities.is_empty());
                 assert_eq!((&view.folds.open, view.folds.latest), (&open, latest));
             });
@@ -411,14 +411,14 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
         };
         let drawn = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
-        let rows = view.read_with(cx, |view, cx| view.transcript_render_count(cx));
+        let rows = view.read_with(cx, SessionView::transcript_render_count);
         click(cx);
         let (bar, inspector) = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
         assert!(bar > drawn.0, "the toggle did not show its state");
         assert_eq!(inspector, drawn.1, "compact drew the inspector");
-        assert!(view.read_with(cx, |view, cx| view.transcript_render_count(cx)) > rows);
+        assert!(view.read_with(cx, SessionView::transcript_render_count) > rows);
         let keys = view.read_with(cx, |view, _| view.activity_keys());
-        assert!(!keys.is_empty());
+        assert_ne!(keys.len(), 0);
         view.read_with(cx, |view, _| {
             assert!(keys.iter().all(|key| view.folds.activity_collapsed(*key)));
             assert!(

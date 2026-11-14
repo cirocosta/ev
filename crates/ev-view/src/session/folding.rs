@@ -5,8 +5,7 @@ use ev_gui::{Context, ListOffset, px};
 use ev_protocol::{Entry, Item};
 
 use super::rows::{
-    Row, Step, TestRow, activity_group, activity_header, activity_key, activity_ranges, row_entry,
-    stream_key,
+    Row, Step, TestRow, activity_group, activity_header, activity_key, activity_ranges, stream_key,
 };
 use super::{Key, SessionView};
 use crate::collections::flip;
@@ -288,21 +287,6 @@ impl SessionView {
         self.refold(entry, cx);
     }
 
-    /// the top viewport row owns the target, including rows inside a child.
-    pub(super) fn visible_turn(&self) -> Option<usize> {
-        let top = self.list.logical_scroll_top().item_ix;
-        let row = self
-            .rows
-            .get(top)
-            .or_else(|| {
-                // an explicit jump can point just past the end until the list is painted.
-                (top == self.rows.len()).then(|| self.rows.last()).flatten()
-            })?
-            .0;
-        let entry = row_entry(row);
-        matches!(self.transcript.entries.get(entry), Some(Entry::Turn(_))).then_some(entry)
-    }
-
     /// Turns compact mode on or off for every session, as its toggle does.
     pub(super) fn toggle_compact(&mut self, cx: &mut Context<Self>) {
         let compact = !self.folds.compact;
@@ -316,9 +300,11 @@ impl SessionView {
         let mut seen = crate::layout::Panes::of(cx);
         cx.observe_global::<crate::layout::Panes>(move |view, cx| {
             let panes = crate::layout::Panes::of(cx);
-            if panes.compact != view.folds.compact {
-                let keys = panes.compact_released.then(|| view.activity_keys());
-                view.apply_compact(panes.compact, keys.as_deref(), cx);
+            let compact = panes.compact.on();
+            if compact != view.folds.compact {
+                let released = panes.compact == crate::layout::Compact::Released;
+                let keys = released.then(|| view.activity_keys());
+                view.apply_compact(compact, keys.as_deref(), cx);
             }
             if !panes.same_split(&seen) {
                 cx.notify();
