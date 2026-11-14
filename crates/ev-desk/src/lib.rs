@@ -10,3 +10,4 @@ pub mod instance;
 pub mod log;
 pub mod paths;
 pub mod record;
+pub mod shortcuts;
