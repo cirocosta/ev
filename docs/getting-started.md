@@ -100,6 +100,20 @@ the command fails and tells you to run `ev stop`.
 A terminal client that is attached when the server stops prints
 `ev: disconnected: ...` and reconnects when a server answers again.
 
+### Watch the server
+
+`ev top [--remote NAME] [--interval SECONDS] [--once]` reads the
+server's [timing metrics](http-api-routes.md#timing-metrics) about once a
+second (`--interval`, jittered by a quarter either way) and redraws a
+table from the difference between two readings. Each session with turn
+time in that interval gets a row: its shares of model, tools, a person,
+journal, lock waits and the rest, and its worst journal sync since it
+loaded, empty from a server that does not report it. Above the rows are
+the same shares for all sessions, the `journal_sync` and `lock_wait`
+p50 and p99 buckets, routes whose p99 starts at 67 ms or later, and the
+subscriber losses. Press q or Ctrl-C to quit. `--once`, or an output that
+is not a terminal, prints one table and exits.
+
 ### Where state and configuration live
 
 | Variable | Default | Holds |
@@ -280,6 +294,7 @@ exit status a script can test, see [ev decide](decide.md).
 | --- | --- |
 | `ev`, `ev ask`, `ev resume`, `ev sessions`, `ev show`, `ev close` | [Sessions](sessions.md) |
 | `ev serve`, `ev stop`, `ev restart` | [The ev server](#the-ev-server) |
+| `ev top` | [Watch the server](#watch-the-server) |
 | `ev decide` | [ev decide](decide.md) |
 | `ev view` | [Viewer overview](ev-view/README.md) |
 | `ev mcp` | [MCP servers](mcp.md) |

@@ -3509,3 +3509,86 @@ fn show_fails_as_the_ask_of_a_failed_turn_did() {
         format!("> test prompt\n{error}\n")
     );
 }
+
+/// A server on the socket of the state under `root` whose timing route
+/// answers with `readings` in turn, starting again after the last.
+fn timing_server(root: &Path, readings: Vec<String>) {
+    let (listener, info, _) = fixture_server(root, "unused");
+    std::thread::spawn(move || {
+        let mut next = 0;
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let body = if request.starts_with("GET /v1/info ") {
+                &info
+            } else if request.starts_with("GET /v1/server/timing ") {
+                next += 1;
+                &readings[(next - 1) % readings.len()]
+            } else {
+                panic!("unexpected request {request}");
+            };
+            let mut header = String::new();
+            while header != "\r\n" {
+                header.clear();
+                reader.read_line(&mut header).unwrap();
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+}
+
+/// Without a terminal, ev top prints one view of the time between two
+/// readings, as --once does: the busy session's shares of that time and
+/// its worst sync; nothing for an idle session; and an empty worst sync
+/// for a row without one, as a server that predates it sends.
+#[test]
+fn top_shows_each_busy_session_from_the_difference_of_two_readings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let busy = "0123456789abcdef0123456789abcdef";
+    let reading = |busy_model: u64, older_tools: u64| {
+        json!({
+            "turn": {"model_ns": busy_model, "tools_ns": older_tools},
+            "sessions": [
+                {"id": busy, "turn": {"model_ns": busy_model, "journal_ns": busy_model / 3},
+                 "worst_sync_ns": 4_200_000},
+                {"id": "idle", "turn": {"model_ns": 7}, "worst_sync_ns": 1_000},
+                {"id": "older", "turn": {"tools_ns": older_tools}},
+            ],
+        })
+        .to_string()
+    };
+    timing_server(root, vec![reading(1_000, 10), reading(76_000, 30)]);
+    for flags in [&["--once"][..], &[]] {
+        let output = checked(run(
+            root,
+            &[&["top", "--interval", "0.05"][..], flags].concat(),
+        ));
+        let view = String::from_utf8(output.stdout).unwrap();
+        let line = |id: &str| view.lines().find(|line| line.starts_with(id));
+        let cells = |line: &str| {
+            line.split_whitespace()
+                .skip(1)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let row = cells(line(busy).expect(&view));
+        // 75 us of model and 25 us of journal since the first reading.
+        assert_eq!(
+            row,
+            ["75.0%", "0.0%", "0.0%", "25.0%", "0.0%", "0.0%", "4.2ms"],
+            "{view}"
+        );
+        assert!(line("idle").is_none(), "{view}");
+        let row = cells(line("older").expect(&view));
+        assert_eq!(
+            row,
+            ["0.0%", "100.0%", "0.0%", "0.0%", "0.0%", "0.0%"],
+            "{view}"
+        );
+        assert!(view.starts_with("ev top: 2 busy sessions over "), "{view}");
+    }
+}
