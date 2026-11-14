@@ -1178,19 +1178,7 @@ impl AuthoritativeState {
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
             "compact" => self.compact = raw["compact"].clone(),
-            "turn.end" => {
-                self.flush_file_notices();
-                self.close_diagram("interrupted at turn end");
-                self.ended = Some(raw["turn_end"].clone());
-                self.ended_time = Some(e.time);
-                if e.turn_end
-                    .as_ref()
-                    .is_some_and(|end| end.status == crate::TURN_DONE)
-                    && let Some((seq, _)) = self.assistant_sequences.last_key_value()
-                {
-                    self.final_answer = *seq;
-                }
-            }
+            "turn.end" => self.retain_turn_end(raw, e),
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
             "diagram.repair" => self.retain_diagram(&raw["diagram_repair"], e.seq),
@@ -1282,6 +1270,22 @@ impl AuthoritativeState {
             .and_then(crate::DelegationState::clipped_result_text);
         if let (Some(clipped), Some(record)) = (clipped, self.message_records.last_mut()) {
             record.make_mut()["text"] = json!(clipped);
+        }
+    }
+
+    fn retain_turn_end(&mut self, raw: &Value, e: &Event) {
+        self.flush_file_notices();
+        self.close_diagram("interrupted at turn end");
+        self.ended = Some(raw["turn_end"].clone());
+        self.ended_time = Some(e.time);
+        // the turn's assistant messages are still held: the next start
+        // clears them.
+        if e.turn_end
+            .as_ref()
+            .is_some_and(|end| end.status == crate::TURN_DONE)
+            && let Some((seq, _)) = self.assistant_sequences.last_key_value()
+        {
+            self.final_answer = *seq;
         }
     }
 
