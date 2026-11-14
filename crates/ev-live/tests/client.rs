@@ -243,6 +243,35 @@ fn an_undecodable_event_is_unreadable_and_the_follow_goes_on() {
 }
 
 #[test]
+fn a_long_replay_decodes_off_the_workers_and_arrives_whole() {
+    let server = FakeServer::start("alpha");
+    // about 2.5 MiB of records: many 64 KiB chunks, gathered into blocks
+    // large enough for the blocking pool.
+    let mut lines = vec![fixture("idle")[0].clone()];
+    let text = "x".repeat(2000);
+    for seq in 2..=1200 {
+        lines.push(format!(
+            r#"{{"seq":{seq},"time":"2026-10-18T10:00:00Z","type":"input","input":{{"id":"i{seq}","text":"{text}","mode":"queue"}}}}"#
+        ));
+    }
+    server.set_journal(&id(1), lines.clone());
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    let snap = live(&slot);
+    assert_eq!(snap.seq, 1200);
+    assert_eq!(snap.events, 1200);
+    assert_eq!(error_notes(&snap), 0);
+    assert_eq!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+            .len(),
+        1,
+        "one connection, no resume"
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
 fn a_live_stream_delivers_pushed_records_and_ends_at_close() {
     let server = FakeServer::start("alpha");
     let lines = fixture("idle");
