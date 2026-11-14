@@ -1,0 +1,198 @@
+//! Samples and their statistics.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// 8.333 ms: a frame at 120 Hz.
+const FRAME_120_NS: u64 = 8_333_000;
+/// 16.667 ms: a frame at 60 Hz.
+const FRAME_60_NS: u64 = 16_667_000;
+
+/// One measurement of one unit of work (a frame, an applied batch).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sample {
+    /// Wall time.
+    pub nanos: u64,
+    /// Heap allocations on the measuring thread (0 if the counting
+    /// allocator is not installed).
+    pub allocs: u64,
+    /// Bytes requested by those allocations.
+    pub alloc_bytes: u64,
+    /// Retired instructions on the measuring thread (0 if unavailable).
+    pub instructions: u64,
+}
+
+/// Statistics of one case over its best round.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stats {
+    pub p50_ns: u64,
+    pub p95_ns: u64,
+    pub p99_ns: u64,
+    pub max_ns: u64,
+    pub samples: u64,
+    pub over_8ms: u64,
+    pub over_16ms: u64,
+    /// Median allocations per sample over all timed rounds.
+    pub allocs: u64,
+    pub alloc_bytes: u64,
+    pub instructions: u64,
+    pub notes: BTreeMap<String, f64>,
+}
+
+/// What one round of a case recorded.
+#[derive(Debug, Default)]
+pub(crate) struct Round {
+    pub samples: Vec<Sample>,
+    pub notes: BTreeMap<&'static str, f64>,
+}
+
+/// Nearest-rank percentile of ascending `sorted`; `pct` is 1 to 100.
+pub(crate) fn percentile(sorted: &[u64], pct: u64) -> u64 {
+    let Some(last) = sorted.len().checked_sub(1) else {
+        return 0;
+    };
+    let rank = (pct * sorted.len() as u64).div_ceil(100).max(1);
+    let index = usize::try_from(rank - 1).unwrap_or(last);
+    sorted[index.min(last)]
+}
+
+/// The middle value; the upper one for an even count.
+pub(crate) fn median(mut values: Vec<u64>) -> u64 {
+    values.sort_unstable();
+    values.get(values.len() / 2).copied().unwrap_or(0)
+}
+
+/// Timing of one round, with the rest zero.
+fn timing(samples: &[Sample]) -> Stats {
+    let mut nanos: Vec<u64> = samples.iter().map(|s| s.nanos).collect();
+    nanos.sort_unstable();
+    Stats {
+        p50_ns: percentile(&nanos, 50),
+        p95_ns: percentile(&nanos, 95),
+        p99_ns: percentile(&nanos, 99),
+        max_ns: nanos.last().copied().unwrap_or(0),
+        samples: nanos.len() as u64,
+        over_8ms: nanos.iter().filter(|&&n| n > FRAME_120_NS).count() as u64,
+        over_16ms: nanos.iter().filter(|&&n| n > FRAME_60_NS).count() as u64,
+        allocs: 0,
+        alloc_bytes: 0,
+        instructions: 0,
+        notes: BTreeMap::new(),
+    }
+}
+
+/// Stats of a case: timing from the round with the lowest p95 (the
+/// first on a tie), counts as medians over every sample of every round.
+/// `None` when no round recorded a sample.
+pub(crate) fn summarize(rounds: &[Round]) -> Option<Stats> {
+    let best = rounds
+        .iter()
+        .filter(|r| !r.samples.is_empty())
+        .map(|r| (timing(&r.samples), r))
+        .reduce(|best, next| {
+            if next.0.p95_ns < best.0.p95_ns {
+                next
+            } else {
+                best
+            }
+        })?;
+    let (mut stats, round) = best;
+    let all = || rounds.iter().flat_map(|r| &r.samples);
+    stats.allocs = median(all().map(|s| s.allocs).collect());
+    stats.alloc_bytes = median(all().map(|s| s.alloc_bytes).collect());
+    stats.instructions = median(all().map(|s| s.instructions).collect());
+    stats.notes = round
+        .notes
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), *value))
+        .collect();
+    Some(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(nanos: u64, allocs: u64) -> Sample {
+        Sample {
+            nanos,
+            allocs,
+            ..Sample::default()
+        }
+    }
+
+    fn round(nanos: &[u64]) -> Round {
+        Round {
+            samples: nanos.iter().map(|&n| sample(n, 0)).collect(),
+            ..Round::default()
+        }
+    }
+
+    #[test]
+    fn percentile_is_nearest_rank() {
+        let v: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentile(&v, 50), 50);
+        assert_eq!(percentile(&v, 95), 95);
+        assert_eq!(percentile(&v, 99), 99);
+        assert_eq!(percentile(&[7], 95), 7);
+        assert_eq!(percentile(&[1, 2, 3, 4], 50), 2);
+        assert_eq!(percentile(&[1, 2, 3, 4], 95), 4);
+        assert_eq!(percentile(&[], 95), 0);
+    }
+
+    #[test]
+    fn median_takes_upper_middle() {
+        assert_eq!(median(vec![5, 1, 3]), 3);
+        assert_eq!(median(vec![4, 1, 3, 2]), 3);
+        assert_eq!(median(vec![]), 0);
+    }
+
+    #[test]
+    fn best_round_has_lowest_p95() {
+        let slow = round(&[100, 100, 900]);
+        let fast = round(&[100, 100, 200]);
+        let stats = summarize(&[slow, fast]).unwrap();
+        assert_eq!(stats.p95_ns, 200);
+        assert_eq!(stats.max_ns, 200);
+        assert_eq!(stats.samples, 3);
+    }
+
+    #[test]
+    fn frame_counts_use_strict_thresholds() {
+        let r = round(&[8_333_000, 8_333_001, 16_667_000, 16_667_001]);
+        let stats = summarize(&[r]).unwrap();
+        assert_eq!(stats.over_8ms, 3);
+        assert_eq!(stats.over_16ms, 1);
+    }
+
+    #[test]
+    fn counts_are_medians_over_all_rounds() {
+        let a = Round {
+            samples: vec![sample(1, 10), sample(1, 10)],
+            ..Round::default()
+        };
+        let b = Round {
+            samples: vec![sample(9, 500), sample(9, 10)],
+            ..Round::default()
+        };
+        // allocs 10, 10, 10, 500: the median ignores the outlier.
+        assert_eq!(summarize(&[a, b]).unwrap().allocs, 10);
+    }
+
+    #[test]
+    fn notes_come_from_the_best_round() {
+        let mut slow = round(&[900]);
+        slow.notes.insert("rate", 1.0);
+        let mut fast = round(&[100]);
+        fast.notes.insert("rate", 2.0);
+        let stats = summarize(&[slow, fast]).unwrap();
+        assert_eq!(stats.notes["rate"], 2.0);
+    }
+
+    #[test]
+    fn no_samples_is_none() {
+        assert!(summarize(&[]).is_none());
+        assert!(summarize(&[Round::default()]).is_none());
+    }
+}

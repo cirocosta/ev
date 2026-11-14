@@ -1,0 +1,144 @@
+//! Cases, runs, and measuring.
+
+use std::time::{Duration, Instant};
+
+use crate::stats::{Round, Sample, Stats, summarize};
+use crate::{alloc, cpu};
+
+/// A named perf case. `budget` is an absolute p95 limit.
+pub struct Case {
+    pub name: &'static str,
+    pub budget: Duration,
+    pub run: fn(&mut Run),
+}
+
+impl Case {
+    /// A case with a p95 budget in microseconds.
+    pub const fn new(name: &'static str, budget_micros: u64, run: fn(&mut Run)) -> Self {
+        Self {
+            name,
+            budget: Duration::from_micros(budget_micros),
+            run,
+        }
+    }
+}
+
+/// Handed to a case; collects its samples for one round.
+pub struct Run {
+    round: Round,
+    warming: bool,
+}
+
+impl Run {
+    fn new(warming: bool) -> Self {
+        Self {
+            round: Round::default(),
+            warming,
+        }
+    }
+
+    /// Measures `work` on the calling thread and records one `Sample`.
+    /// Returns `work`'s value.
+    pub fn sample<R>(&mut self, work: impl FnOnce() -> R) -> R {
+        let (value, sample) = measure(work);
+        self.round.samples.push(sample);
+        value
+    }
+
+    /// Records a sample measured by the case itself.
+    pub fn record(&mut self, sample: Sample) {
+        self.round.samples.push(sample);
+    }
+
+    /// Attaches a named scalar to the case (for example
+    /// `events_per_sec`); the last value per name in the best round is
+    /// reported and stored.
+    pub fn note(&mut self, name: &'static str, value: f64) {
+        self.round.notes.insert(name, value);
+    }
+
+    /// True while the harness is in its warm-up round.
+    pub fn warming(&self) -> bool {
+        self.warming
+    }
+}
+
+/// Measures a closure outside a case: returns the value and its `Sample`.
+pub fn measure<R>(work: impl FnOnce() -> R) -> (R, Sample) {
+    // the counter reads sit outside the clock where they can, so the
+    // instruction syscall is not timed at the start.
+    let (allocs, bytes) = alloc::thread_counts();
+    let instructions = cpu::thread_instructions();
+    let start = Instant::now();
+    let value = work();
+    let elapsed = start.elapsed();
+    let instructions_after = cpu::thread_instructions();
+    let (allocs_after, bytes_after) = alloc::thread_counts();
+    let sample = Sample {
+        nanos: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+        allocs: allocs_after - allocs,
+        alloc_bytes: bytes_after - bytes,
+        instructions: match (instructions, instructions_after) {
+            (Some(a), Some(b)) => b.saturating_sub(a),
+            _ => 0,
+        },
+    };
+    (value, sample)
+}
+
+/// Runs one warm-up round, then `rounds` timed ones, and summarizes.
+/// An error names a case that recorded nothing.
+pub(crate) fn run_case(case: &Case, rounds: usize) -> Result<Stats, String> {
+    let mut warm = Run::new(true);
+    (case.run)(&mut warm);
+    let timed: Vec<Round> = (0..rounds)
+        .map(|_| {
+            let mut run = Run::new(false);
+            (case.run)(&mut run);
+            run.round
+        })
+        .collect();
+    summarize(&timed).ok_or_else(|| format!("case {} recorded no samples", case.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed(run: &mut Run) {
+        run.record(Sample {
+            nanos: 10,
+            ..Sample::default()
+        });
+        run.note("n", if run.warming() { 1.0 } else { 2.0 });
+    }
+
+    #[test]
+    fn warm_up_is_discarded() {
+        let case = Case::new("c", 100, fixed);
+        let stats = run_case(&case, 3).unwrap();
+        assert_eq!(stats.samples, 1);
+        assert_eq!(stats.notes["n"], 2.0);
+    }
+
+    #[test]
+    fn empty_case_is_an_error_naming_it() {
+        let case = Case::new("silent", 100, |_| {});
+        assert!(run_case(&case, 2).unwrap_err().contains("silent"));
+    }
+
+    #[test]
+    fn sample_returns_the_value() {
+        let mut run = Run::new(false);
+        assert_eq!(run.sample(|| 7), 7);
+        assert_eq!(run.round.samples.len(), 1);
+    }
+
+    #[test]
+    fn case_budget_is_in_microseconds() {
+        assert_eq!(
+            Case::new("c", 1500, |_| {}).budget,
+            Duration::from_micros(1500)
+        );
+    }
+}
