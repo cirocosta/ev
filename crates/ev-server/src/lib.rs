@@ -539,14 +539,21 @@ impl tower::Service<axum::http::Request<axum::body::Body>> for Serve {
         std::task::Poll::Ready(Ok(()))
     }
     fn call(&mut self, request: axum::http::Request<axum::body::Body>) -> Self::Future {
+        // timed from the request head until the response goes back to
+        // hyper, compressed if it will be: hyper writes its head in the
+        // same poll, so a stream counts once, at its head.
+        let start = std::time::Instant::now();
         let app = self.app.clone();
+        let requests = app.requests;
         let compress = self.compress.then(|| gzip::accepted(request.headers()));
         Box::pin(async move {
-            let response = api::handle(app, request).await;
-            Ok(match compress {
+            let (response, route) = api::handle(app, request).await;
+            let response = match compress {
                 Some(accepted) => gzip::compress(accepted, response).await,
                 None => response,
-            })
+            };
+            requests.record(route, start.elapsed());
+            Ok(response)
         })
     }
 }

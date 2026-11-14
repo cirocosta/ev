@@ -2259,6 +2259,57 @@ async fn a_follow_is_timed_once_at_its_head() {
 }
 
 #[tokio::test]
+async fn a_compressed_stream_is_timed_after_its_head_is_ready() {
+    // a network gzip stream holds its head until its first frame is
+    // compressed: request time must wait for that too.
+    let (_root, app) = timed_fixture();
+    let mut serve = crate::Serve {
+        app: app.clone(),
+        compress: true,
+    };
+    let request = Request::builder()
+        .uri("/v1/notifications/events")
+        .header("X-Ev-Client", "test")
+        .header("Accept-Encoding", "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let mut answer = std::pin::pin!(tower::Service::call(&mut serve, request));
+    let follows = |app: &App| {
+        timed(app)
+            .into_iter()
+            .find(|(route, _)| route == "GET /v1/notifications/events")
+            .map_or(0, |(_, count)| count)
+    };
+    // polled without yielding to this runtime's one thread, the stream's
+    // replay task cannot run: the poll that spawns it returns from the
+    // handler and leaves compression waiting for the first frame.
+    let metrics = tokio::runtime::Handle::current().metrics();
+    let tasks = metrics.num_alive_tasks();
+    let started = std::time::Instant::now();
+    while metrics.num_alive_tasks() == tasks {
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(answer.as_mut().poll(cx))).await;
+        assert!(polled.is_pending());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no stream task"
+        );
+        // the handler's subscribe runs on a blocking thread
+        std::thread::yield_now();
+    }
+    assert_eq!(follows(&app), 0, "timed before its head was ready");
+    let response = tokio::time::timeout(Duration::from_secs(2), answer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(follows(&app), 1);
+    app.shutdown.send_replace(true);
+    drop(response);
+    assert_eq!(follows(&app), 1);
+}
+
+#[tokio::test]
 async fn provider_metrics_route_validates_windows_and_decodes_shared_schema() {
     let (_root, app) = fixture(true);
     let provider_id = record_native_provider_metrics(&app).await;
