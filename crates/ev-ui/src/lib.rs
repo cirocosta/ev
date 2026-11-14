@@ -25,6 +25,8 @@ mod interact;
 mod layout;
 mod node;
 mod paint;
+#[cfg(feature = "perf")]
+pub mod perf;
 mod state;
 mod style;
 mod text_cache;
