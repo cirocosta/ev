@@ -317,7 +317,10 @@ fn push_node<T: Clone>(node: &mut Arc<Node<T>>, item: T) -> Option<Arc<Node<T>>>
                 items.push(item);
                 None
             } else {
-                Some(Arc::new(Node::Leaf(vec![item])))
+                // room for the leaf to fill without growing its vector.
+                let mut next = Vec::with_capacity(MAX);
+                next.push(item);
+                Some(Arc::new(Node::Leaf(next)))
             }
         }
         Node::Branch(b) => {
@@ -334,10 +337,12 @@ fn push_node<T: Clone>(node: &mut Arc<Node<T>>, item: T) -> Option<Arc<Node<T>>>
                         b.kids.push(kid(sibling));
                         None
                     } else {
+                        let mut kids = Vec::with_capacity(MAX);
+                        kids.push(kid(sibling));
                         Some(Arc::new(Node::Branch(Branch {
                             height: b.height,
-                            len: sibling.len(),
-                            kids: vec![kid(sibling)],
+                            len: kids[0].len,
+                            kids,
                         })))
                     }
                 }
