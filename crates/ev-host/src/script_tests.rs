@@ -428,6 +428,30 @@ fn window_state_is_observable() {
 }
 
 #[test]
+fn set_size_reports_resized_after_the_callback_and_requests_a_frame() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    while script.frame(id) {}
+    script.handler_mut().log.clear();
+    script
+        .host_mut()
+        .window(id)
+        .expect("open")
+        .set_size(640.0, 480.0);
+    // the window has the size at once; the handler hears of it when the
+    // next callback returns, as with any event the window causes
+    assert_eq!(script.window(id).expect("open").size(), (640.0, 480.0));
+    assert!(script.handler().log.is_empty());
+    script.command(Command::Menu(0));
+    assert!(
+        script.handler().log.iter().any(|l| l.contains("resized")),
+        "{:?}",
+        script.handler().log
+    );
+    assert!(script.window(id).expect("open").frame_requested());
+}
+
+#[test]
 fn the_window_downcasts_through_as_any() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
