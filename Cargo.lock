@@ -1766,7 +1766,13 @@ dependencies = [
 name = "ev-draw"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "ev-gauge",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-metal",
+ "objc2-quartz-core",
  "parking_lot",
  "rustc-hash",
  "unicode-segmentation",

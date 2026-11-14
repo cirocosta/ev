@@ -1,0 +1,202 @@
+//! The buffers a frame writes: a ring of small per-frame buffers (palette,
+//! uniforms, slot table, transient entries and instances) and the
+//! persistent index list of `back` and `fore` spans.
+//!
+//! No buffer is ever waited for. A buffer is written only when the serial
+//! of the last frame that used it is at most the completed serial, that
+//! is, when that frame's command buffer has finished. When none is free
+//! the pool grows by one, so its size settles at the number of frames in
+//! flight.
+
+use super::blocks::Mapped;
+use super::{Device, MetalError};
+use crate::frame::{Frame, Span};
+
+/// Offsets in a frame buffer are 256-byte aligned, the widest alignment
+/// any Metal GPU asks of a buffer binding.
+const ALIGN: usize = 256;
+const FIRST_FRAME_BYTES: usize = 64 * 1024;
+
+pub(super) const PALETTE_OFFSET: usize = 0;
+pub(super) const PALETTE_BYTES: usize = 256 * 4;
+pub(super) const UNIFORMS_OFFSET: usize = PALETTE_OFFSET + PALETTE_BYTES;
+pub(super) const SLOTS_OFFSET: usize = UNIFORMS_OFFSET + ALIGN;
+
+fn align(n: usize) -> usize {
+    n.div_ceil(ALIGN) * ALIGN
+}
+
+/// Where each part of a frame buffer starts, for one frame's counts.
+#[derive(Copy, Clone)]
+pub(super) struct Layout {
+    pub index: usize,
+    pub instances: usize,
+    pub total: usize,
+}
+
+impl Layout {
+    pub(super) fn new(slots: usize, transients: usize) -> Self {
+        let index = align(SLOTS_OFFSET + slots * 32);
+        let instances = align(index + transients * 8);
+        Self {
+            index,
+            instances,
+            total: instances + transients * 32,
+        }
+    }
+}
+
+struct Entry {
+    mapped: Mapped,
+    serial: u64,
+}
+
+/// The per-frame buffers.
+#[derive(Default)]
+pub(super) struct Ring {
+    entries: Vec<Entry>,
+}
+
+impl Ring {
+    /// A buffer of at least `bytes` that no unfinished frame uses, marked
+    /// as used by frame `serial`.
+    pub(super) fn take(
+        &mut self,
+        device: &Device,
+        bytes: usize,
+        completed: u64,
+        serial: u64,
+    ) -> Result<&mut Mapped, MetalError> {
+        let at = if let Some(at) = self.entries.iter().position(|e| e.serial <= completed) {
+            at
+        } else {
+            let mapped = Mapped::new(device, bytes.max(FIRST_FRAME_BYTES), "a frame buffer")?;
+            self.entries.push(Entry { mapped, serial });
+            self.entries.len() - 1
+        };
+        let entry = &mut self.entries[at];
+        if entry.mapped.len() < bytes {
+            // the old buffer stays alive in any command buffer that bound it
+            let grown = (entry.mapped.len() * 2).max(bytes);
+            entry.mapped = Mapped::new(device, grown, "a frame buffer")?;
+        }
+        entry.serial = serial;
+        Ok(&mut entry.mapped)
+    }
+}
+
+/// Consecutive entries of the index list that read one arena block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) struct Run {
+    pub block: u16,
+    pub first: u32,
+    pub count: u32,
+}
+
+struct List {
+    mapped: Mapped,
+    serial: u64,
+}
+
+/// The index list of `back` then `fore` instances, as (instance index in
+/// its block, slot) pairs, kept while the frame's spans signature stays
+/// the same. A rewrite goes to another buffer than the current one, and
+/// only to one whose last frame has completed, so a frame in flight keeps
+/// reading the list it started with.
+#[derive(Default)]
+pub(super) struct IndexLists {
+    pool: Vec<List>,
+    current: Option<usize>,
+    signature: Option<u64>,
+    // the spans the current list was built from: a matching hash is not
+    // proof, so a reuse compares these exactly
+    built_back: Vec<Span>,
+    built_fore: Vec<Span>,
+    pub back: Vec<Run>,
+    pub fore: Vec<Run>,
+}
+
+fn push_runs(runs: &mut Vec<Run>, spans: &[Span], first: &mut u32) {
+    runs.clear();
+    for span in spans {
+        let (block, count) = (span.range.block, span.range.len);
+        match runs.last_mut() {
+            Some(run) if run.block == block => run.count += count,
+            _ => runs.push(Run {
+                block,
+                first: *first,
+                count,
+            }),
+        }
+        *first += count;
+    }
+}
+
+impl IndexLists {
+    /// Brings the list up to date for `frame` and marks it as used by
+    /// frame `serial`. Returns the bytes written (zero when reused).
+    pub(super) fn update(
+        &mut self,
+        device: &Device,
+        frame: &Frame,
+        completed: u64,
+        serial: u64,
+    ) -> Result<(bool, usize), MetalError> {
+        let signature = frame.spans_signature();
+        if self.signature == Some(signature)
+            && self.built_back == frame.back()
+            && self.built_fore == frame.fore()
+        {
+            if let Some(current) = self.current {
+                self.pool[current].serial = serial;
+            }
+            return Ok((true, 0));
+        }
+        let mut first = 0;
+        push_runs(&mut self.back, frame.back(), &mut first);
+        push_runs(&mut self.fore, frame.fore(), &mut first);
+        self.signature = Some(signature);
+        self.built_back.clear();
+        self.built_back.extend_from_slice(frame.back());
+        self.built_fore.clear();
+        self.built_fore.extend_from_slice(frame.fore());
+        let entries = first as usize;
+        if entries == 0 {
+            self.current = None;
+            return Ok((false, 0));
+        }
+
+        let bytes = entries * 8;
+        let free = |(i, l): (usize, &List)| {
+            (Some(i) != self.current && l.serial <= completed).then_some(i)
+        };
+        let at = if let Some(at) = self.pool.iter().enumerate().find_map(free) {
+            at
+        } else {
+            let mapped = Mapped::new(device, bytes * 2, "the index list")?;
+            self.pool.push(List { mapped, serial });
+            self.pool.len() - 1
+        };
+        let list = &mut self.pool[at];
+        if list.mapped.len() < bytes {
+            list.mapped = Mapped::new(device, bytes * 2, "the index list")?;
+        }
+        list.serial = serial;
+        let mut pairs = list.mapped.pairs_mut(0, entries).iter_mut();
+        for span in frame.back().iter().chain(frame.fore()) {
+            let slot = span.slot.0;
+            let range = span.range;
+            // the range goes first: `zip` would drop a pair when it ends
+            for (index, pair) in (range.start..range.start + range.len).zip(pairs.by_ref()) {
+                *pair = [index, slot];
+            }
+        }
+        self.current = Some(at);
+        Ok((false, bytes))
+    }
+
+    /// The buffer holding the current list.
+    pub(super) fn current(&self) -> Option<&Mapped> {
+        self.current.map(|i| &self.pool[i].mapped)
+    }
+}

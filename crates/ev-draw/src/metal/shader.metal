@@ -1,0 +1,209 @@
+// ev-draw's one shader pair: every instance is a quad in a 4-vertex
+// triangle strip. Colors are sRGB values blended in gamma space (the usual
+// UI convention); the target is BGRA8Unorm and nothing converts to linear.
+// Output is premultiplied alpha.
+//
+// Work happens in the vertex stage where it can: palette lookups, the
+// slot's offset, scale, snapping, clipping (the quad itself is cut to the
+// clip rectangle, so no fragment is ever clipped), opacity. The fragment
+// stage only covers shapes and reads glyph texels.
+
+#include <metal_stdlib>
+using namespace metal;
+
+// the same layouts as ev_draw::instance::Instance (32 bytes),
+// ev_draw::frame::Slot (32 bytes), and ev_draw::atlas::SlotEntry (16 bytes);
+// packed types keep Rust's 4-byte alignment
+struct Instance {
+  packed_float4 rect;
+  uint fill;
+  uint border;
+  uint glyph;
+  uint shape;
+};
+
+struct Slot {
+  packed_float2 offset;
+  packed_float4 clip;
+  float opacity;
+  float pad;
+};
+
+struct Entry {
+  ushort page;  // the layer in its kind's texture array, set by the renderer
+  ushort kind;  // 0 mask, 1 color
+  ushort x;
+  ushort y;
+  ushort w;
+  ushort h;
+  short left;
+  short top;
+};
+
+struct Uniforms {
+  float2 viewport;  // target size in device pixels
+  float scale;
+  float pad;
+};
+
+constant uint FILL_INDEXED = 1u << 24;
+constant uint BORDER_INDEXED = 1u << 25;
+constant uint GLYPH_COLOR = 1u << 26;
+
+// how the fragment stage covers the quad
+constant uint MODE_PLAIN = 0;  // an axis-aligned rectangle: no radius, no border
+constant uint MODE_ROUND = 1;  // signed distance: rounded corners and/or border
+constant uint MODE_MASK = 2;   // glyph coverage from an R8 page, tinted by fill
+constant uint MODE_COLOR = 3;  // premultiplied RGBA8 page, paint ignored
+
+struct VertexOut {
+  float4 position [[position]];
+  float2 local;           // device pixels from the rectangle's center
+  float4 fill [[flat]];   // premultiplied, opacity applied
+  float4 border [[flat]];
+  float4 geometry [[flat]];  // half width, half height, radius, border width
+  uint4 texels [[flat]];     // glyph x, y, w, h in its page
+  uint mode [[flat]];        // mode in the low two bits, page layer above
+};
+
+// premultiplied color from a literal or a palette reference
+float4 paint(uint value, bool indexed, constant uint *palette) {
+  float4 c;
+  if (indexed) {
+    c = unpack_unorm4x8_to_float(palette[value & 0xFFu]);
+    c.a *= float((value >> 8) & 0xFFu) * (1.0 / 255.0);
+  } else {
+    c = unpack_unorm4x8_to_float(value);
+  }
+  return float4(c.rgb * c.a, c.a);
+}
+
+vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
+                             uint entry_id [[instance_id]],
+                             constant Instance *instances [[buffer(0)]],
+                             constant uint2 *index [[buffer(1)]],
+                             constant Slot *slots [[buffer(2)]],
+                             constant uint *palette [[buffer(3)]],
+                             constant Uniforms &u [[buffer(4)]],
+                             constant Entry *entries [[buffer(5)]]) {
+  VertexOut out;
+  // off screen: all four vertices coincide, so nothing rasterizes
+  out.position = float4(2.0, 2.0, 0.0, 1.0);
+
+  uint2 pair = index[entry_id];
+  Instance in = instances[pair.x];
+  Slot slot = slots[pair.y];
+
+  float2 size = float2(in.rect.z, in.rect.w) * u.scale;
+  float2 low = float2(in.rect.x, in.rect.y) * u.scale;
+  // the slot moves its chunk by whole device pixels, so a chunk's glyphs
+  // and rectangles keep their placement to each other and glyphs stay on
+  // the pixel grid at any scale; halves round up
+  float2 shift = floor(float2(slot.offset) * u.scale + 0.5);
+  bool is_glyph = in.glyph != 0;
+  Entry entry = Entry{0, 0, 0, 0, 0, 0, 0, 0};
+  if (is_glyph) {
+    entry = entries[in.glyph - 1];
+    if (entry.w == 0 || entry.h == 0) {
+      return out;
+    }
+    // glyph bitmaps are sampled 1:1, so the quad sits on whole device pixels
+    low = floor(low + 0.5);
+    size = floor(size + 0.5);
+  }
+  low += shift;
+  if (!(size.x > 0.0 && size.y > 0.0)) {
+    return out;  // zero-size (or NaN) draws nothing
+  }
+  float2 high = low + size;
+
+  // a rectangle's coverage reaches half a pixel past its edge
+  float2 quad_low = is_glyph ? low : low - 1.0;
+  float2 quad_high = is_glyph ? high : high + 1.0;
+  // a clip with zero width or height means no clip, see frame::Slot
+  if (slot.clip[2] > 0.0 && slot.clip[3] > 0.0) {
+    float2 clip_low = float2(slot.clip[0], slot.clip[1]) * u.scale;
+    float2 clip_high = clip_low + float2(slot.clip[2], slot.clip[3]) * u.scale;
+    quad_low = max(quad_low, clip_low);
+    quad_high = min(quad_high, clip_high);
+    if (!(quad_high.x > quad_low.x && quad_high.y > quad_low.y)) {
+      return out;
+    }
+  }
+
+  float2 corner = float2(vertex_id & 1u, vertex_id >> 1);
+  float2 at = mix(quad_low, quad_high, corner);
+  out.position = float4(at.x / u.viewport.x * 2.0 - 1.0,
+                        1.0 - at.y / u.viewport.y * 2.0, 0.0, 1.0);
+  float2 half_size = size * 0.5;
+  out.local = at - (low + half_size);
+
+  float radius = float(in.shape & 0xFFFFu) * (1.0 / 16.0) * u.scale;
+  float border_width = float((in.shape >> 16) & 0xFFu) * (1.0 / 16.0) * u.scale;
+  radius = min(radius, min(half_size.x, half_size.y));
+  out.geometry = float4(half_size, radius, border_width);
+  out.border = float4(0.0);
+  out.texels = uint4(entry.x, entry.y, entry.w, entry.h);
+
+  if (is_glyph && (in.shape & GLYPH_COLOR) != 0) {
+    // the bitmap keeps its own colors; only opacity applies
+    out.fill = float4(slot.opacity);
+    out.mode = MODE_COLOR | (uint(entry.page) << 2);
+    return out;
+  }
+  out.fill = paint(in.fill, (in.shape & FILL_INDEXED) != 0, palette) * slot.opacity;
+  if (is_glyph) {
+    out.mode = MODE_MASK | (uint(entry.page) << 2);
+  } else if (radius > 0.0 || border_width > 0.0) {
+    out.border = paint(in.border, (in.shape & BORDER_INDEXED) != 0, palette) * slot.opacity;
+    out.mode = MODE_ROUND;
+  } else {
+    out.mode = MODE_PLAIN;
+  }
+  return out;
+}
+
+// the signed distance to a rounded rectangle centered at the origin
+float round_distance(float2 p, float2 half_size, float radius) {
+  float2 q = abs(p) - (half_size - radius);
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+fragment float4 quad_fragment(VertexOut in [[stage_in]],
+                              array<texture2d<float>, 16> masks [[texture(0)]],
+                              array<texture2d<float>, 16> colors [[texture(16)]]) {
+  uint mode = in.mode & 3u;
+  if (mode == MODE_PLAIN) {
+    // the exact area of a pixel under an axis-aligned edge
+    float2 reach = saturate(in.geometry.xy - abs(in.local) + 0.5);
+    return in.fill * (reach.x * reach.y);
+  }
+  if (mode == MODE_ROUND) {
+    float2 half_size = in.geometry.xy;
+    float radius = in.geometry.z;
+    float border_width = in.geometry.w;
+    float coverage = saturate(0.5 - round_distance(in.local, half_size, radius));
+    float4 color = in.fill;
+    if (border_width > 0.0) {
+      // the border is inside the edge: the fill is the inner rounded
+      // rectangle, and the rim shows the border color alone
+      float2 inner = half_size - border_width;
+      float inside = 0.0;
+      if (inner.x > 0.0 && inner.y > 0.0) {
+        inside = saturate(0.5 - round_distance(in.local, inner, max(radius - border_width, 0.0)));
+      }
+      color = mix(in.border, in.fill, inside);
+    }
+    return color * coverage;
+  }
+  // glyphs: map this pixel to a texel; at 1:1 this is exact
+  float2 span = in.geometry.xy * 2.0;
+  float2 unit = (in.local + in.geometry.xy) / span;
+  uint2 texel = uint2(unit * float2(in.texels.zw));
+  texel = min(texel, in.texels.zw - 1u) + in.texels.xy;
+  uint layer = in.mode >> 2;
+  if (mode == MODE_MASK) {
+    return in.fill * masks[layer].read(texel).r;
+  }
+  return colors[layer].read(texel) * in.fill.a;
+}

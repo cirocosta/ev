@@ -199,7 +199,9 @@ fn draw_calls_count_layers_and_block_switches() {
     let mut frame = Frame::new();
     begin(&mut frame);
     let s = slot_at(&mut frame, 0.0);
-    chunks.iter().for_each(|c| frame.draw(c, s));
+    for c in &chunks {
+        frame.draw(c, s);
+    }
     assert_eq!(renderer.render(&frame, &Palette::default()).draw_calls, 3);
     frame.over(tag(1.0), s);
     assert_eq!(renderer.render(&frame, &Palette::default()).draw_calls, 4);
@@ -216,9 +218,15 @@ fn a_changed_slot_id_alone_rewrites_the_index_list() {
         let slots = [slot_at(&mut frame, 10.0), slot_at(&mut frame, 20.0)];
         frame.draw(&a, slots[use_slot]);
         let stats = env.renderer.render(&frame, &palette);
-        assert!(!stats.index_list_reused, "frame {n} draws with slot {use_slot}");
+        assert!(
+            !stats.index_list_reused,
+            "frame {n} draws with slot {use_slot}"
+        );
         let offsets: Vec<f32> = env.renderer.resolved().map(|(_, s)| s.offset[0]).collect();
-        assert_eq!(offsets, vec![10.0 * (use_slot + 1) as f32; 2]);
+        assert_eq!(
+            offsets,
+            vec![10.0 * f32::from(u8::try_from(use_slot + 1).unwrap()); 2]
+        );
     }
 }
 
@@ -345,7 +353,10 @@ fn emoji_use_color_bitmaps_and_the_atlas_uploads_once() {
     frame.draw(&c, s);
     let first = env.renderer.render(&frame, &Palette::default());
     assert!(first.atlas_bytes > 0);
-    assert_eq!(first.draw_calls, 1, "one fore draw: pages never split a layer");
+    assert_eq!(
+        first.draw_calls, 1,
+        "one fore draw: pages never split a layer"
+    );
     let flags: Vec<bool> = env
         .renderer
         .resolved()
