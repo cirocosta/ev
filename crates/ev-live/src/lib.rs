@@ -3,6 +3,7 @@
 //! draws. See docs/ev-desk/README.md.
 
 pub mod directory;
+pub mod firehose;
 pub mod row;
 pub mod session;
 pub mod slot;
@@ -13,6 +14,7 @@ pub use directory::{
     Directory, DirectorySnap, DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary,
     SummaryChange,
 };
+pub use firehose::{Firehose, Params};
 pub use row::{Row, RowBody, RowId, ToolState};
 pub use session::{Folder, SessionSnap, Status};
 pub use slot::{Slot, Wakes};
