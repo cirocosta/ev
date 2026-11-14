@@ -30,7 +30,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::pace::Pace;
-use crate::session::{self, SessionSnap};
+use crate::session::{self, Folder, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
 use crate::supervise::{CHANNEL, supervise};
@@ -76,6 +76,9 @@ pub struct Config {
     pub retain_closed: usize,
     /// How long `shutdown` waits for tasks to end before it drops them.
     pub shutdown_grace: Duration,
+    /// The id this client sends as `X-Ev-Client`; a snapshot says whether
+    /// it controls the session by comparing the controller with it.
+    pub client: Arc<str>,
 }
 
 impl Default for Config {
@@ -86,6 +89,7 @@ impl Default for Config {
             publish_interval: Duration::from_millis(8),
             retain_closed: 4,
             shutdown_grace: Duration::from_secs(2),
+            client: "".into(),
         }
     }
 }
@@ -216,7 +220,7 @@ impl Hub {
         );
         inner.tasks.spawn_on(
             session::follow(
-                Arc::clone(&session.id),
+                Folder::for_session(&session, Arc::clone(&inner.config.client)),
                 rx,
                 slot.clone(),
                 cancel.clone(),

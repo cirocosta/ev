@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_live::session::{CHUNK, follow};
-use ev_live::{Batch, RowBody, SessionSnap, Signal, Slot, Status, Wakes};
+use ev_live::{Batch, Folder, RowBody, SessionSnap, Signal, Slot, Status, Wakes};
 use ev_protocol::Event;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -41,7 +41,7 @@ fn start() -> Harness {
     let (tx, rx) = mpsc::channel(8);
     let cancel = CancellationToken::new();
     let task = tokio::spawn(follow(
-        "s".into(),
+        Folder::new("s".into()),
         rx,
         slot.clone(),
         cancel.clone(),
