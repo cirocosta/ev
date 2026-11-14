@@ -370,7 +370,7 @@ Every model call reports usage, and ev records it in the journal.
 
 | Where | What it holds |
 | --- | --- |
-| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, retries, and [what it says of the prompt cache](providers.md#what-a-call-says-of-the-prompt-cache), which tells a zero from a count not reported |
+| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, retries, and [what it says of the prompt cache](prompt-cache.md#what-a-call-records), which tells a zero from a count not reported |
 | `call.usage` of a finished `compact.attempt` event | One compaction attempt |
 | `usage` of a `turn.end` event | The sum for the turn: replies, compaction, and diagram repair |
 | `call` of an `observation` event | The model call that wrote a session label: its `model` and `usage` |
