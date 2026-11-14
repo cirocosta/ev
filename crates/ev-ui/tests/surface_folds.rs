@@ -228,6 +228,7 @@ fn a_hundred_thousand_hidden_rows_cost_a_bounded_number_of_steps() {
 }
 
 #[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few dozen rows
 fn unfolding_a_large_group_touches_only_the_rows_in_view() {
     // 400 rows, a group of 3,000 children, then 400 more rows
     let mut depths = vec![0u8; 400];
