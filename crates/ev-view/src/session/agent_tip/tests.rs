@@ -222,6 +222,40 @@ fn unlisted_agent_uses_durable_delegation_status(cx: &mut TestAppContext) {
     });
 }
 
+#[ev_gui::test]
+fn terminal_missing_agent_tip_keeps_delegation_status(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        let mut child = crate::subagent::Child::new("local".into(), "child".into());
+        child.apply(vec![crate::feed::Followed::Missing(
+            "no such session (404)".into(),
+        )]);
+        view.children.insert((0, 0), child);
+        for (status, expected) in [
+            ("done", "Done"),
+            ("error", "Failed"),
+            ("interrupted", "Stopped"),
+        ] {
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                child: "child".into(),
+                status: status.into(),
+                ..Default::default()
+            }];
+            let tip = view.agent_tip(super::super::Key::top(0, 0), "local", "child", "");
+            assert_eq!(
+                tip.status, expected,
+                "a terminal delegation must not show Starting"
+            );
+        }
+        view.transcript.state.delegations[0].status = "running".into();
+        assert_eq!(
+            view.agent_tip(super::super::Key::top(0, 0), "local", "child", "")
+                .status,
+            "Starting"
+        );
+    });
+}
+
 #[test]
 fn task_preview_is_bounded_and_collapses_whitespace() {
     assert_eq!(preview("Review\n\tthese changes"), "Review these changes");

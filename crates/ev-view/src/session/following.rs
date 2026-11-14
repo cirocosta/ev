@@ -760,6 +760,12 @@ impl SessionView {
             }
         }
         for (call, link) in wanted {
+            // terminal children still replay once; only a confirmed 404 stops retries.
+            if self.children.get(&call).is_some_and(Child::missing)
+                && self.child_delegation_terminal(call)
+            {
+                continue;
+            }
             let machine = linked_machine(&link.machine, &self.machine).to_owned();
             let client = if machine == self.machine {
                 Some(self.client.clone())
@@ -780,6 +786,17 @@ impl SessionView {
             }
         }
         changed
+    }
+
+    fn child_delegation_terminal(&self, call: (usize, usize)) -> bool {
+        let Some(Item::Tool(tool)) = self.transcript.item(call.0, call.1) else {
+            return false;
+        };
+        self.transcript
+            .state
+            .delegations
+            .iter()
+            .any(|d| d.call == tool.call.id && d.terminal())
     }
 
     /// Keeps what the markdown, refs, tool and terminal caches hold for `keep`.
@@ -843,7 +860,7 @@ impl SessionView {
             return;
         };
         self.strip.drop_model();
-        if child.missing() {
+        if child.missing() && !self.child_delegation_terminal(call) {
             // its server did not know the child yet: follow it again soon,
             // even if nothing else happens in the meantime.
             cx.spawn(async move |this, cx| {
@@ -938,6 +955,67 @@ mod tests {
     }
 
     #[test]
+    fn terminal_missing_child_is_not_restarted() {
+        let mut cx = ev_gui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut view = crate::session::closed_view("local", "parent", cx);
+            for event in [
+                json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"task":"go"}}]}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.strip.open = true;
+            for status in ["done", "error", "interrupted"] {
+                view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                    call: "c".into(), child: ev_protocol::child_id("parent", "c"), status: status.into(),
+                    ..Default::default()
+                }];
+                let mut child = Child::new("local".into(), ev_protocol::child_id("parent", "c"));
+                child.apply(vec![Followed::Missing("no such session (404)".into())]);
+                view.children.insert((0, 0), child);
+                assert!(!view.sync_children(cx), "a terminal missing child must not restart: {status}");
+                assert!(view.children[&(0, 0)].missing());
+            }
+            // a nonterminal launch can still create its session after the 404.
+            view.transcript.state.delegations[0].status = "starting".into();
+            assert!(view.sync_children(cx));
+            assert!(!view.children[&(0, 0)].missing());
+            view
+        });
+    }
+
+    #[test]
+    fn terminal_existing_child_still_replays() {
+        let mut cx = ev_gui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut view = crate::session::closed_view("local", "parent", cx);
+            for event in [
+                json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"task":"go"}}]}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                call: "c".into(), child: ev_protocol::child_id("parent", "c"), status: "done".into(),
+                ..Default::default()
+            }];
+            view.strip.open = true;
+            assert!(view.sync_children(cx), "the timeline must start the first replay even when done");
+            let child = view.children.get_mut(&(0, 0)).unwrap();
+            child.apply(crate::session::fixture::batch(crate::session::fixture::diff_session(1, 1)));
+            let _held = child.hold_feed_for_test(cx);
+            assert!(!view.sync_children(cx));
+            assert_ne!(view.children[&(0, 0)].transcript.entries.len(), 0);
+            view.open_changes(cx);
+            assert!(!view.children[&(0, 0)].transcript.entries.is_empty(), "Changes keeps completed child steps");
+            view
+        });
+    }
+
+    #[test]
     fn endpoint_refresh_keeps_unsent_input_and_identity() {
         let mut cx = ev_gui::TestAppContext::single();
         let (sent, received) = std::sync::mpsc::channel();
@@ -994,7 +1072,7 @@ mod tests {
         cx.new(|cx| {
             let mut view = crate::session::closed_view("test", "test", cx);
             let calls: Vec<_> = (0..5)
-                .map(|n| json!({"id": format!("c{n}"), "name": "subagent", "arguments": {"machine": "xps"}}))
+                .map(|n| json!({"id": format!("c{n}"), "name": "subagent", "arguments": {"machine": "xps", "task": "go"}}))
                 .collect();
             for event in [
                 json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),

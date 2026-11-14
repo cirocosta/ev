@@ -363,6 +363,79 @@ fn a_named_session_wins_over_a_task() {
     );
 }
 
+fn subagent_call(arguments: &serde_json::Value) -> Transcript {
+    let mut log = events(&[
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"parent","cwd":"/"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+    ]);
+    log.push(serde_json::from_value(serde_json::json!({
+        "seq":3, "time":"2026-10-18T10:00:02Z", "type":"message",
+        "message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":arguments}]}
+    })).unwrap());
+    Transcript::from_events(&log)
+}
+
+#[test]
+fn subagent_sessions_wait_has_no_child() {
+    let t = subagent_call(&serde_json::json!({"sessions":["first", "second"]}));
+    assert_eq!(tools(only_turn(&t))[0].child, None);
+}
+
+#[test]
+fn subagent_bare_wait_has_no_child() {
+    let t = subagent_call(&serde_json::json!({}));
+    assert_eq!(tools(only_turn(&t))[0].child, None);
+}
+
+#[test]
+fn subagent_models_has_no_child() {
+    let t = subagent_call(&serde_json::json!({"action":"models"}));
+    assert_eq!(tools(only_turn(&t))[0].child, None);
+}
+
+#[test]
+fn subagent_whitespace_task_has_no_child() {
+    let t = subagent_call(&serde_json::json!({"task":" \t\n"}));
+    assert_eq!(tools(only_turn(&t))[0].child, None);
+}
+
+#[test]
+fn subagent_rejected_task_has_no_child() {
+    for arguments in [
+        serde_json::json!({"task":"go", "action":"stop"}),
+        serde_json::json!({"task":"go", "sessions":["first"]}),
+        serde_json::json!({"task":"go", "sessions":"first"}),
+        serde_json::json!({"task":"é".repeat(16385)}),
+    ] {
+        let t = subagent_call(&arguments);
+        assert_eq!(tools(only_turn(&t))[0].child, None);
+    }
+}
+
+#[test]
+fn subagent_spawn_links_before_delegation() {
+    for arguments in [
+        serde_json::json!({"task":"go"}),
+        serde_json::json!({"task":"é".repeat(16384), "sessions":[]}),
+    ] {
+        let t = subagent_call(&arguments);
+        assert_eq!(t.state.delegations.len(), 0);
+        assert_eq!(
+            tools(only_turn(&t))[0].child.as_ref().unwrap().session,
+            child_id("parent", "c")
+        );
+    }
+}
+
+#[test]
+fn subagent_stop_keeps_named_prefix() {
+    let t = subagent_call(&serde_json::json!({"session":"5d78c948", "action":"stop"}));
+    assert_eq!(
+        tools(only_turn(&t))[0].child.as_ref().unwrap().session,
+        "5d78c948"
+    );
+}
+
 #[test]
 fn an_undecodable_event_is_noted_and_stepped_over() {
     let mut t = Transcript::from_events(&load("subagent")[..3]);

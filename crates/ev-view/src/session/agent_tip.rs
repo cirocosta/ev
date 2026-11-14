@@ -68,6 +68,9 @@ impl SessionView {
                 matches.next().is_none().then_some(first)
             })
         });
+        let delegation = delegations
+            .iter()
+            .find(|d| linked_machine(&d.machine, owner_machine) == machine && d.child == session);
         let mut tip = AgentTip {
             machine: machine.into(),
             session: listed.map_or(session, |s| s.id.as_str()).into(),
@@ -82,12 +85,8 @@ impl SessionView {
         };
         if let Some(listed) = listed {
             let status = attention::status(&attention::Facts::of(listed), now);
-            tip.status = status.word;
-            tip.tone = status.tone;
-        } else if let Some(delegation) = delegations
-            .iter()
-            .find(|d| linked_machine(&d.machine, owner_machine) == machine && d.child == session)
-        {
+            (tip.status, tip.tone) = (status.word, status.tone);
+        } else if let Some(delegation) = delegation {
             (tip.status, tip.tone) = match delegation.status.as_str() {
                 ev_protocol::DELEGATION_STARTING => ("Starting", attention::Tone::Running),
                 ev_protocol::DELEGATION_RUNNING => ("Running", attention::Tone::Running),
@@ -145,13 +144,14 @@ impl SessionView {
                     },
                     now,
                 );
-                tip.status = status.word;
-                tip.tone = status.tone;
+                (tip.status, tip.tone) = (status.word, status.tone);
                 tip.stale = false;
             }
-            if let Some((connection, stale)) = child.connection_status() {
-                tip.status = connection;
-                tip.tone = attention::Tone::Idle;
+            if let Some((connection, stale)) = child.connection_status()
+                && !(child.missing()
+                    && delegation.is_some_and(ev_protocol::DelegationState::terminal))
+            {
+                (tip.status, tip.tone) = (connection, attention::Tone::Idle);
                 tip.stale = stale;
             }
         }
