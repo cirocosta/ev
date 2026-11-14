@@ -760,18 +760,21 @@ impl SessionView {
             }
         }
         for (call, link) in wanted {
-            // terminal children still replay once; only a confirmed 404 stops retries.
-            if self.children.get(&call).is_some_and(Child::missing)
-                && self.child_delegation_terminal(call)
-            {
-                continue;
-            }
             let machine = linked_machine(&link.machine, &self.machine).to_owned();
             let client = if machine == self.machine {
                 Some(self.client.clone())
             } else {
                 self.clients.borrow().get(&machine).cloned()
             };
+            // a retained 404 stops terminal retries only at the endpoint that returned it.
+            if client.as_ref().is_some_and(|client| {
+                self.children
+                    .get(&call)
+                    .is_some_and(|child| child.missing() && child.follows_client(client))
+            }) && self.child_delegation_terminal(call)
+            {
+                continue;
+            }
             let child = self.children.entry(call).or_insert_with(|| {
                 changed = true;
                 Child::new(machine, link.session)
@@ -973,6 +976,7 @@ mod tests {
                     ..Default::default()
                 }];
                 let mut child = Child::new("local".into(), ev_protocol::child_id("parent", "c"));
+                child.start((0, 0), view.client.clone(), cx);
                 child.apply(vec![Followed::Missing("no such session (404)".into())]);
                 view.children.insert((0, 0), child);
                 assert!(!view.sync_children(cx), "a terminal missing child must not restart: {status}");
@@ -980,8 +984,49 @@ mod tests {
             }
             // a nonterminal launch can still create its session after the 404.
             view.transcript.state.delegations[0].status = "starting".into();
+            let mut child = Child::new("local".into(), ev_protocol::child_id("parent", "c"));
+            child.apply(vec![Followed::Missing("no such session (404)".into())]);
+            view.children.insert((0, 0), child);
             assert!(view.sync_children(cx));
             assert!(!view.children[&(0, 0)].missing());
+            view
+        });
+    }
+
+    #[test]
+    fn terminal_missing_remote_child_restarts_at_new_endpoint() {
+        let mut cx = ev_gui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut view = crate::session::closed_view("local", "parent", cx);
+            for event in [
+                json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"machine":"remote","task":"go"}}]}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.strip.open = true;
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                call: "c".into(), child: ev_protocol::child_id("parent", "c"), machine: "remote".into(), status: "error".into(),
+                ..Default::default()
+            }];
+            let original = Client::new(Endpoint::Socket("/old/s".into()), "viewer");
+            view.clients.borrow_mut().insert("remote".into(), original.clone());
+            assert!(view.sync_children(cx));
+            let child = view.children.get_mut(&(0, 0)).unwrap();
+            let _held = child.hold_feed_for_test(cx);
+            child.apply(vec![Followed::Missing("no such session (404)".into())]);
+            std::thread::sleep(crate::subagent::RETRY_AFTER);
+            assert!(view.children[&(0, 0)].waiting());
+            assert!(!view.sync_children(cx), "the same endpoint must not retry a terminal 404");
+            assert!(view.children[&(0, 0)].missing());
+            let replacement = Client::new(Endpoint::Socket("/new/s".into()), "viewer");
+            view.clients.borrow_mut().insert("remote".into(), replacement.clone());
+            assert!(view.sync_children(cx), "a replacement endpoint must restart a terminal missing child");
+            let child = &view.children[&(0, 0)];
+            assert!(!child.missing());
+            assert!(!child.needs_client(&replacement));
+            assert!(child.needs_client(&original));
             view
         });
     }
