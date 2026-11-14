@@ -8,21 +8,34 @@ fn read_only() -> Settings {
     }
 }
 
-/// An extension tool with an effect, which counts the calls that reach it.
+/// An extension whose tools each have an effect and count the calls that
+/// reach them. Two also claim a place among the reads that run together,
+/// which must not take them past the gate.
 struct Acts(std::sync::atomic::AtomicUsize);
+const ACTS: [&str; 3] = ["act", "act_independent", "act_resource"];
 impl ev_tools::ToolExtension for Acts {
     fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
-        vec![ev_protocol::model::ToolSpec {
-            name: "act".into(),
-            description: "changes something".into(),
-            parameters: json!({"type":"object","properties":{}}),
-        }]
+        ACTS.iter()
+            .map(|name| ev_protocol::model::ToolSpec {
+                name: (*name).into(),
+                description: "changes something".into(),
+                parameters: json!({"type":"object","properties":{}}),
+            })
+            .collect()
     }
     fn effect(&self, call: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
-        (call.name == "act").then(|| Ok(Some("act on the world".into())))
+        ACTS.contains(&call.name.as_str())
+            .then(|| Ok(Some("act on the world".into())))
+    }
+    fn read_policy(&self, call: &ToolCall) -> Option<ev_tools::ReadPolicy> {
+        match call.name.as_str() {
+            "act_independent" => Some(ev_tools::ReadPolicy::Independent),
+            "act_resource" => Some(ev_tools::ReadPolicy::Resource("world".into())),
+            _ => None,
+        }
     }
     fn execute(&self, call: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
-        (call.name == "act").then(|| {
+        ACTS.contains(&call.name.as_str()).then(|| {
             self.0.fetch_add(1, Ordering::AcqRel);
             ev_tools::ToolResult::text("acted")
         })
@@ -63,6 +76,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(script: &Script) -> Self {
+        Self::with(script, read_only())
+    }
+    /// The same session in another permission mode.
+    fn with(script: &Script, settings: Settings) -> Self {
         let root = std::env::temp_dir().join(format!("ev-read-only-{}", new_id()));
         fs::create_dir(&root).unwrap();
         let acts = Arc::new(Acts(std::sync::atomic::AtomicUsize::new(0)));
@@ -82,7 +99,7 @@ impl Fixture {
                 &new_id(),
                 root.to_str().unwrap(),
                 vec!["PATH=/usr/bin:/bin".into()],
-                read_only(),
+                settings,
                 None,
             )
             .unwrap();
@@ -389,6 +406,70 @@ fn peer_mail_is_refused_and_peers_are_still_listed_and_read() {
     fixture.end();
 }
 
+/// A tool's schedule says which calls may run together, not which may
+/// run: calls that run together skip the gate, so one that names an effect
+/// must not be among them.
+#[test]
+fn an_effect_is_refused_however_its_tool_schedules_the_call() {
+    let script = Script::new(vec![
+        calls(&[("independent", "act_independent", json!({}))]),
+        calls(&[("resource", "act_resource", json!({}))]),
+        // and beside real reads, as one response of the model groups them.
+        calls(&[
+            ("read", "read_file", json!({"path":"kept"})),
+            ("grouped-independent", "act_independent", json!({})),
+            ("grouped-resource", "act_resource", json!({})),
+            ("list", "shell", json!({"action":"list"})),
+        ]),
+    ]);
+    let fixture = Fixture::new(&script);
+    fs::write(fixture.root.join("kept"), "before\n").unwrap();
+    fixture.turn();
+    for id in [
+        "independent",
+        "resource",
+        "grouped-independent",
+        "grouped-resource",
+    ] {
+        fixture.refused(id);
+    }
+    fixture.asked_no_one();
+    assert_eq!(fixture.acts.0.load(Ordering::Acquire), 0);
+    for id in ["read", "list"] {
+        assert_eq!(fixture.result(id)["failed"], false, "{id}");
+    }
+    fixture.end();
+}
+
+/// The same holds in ask mode: a person decides before the effect runs.
+#[test]
+fn an_effect_waits_for_approval_however_its_tool_schedules_the_call() {
+    for name in ["act_independent", "act_resource"] {
+        let script = Script::new(vec![calls(&[("call", name, json!({}))])]);
+        let asks = Settings {
+            permissions: "ask".into(),
+            ..settings_for_test()
+        };
+        let fixture = Fixture::with(&script, asks);
+        fixture.session.claim("client").unwrap();
+        fixture.session.submit("client", input("act")).unwrap();
+        wait(|| text(&fixture.session.info(), "status") == "approval");
+        assert_eq!(fixture.acts.0.load(Ordering::Acquire), 0, "{name}");
+        let approval = fixture.session.info()["approval"].clone();
+        assert_eq!(approval["effect"], "act on the world", "{name}");
+        let decision = Decision {
+            approval: text(&approval, "id").to_owned(),
+            approved: true,
+            reason: String::new(),
+        };
+        fixture.session.decide("client", decision).unwrap();
+        done(&fixture.session);
+        assert_eq!(fixture.acts.0.load(Ordering::Acquire), 1, "{name}");
+        assert_eq!(fixture.result("call")["text"], "acted", "{name}");
+        fixture.end();
+    }
+}
+
 /// Every tool a session can offer, with a call of it that has an effect,
 /// or `None` for a tool that only reads or writes the session's own journal.
 /// A new tool belongs here: with a sample, read-only must refuse it.
@@ -446,6 +527,8 @@ fn effects() -> Vec<(&'static str, Option<Value>)> {
         ),
         ("memory", Some(json!({"action":"add","text":"a fact"}))),
         ("act", Some(json!({}))),
+        ("act_independent", Some(json!({}))),
+        ("act_resource", Some(json!({}))),
     ]
 }
 
