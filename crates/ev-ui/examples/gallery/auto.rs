@@ -253,7 +253,9 @@ impl Auto {
         self.step = 0;
         // the status counters allocate when they change: freeze them where
         // the toolkit's own allocations are the question
-        g.freeze_status(def.zero_alloc);
+        // the stream phase is not held to zero (a new block is prepared on
+        // the UI thread), but its counters would hide what it allocates
+        g.freeze_status(def.zero_alloc || def.kind == Kind::Stream);
         match def.kind {
             Kind::Stream => {
                 g.feed().surface_mut().scroll_to(Anchor::Tail);

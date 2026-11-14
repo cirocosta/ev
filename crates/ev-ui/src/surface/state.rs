@@ -60,6 +60,20 @@ impl Entry {
     }
 }
 
+impl Entry {
+    /// True when the row cannot be drawn right without a prepare now: it
+    /// has no chunk, or its chunk is for another width or scale or from an
+    /// old atlas epoch. A chunk of an older revision is not: it draws
+    /// until the pool delivers the new one.
+    pub fn needs_inline(&self, width: u32, scale: u32, epoch: u64) -> bool {
+        self.held.as_ref().is_none_or(|h| {
+            h.width != width
+                || h.scale != scale
+                || h.chunk.atlas_epoch().is_some_and(|e| e != epoch)
+        })
+    }
+}
+
 /// What identifies a prepare: a result is good only for the same key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct JobKey {
@@ -139,6 +153,8 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     /// Chunks dropped from the index, for the workers to free.
     pub(super) spent: Vec<HeldBox>,
     removed: Vec<Removed<Entry>>,
+    /// Scratch for `recompute_covers`.
+    pub(super) open: Vec<(u8, u16)>,
 }
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
@@ -191,6 +207,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             // one sweep step retires up to this many chunks
             spent: Vec::with_capacity(super::schedule::SWEEP_CHUNKS * super::index::MAX),
             removed: Vec::new(),
+            open: Vec::new(),
         }
     }
 

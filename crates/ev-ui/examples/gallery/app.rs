@@ -11,7 +11,7 @@ use std::time::Duration;
 use ev_draw::color::Palette;
 use ev_draw::geom::{Point, Size};
 use ev_host::{Command, Event, Time};
-use ev_ui::surface::{Anchor, RowList, Surface};
+use ev_ui::surface::{Anchor, Change, RowList, Surface};
 use ev_ui::{
     Align, App, Capture, Context, EventCx, FrameStats, Id, PaintCx, Role, Sizing, Style,
     SurfaceView, Theme, Ui, ViewResponse,
@@ -27,6 +27,8 @@ const LABELS: [&str; TABS] = [
     "Feed A", "Feed B", "Feed C", "Feed D", "Feed E", "Feed F", "Feed G", "Feed H",
 ];
 const SIDEBAR_WIDTH: f32 = 280.0;
+/// How long the size must hold before background tabs are prepared for it.
+const SETTLE: Duration = Duration::from_millis(60);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 /// A streaming tick every 1/60 s.
 const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -36,6 +38,20 @@ type FeedView = SurfaceView<Feed, FeedPrepare>;
 struct Tab {
     feed: Feed,
     view: FeedView,
+}
+
+/// Streaming ticks made ahead of time, which stand in for the data
+/// plane: in the application, snapshots arrive from another thread, so the
+/// UI thread does not build them.
+const STREAM_AHEAD: usize = 240;
+/// Every this many ticks, a new row starts.
+const NEW_BLOCK_EVERY: usize = 8;
+
+struct Planned {
+    tab: usize,
+    before: Feed,
+    after: Feed,
+    changes: Vec<Change>,
 }
 
 /// What one finished frame cost, as the next frame sees it.
@@ -74,6 +90,8 @@ pub struct Gallery {
     active: usize,
     sidebar: SurfaceView<Sessions, SessionPrepare>,
     streaming: bool,
+    upcoming: std::collections::VecDeque<Planned>,
+    warm_key: Option<(u32, u32, u32)>,
     next_tick: Option<Time>,
     status: String,
     status_at: Option<Time>,
@@ -149,6 +167,8 @@ impl Gallery {
             active: 0,
             sidebar,
             streaming: false,
+            upcoming: std::collections::VecDeque::with_capacity(STREAM_AHEAD),
+            warm_key: None,
             next_tick: None,
             status: String::with_capacity(256),
             status_at: None,
@@ -197,6 +217,28 @@ impl Gallery {
     pub fn set_streaming(&mut self, on: bool) {
         self.streaming = on;
         self.next_tick = None;
+        if on {
+            self.plan_stream();
+        }
+    }
+
+    /// Makes the next ticks of the active feed.
+    fn plan_stream(&mut self) {
+        self.upcoming.clear();
+        let tab = self.active;
+        let mut feed = self.tabs[tab].feed.clone();
+        for n in 0..STREAM_AHEAD {
+            // the answer in view grows every tick; a new block starts
+            // every few ticks
+            let (after, changes) = feed.streamed(5, (n % NEW_BLOCK_EVERY == 0).then_some(6));
+            self.upcoming.push_back(Planned {
+                tab,
+                before: feed,
+                after: after.clone(),
+                changes,
+            });
+            feed = after;
+        }
     }
 
     /// Freezes or thaws the status bar's counters.
@@ -238,12 +280,23 @@ impl Gallery {
         self.feed().surface_mut().scroll_to(anchor);
     }
 
-    /// One streaming tick: the last row grows and a row is appended.
+    /// One streaming tick: the last row grows, and now and then a row is
+    /// appended.
     pub fn stream_tick(&mut self) {
-        let tab = &mut self.tabs[self.active];
-        let (feed, changes) = tab.feed.streamed(5, 6);
-        tab.view.surface_mut().set_rows(feed.clone(), &changes);
-        tab.feed = feed;
+        let active = self.active;
+        // a snapshot made for another tab, or from before a fold, is stale
+        let planned = loop {
+            match self.upcoming.pop_front() {
+                Some(p) if p.tab == active && p.before.same(&self.tabs[active].feed) => break p,
+                Some(_) => {}
+                None => self.plan_stream(),
+            }
+        };
+        let tab = &mut self.tabs[active];
+        tab.view
+            .surface_mut()
+            .set_rows(planned.after.clone(), &planned.changes);
+        tab.feed = planned.after;
     }
 
     /// What the frame before cost, from the stats and the allocator.
@@ -489,10 +542,18 @@ impl App for Gallery {
         if let Some(rect) = self.tabs[active].view.rect(cx) {
             let size = Size::new(rect.w, rect.h);
             let scale = cx.scale();
-            for (i, tab) in self.tabs.iter_mut().enumerate() {
-                if i != active {
-                    tab.view.surface_mut().warm(size, scale);
+            let key = (size.w.to_bits(), size.h.to_bits(), scale.0.to_bits());
+            if self.warm_key == Some(key) {
+                for (i, tab) in self.tabs.iter_mut().enumerate() {
+                    if i != active {
+                        tab.view.surface_mut().warm(size, scale);
+                    }
                 }
+            } else {
+                // a size that is still changing is not worth preparing
+                // for: plan once it has held for a frame
+                self.warm_key = Some(key);
+                cx.request_frame_at(cx.now() + SETTLE);
             }
         }
     }

@@ -156,3 +156,48 @@ fn set_rows_with_a_small_change_allocates_nothing_proportional_to_the_list() {
         assert!(count <= 40, "{count} allocations for {n} rows");
     }
 }
+
+/// A stream tick: the row at the tail gets a new revision, and every few
+/// ticks a row is appended. The index grows by a chunk every so many
+/// rows; nothing else may allocate.
+#[test]
+fn a_stream_tick_allocates_only_when_the_index_splits_a_chunk() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let mut list = rows(2_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Tail);
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let tick = |list: &mut TestList, surface: &mut TestSurface, n: u64| {
+        let len = list.len();
+        let (grown, mut changes) = grow(list, len - 1, 2);
+        let next = if n.is_multiple_of(4) {
+            let (next, more) = insert(&grown, len, vec![row(10_000 + n, 0)]);
+            changes.extend(more);
+            next
+        } else {
+            grown
+        };
+        *list = next.clone();
+        let (count, _, ()) = counted(|| surface.set_rows(next, &changes));
+        count
+    };
+    for n in 1..400 {
+        tick(&mut list, &mut surface, n);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+        pool.run_pending(usize::MAX);
+    }
+    let mut counts = Vec::new();
+    for n in 400..1_400 {
+        counts.push(tick(&mut list, &mut surface, n));
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+        pool.run_pending(usize::MAX);
+    }
+    let busy = counts.iter().filter(|&&c| c > 0).count();
+    // a chunk grows its buffers or splits once per few dozen appended
+    // rows, and 250 rows were appended: about one tick in 64
+    assert!(busy <= 16, "{busy} of 1000 ticks allocated");
+    let most = counts.iter().max();
+    assert!(most <= Some(&8), "{most:?} allocations in one tick");
+}

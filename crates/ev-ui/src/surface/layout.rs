@@ -194,8 +194,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     /// Prepares rows in view on the UI thread while the budget lasts: first
-    /// those without any chunk, then those with a stale one. Returns true
-    /// when it prepared any.
+    /// those without any chunk, then those whose chunk cannot be drawn as
+    /// it is (another width or scale, or glyphs of an old atlas epoch). A
+    /// row whose revision rose keeps drawing its previous chunk, whose
+    /// text is nearly right, while the pool prepares the new one. Returns
+    /// true when it prepared any.
     fn inline_round(&mut self, budget: Duration, started: &mut Option<Duration>) -> bool {
         let Some(first) = self.view.cursor else {
             return false;
@@ -207,7 +210,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let mut cursor = first;
             while cursor.index() < self.view.end {
                 let row = self.index.row(&cursor);
-                if !row.data.ready(width, scale, epoch) && row.data.held.is_none() == blank {
+                if row.data.needs_inline(width, scale, epoch) && row.data.held.is_none() == blank {
                     let now = (self.clock)();
                     if now.saturating_sub(*started.get_or_insert(now)) >= budget {
                         return progressed;

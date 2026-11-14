@@ -131,6 +131,11 @@ impl Feed {
         }))
     }
 
+    /// Whether `other` is the same snapshot.
+    pub fn same(&self, other: &Feed) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn folds_of(&self, id: u64) -> u32 {
         self.0
             .folds
@@ -167,9 +172,10 @@ impl Feed {
         )
     }
 
-    /// The snapshot after one streaming tick: the last row grows by
-    /// `grow` words and a new row of `words` words follows it.
-    pub fn streamed(&self, grow: u32, words: u32) -> (Feed, Vec<Change>) {
+    /// The snapshot after one streaming tick: the last streamed row grows
+    /// by `grow` words, and a new row of `words` words follows it when
+    /// `words` is given (or when nothing streamed yet).
+    pub fn streamed(&self, grow: u32, words: Option<u32>) -> (Feed, Vec<Change>) {
         let before = self.len();
         let mut streamed = self.0.streamed.clone();
         let mut changes = Vec::new();
@@ -180,11 +186,13 @@ impl Feed {
                 new: before - 1..before,
             });
         }
-        streamed.push(words);
-        changes.push(Change {
-            old: before..before,
-            new: before..before + 1,
-        });
+        if let Some(words) = words.or_else(|| streamed.is_empty().then_some(grow)) {
+            streamed.push(words);
+            changes.push(Change {
+                old: before..before,
+                new: before..before + 1,
+            });
+        }
         let next = Feed(Arc::new(FeedData {
             salt: self.0.salt,
             generated: self.0.generated,
