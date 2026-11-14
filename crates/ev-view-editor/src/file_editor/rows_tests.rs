@@ -88,11 +88,11 @@ fn cached_rows_ignore_offscreen_colors_and_reuse_maps(cx: &mut ev_gui::TestAppCo
             kind: Kind::String,
         }];
         let (_, first) = rows
-            .shape_fragment(&source[..256], 0, 0, &spans, window)
+            .shape_fragment(&source[..256], (0, 0), 0, 0, &spans, window)
             .unwrap();
-        assert_eq!(rows.entries[&0].spans, vec![]);
+        assert_eq!(rows.entries[&(0, 0)].spans, vec![]);
         let (_, second) = rows
-            .shape_fragment(&source[..256], 0, 0, &[], window)
+            .shape_fragment(&source[..256], (0, 0), 0, 0, &[], window)
             .unwrap();
         assert!(Rc::ptr_eq(&first, &second));
         let changed = [Span {
@@ -100,9 +100,28 @@ fn cached_rows_ignore_offscreen_colors_and_reuse_maps(cx: &mut ev_gui::TestAppCo
             kind: Kind::Number,
         }];
         let (_, third) = rows
-            .shape_fragment(&source[..256], 0, 0, &changed, window)
+            .shape_fragment(&source[..256], (0, 0), 0, 0, &changed, window)
             .unwrap();
         assert!(!Rc::ptr_eq(&second, &third));
+    });
+}
+
+#[ev_gui::test]
+fn typing_reshapes_only_the_edited_row(cx: &mut ev_gui::TestAppContext) {
+    let text = (0..12).map(|i| format!("line {i} ")).collect::<Vec<_>>();
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text.join("\n"), 1, cx));
+    cx.update(|window, cx| {
+        let before = viewport(&editor, 200., 300., window, cx).shaped.unwrap();
+        editor.update(cx, |e, cx| {
+            e.replace_text_in_range(Some(2..2), "x", window, cx);
+        });
+        let after = viewport(&editor, 200., 300., window, cx).shaped.unwrap();
+        assert_eq!(after.lines.len(), before.lines.len());
+        assert!(!Rc::ptr_eq(&before.lines[0].map, &after.lines[0].map));
+        for (before, after) in before.lines.iter().zip(&after.lines).skip(1) {
+            assert_eq!(after.start, before.start + 1);
+            assert!(Rc::ptr_eq(&before.map, &after.map), "row {}", after.row);
+        }
     });
 }
 
