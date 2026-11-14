@@ -397,12 +397,12 @@ impl Layout {
         visible: Range<usize>,
         newline: f32,
         out: &mut Vec<Rect>,
+        one: &mut Vec<Rect>,
     ) {
         out.clear();
         if range.is_empty() {
             return;
         }
-        let mut one = Vec::new();
         for p in &self.paras[visible] {
             let end = p.start + p.len;
             if range.end <= p.start || range.start > end {
@@ -410,7 +410,7 @@ impl Layout {
             }
             let lo = u32::try_from(range.start.max(p.start) - p.start).unwrap_or(u32::MAX);
             let hi = u32::try_from(range.end.min(end) - p.start).unwrap_or(u32::MAX);
-            p.lines.selection(&p.shaped, lo..hi, &mut one);
+            p.lines.selection(&p.shaped, lo..hi, one);
             out.extend(one.iter().map(|r| Rect::new(r.x, r.y + p.top, r.w, r.h)));
             if range.end > end && range.start <= end {
                 let last = p.lines.caret(
@@ -471,6 +471,31 @@ mod tests {
         assert_eq!(work.shaped, 0);
         assert_eq!(work.wrapped, 5);
         assert!(layout.height() > 5.0 * 14.0);
+    }
+
+    #[test]
+    fn marked_text_is_underlined_and_the_rest_is_not() {
+        let mut layout = Layout::default();
+        let mut marked = buf("ab\ncdefgh");
+        marked.comp = Some(5..7);
+        layout.ensure(&marked, 1, &style(), Some(200.0), &FixedShaper);
+        let underlined = |p: &Para| -> Vec<bool> {
+            let glyphs = p.shaped.glyphs();
+            glyphs
+                .iter()
+                .map(|g| p.shaped.style(g.run).underline)
+                .collect()
+        };
+        assert_eq!(underlined(&layout.paras()[0]), vec![false, false]);
+        assert_eq!(
+            underlined(&layout.paras()[1]),
+            vec![false, false, true, true, false, false]
+        );
+        // ending the composition shapes that paragraph again, plain
+        marked.comp = None;
+        let work = layout.ensure(&marked, 2, &style(), Some(200.0), &FixedShaper);
+        assert_eq!(work.shaped, 1);
+        assert!(underlined(&layout.paras()[1]).iter().all(|u| !u));
     }
 
     #[test]
