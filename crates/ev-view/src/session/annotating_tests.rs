@@ -769,7 +769,7 @@ async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: 
         view.read_with(cx, |v, _| {
             assert_eq!(v.feed_search.is_some(), searching);
             assert!(!v.files.visible);
-            assert!(!v.changing.open);
+            assert!(!v.changing.open());
             assert_eq!(v.exploring.files, explorer_files);
         });
         assert_eq!(
@@ -1198,7 +1198,7 @@ fn canvas_completion_cannot_open_over_hidden_composer(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, client);
     view.update(cx, |v, cx| {
         let request = v.begin_canvas().unwrap();
-        v.changing.open = true;
+        v.open_changes(cx);
         v.canvas_ready(&request, Ok(blank_canvas()), cx);
         assert!(
             v.attaching.pending.is_empty(),
@@ -1275,7 +1275,9 @@ fn canvas_completion_rechecks_origin_preview_intent_and_admission(cx: &mut TestA
                         other_preview(v, cx);
                         v.attaching.free_preview(cx);
                     }
-                    "hidden" => v.changing.open = true,
+                    "hidden" => {
+                        v.open_changes(cx);
+                    }
                     "fork" => v.restore_fork_composer(
                         super::super::fork_composer::Saved {
                             seq: 1,

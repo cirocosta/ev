@@ -768,8 +768,9 @@ impl SessionView {
 
     fn enter_file(&mut self, cx: &mut Context<Self>) {
         self.files.visible = true;
-        self.changing.open = false;
-        self.sync_children(cx);
+        if !self.presentation.managed {
+            self.close_changes(cx);
+        }
         cx.emit(super::PresentFile);
     }
 
@@ -783,8 +784,13 @@ impl SessionView {
 
     fn focus_after_file(&self, window: &mut Window, cx: &ev_gui::App) {
         if !self.files.visible {
-            if self.changing.open {
-                self.changing.focus.focus(window);
+            if let Some(tab) = self
+                .changing
+                .tab
+                .as_ref()
+                .filter(|_| self.changes_in_feed())
+            {
+                tab.read(cx).focus.focus(window);
             } else {
                 self.focus_box(window, cx);
             }
@@ -978,8 +984,7 @@ impl SessionView {
             match action {
                 Discard::Close => {
                     if self.files.visible && !self.presentation.managed {
-                        self.changing.open = false;
-                        self.sync_children(cx);
+                        self.close_changes(cx);
                         self.refocus = super::naming::Refocus::Box;
                     }
                     self.files = Files {
@@ -1473,12 +1478,12 @@ mod tests {
         let view = view(&mut cx);
         view.update(&mut cx, |view, cx| {
             view.files.visible = false;
-            view.changing.open = true;
+            view.open_changes(cx);
             let mut target = view.files.target.clone().unwrap();
             target.path = "other.rs".into();
             view.open_target(target, &OpenFrom::Workspace, false, cx);
             assert!(!view.files.visible);
-            assert!(view.changing.open);
+            assert!(view.changing.open());
             assert!(view.dirty_file(cx));
         });
     }
@@ -1497,7 +1502,7 @@ mod tests {
         emit_file(&view, FileEditorEvent::ForceQuit, &mut cx);
         view.read_with(&cx, |v, _| {
             assert!(!v.files.visible);
-            assert!(!v.changing.open);
+            assert!(!v.changing.open());
             assert!(v.files.editor.is_none());
         });
     }
@@ -1507,7 +1512,7 @@ mod tests {
         let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
-            v.changing.open = false;
+            v.close_changes(cx);
             v.files
                 .editor
                 .as_ref()
@@ -1517,7 +1522,7 @@ mod tests {
         emit_file(&view, FileEditorEvent::Quit, &mut cx);
         view.read_with(&cx, |v, _| {
             assert!(!v.files.visible);
-            assert!(!v.changing.open);
+            assert!(!v.changing.open());
         });
     }
 
@@ -2389,13 +2394,11 @@ mod tests {
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files.visible = false;
-            v.changing.open = true;
-            v.changing.selected = 3;
+            v.open_changes(cx);
             v.resume_file(cx);
-            assert!(!v.changing.open);
+            assert!(!v.changing.open());
             v.finish_file(Discard::Close, true, cx);
-            assert!(!v.changing.open);
-            assert_eq!(v.changing.selected, 3);
+            assert!(!v.changing.open());
         });
     }
 

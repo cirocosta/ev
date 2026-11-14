@@ -246,7 +246,8 @@ impl Root {
         {
             match surface {
                 super::workbench::Surface::Session(key) => self.select(&key, &client, cx),
-                super::workbench::Surface::Terminal { .. } => self.activate_surface(&surface, cx),
+                super::workbench::Surface::Terminal { .. }
+                | super::workbench::Surface::Changes { .. } => self.activate_surface(&surface, cx),
                 super::workbench::Surface::File { .. } => {}
             }
         }

@@ -15,20 +15,27 @@ pub(super) enum Surface {
     File {
         owner: Key,
     },
+    /// what the session changed; saved as `{"changes": key}`, since an
+    /// untagged `owner` alone would read back as a file.
+    Changes {
+        #[serde(rename = "changes")]
+        owner: Key,
+    },
 }
 
 impl Surface {
     pub fn owner(&self) -> &Key {
         match self {
-            Self::Session(key) | Self::File { owner: key } | Self::Terminal { owner: key, .. } => {
-                key
-            }
+            Self::Session(key)
+            | Self::File { owner: key }
+            | Self::Terminal { owner: key, .. }
+            | Self::Changes { owner: key } => key,
         }
     }
     pub fn session(&self) -> Option<&Key> {
         match self {
             Self::Session(key) => Some(key),
-            Self::File { .. } | Self::Terminal { .. } => None,
+            Self::File { .. } | Self::Terminal { .. } | Self::Changes { .. } => None,
         }
     }
 }
@@ -112,6 +119,25 @@ impl Workbench {
             };
             column.tabs.retain(|key| {
                 !key.owner().0.is_empty() && !key.owner().1.is_empty() && seen.insert(key.clone())
+            });
+            if column
+                .active
+                .as_ref()
+                .is_none_or(|key| !column.tabs.contains(key))
+            {
+                column.active = column.tabs.first().cloned();
+            }
+        }
+        // a session's Changes tab closes with its conversation tab.
+        let sessions: std::collections::HashSet<Key> = self
+            .columns
+            .iter()
+            .flat_map(|c| c.tabs.iter().filter_map(Surface::session).cloned())
+            .collect();
+        for column in &mut self.columns {
+            column.tabs.retain(|surface| match surface {
+                Surface::Changes { owner } => sessions.contains(owner),
+                _ => true,
             });
             if column
                 .active
@@ -217,7 +243,9 @@ impl Workbench {
                 let preferred = match (key, focused) {
                     (
                         Surface::Session(_),
-                        Surface::File { owner } | Surface::Terminal { owner, .. },
+                        Surface::File { owner }
+                        | Surface::Terminal { owner, .. }
+                        | Surface::Changes { owner },
                     ) => Surface::Session(owner.clone()),
                     _ => focused.clone(),
                 };
@@ -426,10 +454,23 @@ impl Workbench {
     }
 
     pub fn open_file(&mut self, owner: &Key) {
-        let file = Surface::File {
+        self.open_beside_focus(&Surface::File {
+            owner: owner.clone(),
+        });
+    }
+
+    /// A session's Changes: a tab in the focused column, focused; open
+    /// already, it only takes the focus.
+    pub fn open_changes(&mut self, owner: &Key) -> Surface {
+        let changes = Surface::Changes {
             owner: owner.clone(),
         };
-        if !self.contains(&file) {
+        self.open_beside_focus(&changes);
+        changes
+    }
+
+    fn open_beside_focus(&mut self, file: &Surface) {
+        if !self.contains(file) {
             let destination = if let Some(column) = self
                 .columns
                 .iter()
@@ -440,9 +481,9 @@ impl Workbench {
                 self.add_column();
                 self.columns.last().unwrap().id
             };
-            self.place_in_column(&file, destination);
+            self.place_in_column(file, destination);
         }
-        self.focus(&file);
+        self.focus(file);
     }
 
     /// persist terminal identities; file tabs and drafts remain transient.

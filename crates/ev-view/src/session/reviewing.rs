@@ -893,7 +893,7 @@ mod tests {
                 .collect();
             view.apply(batch, cx);
             view.replayed = true;
-            view.changing.open = true;
+            view.open_changes(cx);
             view
         });
         let spot = Spot {
@@ -923,7 +923,7 @@ mod tests {
         draw_comment(cx);
         assert!(cx.debug_bounds("comment-composer").is_some());
         view.update(cx, |view, cx| {
-            assert!(view.changing.open);
+            assert!(view.changing.open());
             assert_eq!(view.reviewing.composing.as_ref().unwrap().from, Some(12));
             view.add_comment(cx);
             assert_eq!(view.draft_count(), 1);
@@ -935,9 +935,15 @@ mod tests {
         });
         draw_comment(cx);
         cx.update(|window, cx| {
-            view.read_with(cx, |view, _| {
-                assert!(view.changing.open);
-                assert!(view.changing.focus.is_focused(window));
+            view.read_with(cx, |view, cx| {
+                assert!(view.changing.open());
+                assert!(
+                    view.changes_tab()
+                        .unwrap()
+                        .read(cx)
+                        .focus
+                        .is_focused(window)
+                );
             });
         });
     }

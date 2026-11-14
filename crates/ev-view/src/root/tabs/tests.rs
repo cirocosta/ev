@@ -507,7 +507,9 @@ fn dragging_session_and_file_with_same_owner_keeps_surface_identity(cx: &mut Tes
                 drag.0,
                 match &expected {
                     Surface::Session(key) => Surface::File { owner: key.clone() },
-                    Surface::File { owner } | Surface::Terminal { owner, .. } => {
+                    Surface::File { owner }
+                    | Surface::Terminal { owner, .. }
+                    | Surface::Changes { owner } => {
                         Surface::Session(owner.clone())
                     }
                 }

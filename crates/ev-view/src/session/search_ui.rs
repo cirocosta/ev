@@ -168,7 +168,7 @@ impl SessionView {
         }
         if self.file_focused()
             || self.draft.is_some()
-            || self.changing.open
+            || self.changes_in_feed()
             || self.editor.read(cx).draft_snapshot().is_none()
         {
             return false;

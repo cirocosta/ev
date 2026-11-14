@@ -60,12 +60,8 @@ impl SessionView {
         }
         if self.strip.open {
             self.toggle_timeline(cx);
-        } else if self.changing.open {
-            self.changing.open = false;
-            self.changing.forget();
-            self.sync_children(cx);
-            self.relayout_pane();
-            cx.notify();
+        } else if self.changes_in_feed() {
+            self.close_changes(cx);
         } else if self.files.visible && !self.presentation.managed {
             self.files.visible = false;
             cx.notify();

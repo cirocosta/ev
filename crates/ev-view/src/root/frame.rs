@@ -161,17 +161,13 @@ impl Root {
         frame
             // the session view takes it while it holds the focus.
             .on_action(
-                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
+                cx.listener(|root, _: &crate::session::ToggleChanges, _, cx| {
                     if root.settings.visible {
                         return;
                     }
-                    if let Some(super::workbench::Surface::File { owner }) =
-                        root.workbench.focused.clone()
+                    if let Some(owner) = root.workbench.focused.as_ref().map(|s| s.owner().clone())
                     {
-                        root.activate_surface(&super::workbench::Surface::Session(owner), cx);
-                    }
-                    if let Some(session) = &root.session {
-                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
+                        root.open_changes(&owner, cx);
                     }
                 }),
             )

@@ -694,7 +694,7 @@ impl SessionView {
         }
         if self.feed_search.is_some()
             && !self.file_focused()
-            && !self.changing.open
+            && !self.changes_in_feed()
             && self.draft.is_none()
         {
             self.leave_feed_search(cx);

@@ -325,9 +325,16 @@ impl Root {
                 .into_any_element();
         };
         let file = matches!(surface, Surface::File { .. });
+        let changes = matches!(surface, Surface::Changes { .. });
         let focused = self.workbench.focused.as_ref() == Some(surface);
+        if changes && view.read(cx).changes_tab().is_none() {
+            // a restored tab shown before it was ever focused.
+            view.update(cx, |view, cx| {
+                view.open_changes(cx);
+            });
+        }
         view.update(cx, |view, cx| {
-            if !file {
+            if !file && !changes {
                 view.workbench_mode(focused, cx);
             }
         });
@@ -346,10 +353,12 @@ impl Root {
             }))
             .child(if file {
                 view.read(cx).file_surface()
+            } else if let Some(tab) = view.read(cx).changes_tab().filter(|_| changes) {
+                AnyView::from(tab.clone()).into_any_element()
             } else {
                 AnyView::from(view.clone()).into_any_element()
             });
-        if file {
+        if file || changes {
             body.into_any_element()
         } else {
             view.read(cx)
