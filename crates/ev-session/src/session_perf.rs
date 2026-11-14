@@ -4,6 +4,7 @@ use super::*;
 use crate::perf::{self, Mix, Timer};
 use bytes::Bytes;
 use ev_protocol::authority::{Any, DecodedMessages};
+use ev_protocol::model::ToolCall;
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -911,4 +912,89 @@ fn sends(
         size,
         &samples,
     );
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_shell_run() {
+    perf::header("a turn's `shell run` of `true` in a full-access session, to its tool result");
+    let root = perf::scratch("shell");
+    let manager = Manager::open(config(&root)).unwrap();
+    let settings = Settings {
+        provider: "codex".into(),
+        model: "gpt-5.5".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    // a client sends its environment; with no PATH, std forks to find bash.
+    let path = format!("PATH={}", std::env::var("PATH").unwrap_or_default());
+    let session = manager
+        .create(
+            &perf::id(1),
+            root.to_str().unwrap(),
+            vec![path],
+            settings.clone(),
+            None,
+        )
+        .unwrap();
+    open_turn(&session);
+    let tools = session.toolset();
+    let cancel = AtomicBool::new(false);
+    // the model's call is recorded before the run, outside the clock.
+    let call = |command: &str, yield_ms: u64| {
+        let call = ToolCall {
+            id: new_id(),
+            name: "shell".into(),
+            arguments: json!({"action":"run","command":command,"yield_ms":yield_ms}),
+        };
+        let issued = json!({"role":"assistant","tool_calls":[call]});
+        session.record(issued).unwrap();
+        call
+    };
+    let run = |call: &ToolCall| {
+        session
+            .serial_call(&tools, call, &[], &settings, &cancel)
+            .unwrap();
+    };
+    let mut ran = 0;
+    let mut sample = || {
+        let call = call("true", 10_000);
+        let timer = Timer::start();
+        run(&call);
+        let sample = timer.stop();
+        ran += 1;
+        sample
+    };
+    // the first 31 runs evict nothing; later ones each evict an ended shell.
+    let samples = perf::repeat(1, 30, Duration::ZERO, &mut sample);
+    perf::report("shell.run", "true, under 32 retained", 1, 0, &samples);
+    let samples = perf::repeat(2, 30, Duration::from_secs(2), &mut sample);
+    perf::report("shell.run", "true, evicting one", 1, 0, &samples);
+    // every run recorded its start and its exit before its result.
+    let owner = lock(&session.inner);
+    let shells = &owner.state.view.shell_processes;
+    assert_eq!(shells.len(), ran);
+    assert!(shells.values().all(|shell| shell.end.is_some()));
+    drop(owner);
+    // threads while a shell runs, and once it was stopped.
+    let rest = perf::process::memory().1.cast_signed();
+    let call = call("sleep 30", 0);
+    run(&call);
+    let running = perf::process::memory().1.cast_signed() - rest;
+    let id = format!("sh{}", ran + 1);
+    let stop = ToolCall {
+        id: new_id(),
+        name: "shell".into(),
+        arguments: json!({"action":"stop","id":id,"force":true}),
+    };
+    session
+        .record(json!({"role":"assistant","tool_calls":[stop]}))
+        .unwrap();
+    run(&stop);
+    let left = perf::process::memory().1.cast_signed() - rest;
+    println!("   threads: {running} while one shell runs, {left} after it stopped");
+    drop(tools);
+    drop(session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
