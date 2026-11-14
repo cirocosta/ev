@@ -23,10 +23,19 @@ fn identity(dir: &Path, home: &str) -> Identity {
     .expect("identity")
 }
 
+// a test that forks (the crashed-owner child) can hold a copy of another
+// test's lock descriptor for the instant before exec, so a just-released
+// lock is retried for a moment.
 fn owner(identity: &Identity) -> Owner {
-    match Instance::acquire(identity).expect("acquire") {
-        Role::Owner(owner) => owner,
-        Role::Other(_) => panic!("expected to own the instance"),
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match Instance::acquire(identity).expect("acquire") {
+            Role::Owner(owner) => return owner,
+            Role::Other(_) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Role::Other(_) => panic!("expected to own the instance"),
+        }
     }
 }
 
