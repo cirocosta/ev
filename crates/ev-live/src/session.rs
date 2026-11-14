@@ -3,22 +3,21 @@
 //! Contract: a follow is one async task. It takes batches of signals,
 //! folds persisted events into an owned `Transcript` with `fold_owned`
 //! (the fold stays the single authority), applies live frames to
-//! `Streamed`, and publishes a [`SessionSnap`]. Rows are derived once per
-//! publish, from the first entry any batch since the last publish can
-//! have touched, so a burst costs one derivation.
+//! `Streamed`, and publishes a [`SessionSnap`]. The transcript records what
+//! each fold touched (`Transcript::take_touched`); rows are derived once
+//! per publish from those records, so a publish costs what the events
+//! touched and a burst costs one derivation.
 //!
 //! Publication is rate limited: at most once per `publish_interval` while
 //! events arrive, at the leading edge when the stream was quiet, and by a
 //! timer so the newest state is never held back longer than the interval.
 //! A replay publishes once at its end (the `live` frame), or every 50 ms
-//! when it runs longer. Limits: a follow derives rows from the open turn
-//! on, so an event that rewrites an older turn (a late fork note) shows
-//! only after a `Reset`.
+//! when it runs longer.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_protocol::{Entry, Event, Item, Streamed, Transcript};
+use ev_protocol::{Entry, Event, Item, Streamed, Touched, Transcript};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -89,9 +88,12 @@ pub struct Folder {
     seq: u64,
     events: u64,
     title: Option<Arc<str>>,
-    /// The first entry the signals since the last snapshot can have
-    /// touched.
-    pending_from: Option<usize>,
+    /// Signals arrived since the last snapshot.
+    dirty: bool,
+    /// The streamed text changed since the last snapshot.
+    stream_dirty: bool,
+    /// What the fold touched, moved here from the transcript.
+    touched: Vec<Touched>,
     /// A status change a reader should see at once.
     urgent: bool,
 }
@@ -99,9 +101,11 @@ pub struct Folder {
 impl Folder {
     /// A folder of an empty session.
     pub fn new(id: Arc<str>) -> Self {
+        let mut transcript = Transcript::default();
+        transcript.track_changes(true);
         Self {
             id,
-            transcript: Transcript::default(),
+            transcript,
             streamed: Streamed::default(),
             rows: Tree::new(),
             index: EntryIndex::default(),
@@ -109,7 +113,9 @@ impl Folder {
             seq: 0,
             events: 0,
             title: None,
-            pending_from: None,
+            dirty: false,
+            stream_dirty: false,
+            touched: Vec::new(),
             urgent: false,
         }
     }
@@ -121,7 +127,7 @@ impl Folder {
 
     /// Whether signals arrived since the last snapshot.
     pub fn has_pending(&self) -> bool {
-        self.pending_from.is_some()
+        self.dirty
     }
 
     /// Whether the history is still arriving.
@@ -135,59 +141,59 @@ impl Folder {
         self.urgent
     }
 
-    fn touch(&mut self, from: usize) {
-        self.pending_from = Some(self.pending_from.map_or(from, |at| at.min(from)));
-    }
-
     /// Folds a batch of signals. The fold is the only authority on what
     /// an event means; spent events are dropped here, on the caller's
     /// thread, which is never the UI's.
     pub fn apply(&mut self, signals: Vec<Signal>) {
-        // the last entry is the only one a persisted event can reopen.
-        let from = self.transcript.entries.len().saturating_sub(1);
         for signal in signals {
             match signal {
                 Signal::Connected => {
                     self.status = Status::Replaying;
-                    self.touch(self.transcript.entries.len());
+                    self.dirty = true;
                 }
                 Signal::Lost(why) => {
                     self.status = Status::Lost(why);
                     self.urgent = true;
-                    self.touch(self.transcript.entries.len());
+                    self.dirty = true;
                 }
                 Signal::Missing => {
                     self.status = Status::Missing;
                     self.urgent = true;
-                    self.touch(self.transcript.entries.len());
+                    self.dirty = true;
                 }
                 Signal::Reset => self.reset(),
-                Signal::Event(event) => self.event(event, from),
+                Signal::Event(event) => self.event(event),
                 Signal::Unreadable(seq, why) => {
                     self.transcript.unreadable(seq, why.to_string());
                     self.seq = self.seq.max(seq);
-                    self.touch(from);
+                    self.dirty = true;
                 }
                 Signal::KeepAlive => {}
             }
         }
+        // what the fold touched is derived at the next snapshot.
+        self.transcript.take_touched(&mut self.touched);
+        self.index.absorb(&mut self.touched);
     }
 
     fn reset(&mut self) {
-        self.transcript = Transcript::default();
+        self.transcript.clear();
+        self.touched.clear();
         self.streamed = Streamed::default();
+        self.stream_dirty = true;
         self.rows = Tree::new();
-        self.index = EntryIndex::default();
+        self.index.reset();
         self.status = Status::Replaying;
         self.seq = 0;
         self.events = 0;
         self.title = None;
-        self.touch(0);
+        self.dirty = true;
     }
 
-    fn event(&mut self, event: Box<Event>, from: usize) {
+    fn event(&mut self, event: Box<Event>) {
         if self.streamed.apply(&event) {
-            self.touch(self.transcript.entries.len());
+            self.stream_dirty = true;
+            self.dirty = true;
         }
         match event.kind.as_str() {
             ev_protocol::TYPE_LIVE => {
@@ -196,24 +202,19 @@ impl Folder {
                     self.status = Status::Live;
                 }
                 self.urgent = true;
-                self.touch(self.transcript.entries.len());
+                self.dirty = true;
             }
             ev_protocol::TYPE_CLOSE if event.persisted() => {
                 // inside a replay the live frame that ends it publishes.
                 self.urgent |= self.status == Status::Live;
                 self.status = Status::Closed;
             }
-            // these rewrite the setup entry or an earlier turn.
-            ev_protocol::TYPE_WORKSPACE_BASE
-            | ev_protocol::TYPE_WORKSPACE_READY
-            | ev_protocol::TYPE_WORKSPACE_ERROR
-            | ev_protocol::TYPE_FORK_CREATED => self.touch(0),
             _ => {}
         }
         if event.persisted() {
             self.seq = self.seq.max(event.seq);
             self.events += 1;
-            self.touch(from);
+            self.dirty = true;
             drop(self.transcript.fold_owned(event));
         }
     }
@@ -221,14 +222,16 @@ impl Folder {
     /// Derives the rows of what changed and returns a snapshot. `lag` is
     /// how long the oldest event in it waited.
     pub fn snapshot(&mut self, lag: Duration) -> SessionSnap {
-        if let Some(from) = self.pending_from.take() {
+        if self.dirty {
             derive(
                 &self.transcript,
                 &self.streamed,
-                from,
+                self.stream_dirty,
                 &mut self.rows,
                 &mut self.index,
             );
+            self.dirty = false;
+            self.stream_dirty = false;
         }
         self.urgent = false;
         if self.title.is_none() {

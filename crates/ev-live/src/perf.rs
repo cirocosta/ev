@@ -26,6 +26,7 @@ pub const CASES: &[Case] = &[
     Case::new("live.tree.edit_tail", 50, tree_edit_tail),
     Case::new("live.tree.diff", 20, tree_diff),
     Case::new("live.fold.batch", 2000, stream::fold_batch),
+    Case::new("live.publish.open_turn", 20, stream::publish_open_turn),
     Case::new("live.replay.300k", 2_000_000, stream::replay_300k),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),

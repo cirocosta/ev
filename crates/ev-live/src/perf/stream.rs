@@ -44,6 +44,45 @@ fn history(events: u64, id: &str) -> (Folder, Journal) {
     (folder, journal)
 }
 
+/// A publish of a long open turn: one more event folds into a turn that
+/// already holds 20,000 tool rounds, and the snapshot goes out. The cost
+/// must follow what the event touched, not the turn's length.
+pub(super) fn publish_open_turn(run: &mut Run) {
+    let id = "open";
+    let mut journal = Journal::new(13, id, "/work").shaped(20_000, 2);
+    let mut folder = Folder::new(id.into());
+    folder.apply(vec![Signal::Connected]);
+    let mut batch = Vec::with_capacity(1100);
+    // 4 events open the turn, each round is 2: stay inside the turn.
+    while journal.seq() < 39_000 {
+        journal.step(&mut batch, false);
+        if batch.len() >= 1024 {
+            folder.apply(std::mem::take(&mut batch));
+        }
+    }
+    folder.apply(batch);
+    let snap = folder.snapshot(Duration::ZERO);
+    assert!(
+        snap.running && snap.rows.len() > 19_000,
+        "the turn is open and long"
+    );
+    drop(snap);
+    let events: Vec<Vec<Signal>> = (0..300)
+        .map(|_| {
+            let mut one = Vec::with_capacity(2);
+            journal.step(&mut one, false);
+            one
+        })
+        .collect();
+    for one in events {
+        let snapshot = run.sample(|| {
+            folder.apply(one);
+            folder.snapshot(Duration::ZERO)
+        });
+        drop(snapshot);
+    }
+}
+
 /// Fold and derive one batch of 256 events into a session that holds
 /// 100,000, with the snapshot that publishes it.
 pub(super) fn fold_batch(run: &mut Run) {

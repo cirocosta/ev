@@ -17,6 +17,7 @@ use rustc_hash::FxHasher;
 
 mod derive;
 
+pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive};
 
 /// A row's identity, stable while the row lives.
