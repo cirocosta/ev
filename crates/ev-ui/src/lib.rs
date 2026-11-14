@@ -5,16 +5,25 @@
 //! # Contract
 //!
 //! The chrome of a window is declared again every frame into a flat node
-//! array in per-frame memory (`ui`), laid out in three passes (`layout`),
+//! table in per-frame memory (`ui`), laid out in a few passes (`layout`),
 //! painted into retained chunks that rebuild only when their hash changes
 //! (`paint`), and committed as the geometry table that the next frame's
 //! input is resolved against (`interact`, `geometry`). A [`Driver`] joins a
 //! host window, a renderer and an [`App`]. The `paint` and `layout`
 //! modules state exactly what invalidates what and how sizes resolve.
 //!
-//! Limits: one window per driver; left-to-right text; the node array is
-//! meant for chrome (hundreds of nodes), not for lists that grow without
-//! bound, which are surfaces.
+//! Work that did not change is not done again: a frame whose declaration
+//! equals the previous one reuses its layout and paint hashes, text
+//! shapes only when its string or font changes, and [`Ui::cached`] copies
+//! a whole subtree from the frame on screen while its key holds.
+//!
+//! Input reaches the application in order: [`Ui::events`] lists the
+//! frame's events with a consumed flag, widgets consume what they use, and
+//! [`App::event`] gets the rest after the frame.
+//!
+//! Limits: one window per driver; left-to-right text; the node table is
+//! meant for chrome (hundreds of nodes, thousands when cached), not for
+//! lists that grow without bound, which are surfaces.
 
 mod core;
 mod driver;

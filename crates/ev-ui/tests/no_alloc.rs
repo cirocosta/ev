@@ -292,3 +292,40 @@ fn a_resize_shapes_nothing() {
     rig.frame();
     assert_eq!(rig.stats().texts_shaped, 0);
 }
+
+#[test]
+fn a_frame_that_copies_cached_subtrees_allocates_nothing() {
+    let rev = Rc::new(std::cell::Cell::new(0u64));
+    let key = rev.clone();
+    let mut rig = Rig::new(800.0, 600.0, 2.0, move |ui: &mut Ui| {
+        ui.cached(Id::new("panel"), key.get(), |ui| {
+            ui.scroll(
+                Id::new("list"),
+                &Style::column().size(Sizing::Fixed(200.0), Sizing::GROW),
+                |ui| {
+                    for i in 0..30u64 {
+                        let row = Style::row()
+                            .size(Sizing::GROW, Sizing::Fixed(24.0))
+                            .fill(Paint::indexed(1));
+                        ui.clickable(
+                            Id::new("row").with(i),
+                            Role::ListItem,
+                            "row",
+                            &row,
+                            |ui, _| {
+                                ui.label(Id::new("t"), "some row text", &style(12.0), false);
+                            },
+                        );
+                    }
+                },
+            );
+        });
+    });
+    for _ in 0..5 {
+        steady_frame(&mut rig);
+    }
+    for n in 0..30 {
+        assert_eq!(steady_frame(&mut rig), 0, "frame {n}");
+        assert!(rig.stats().nodes_cached > 60);
+    }
+}
