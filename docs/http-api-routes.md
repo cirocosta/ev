@@ -79,7 +79,7 @@ caller leaves before the handler returns is not counted.
 | --- | --- | --- | --- |
 | `journal_sync` | histogram | ns | The duration of each journal sync. |
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
-| `requests` | histogram | ns | Time to answer each HTTP request, by route: from the server receiving the request head to the response head being ready to write. |
+| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: from the server receiving the request head to the response head being ready to write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
 | `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
