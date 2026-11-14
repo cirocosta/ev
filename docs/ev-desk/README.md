@@ -167,8 +167,9 @@ A **frame** is an index list and a slot table. For each chunk in view
 the UI thread appends its instance range and a slot. The order is: all
 `back` ranges, the transient `mid` instances (selection, hover), all
 `fore` ranges, the transient `over` instances (carets, focus rings).
-The renderer draws the whole window in one instanced draw call per atlas
-page. Nothing is sorted or flattened, and when the same rows stay in
+The renderer draws the whole window in one instanced draw call per layer
+(and per arena block the layer spans); every atlas page is bound at once,
+so paint order stays exact. Nothing is sorted or flattened, and when the same rows stay in
 view, a scroll step writes only the slot table. The scroll offset is
 latched into the slot table just before the frame is committed.
 
@@ -176,7 +177,8 @@ latched into the slot table just before the frame is committed.
 not depend on width and is cached with the row, and line breaking for a
 width. A resize therefore only breaks lines again. Glyphs rasterize into
 a shared CPU atlas on the thread that needs them; the renderer uploads
-changed regions at the start of a frame, and the UI thread never waits
+changed regions when it renders a frame, after the frame's chunks are
+chosen and before the draw, and the UI thread never waits
 on an atlas lock. A headless text backend with fixed metrics makes
 layout deterministic in tests.
 
