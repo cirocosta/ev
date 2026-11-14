@@ -33,6 +33,17 @@ pub(crate) fn refusal(cancel: &AtomicBool) -> &'static str {
     }
 }
 
+/// What a request offers the model, which decides the prompt it carries.
+#[derive(Clone, Copy)]
+enum Offer<'a> {
+    /// ev's tools.
+    Tools(&'a ev_tools::ToolSet),
+    /// No tool, as a diagram repair: the native prompt, naming none.
+    Nothing,
+    /// Claude Code's own tools, under its own system prompt.
+    Hosted,
+}
+
 /// Why a Claude session refuses a compaction request.
 const CLAUDE_COMPACTS: &str =
     "Claude manages its own context, so this session cannot compact on request";
@@ -448,12 +459,19 @@ impl Session {
             None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
         })
     }
+    /// The request a provider call with `tools` sends; the turn loop builds
+    /// its own, with the record count beside it.
+    #[cfg(test)]
     pub(crate) fn request(
         self: &Arc<Self>,
         settings: &Settings,
         tools: &ev_tools::ToolSet,
     ) -> Request {
-        self.request_for(settings, Some(tools), None)
+        self.request_for(settings, Offer::Tools(tools), None)
+    }
+    /// The request of a call that offers no tool.
+    pub(crate) fn request_without_tools(self: &Arc<Self>, settings: &Settings) -> Request {
+        self.request_for(settings, Offer::Nothing, None)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
@@ -464,15 +482,15 @@ impl Session {
         tools: &ev_tools::ToolSet,
         decoded: &mut DecodedMessages,
     ) -> Request {
-        self.request_for(settings, Some(tools), Some(decoded))
+        self.request_for(settings, Offer::Tools(tools), Some(decoded))
     }
     fn request_for(
         self: &Arc<Self>,
         settings: &Settings,
-        tools: Option<&ev_tools::ToolSet>,
+        offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> Request {
-        self.request_snapshot(settings, tools, decoded).0
+        self.request_snapshot(settings, offer, decoded).0
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
@@ -501,7 +519,7 @@ impl Session {
     fn request_snapshot(
         self: &Arc<Self>,
         settings: &Settings,
-        tools: Option<&ev_tools::ToolSet>,
+        offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, usize) {
         let (session, conversation, record_end, notice) = {
@@ -524,12 +542,13 @@ impl Session {
             None => conversation.decode(),
         };
         // the prompt names only the tools this request offers.
-        let (mut instructions, specs) = match tools {
-            Some(tools) => {
+        let (mut instructions, specs) = match offer {
+            Offer::Tools(tools) => {
                 let specs = self.tool_specs(&session, tools);
                 (crate::prompts::compose(&session, &specs), specs)
             }
-            None => (crate::prompts::compose_claude(&session), Vec::new()),
+            Offer::Nothing => (crate::prompts::compose(&session, &[]), Vec::new()),
+            Offer::Hosted => (crate::prompts::compose_claude(&session), Vec::new()),
         };
         if let Some(notice) = notice {
             instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
@@ -664,7 +683,7 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let (mut request, mut record_end) =
-                self.request_snapshot(settings, Some(&tools), Some(&mut decoded));
+                self.request_snapshot(settings, Offer::Tools(&tools), Some(&mut decoded));
             if threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
@@ -682,7 +701,7 @@ impl Session {
                     return (usage, Some(error.to_string()));
                 }
                 (request, record_end) =
-                    self.request_snapshot(settings, Some(&tools), Some(&mut decoded));
+                    self.request_snapshot(settings, Offer::Tools(&tools), Some(&mut decoded));
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
@@ -788,7 +807,6 @@ impl Session {
             match self.repair_diagrams(
                 provider.as_ref(),
                 settings,
-                &tools,
                 message_seq,
                 &message.text,
                 cancel,
@@ -814,7 +832,7 @@ impl Session {
         let mut usage = Usage::default();
         // no request follows, so skill, plan, and memory context is added
         // only after the compaction, which would otherwise fold it away.
-        let (request, record_end) = self.request_snapshot(settings, Some(tools), None);
+        let (request, record_end) = self.request_snapshot(settings, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
                 usage,

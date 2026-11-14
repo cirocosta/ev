@@ -72,9 +72,10 @@ leaves out a section when the tool it instructs about is absent. Inside
 `native.md`, `{{if tool ...}}` and `{{end}}` guard the text about single
 tools: a sentence, a list item, or a paragraph. A guard that names
 several tools needs all of them. A session in a pod has no `browser` or
-`computer` tool, so its prompt lacks that advice. One request is an
-exception: a [diagram](diagrams.md) repair sends the turn's prompt but
-offers no tool.
+`computer` tool, so its prompt lacks that advice. A
+[diagram](diagrams.md) repair offers no tool, so its prompt has none of
+that text: no code mode, questions, subagents, or memory section, and no
+guarded text of `native.md`.
 
 A connection that uses the `claude` adapter runs Claude Code, which has
 a system prompt and tools of its own. For such a session ev sends a
