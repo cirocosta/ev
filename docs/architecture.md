@@ -125,7 +125,15 @@ every question a snapshot would. The server loads a session by reading
 its journal through the fold, unloads it after 10 minutes without use
 (`UNLOAD_AFTER` in [unload.rs](../crates/ev-session/src/unload.rs)), and
 loads it again on the next request. The session listing keeps summaries of
-unloaded journals; they are a cache derived from the files.
+unloaded journals; they are a cache derived from the files. It also keeps
+the ids of the journals in the sessions directory while the directory's
+modification time stands. That time comes from a coarse clock, so the
+server notes each journal it creates, forks, or deletes in the kept ids,
+and reads the directory again while such a change is in flight. A
+session's journal is listed once its creation returns. A journal another
+process adds or removes shows within two seconds, and `GET /v1/sessions`
+may answer from its own cache for up to a minute (`MAX_AGE` in
+[listing.rs](../crates/ev-server/src/listing.rs)).
 
 ### Event types
 

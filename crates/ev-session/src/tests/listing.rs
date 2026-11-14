@@ -220,7 +220,7 @@ fn journal_ids_are_kept_while_the_directory_stands() {
     };
     let aged = |manager: &Manager, by: Duration| {
         let mut kept = lock(&manager.ids);
-        let kept = kept.as_mut().unwrap();
+        let kept = kept.kept.as_mut().unwrap();
         kept.read = Instant::now().checked_sub(by).unwrap();
         kept.settled
     };
@@ -264,7 +264,7 @@ fn journal_ids_are_kept_while_the_directory_stands() {
         )
         .unwrap();
     let created = text(&created.info(), "id").to_owned();
-    let read = lock(&manager.ids).as_ref().unwrap().read;
+    let read = lock(&manager.ids).kept.as_ref().unwrap().read;
     let mut all = vec![id, other, created.clone()];
     all.sort();
     assert_eq!(*manager.journal_ids().unwrap(), all);
@@ -274,7 +274,7 @@ fn journal_ids_are_kept_while_the_directory_stands() {
     assert_eq!(*manager.journal_ids().unwrap(), all);
     {
         let kept = lock(&manager.ids);
-        let kept = kept.as_ref().unwrap();
+        let kept = kept.kept.as_ref().unwrap();
         assert_eq!(kept.read, read, "the directory was read again");
         assert!(!kept.settled);
     }
@@ -297,7 +297,7 @@ fn journal_ids_show_a_change_made_within_their_tick() {
         let (manager, directory, noted) = (manager.clone(), directory.clone(), noted.clone());
         move |changed: &str| {
             // the change lands in the tick of the kept read.
-            let modified = lock(&manager.ids).as_ref().map(|kept| kept.modified);
+            let modified = lock(&manager.ids).kept.as_ref().map(|kept| kept.modified);
             if let Some(modified) = modified {
                 fs::File::open(&directory)
                     .unwrap()
@@ -321,7 +321,24 @@ fn journal_ids_show_a_change_made_within_their_tick() {
         )
         .unwrap();
     let created = text(&created.info(), "id").to_owned();
-    let fork = manager.fork(&id, &new_id(), 1).unwrap();
+    let message = {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"turn"})),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","text":"answer"}),
+            ),
+            ("turn.end", "turn_end", json!({"id":"turn","status":"done"})),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+        owner.state.last_seq - 1
+    };
+    let fork = manager.fork(&id, &new_id(), message).unwrap();
     let fork = text(&fork.info(), "id").to_owned();
     manager.archive(&created, "client", false, false).unwrap();
     manager.delete(&created).unwrap();
@@ -356,7 +373,7 @@ fn a_listing_during_a_create_lists_its_journal() {
     BEFORE_NOTE.set(Some(Box::new({
         let (manager, directory) = (manager.clone(), directory.clone());
         move |changed: &str| {
-            let modified = lock(&manager.ids).as_ref().map(|kept| kept.modified);
+            let modified = lock(&manager.ids).kept.as_ref().map(|kept| kept.modified);
             if let Some(modified) = modified {
                 fs::File::open(&directory)
                     .unwrap()
