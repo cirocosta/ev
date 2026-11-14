@@ -9,15 +9,22 @@ description = "ev's desktop viewer"
 doctest = false
 
 [features]
-# the window crates join this list when the window exists.
-perf = ["dep:ev-gauge", "ev-live/perf"]
+# the other crates' cases join this list; `ev-desk perf` runs them all.
+perf = ["ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 
 [dependencies]
 chrono.workspace = true
 ev-client.workspace = true
-ev-gauge = { workspace = true, optional = true }
+ev-draw.workspace = true
+# the counting allocator reports allocations per frame in `showcase --auto`
+# and in the perf cases.
+ev-gauge.workspace = true
+ev-host.workspace = true
 ev-live.workspace = true
 ev-protocol.workspace = true
+ev-ui.workspace = true
+png = "0.18"
+rustc-hash = "2.1"
 serde.workspace = true
 serde_json.workspace = true
 

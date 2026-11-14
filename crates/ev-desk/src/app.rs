@@ -1,183 +1,716 @@
-//! What `main` does: parse the command line, read the environment once,
-//! install the panic log, and run the command.
+//! The window's application: its state, the top-level frame, and what
+//! the user's actions do. `page` declares the nodes, `sidebar` and `feed`
+//! own the two surfaces, `wiring` owns the data plane's handle.
 //!
-//! Exit statuses: 0 done (or the request was handed to the running
-//! viewer), 1 the command failed (the message is on stderr), 2 a bad
-//! command line or a command this build cannot run, 70 after a panic on
-//! the UI thread (see [`crate::log`]).
+//! The frame, in order: take the sample of the frame before (when
+//! measuring), let the script steer, handle mail (second launches),
+//! bring the shown snapshots up to date (the directory, the active tab,
+//! the commands' outcomes: a generation compare each, a diff when it
+//! moved), then declare. Nothing in a frame walks sessions or rows: the
+//! counts come from the snapshots' fields, and the surfaces are told only
+//! what changed.
 //!
-//! Window commands acquire the instance first (see [`crate::instance`]):
-//! a second launch hands its request to the running viewer and exits 0.
-//! The window itself does not exist yet: [`run_window`] is the one place
-//! the application replaces.
+//! Idle (rule 5): [`App::wake`] answers whether a slot the window shows
+//! changed in a way the window shows; a publish to a slot that is not on
+//! screen wakes nothing, and a directory change while the sidebar is
+//! hidden wakes the UI only when the totals or a machine's state moved.
 
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
-use crate::cli::{self, Command, DUMP_USAGE, Launch, Source};
-use crate::instance::{Identity, Instance, Owner, Role};
-use crate::paths::{Env, Paths};
-use crate::sessions::{self, LocalDirectory};
-use crate::{dump, log};
+use ev_host::{Command, Event, Time};
+use ev_live::{Command as Cmd, Config, DirectorySnap, Firehose, Hub, Requests, SessionKey, Source};
+use ev_ui::surface::Anchor;
+use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
-/// The baseline of the perf cases, relative to the repository root.
-pub const DEFAULT_BASELINE: &str = "perf/desk-baseline.json";
+use crate::chrome::titlebar::{TabAction, tab_width, title_room};
+use crate::cli::Launch;
+use crate::feed::FeedTab;
+use crate::instance::Owner;
+use crate::keys::{Action, Keys};
+use crate::meter::{Meter, Script, Sink};
+use crate::ops::Pending;
+use crate::persist::{Persist, Restored};
+use crate::sidebar::{Sidebar, row_id};
+use crate::tabs::Tabs;
+use crate::theme::{Palettes, Styles, make_theme, size};
+use crate::wiring::{Inbox, Mail, Wiring};
 
-/// Runs the viewer with the arguments after the program name and returns
-/// the exit status.
-pub fn run(args: &[String]) -> u8 {
-    let command = match cli::parse(args) {
-        Ok(command) => command,
-        Err(error) => {
-            eprintln!("{error}");
-            return 2;
-        }
-    };
-    if command == Command::DumpHelp {
-        write_out(&format!("{DUMP_USAGE}\n"));
-        return 0;
-    }
-    let env = match Env::from_process() {
-        Ok(env) => env,
-        Err(error) => return fail(&error),
-    };
-    let paths = env.paths();
-    // before any work, so that every later panic leaves a record.
-    log::install(paths.panic_log());
-    match command {
-        Command::Window(launch) => window(&env, &paths, launch),
-        Command::Sessions => sessions_command(&paths),
-        Command::Dump { source, full } => dump_command(&paths, &source, full),
-        Command::Perf(rest) => perf(&rest),
-        Command::DumpHelp => 0,
-        Command::Showcase | Command::SoundTest | Command::DictationPreview => {
-            not_built("this window")
-        }
-    }
+/// The clock ages are measured by, in milliseconds since the epoch.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// How often the ages in the sidebar are looked at.
+const RETIME_EVERY: Duration = Duration::from_secs(30);
+
+/// The system clock.
+pub fn system_clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+    })
 }
 
-fn fail(error: &dyn std::fmt::Display) -> u8 {
-    eprintln!("ev-desk: {error}");
-    1
+/// How the window starts.
+pub struct Setup {
+    /// Where sessions and the directory come from.
+    pub source: Arc<dyn Source>,
+    /// How the hub runs.
+    pub config: Config,
+    /// The key bindings.
+    pub keys: Keys,
+    /// The records, when this run keeps any.
+    pub persist: Option<Persist>,
+    /// What the records said.
+    pub restored: Restored,
+    /// The instance this window owns, whose second launches it handles.
+    pub owner: Option<Owner>,
+    /// `EV_VIEW_THEME`: light or dark whatever the system says.
+    pub forced_dark: Option<bool>,
+    /// Show the frame counters in the status bar.
+    pub trace: bool,
+    /// The clock of ages.
+    pub clock: Clock,
+    /// The synthetic source, when the source is one.
+    pub firehose: Option<Arc<Firehose>>,
+    /// What the command line asked for.
+    pub launch: Launch,
+    /// Sessions to open at start, besides the restored tabs.
+    pub open: Vec<SessionKey>,
+    /// End the process on a quit that the host cannot take (see
+    /// `Desk::command`).
+    pub exit_on_quit: bool,
 }
 
-fn not_built(what: &str) -> u8 {
-    eprintln!("ev-desk: the window is not built yet ({what})");
-    2
-}
-
-/// Writes to stdout and ignores a closed pipe, as `| head` closes it.
-fn write_out(text: &str) {
-    let _ = std::io::stdout().lock().write_all(text.as_bytes());
-}
-
-fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
-    let identity = match Identity::from_env(env) {
-        Ok(identity) => identity,
-        Err(error) => return fail(&format!("{}: {error}", paths.state.display())),
-    };
-    match Instance::acquire(&identity) {
-        Err(error) => fail(&error),
-        Ok(Role::Other(other)) => match other.send(launch.into()) {
-            Ok(()) => 0,
-            Err(error) => fail(&error),
-        },
-        Ok(Role::Owner(owner)) => run_window(owner, env, launch),
-    }
-}
-
-/// Opens the window and runs it until the user quits. The next task
-/// replaces this body: forward `owner.forward(..)` requests to the UI
-/// thread, open the window on `launch`, and return the exit status.
-/// Dropping `owner` removes the instance's socket and releases its lock.
-fn run_window(owner: Owner, _env: &Env, _launch: Launch) -> u8 {
-    drop(owner);
-    not_built("the window")
-}
-
-fn sessions_command(paths: &Paths) -> u8 {
-    let directory = LocalDirectory::new(paths.socket.clone());
-    match sessions::render(&directory, &sessions::local_time) {
-        Ok(text) => {
-            write_out(&text);
-            0
-        }
-        Err(error) => fail(&error),
-    }
-}
-
-fn dump_command(paths: &Paths, source: &Source, full: bool) -> u8 {
-    let result = match source {
-        Source::File(path) => dump::file(std::path::Path::new(path), full),
-        Source::Live(session) => {
-            let directory = LocalDirectory::new(paths.socket.clone());
-            dump::live(&directory, session, full)
-        }
-    };
-    match result {
-        Ok(text) => {
-            write_out(&text);
-            0
-        }
-        Err(error) => fail(&error),
-    }
-}
-
-/// Takes `--baseline=PATH` out of the perf arguments; the rest go to the
-/// harness as they are. The last `--baseline` wins.
-pub fn split_baseline(args: &[String]) -> (PathBuf, Vec<String>) {
-    let mut baseline = PathBuf::from(DEFAULT_BASELINE);
-    let mut rest = Vec::with_capacity(args.len());
-    for arg in args {
-        match arg.strip_prefix("--baseline=") {
-            Some(path) => baseline = PathBuf::from(path),
-            None => rest.push(arg.clone()),
+impl Setup {
+    /// Defaults over `source`: no records, no instance, system clock.
+    pub fn new(source: Arc<dyn Source>) -> Self {
+        Self {
+            source,
+            config: Config::default(),
+            keys: Keys::defaults(),
+            persist: None,
+            restored: Restored::empty(),
+            owner: None,
+            forced_dark: None,
+            trace: false,
+            clock: system_clock(),
+            firehose: None,
+            launch: Launch::Activate,
+            open: Vec::new(),
+            exit_on_quit: false,
         }
     }
-    (baseline, rest)
 }
 
-#[cfg(feature = "perf")]
-fn perf(args: &[String]) -> u8 {
-    let (baseline, rest) = split_baseline(args);
-    // the other crates' cases join this list as they are written.
-    ev_gauge::main(ev_live::perf::CASES, &baseline, &rest)
+/// The text of the window that depends on counts, formatted when they
+/// change and not before.
+#[derive(Default)]
+pub(crate) struct Texts {
+    pub sidebar_counts: String,
+    pub status_total: String,
+    counts: (u32, u32, u32),
 }
 
-#[cfg(not(feature = "perf"))]
-fn perf(_: &[String]) -> u8 {
-    eprintln!("ev-desk: no perf cases are registered: build with --features perf");
-    2
+impl Texts {
+    fn update(&mut self, snap: &DirectorySnap) {
+        use crate::chrome::thousands;
+        let counts = (snap.running, snap.waiting, snap.total);
+        if counts == self.counts && !self.status_total.is_empty() {
+            return;
+        }
+        self.counts = counts;
+        let mut n = String::new();
+        self.sidebar_counts.clear();
+        thousands(u64::from(snap.running), &mut n);
+        self.sidebar_counts.push_str(&n);
+        self.sidebar_counts.push_str(" running   ");
+        thousands(u64::from(snap.waiting), &mut n);
+        self.sidebar_counts.push_str(&n);
+        self.sidebar_counts.push_str(" waiting   ");
+        thousands(u64::from(snap.total), &mut n);
+        self.sidebar_counts.push_str(&n);
+        self.sidebar_counts.push_str(" total");
+        self.status_total.clear();
+        self.status_total.push_str(&n);
+        self.status_total.push_str(if snap.total == 1 {
+            " session"
+        } else {
+            " sessions"
+        });
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The window.
+// independent switches of the window, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+pub struct Desk {
+    pub(crate) cx: Context,
+    pub(crate) wiring: Wiring,
+    pub(crate) config: Config,
+    pub(crate) inbox: Arc<Inbox>,
+    pub(crate) tabs: Tabs<FeedTab>,
+    pub(crate) sidebar: Sidebar,
+    pub(crate) sidebar_open: bool,
+    pub(crate) sidebar_width: f32,
+    pub(crate) settings_open: bool,
+    pub(crate) styles: Styles,
+    pub(crate) palettes: Palettes,
+    pub(crate) dark: bool,
+    pub(crate) forced: Option<bool>,
+    pub(crate) switch_to: Option<bool>,
+    pub(crate) keys: Keys,
+    pub(crate) menus_set: bool,
+    pub(crate) persist: Option<Persist>,
+    pub(crate) restored: Restored,
+    pub(crate) owner: Option<Owner>,
+    pub(crate) requests: Arc<Requests>,
+    pub(crate) requests_seen: u64,
+    pub(crate) requests_checked: u64,
+    pub(crate) dir_checked: u64,
+    pub(crate) header: crate::chrome::header::Header,
+    pub(crate) header_for: Option<(u64, u64)>,
+    pub(crate) texts: Texts,
+    pub(crate) actions: Vec<TabAction>,
+    pub(crate) tabs_dirty: bool,
+    pub(crate) pending: Vec<Pending>,
+    pub(crate) scanning: bool,
+    pub(crate) scan_gen: u64,
+    pub(crate) scan_after: Time,
+    pub(crate) clock: Clock,
+    pub(crate) retime_at: Option<Time>,
+    pub(crate) showcase: Option<Arc<Firehose>>,
+    pub(crate) meter: Meter,
+    pub(crate) measuring: bool,
+    pub(crate) script: Option<Box<dyn Script>>,
+    pub(crate) sink: Option<Sink>,
+    pub(crate) exit_on_quit: bool,
+    pub(crate) quit_requested: bool,
+    pub(crate) activations: u32,
+    /// A click changed state after the tree was declared: one more frame.
+    pub(crate) again: bool,
+}
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
+/// The directory snapshots show the same totals and machines.
+fn same_status(a: &DirectorySnap, b: &DirectorySnap) -> bool {
+    a.total == b.total
+        && (Arc::ptr_eq(&a.machines, &b.machines)
+            || (a.machines.len() == b.machines.len()
+                && a.machines
+                    .iter()
+                    .zip(b.machines.iter())
+                    .all(|(x, y)| x.name == y.name && x.status == y.status)))
+}
+
+impl Desk {
+    /// The window, with the data plane started, the records applied, and
+    /// the command line handled.
+    pub fn new(cx: &Context, setup: Setup) -> Desk {
+        let Setup {
+            source,
+            config,
+            keys,
+            persist,
+            restored,
+            mut owner,
+            forced_dark,
+            trace,
+            clock,
+            firehose,
+            launch,
+            open,
+            exit_on_quit,
+        } = setup;
+        let styles = Styles::new(&*cx.shaper);
+        let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
+        let wiring = Wiring::new(source, cx.waker.clone(), config.clone());
+        let inbox = Arc::new(Inbox::default());
+        if let Some(owner) = owner.as_mut() {
+            let (inbox, waker) = (Arc::clone(&inbox), cx.waker.clone());
+            // second launches arrive on the listener's thread; they are
+            // handled on this one, from the inbox
+            let _ = owner.forward(move |request| inbox.push(Mail::Request(request), &waker));
+        }
+        let mut desk = Desk {
+            cx: cx.clone(),
+            wiring,
+            config,
+            inbox,
+            tabs: Tabs::default(),
+            sidebar: Sidebar::new(cx, styles, clock()),
+            sidebar_open: restored.sidebar_open,
+            sidebar_width: restored.sidebar_width,
+            settings_open: false,
+            styles,
+            palettes: Palettes::default(),
+            dark,
+            forced: forced_dark,
+            switch_to: None,
+            keys,
+            menus_set: false,
+            persist,
+            restored,
+            owner,
+            requests: Arc::new(Requests::default()),
+            requests_seen: 0,
+            requests_checked: 0,
+            dir_checked: 0,
+            header: crate::chrome::header::Header::default(),
+            header_for: None,
+            texts: Texts::default(),
+            actions: Vec::with_capacity(4),
+            tabs_dirty: false,
+            pending: Vec::new(),
+            scanning: false,
+            scan_gen: u64::MAX,
+            scan_after: Time::default(),
+            clock,
+            retime_at: None,
+            showcase: firehose,
+            meter: Meter::new(trace),
+            measuring: trace,
+            script: None,
+            sink: None,
+            exit_on_quit,
+            quit_requested: false,
+            activations: 0,
+            again: false,
+        };
+        desk.start(launch, &open);
+        desk
     }
 
-    #[test]
-    fn the_baseline_defaults_to_the_repository_file() {
-        let (path, rest) = split_baseline(&args(&["live.", "--rounds=2"]));
-        assert_eq!(path, PathBuf::from("perf/desk-baseline.json"));
-        assert_eq!(rest, args(&["live.", "--rounds=2"]));
+    /// Restores the tabs, opens what the command line named.
+    fn start(&mut self, launch: Launch, open: &[SessionKey]) {
+        let tabs = self.restored.tabs.clone();
+        for key in tabs.iter().chain(open) {
+            self.open_tab(key);
+        }
+        // opening activates each tab: put the remembered one back, and
+        // with nothing remembered show the first
+        let active = self.restored.active.filter(|&at| at < self.tabs.len());
+        if let Some(at) = active.or((!open.is_empty()).then_some(0)) {
+            self.tabs.activate(at);
+        }
+        match launch {
+            Launch::Activate => {}
+            Launch::Settings => self.settings_open = true,
+            Launch::Cluster(id) => self.want(&id, false),
+            Launch::Local(id) => self.want(&id, true),
+        }
+        self.tabs_changed();
     }
 
-    #[test]
-    fn a_baseline_argument_is_taken_out() {
-        let (path, rest) =
-            split_baseline(&args(&["--baseline=/tmp/b.json", "x", "--write-baseline"]));
-        assert_eq!(path, PathBuf::from("/tmp/b.json"));
-        assert_eq!(rest, args(&["x", "--write-baseline"]));
-        let (path, _) = split_baseline(&args(&["--baseline=a", "--baseline=b"]));
-        assert_eq!(path, PathBuf::from("b"));
+    /// The theme for the first frame.
+    pub fn theme(&self) -> Theme {
+        make_theme(&*self.cx.shaper, self.dark)
     }
 
-    #[test]
-    fn a_bad_command_line_is_status_2() {
-        assert_eq!(run(&args(&["bogus"])), 2);
-        assert_eq!(run(&args(&["dump"])), 2);
+    /// Installs a script that steers the window.
+    pub fn set_script(&mut self, script: Box<dyn Script>) {
+        self.script = Some(script);
+        self.measuring = true;
+    }
+
+    /// Sets where captured frames go.
+    pub fn set_sink(&mut self, sink: Sink) {
+        self.sink = Some(sink);
+    }
+
+    /// Switches the palette, and nothing else, in the frame being built.
+    pub fn set_dark(&mut self, ui: &mut Ui, dark: bool) {
+        self.dark = dark;
+        ui.set_palette(self.palettes.get(dark).clone());
+    }
+
+    /// Whether the dark palette is in use.
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+
+    /// The tabs.
+    pub fn tabs(&self) -> &Tabs<FeedTab> {
+        &self.tabs
+    }
+
+    /// The sidebar.
+    pub fn sidebar(&mut self) -> &mut Sidebar {
+        &mut self.sidebar
+    }
+
+    /// The active tab's feed.
+    pub fn feed(&mut self) -> Option<&mut FeedTab> {
+        self.tabs.active_tab_mut().map(|tab| &mut tab.data)
+    }
+
+    /// The mail of second launches.
+    pub fn inbox(&self) -> &Arc<Inbox> {
+        &self.inbox
+    }
+
+    /// The data plane's hub.
+    pub fn hub(&self) -> &Hub {
+        self.wiring.hub()
+    }
+
+    /// The synthetic source, in the showcase.
+    pub fn firehose(&self) -> Option<&Arc<Firehose>> {
+        self.showcase.as_ref()
+    }
+
+    /// Whether the sidebar shows.
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    /// Whether the Settings page replaces the feed.
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    /// Shows or hides the sidebar.
+    pub fn set_sidebar_open(&mut self, open: bool) {
+        if self.sidebar_open != open {
+            self.toggle_sidebar();
+        }
+    }
+
+    /// Shows or hides the Settings page.
+    pub fn set_settings_open(&mut self, open: bool) {
+        self.settings_open = open;
+    }
+
+    /// The sidebar's width.
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    /// Whether the window asked to quit (headless runs record it).
+    pub fn quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
+    /// How many times a second launch asked to bring the window forward.
+    pub fn activations(&self) -> u32 {
+        self.activations
+    }
+
+    /// The session of the active tab.
+    pub fn active_key(&self) -> Option<&SessionKey> {
+        self.tabs.active_tab().map(|tab| &tab.key)
+    }
+
+    /// The commands' outcomes as the window shows them.
+    pub fn requests(&self) -> &Arc<Requests> {
+        &self.requests
+    }
+
+    /// The text of the sidebar's counts, for tests.
+    pub fn sidebar_counts(&self) -> &str {
+        &self.texts.sidebar_counts
+    }
+
+    /// Ends the data plane of the showcase and starts another over
+    /// `source`: the tabs are released and `open` are opened. The scripted
+    /// run uses it to measure each load on its own.
+    pub fn restart(
+        &mut self,
+        source: Arc<dyn Source>,
+        firehose: Arc<Firehose>,
+        open: &[SessionKey],
+    ) {
+        while !self.tabs.is_empty() {
+            if let Some(tab) = self.tabs.close(0) {
+                tab.data.release(self.wiring.hub());
+            }
+        }
+        self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
+        self.showcase = Some(firehose);
+        self.sidebar = Sidebar::new(&self.cx, self.styles, (self.clock)());
+        self.texts = Texts::default();
+        self.requests = Arc::new(Requests::default());
+        (self.requests_seen, self.requests_checked, self.dir_checked) = (0, 0, 0);
+        self.header_for = None;
+        self.settings_open = false;
+        for key in open {
+            self.open_tab(key);
+        }
+        if !open.is_empty() {
+            self.tabs.activate(0);
+        }
+        self.tabs_changed();
+    }
+
+    // -- the frame ---------------------------------------------------------
+
+    /// Brings every snapshot the window shows up to date.
+    fn sync(&mut self, ui: &mut Ui) {
+        let generation = self.wiring.directory().generation();
+        if generation != self.sidebar.seen() {
+            let next = self.wiring.directory().load();
+            self.texts.update(&next);
+            self.sidebar.apply(next, generation, self.wiring.hub());
+        }
+        let generation = self.wiring.requests().generation();
+        if generation != self.requests_seen {
+            self.requests = self.wiring.requests().load();
+            self.requests_seen = generation;
+        }
+        let hub = self.wiring.hub();
+        let shown = self.shown_tab();
+        for (at, tab) in self.tabs.iter_mut().enumerate() {
+            if shown == Some(at) {
+                tab.data.sync(hub);
+            } else {
+                tab.data.glance(hub);
+            }
+        }
+        self.sync_watches();
+        let width = tab_width(self.tab_area(ui), self.tabs.len());
+        let (cx, style) = (&self.cx, ui.theme().caption);
+        for tab in self.tabs.iter_mut() {
+            tab.data.refresh_label(cx, style, title_room(width));
+        }
+        if let Some(tab) = self.tabs.active_tab() {
+            let print = (tab.serial, tab.data.seen());
+            if self.header_for != Some(print) {
+                self.header_for = Some(print);
+                self.header.update(&tab.key, tab.data.snapshot());
+            }
+        }
+        self.keep_time(ui);
+        self.remember(ui);
+    }
+
+    /// The width the tabs share.
+    pub(crate) fn tab_area(&self, ui: &Ui) -> f32 {
+        let side = if self.sidebar_open {
+            self.sidebar_width + size::GRIP
+        } else {
+            0.0
+        };
+        // the sidebar button, the padding and the gaps
+        (ui.input().size.w - side - 52.0).max(120.0)
+    }
+
+    /// Moves the sidebar's clock when it is due, and asks for the frame
+    /// after it.
+    fn keep_time(&mut self, ui: &mut Ui) {
+        let now = ui.frame_time().now;
+        match self.retime_at {
+            Some(at) if now < at => {}
+            _ => {
+                self.sidebar.retime((self.clock)());
+                self.retime_at = Some(now + RETIME_EVERY);
+                ui.request_frame_at(now + RETIME_EVERY);
+            }
+        }
+    }
+
+    /// Hands the records what changed: the tabs, the active feed's
+    /// anchor. Nothing here waits or allocates unless something changed.
+    fn remember(&mut self, _ui: &Ui) {
+        let Some(persist) = &self.persist else {
+            return;
+        };
+        if self.tabs_dirty {
+            persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
+            self.tabs_dirty = false;
+        }
+        if let Some(tab) = self.tabs.active_tab().filter(|_| !self.settings_open) {
+            let anchor = match tab.data.anchor() {
+                Anchor::Tail => None,
+                Anchor::Row { id, offset } => Some((id, offset)),
+            };
+            // `false` means the writer holds the model: the next frame
+            // tries again, because nothing was recorded
+            persist.anchor(&tab.key, anchor);
+        }
+    }
+
+    /// What a click on a sidebar row does.
+    pub(crate) fn click_row(&mut self, index: usize) {
+        if let Some(key) = self.sidebar.key_at(index) {
+            self.open_session(&key);
+        }
+    }
+
+    /// Toggles the fold of the row at `index` of the active feed, when
+    /// it can fold, and remembers it.
+    pub fn toggle_fold(&mut self, index: usize) -> Option<(u64, bool)> {
+        self.again = true;
+        let tab = self.tabs.active_tab_mut()?;
+        let toggled = tab.data.toggle(index)?;
+        if let Some(persist) = &self.persist {
+            persist.folds(&tab.key, tab.data.open_ids().iter().copied());
+        }
+        Some(toggled)
+    }
+
+    /// Sends the decision of the approval that waits.
+    pub(crate) fn decide(&mut self, approved: bool) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let Some(approval) = &tab.data.snapshot().approval else {
+            return;
+        };
+        let command = Cmd::Decide {
+            approval: approval.id.clone(),
+            approved,
+            reason: String::new(),
+        };
+        self.wiring.hub().request(&tab.key, command);
+    }
+
+    /// The id the active session has in the sidebar.
+    pub(crate) fn active_row_id(&self) -> Option<u64> {
+        self.tabs.active_tab().map(|tab| row_id(&tab.key))
+    }
+
+    /// Applies what the user did in the tab bar.
+    pub(crate) fn apply_tab_actions(&mut self) {
+        let actions = std::mem::take(&mut self.actions);
+        for action in &actions {
+            match *action {
+                TabAction::Activate(at) => self.activate_tab(at),
+                TabAction::Close(at) => self.close_tab(at),
+                TabAction::ToggleSidebar => self.toggle_sidebar(),
+            }
+        }
+        self.actions = actions;
+        self.actions.clear();
+    }
+
+    fn ensure_menus(&mut self, cx: &mut EventCx) {
+        if !self.menus_set {
+            self.menus_set = true;
+            cx.host().set_menus(&self.keys.menus());
+        }
+    }
+
+    fn directory_wants_frame(&mut self) -> bool {
+        let generation = self.wiring.directory().generation();
+        if generation == self.sidebar.seen() || generation == self.dir_checked {
+            return false;
+        }
+        self.dir_checked = generation;
+        if self.sidebar_open {
+            return true;
+        }
+        // hidden: only what the status bar shows can matter
+        let next = self.wiring.directory().load();
+        let changed = !same_status(self.sidebar.snapshot(), &next);
+        self.wiring.hub().retire(next);
+        changed
+    }
+
+    fn requests_want_frame(&mut self) -> bool {
+        let generation = self.wiring.requests().generation();
+        if generation == self.requests_seen || generation == self.requests_checked {
+            return false;
+        }
+        self.requests_checked = generation;
+        let Some(tab) = self.tabs.active_tab().filter(|_| !self.settings_open) else {
+            return false;
+        };
+        let next = self.wiring.requests().load();
+        next.session(&tab.key) != self.requests.session(&tab.key)
+    }
+}
+
+impl App for Desk {
+    fn build(&mut self, ui: &mut Ui) {
+        let sample = self.measuring.then(|| self.meter.sample(ui)).flatten();
+        if let Some(mut script) = self.script.take() {
+            script.frame(self, ui, sample.as_ref());
+            self.script = Some(script);
+        }
+        if let Some(dark) = self.switch_to.take() {
+            self.set_dark(ui, dark);
+        }
+        self.handle_mail(ui);
+        self.sync(ui);
+        self.declare(ui);
+        // clicks and keys of this frame's widgets are applied after the
+        // tree is built, so the declaration did not change under them
+        self.apply_tab_actions();
+        if std::mem::take(&mut self.again) {
+            ui.request_frame();
+        }
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        self.paint_surfaces(cx);
+    }
+
+    fn wake(&mut self) -> bool {
+        self.wiring.take_wake();
+        if self.inbox.waiting() {
+            return true;
+        }
+        let mut frame = self.directory_wants_frame();
+        frame |= self.requests_want_frame();
+        let shown = self.shown_tab();
+        for (at, tab) in self.tabs.iter().enumerate() {
+            frame |= if shown == Some(at) {
+                tab.data.stale()
+            } else {
+                tab.data.watched() && tab.data.glance_stale()
+            };
+        }
+        // results from the pool for rows in view: the layout the view
+        // asked for says whether this window shows them
+        frame || self.surfaces_need_frame()
+    }
+
+    fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {
+        self.ensure_menus(cx);
+        match event {
+            Event::Appearance(appearance) => {
+                let dark = *appearance == ev_host::Appearance::Dark;
+                if self.forced.is_none() && dark != self.dark {
+                    // the next build swaps the palette and nothing else
+                    self.switch_to = Some(dark);
+                }
+            }
+            Event::Key(key) => {
+                if let Some(action) = self.keys.action(key) {
+                    self.run(action);
+                    if self.quit_requested {
+                        cx.host().quit();
+                    }
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.settings_open
+                {
+                    self.settings_open = false;
+                }
+            }
+            Event::CloseRequested => self.shutdown(),
+            _ => {}
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Menu(id) => {
+                if let Some(action) = Action::from_menu(id) {
+                    self.run(action);
+                }
+            }
+            // `App::command` has no host to call `quit` on, so a system
+            // quit (Cmd-Q from the application menu, the Dock, a logout)
+            // ends the process here, after the records are written
+            Command::QuitRequested => self.quit(),
+            Command::Reopen => self.bring_forward(),
+            Command::OpenUrls(_) | Command::Timer(_) => {}
+        }
+    }
+
+    fn captured(&mut self, tag: u64, capture: &Capture) {
+        if let Some(sink) = &mut self.sink {
+            sink(tag, capture);
+        }
     }
 }

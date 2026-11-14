@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 pub mod atomic;
 #[cfg(test)]
 mod compat;
-mod layout;
+pub mod layout;
 mod recorder;
 mod seen;
 mod small;

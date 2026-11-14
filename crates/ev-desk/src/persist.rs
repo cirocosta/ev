@@ -1,0 +1,523 @@
+//! What the window remembers between launches, bridged to `record`: the
+//! sidebar's width and visibility, the open tabs and the active one, and
+//! for each session the scroll anchor (a row id and an offset, or the
+//! tail) and the rows the reader opened.
+//!
+//! The UI thread never serializes and never writes. It hands small values
+//! to a shared model (`set_*`, which allocate nothing when a value only
+//! changes); a thread of its own wakes when the model is dirty, waits a
+//! moment so a burst of changes becomes one write, builds the bytes, and
+//! gives them to the debounced `Recorder`. [`Persist::flush`] writes
+//! everything now, for quitting.
+//!
+//! Compatibility with the old viewer: `view-layout.json` and the
+//! workbench keep their shapes, and fields this version does not know
+//! survive a rewrite. All session tabs are restored in column order; they
+//! are written back into the first column, with the non-session tabs
+//! (terminals, files) that column had.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use ev_live::SessionKey;
+use rustc_hash::FxHashMap;
+
+use crate::feed::Restore;
+use crate::record::workbench::{self, Anchor, Column, Loaded, SessionState, Tab, WorkbenchFile};
+use crate::record::{Layout, Recorder, Records};
+
+/// How long a change waits for company before it is written.
+const COALESCE: Duration = Duration::from_millis(300);
+
+fn record_key(key: &SessionKey) -> workbench::SessionKey {
+    workbench::SessionKey(key.machine.to_string(), key.id.to_string())
+}
+
+fn live_key(key: &workbench::SessionKey) -> SessionKey {
+    SessionKey::new(&key.0, &key.1)
+}
+
+/// What the records said at launch.
+#[derive(Debug, Default)]
+pub struct Restored {
+    /// The sidebar's width.
+    pub sidebar_width: f32,
+    /// Whether the sidebar shows.
+    pub sidebar_open: bool,
+    /// The open tabs, left to right.
+    pub tabs: Vec<SessionKey>,
+    /// The index of the active tab.
+    pub active: Option<usize>,
+    sessions: FxHashMap<SessionKey, Restore>,
+}
+
+impl Restored {
+    /// Nothing remembered: the defaults.
+    pub fn empty() -> Self {
+        let layout = Layout::default();
+        Self {
+            sidebar_width: layout.sidebar,
+            sidebar_open: layout.sidebar_open,
+            ..Self::default()
+        }
+    }
+
+    /// Where to put the reader of `key`, and what they had opened.
+    pub fn session(&self, key: &SessionKey) -> Restore {
+        self.sessions.get(key).cloned().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Default)]
+struct PerSession {
+    anchor: Option<(u64, f32)>,
+    open: Vec<u64>,
+}
+
+struct Model {
+    layout: Layout,
+    file: WorkbenchFile,
+    /// The workbench file could not be read as ours: move it aside before
+    /// the first write.
+    set_aside: bool,
+    tabs: Vec<SessionKey>,
+    active: Option<usize>,
+    sessions: FxHashMap<SessionKey, PerSession>,
+    dirty: bool,
+    stop: bool,
+}
+
+struct Shared {
+    model: Mutex<Model>,
+    wake: Condvar,
+    failed: AtomicBool,
+}
+
+fn lock(model: &Mutex<Model>) -> MutexGuard<'_, Model> {
+    model
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The window's memory.
+pub struct Persist {
+    shared: Arc<Shared>,
+    recorder: Arc<Recorder>,
+    records: Records,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Persist {
+    /// Reads the records of `records` and starts the writer.
+    pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
+        let layout = Layout::load(&records.layout()).clamped();
+        let (file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
+            Loaded::Empty => (WorkbenchFile::default(), false),
+            Loaded::Ready(file) => (*file, false),
+            Loaded::Unusable(why) => {
+                eprintln!(
+                    "ev-desk: {}: {why}; starting without saved tabs",
+                    records.workbench().display()
+                );
+                (WorkbenchFile::default(), true)
+            }
+        };
+        let restored = restored(&layout, &file);
+        let model = Model {
+            layout,
+            file,
+            set_aside,
+            tabs: restored.tabs.clone(),
+            active: restored.active,
+            sessions: restored
+                .sessions
+                .iter()
+                .map(|(key, r)| {
+                    (
+                        key.clone(),
+                        PerSession {
+                            anchor: r.anchor,
+                            open: r.open.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            dirty: false,
+            stop: false,
+        };
+        let shared = Arc::new(Shared {
+            model: Mutex::new(model),
+            wake: Condvar::new(),
+            failed: AtomicBool::new(false),
+        });
+        let recorder = Arc::new(Recorder::new()?);
+        let thread = std::thread::Builder::new().name("persist".into()).spawn({
+            let (shared, recorder, records) =
+                (Arc::clone(&shared), Arc::clone(&recorder), records.clone());
+            move || writer(&shared, &recorder, &records)
+        })?;
+        Ok((
+            Self {
+                shared,
+                recorder,
+                records,
+                thread: Some(thread),
+            },
+            restored,
+        ))
+    }
+
+    /// Remembers the sidebar's width and visibility.
+    pub fn layout(&self, width: f32, open: bool) {
+        let mut model = lock(&self.shared.model);
+        if (model.layout.sidebar - width).abs() > 0.5 || model.layout.sidebar_open != open {
+            model.layout.sidebar = width;
+            model.layout.sidebar_open = open;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the open tabs and the active one.
+    pub fn tabs<'a>(&self, keys: impl Iterator<Item = &'a SessionKey>, active: Option<usize>) {
+        let mut model = lock(&self.shared.model);
+        let keys: Vec<SessionKey> = keys.cloned().collect();
+        if model.tabs != keys || model.active != active {
+            model.tabs = keys;
+            model.active = active;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers where `key`'s feed is scrolled to (`None`: the tail).
+    /// It does not wait for the writer: it returns false when the model
+    /// is busy, and the caller tries again with the next frame.
+    pub fn anchor(&self, key: &SessionKey, anchor: Option<(u64, f32)>) -> bool {
+        let mut model = match self.shared.model.try_lock() {
+            Ok(model) => model,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        match model.sessions.get_mut(key) {
+            Some(entry) if entry.anchor == anchor => return true,
+            Some(entry) => entry.anchor = anchor,
+            None => {
+                model.sessions.insert(
+                    key.clone(),
+                    PerSession {
+                        anchor,
+                        open: Vec::new(),
+                    },
+                );
+            }
+        }
+        self.touch(model);
+        true
+    }
+
+    /// Remembers which rows of `key` the reader opened.
+    pub fn folds(&self, key: &SessionKey, open: impl Iterator<Item = u64>) {
+        let mut open: Vec<u64> = open.collect();
+        open.sort_unstable();
+        let mut model = lock(&self.shared.model);
+        let entry = model.sessions.entry(key.clone()).or_default();
+        if entry.open != open {
+            entry.open = open;
+            self.touch(model);
+        }
+    }
+
+    fn touch(&self, mut model: MutexGuard<'_, Model>) {
+        model.dirty = true;
+        drop(model);
+        self.shared.wake.notify_one();
+    }
+
+    /// Writes everything now and waits for the files: for quitting.
+    pub fn flush(&self) -> Result<(), crate::record::FlushError> {
+        write_now(&self.shared, &self.recorder, &self.records);
+        self.recorder.flush()
+    }
+
+    /// Whether a write ever failed to encode (too large).
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Persist {
+    fn drop(&mut self) {
+        {
+            let mut model = lock(&self.shared.model);
+            model.stop = true;
+        }
+        self.shared.wake.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        // the writer's last pass may have been cut short by `stop`
+        let _ = self.flush();
+    }
+}
+
+/// The thread: sleeps until the model is dirty, waits for a burst to
+/// end, writes.
+fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
+    loop {
+        {
+            let mut model = lock(&shared.model);
+            while !model.dirty && !model.stop {
+                model = shared
+                    .wake
+                    .wait(model)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if model.stop {
+                return;
+            }
+        }
+        std::thread::sleep(COALESCE);
+        write_now(shared, recorder, records);
+    }
+}
+
+/// Builds the bytes of the changed files under the lock and hands them to
+/// the recorder after it.
+fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
+    let (layout, workbench, set_aside) = {
+        let mut model = lock(&shared.model);
+        if !model.dirty {
+            return;
+        }
+        model.dirty = false;
+        let layout = serde_json::to_vec(&model.layout).ok();
+        let file = merged(&model);
+        let bytes = match file.encode() {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                shared.failed.store(true, Ordering::Relaxed);
+                eprintln!("ev-desk: {error}");
+                None
+            }
+        };
+        let aside = std::mem::take(&mut model.set_aside);
+        (layout, bytes, aside)
+    };
+    if set_aside {
+        let _ = workbench::set_aside(&records.workbench());
+    }
+    if let Some(bytes) = layout {
+        let _ = recorder.put(&records.layout(), bytes);
+    }
+    if let Some(bytes) = workbench {
+        let _ = recorder.put(&records.workbench(), bytes);
+    }
+}
+
+/// The workbench file with the model's tabs and session state in it.
+fn merged(model: &Model) -> WorkbenchFile {
+    let mut file = model.file.clone();
+    let state = &mut file.content.state;
+    let tabs: Vec<Tab> = model
+        .tabs
+        .iter()
+        .map(|key| Tab::Session(record_key(key)))
+        .collect();
+    let active = model
+        .active
+        .and_then(|at| model.tabs.get(at))
+        .map(|key| Tab::Session(record_key(key)));
+    let bench = &mut state.workbench;
+    if let Some(column) = bench.columns.first_mut() {
+        {
+            let others: Vec<Tab> = column
+                .tabs
+                .iter()
+                .filter(|t| !matches!(t, Tab::Session(_)))
+                .cloned()
+                .collect();
+            column.tabs = tabs.into_iter().chain(others).collect();
+            column.active.clone_from(&active);
+        }
+    } else {
+        {
+            bench.columns.push(Column {
+                id: 1,
+                tabs,
+                active: active.clone(),
+                width: 640.0,
+                extra: std::collections::BTreeMap::default(),
+            });
+            bench.next_id = bench.next_id.max(2);
+        }
+    }
+    // the session tabs of other columns were folded into the first
+    for column in bench.columns.iter_mut().skip(1) {
+        column.tabs.retain(|t| !matches!(t, Tab::Session(_)));
+        if column
+            .active
+            .as_ref()
+            .is_some_and(|a| matches!(a, Tab::Session(_)))
+        {
+            column.active = None;
+        }
+    }
+    bench.focused = active;
+    for (key, entry) in &model.sessions {
+        let state: &mut SessionState = state.sessions.entry(&record_key(key));
+        state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
+        state.tail = entry.anchor.is_none();
+        state.folds.expanded = entry.open.iter().copied().collect::<BTreeSet<u64>>();
+    }
+    file
+}
+
+/// What the records say, as the window wants it.
+fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
+    let state = &file.content.state;
+    let mut tabs: Vec<SessionKey> = Vec::new();
+    for column in &state.workbench.columns {
+        for tab in &column.tabs {
+            if let Tab::Session(key) = tab {
+                let key = live_key(key);
+                if !tabs.contains(&key) {
+                    tabs.push(key);
+                }
+            }
+        }
+    }
+    let active_tab = state.workbench.focused.as_ref().or_else(|| {
+        state
+            .workbench
+            .columns
+            .iter()
+            .find_map(|column| column.active.as_ref())
+    });
+    let active = match active_tab {
+        Some(Tab::Session(key)) => tabs.iter().position(|k| *k == live_key(key)),
+        _ => None,
+    };
+    let sessions = tabs
+        .iter()
+        .map(|key| {
+            let state = state.sessions.get(&record_key(key));
+            let restore = Restore {
+                anchor: state
+                    .filter(|s| !s.tail)
+                    .and_then(|s| s.anchor.as_ref())
+                    .map(|a| (a.row, a.offset)),
+                open: state
+                    .map(|s| s.folds.expanded.iter().copied().collect())
+                    .unwrap_or_default(),
+            };
+            (key.clone(), restore)
+        })
+        .collect();
+    Restored {
+        sidebar_width: layout.sidebar,
+        sidebar_open: layout.sidebar_open,
+        tabs,
+        active,
+        sessions,
+    }
+}
+
+/// Where the records of a state directory are.
+pub fn records_in(state: impl Into<PathBuf>) -> Records {
+    Records::new(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: usize) -> SessionKey {
+        SessionKey::new("alpha", &format!("s{n}"))
+    }
+
+    #[test]
+    fn what_was_saved_is_restored() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        {
+            let (persist, restored) = Persist::open(records.clone()).expect("open");
+            assert_eq!(restored.tabs, []);
+            persist.layout(333.0, false);
+            let keys = [key(1), key(2), key(3)];
+            persist.tabs(keys.iter(), Some(1));
+            assert!(persist.anchor(&key(2), Some((77, 12.5))));
+            persist.folds(&key(2), [9u64, 4].into_iter());
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert!((restored.sidebar_width - 333.0).abs() < 0.01);
+        assert!(!restored.sidebar_open);
+        assert_eq!(restored.tabs, vec![key(1), key(2), key(3)]);
+        assert_eq!(restored.active, Some(1));
+        let two = restored.session(&key(2));
+        assert_eq!(two.anchor, Some((77, 12.5)));
+        assert_eq!(two.open, vec![4, 9]);
+        let one = restored.session(&key(1));
+        assert_eq!(one.anchor, None);
+        assert_eq!(one.open, Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_tail_is_remembered_as_no_anchor() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("open");
+            persist.tabs([key(1)].iter(), Some(0));
+            persist.anchor(&key(1), Some((5, 1.0)));
+            persist.anchor(&key(1), None);
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&key(1)).anchor, None);
+    }
+
+    #[test]
+    fn fields_and_tabs_the_window_does_not_own_survive_a_rewrite() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        std::fs::create_dir_all(records.workbench_directory()).expect("dir");
+        let text = r#"{"version":1,"future":7,"content":{"state":{"workbench":{"columns":[{"id":1,"tabs":[["alpha","s1"],{"owner":["alpha","s1"],"id":"t1"}],"active":["alpha","s1"],"width":640.0}],"focused":["alpha","s1"],"next_id":2},"surfaces":[]}}}"#;
+        std::fs::write(records.workbench(), text).expect("write");
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        assert_eq!(restored.tabs, vec![key(1)]);
+        persist.tabs([key(1), key(2)].iter(), Some(1));
+        persist.flush().expect("flush");
+        let back = std::fs::read_to_string(records.workbench()).expect("read");
+        assert!(back.contains("\"future\":7"), "{back}");
+        assert!(back.contains("\"t1\""), "the terminal tab stays: {back}");
+        assert!(back.contains("s2"));
+    }
+
+    #[test]
+    fn an_unusable_workbench_is_set_aside_not_overwritten() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        std::fs::create_dir_all(records.workbench_directory()).expect("dir");
+        std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        assert_eq!(restored.tabs, []);
+        persist.tabs([key(1)].iter(), Some(0));
+        persist.flush().expect("flush");
+        let aside = records
+            .workbench_directory()
+            .join("workbench.json.unusable");
+        assert_eq!(
+            std::fs::read_to_string(aside).expect("aside"),
+            r#"{"version":9}"#
+        );
+        assert!(
+            std::fs::read_to_string(records.workbench())
+                .expect("new")
+                .contains("s1")
+        );
+    }
+}

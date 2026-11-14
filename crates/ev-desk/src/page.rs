@@ -1,0 +1,262 @@
+//! The window's layout: what `Desk` declares each frame, and the paint of
+//! the two surfaces.
+//!
+//! ```text
+//! +-----------+-+--------------------------------------------+
+//! | Sessions  | | [=] [tab] [tab] [tab]                      |
+//! | 12 running| |   title - machine - model - Live    waits  |
+//! | rows...   |g|                                            |
+//! |           | |   feed rows                [Jump to latest]  |
+//! |           | |                                            |
+//! |           | |   [ Message                   Deny Approve ] |
+//! +-----------+-+--------------------------------------------+
+//! | machines   5,000 sessions                          trace |
+//! +----------------------------------------------------------+
+//! ```
+//!
+//! The grip `g` resizes the sidebar. The feed of an inactive tab is not
+//! declared, but its scope is retained every frame, so its scroll offset
+//! and state outlive any number of frames of not being shown.
+
+use ev_draw::color::Paint;
+use ev_draw::frame::Slot as DrawSlot;
+use ev_draw::geom::Point;
+use ev_draw::instance::Instance;
+use ev_host::Cursor;
+use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
+
+use crate::app::Desk;
+use crate::chrome::composer::{ComposerAction, ComposerState, composer};
+use crate::chrome::statusbar::{StatusText, status_bar};
+use crate::chrome::titlebar::{tab_bar, tab_width};
+use crate::theme::{size, slots};
+
+impl Desk {
+    /// Declares the window for one frame.
+    pub(crate) fn declare(&mut self, ui: &mut Ui) {
+        let column = Style::column().grow();
+        ui.container(Id::new("root"), &column, |ui| {
+            let body = Style::row().grow();
+            ui.container(Id::new("body"), &body, |ui| {
+                if self.sidebar_open {
+                    self.sidebar_column(ui);
+                }
+                self.main_column(ui);
+            });
+            let trace = self.meter.line(ui);
+            let text = StatusText {
+                total: &self.texts.status_total,
+                trace,
+            };
+            status_bar(ui, &self.sidebar.snapshot().machines, &text);
+        });
+    }
+
+    fn sidebar_column(&mut self, ui: &mut Ui) {
+        let t = ui.theme();
+        let (surface, heading, caption) = (t.surface, t.heading, t.caption);
+        let style = Style::column()
+            .size(Sizing::Fixed(self.sidebar_width), Sizing::GROW)
+            .fill(surface);
+        let mut clicked = None;
+        ui.container(Id::new("side"), &style, |ui| {
+            let head = Style::column()
+                .size(Sizing::GROW, Sizing::Fixed(size::SIDEBAR_HEADER))
+                .padding(Edges::xy(14.0, 8.0))
+                .gap(2.0);
+            ui.container(Id::new("head"), &head, |ui| {
+                ui.label(Id::new("title"), "Sessions", &heading, false);
+                ui.label(
+                    Id::new("counts"),
+                    &self.texts.sidebar_counts,
+                    &caption,
+                    false,
+                );
+            });
+            let response = self.sidebar.view().declare(ui);
+            clicked = response.click.map(|click| click.hit.index);
+        });
+        let grip = Style::row()
+            .size(Sizing::Fixed(size::GRIP), Sizing::GROW)
+            .fill(surface)
+            .cursor(Cursor::ResizeHorizontal);
+        let response = ui.clickable(
+            Id::new("grip"),
+            Role::None,
+            "Resize Sidebar",
+            &grip,
+            |_, _| {},
+        );
+        if let Some(drag) = response.drag() {
+            self.set_sidebar_width(self.sidebar_width + drag.delta.x);
+            if drag.ended {
+                self.remember_layout();
+            }
+        }
+        if let Some(index) = clicked {
+            self.click_row(index);
+        }
+    }
+
+    fn main_column(&mut self, ui: &mut Ui) {
+        let background = ui.theme().background;
+        let style = Style::column().grow().fill(background);
+        let active = self.tabs.active();
+        for (at, tab) in self.tabs.iter().enumerate() {
+            if active != Some(at) {
+                // a hidden tab keeps its retained state: scroll offset,
+                // the surface's widget state
+                ui.retain_scope(Id::new("tab").with(tab.serial));
+            }
+        }
+        let width = tab_width(self.tab_area(ui), self.tabs.len());
+        ui.container(Id::new("main"), &style, |ui| {
+            tab_bar(ui, &self.tabs, width, &mut self.actions);
+            if self.settings_open {
+                notice(ui, "Settings is not built yet", "Press Escape to go back.");
+            } else if self.tabs.active().is_some() {
+                self.feed_page(ui);
+            } else {
+                notice(ui, "No session open", "Open one from the sidebar.");
+            }
+        });
+    }
+
+    /// The active tab: the status line, the feed, the composer.
+    fn feed_page(&mut self, ui: &mut Ui) {
+        self.header.show(ui);
+        let (mut toggled, mut jump) = (None, false);
+        let accent = ui.theme().accent;
+        let body = ui.theme().body;
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            let scrolled = tab.data.scrolled_up();
+            ui.scope(Id::new("tab").with(tab.serial), |ui| {
+                let response = tab.data.view().declare(ui);
+                if let Some(click) = &response.click
+                    && click.hit.hit.is_some()
+                {
+                    toggled = Some(click.hit.index);
+                }
+                if scrolled {
+                    let corner = Float::Inside {
+                        id: Id::new("feed"),
+                        x: Align::End,
+                        y: Align::End,
+                        offset: Point::new(-20.0, -20.0),
+                    };
+                    let pill = Style::row()
+                        .padding(Edges::xy(14.0, 8.0))
+                        .radius(16.0)
+                        .fill(accent)
+                        .align(Align::Center, Align::Center);
+                    ui.floating_clipped(Id::new("jump"), corner, Id::new("feed"), &pill, |ui| {
+                        let on_accent = ev_draw::text::TextStyle {
+                            paint: Paint::indexed(slots::ON_ACCENT),
+                            ..body
+                        };
+                        let r = ui.clickable(
+                            Id::new("go"),
+                            Role::Button,
+                            "Jump to latest",
+                            &Style::row(),
+                            |ui, _| ui.label(Id::new("l"), "Jump to latest", &on_accent, false),
+                        );
+                        jump = r.clicked();
+                    });
+                }
+            });
+        }
+        if jump && let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.jump_to_latest();
+            self.again = true;
+        }
+        if let Some(index) = toggled {
+            self.toggle_fold(index);
+        }
+        let choice = self.composer(ui);
+        match choice {
+            Some(ComposerAction::Approve) => self.decide(true),
+            Some(ComposerAction::Deny) => self.decide(false),
+            None => {}
+        }
+    }
+
+    fn composer(&self, ui: &mut Ui) -> Option<ComposerAction> {
+        let tab = self.tabs.active_tab()?;
+        let snap = tab.data.snapshot();
+        let state = self.requests.session(&tab.key);
+        let composer_state = ComposerState {
+            approval: snap.approval.as_ref().map(|a| a.tool.as_str()),
+            pending: state.map_or(0, |s| s.pending),
+            error: state
+                .and_then(|s| s.last_error.as_ref())
+                .map(|f| &*f.error.0),
+        };
+        composer(ui, &composer_state)
+    }
+
+    /// Paints the two surfaces into the nodes `declare` reserved.
+    pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
+        if self.sidebar_open {
+            self.sidebar.view().paint(cx);
+            self.paint_selection(cx);
+        }
+        if !self.settings_open
+            && let Some(tab) = self.tabs.active_tab_mut()
+        {
+            tab.data.view().paint(cx);
+        }
+    }
+
+    /// Marks the session open in the active tab: a tint under its row and
+    /// a bar at its edge, drawn as transient instances over the row's
+    /// chunk so the chunk is not prepared again when the tab changes.
+    fn paint_selection(&mut self, cx: &mut PaintCx) {
+        let Some(id) = self.active_row_id() else {
+            return;
+        };
+        let Some(list) = self.sidebar.view().rect(cx) else {
+            return;
+        };
+        let Some(row) = self.sidebar.view().surface().row_rect(id) else {
+            return;
+        };
+        let clip = row.intersect(list);
+        if clip.w <= 0.0 || clip.h <= 0.0 {
+            return;
+        }
+        let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
+        cx.frame()
+            .mid(Instance::quad(row, Paint::indexed(slots::SELECTED)), slot);
+        let bar = ev_draw::geom::Rect::new(row.x, row.y + 6.0, 3.0, row.h - 12.0);
+        cx.frame().mid(
+            Instance::quad(bar, Paint::indexed(ev_ui::slot::ACCENT)).radius(1.5),
+            slot,
+        );
+    }
+
+    /// Whether a surface on screen has rows waiting for the pool.
+    pub(crate) fn surfaces_need_frame(&mut self) -> bool {
+        let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
+        let feed = !self.settings_open
+            && self
+                .tabs
+                .active_tab_mut()
+                .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
+        side || feed
+    }
+}
+
+/// A centered message in place of the feed.
+fn notice(ui: &mut Ui, title: &str, hint: &str) {
+    let t = ui.theme();
+    let (heading, caption) = (t.heading, t.caption);
+    let style = Style::column()
+        .grow()
+        .gap(6.0)
+        .align(Align::Center, Align::Center);
+    ui.container(Id::new("notice"), &style, |ui| {
+        ui.label(Id::new("title"), title, &heading, false);
+        ui.label(Id::new("hint"), hint, &caption, false);
+    });
+}

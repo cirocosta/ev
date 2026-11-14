@@ -1,16 +1,41 @@
-//! The non-drawing services of ev-desk, the desktop viewer: command line,
-//! paths, single instance, presentation records, shortcuts, panic log, and
-//! the `sessions` and `dump` commands. Nothing here opens a window or
-//! depends on a window crate, so every module tests on Linux.
+//! ev-desk, the desktop viewer: the window and the services under it.
+//!
+//! The services do not draw and do not depend on a window crate, so they
+//! test on Linux: command line, paths, single instance, presentation
+//! records, shortcuts, panic log, and the `sessions` and `dump` commands.
+//! The window (`app`, `page`, `sidebar`, `feed`, `chrome`) is built on
+//! `ev-ui` and `ev-live`; its headless tests run on the scripted host and
+//! the null presenter, also on Linux. Only `window` (the real run, the
+//! scripted run, the showcase) needs macOS.
 //!
 //! See `docs/ev-desk/README.md` for where this crate sits.
 
 pub mod app;
+#[cfg(target_os = "macos")]
+pub mod auto;
+pub mod chrome;
 pub mod cli;
 pub mod dump;
+pub mod entry;
+pub mod feed;
 pub mod instance;
+pub mod keys;
 pub mod log;
+pub mod meter;
+mod ops;
+mod page;
 pub mod paths;
+#[cfg(feature = "perf")]
+pub mod perf;
+pub mod persist;
 pub mod record;
 pub mod sessions;
 pub mod shortcuts;
+pub mod showcase;
+pub mod sidebar;
+pub mod tabs;
+pub mod text;
+pub mod theme;
+#[cfg(target_os = "macos")]
+pub mod window;
+pub mod wiring;
