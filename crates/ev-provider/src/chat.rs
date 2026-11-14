@@ -1,5 +1,6 @@
 use crate::{
-    Error, Message, Progress, Provider, Replay, Request, Response, Stats, ToolCall, Usage,
+    Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request, Response, Stats,
+    ToolCall, Usage,
     images::{self, Budget},
     sse,
 };
@@ -186,12 +187,14 @@ impl Chat {
             }.await;
             let observed = state.observed;
             let usage = state.usage;
+            let reported = state.reported;
             let result = result
                 .and_then(|()| state.into_response())
                 .map_err(|error| crate::with_request_id(error, request_id.as_deref()));
             match result {
                 Ok(mut response) => {
                     metrics.first_output = response.stats.first_output;
+                    metrics.cache = Some(Cache { reported });
                     response.stats = metrics;
                     failed_usage.add(response.usage);
                     response.usage = failed_usage;
@@ -367,6 +370,8 @@ struct Stream<'a> {
     reasoning_content: String,
     calls: BTreeMap<usize, Call>,
     usage: Usage,
+    /// Whether `usage` counted the cache.
+    reported: CacheReported,
     finish: String,
     done: bool,
     observed: bool,
@@ -392,6 +397,7 @@ impl<'a> Stream<'a> {
             reasoning_content: String::new(),
             calls: BTreeMap::new(),
             usage: Usage::default(),
+            reported: CacheReported::default(),
             finish: String::new(),
             done: false,
             observed: false,
@@ -505,19 +511,15 @@ impl<'a> Stream<'a> {
         Ok(false)
     }
     fn record_usage(&mut self, usage: &Value) -> Result<(), Error> {
-        let input = count(usage, "prompt_tokens")?;
-        let output = count(usage, "completion_tokens")?;
+        let input = count(usage, "prompt_tokens")?.unwrap_or_default();
+        let output = count(usage, "completion_tokens")?.unwrap_or_default();
         // OpenRouter reports cache use in the details; LiteLLM also
         // passes Anthropic's own counts.
-        let cached = match count(&usage["prompt_tokens_details"], "cached_tokens")? {
-            0 => count(usage, "cache_read_input_tokens")?,
-            n => n,
-        };
-        let written = match count(&usage["prompt_tokens_details"], "cache_write_tokens")? {
-            0 => count(usage, "cache_creation_input_tokens")?,
-            n => n,
-        };
-        let reasoning = count(&usage["completion_tokens_details"], "reasoning_tokens")?;
+        let (cached, read) = cache_count(usage, "cached_tokens", "cache_read_input_tokens")?;
+        let (written, write) =
+            cache_count(usage, "cache_write_tokens", "cache_creation_input_tokens")?;
+        let reasoning =
+            count(&usage["completion_tokens_details"], "reasoning_tokens")?.unwrap_or_default();
         let cost = usage["cost"].as_f64().unwrap_or_default();
         if !cost.is_finite() || cost < 0.0 {
             return Err(Error::Protocol(
@@ -532,6 +534,7 @@ impl<'a> Stream<'a> {
             reasoning_tokens: reasoning,
             cost_usd: cost,
         };
+        self.reported = CacheReported { read, write };
         Ok(())
     }
     fn record_call(&mut self, delta: &Value) -> Result<(), Error> {
@@ -630,14 +633,24 @@ impl<'a> Stream<'a> {
         })
     }
 }
-fn count(value: &Value, key: &str) -> Result<i64, Error> {
-    let n = value[key].as_i64().unwrap_or_default();
-    if n < 0 {
-        Err(Error::Protocol(
+/// A token count, where the provider sent one.
+fn count(value: &Value, key: &str) -> Result<Option<i64>, Error> {
+    match value[key].as_i64() {
+        Some(n) if n < 0 => Err(Error::Protocol(
             "chat provider reported a negative token count".into(),
-        ))
-    } else {
-        Ok(n)
+        )),
+        n => Ok(n),
+    }
+}
+/// A cache count from the details or, where they hold none or a zero,
+/// from its `alias` beside them; and whether the usage held either.
+fn cache_count(usage: &Value, detail: &str, alias: &str) -> Result<(i64, bool), Error> {
+    match count(&usage["prompt_tokens_details"], detail)? {
+        Some(n) if n != 0 => Ok((n, true)),
+        detail => {
+            let alias = count(usage, alias)?;
+            Ok((alias.unwrap_or_default(), detail.or(alias).is_some()))
+        }
     }
 }
 
@@ -769,6 +782,74 @@ mod tests {
             progress,
             vec![Progress::Thinking, Progress::Reasoning("hidden".into())]
         );
+    }
+    #[test]
+    fn a_usage_says_whether_it_counted_the_cache() {
+        let read = |usage: Value| {
+            let mut progress = |_| {};
+            let mut state = Stream::new("fixture", "m", &mut progress, Instant::now());
+            state.record_usage(&usage).unwrap();
+            let counts = (
+                state.usage.cached_input_tokens,
+                state.usage.cache_write_tokens,
+            );
+            (counts, (state.reported.read, state.reported.write))
+        };
+        for (usage, counts, reported) in [
+            // no count, an empty or null one: nothing reported.
+            (json!({"prompt_tokens":7}), (0, 0), (false, false)),
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{}}),
+                (0, 0),
+                (false, false),
+            ),
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":null},
+                    "cache_read_input_tokens":null}),
+                (0, 0),
+                (false, false),
+            ),
+            // a zero is a count.
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":0}}),
+                (0, 0),
+                (true, false),
+            ),
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}),
+                (0, 0),
+                (true, true),
+            ),
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":4}}),
+                (3, 4),
+                (true, true),
+            ),
+            // Anthropic's own names, beside the details.
+            (
+                json!({"prompt_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}),
+                (0, 0),
+                (true, true),
+            ),
+            (
+                json!({"prompt_tokens":7,"cache_creation_input_tokens":4}),
+                (0, 4),
+                (false, true),
+            ),
+            // a zero in the details gives way to the other count.
+            (
+                json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":0},
+                    "cache_read_input_tokens":3}),
+                (3, 0),
+                (true, false),
+            ),
+        ] {
+            assert_eq!(read(usage.clone()), (counts, reported), "{usage}");
+        }
+        // a stream without a usage reported nothing.
+        let mut progress = |_| {};
+        let state = Stream::new("fixture", "m", &mut progress, Instant::now());
+        assert_eq!(state.reported, CacheReported::default());
     }
     #[test]
     fn terminal_response_transfers_owned_buffers_in_tool_index_order() {
