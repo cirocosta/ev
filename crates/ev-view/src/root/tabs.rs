@@ -1066,4 +1066,6 @@ impl Root {
 }
 
 #[cfg(test)]
+mod changes_tests;
+#[cfg(test)]
 mod tests;
