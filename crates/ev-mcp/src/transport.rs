@@ -549,7 +549,8 @@ impl Process {
                         .saturating_duration_since(Instant::now())
                         .min(CANCEL_RECHECK);
                     let mut ready = [PollFd::new(input.as_fd(), PollFlags::POLLOUT)];
-                    let millis = u8::try_from(wait.as_micros().div_ceil(1000)).unwrap_or(u8::MAX);
+                    let millis =
+                        u8::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(u8::MAX);
                     let _ = poll(&mut ready, millis);
                 }
                 // a server that exited closes its stdin: say where it said why.
@@ -1027,7 +1028,8 @@ mod stream_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_reader_with_a_full_queue_sleeps_until_it_drains() {
-        let mut reader = traced_reader("echo '{\"id\":1}'; echo '{\"id\":2}'; sleep 10", 1);
+        // one write, so the reader wakes once for both lines.
+        let mut reader = traced_reader(r#"printf '{"id":1}\n{"id":2}\n'; sleep 10"#, 1);
         let woke = wakeups(&reader);
         for id in [1, 2] {
             assert_eq!(reader.receiver.recv().unwrap().unwrap()["id"], id);
@@ -1051,8 +1053,11 @@ mod stream_tests {
     }
     #[test]
     fn a_dropped_receiver_ends_a_reader_blocked_on_a_full_queue() {
-        let mut reader = traced_reader("echo '{\"id\":1}'; echo '{\"id\":2}'; sleep 10", 1);
-        // the first message fills the queue and the second blocks.
+        let mut reader = traced_reader(r#"printf '{"id":1}\n{"id":2}\n{"id":3}\n'; sleep 10"#, 1);
+        // one read took all three lines, so the reader holds the rest and
+        // can only be in `send` from here: blocked on the full queue, or
+        // about to be.
+        assert_eq!(reader.receiver.recv().unwrap().unwrap()["id"], 1);
         let TracedReader {
             receiver, thread, ..
         } = reader;
