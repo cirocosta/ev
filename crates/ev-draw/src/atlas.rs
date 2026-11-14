@@ -3,8 +3,42 @@
 //! or repack without rebuilding a chunk; a renderer resolves slots through
 //! the slot table that [`Atlas::take_updates`] keeps it informed of.
 //!
-//! Limits: slots are never evicted, and a bitmap larger than a page gets an
-//! empty slot (it draws nothing) rather than failing.
+//! Limits: at most `max_pages` pages per kind (mask and color), 16 unless
+//! the atlas is built with [`Atlas::with_page_limit`] (the Metal renderer
+//! binds 16). The memory that bounds is `max_pages * page_size^2` bytes of
+//! masks plus four times that of colors: 64 MiB and 256 MiB at the defaults
+//! (16 pages of 2048 pixels), on the CPU, and the same again in a renderer's
+//! textures. A bitmap larger than a page gets an empty slot (it draws
+//! nothing) rather than failing.
+//!
+//! Epochs: when a bitmap fits a page but no page of its kind has room and
+//! the kind is at its limit, the atlas starts a new epoch: it drops every
+//! page and the key map and bumps [`Atlas::epoch`]. The invariant:
+//!
+//! 1. Slot ids never repeat in the life of an atlas. Epoch `n` hands out
+//!    the ids from its base (the number of slots made before it) up, and
+//!    the entry table a renderer keeps covers only `base..base + count`.
+//! 2. So a slot id below the current base is stale: it names a bitmap that
+//!    no longer exists, and a renderer must draw nothing for it. An id at
+//!    or above `base + count` was made after the last `take_updates` and
+//!    draws nothing either. [`Atlas::entry`] answers both with an empty
+//!    entry, never with another glyph's.
+//! 3. [`Atlas::epoch`] only grows, and changes after the key map and pages
+//!    were dropped. A chunk records the epoch it read before it asked for
+//!    its first slot (`ChunkBuilder::use_atlas`), so any bump during or
+//!    after its build makes `chunk.atlas_epoch() != atlas.epoch()`: the
+//!    chunk is stale, its glyphs draw nothing, and its owner rebuilds it.
+//!    A stale chunk is never mistaken for a fresh one, and a fresh one only
+//!    holds slots of the current epoch.
+//! 4. [`Atlas::take_updates`] sets `reset` when the epoch changed since its
+//!    last call: the renderer drops its pages and entry table (frames in
+//!    flight keep reading their own), then applies the updates, which hold
+//!    every page and entry of the new epoch.
+//!
+//! Images from [`Atlas::image`] are slots too, and go stale the same way:
+//! call `ChunkBuilder::use_atlas` before packing them. A working set of
+//! glyphs larger than the atlas makes chunks go stale as fast as they are
+//! built; size the limit for the largest screen's glyph set.
 //!
 //! Locking, so that nothing waits behind a rasterization:
 //!
@@ -30,6 +64,9 @@ use crate::text::FontId;
 
 /// The default page edge, in pixels.
 pub const DEFAULT_PAGE_SIZE: u16 = 2048;
+
+/// The default most pages per kind (mask, color).
+pub const DEFAULT_MAX_PAGES: u16 = 16;
 
 const SHARDS: usize = 16;
 /// Empty pixels kept between bitmaps so filtering never bleeds a neighbor.
@@ -131,6 +168,14 @@ pub struct AtlasUpdates {
     pub bytes: Vec<u8>,
     /// Slot-table entries that were added.
     pub entries: Vec<(GlyphSlot, SlotEntry)>,
+    /// True when the epoch changed since the last call: drop every page and
+    /// entry first. `new_pages` and `entries` then hold all of the new
+    /// epoch's.
+    pub reset: bool,
+    /// The atlas epoch these updates bring a renderer to.
+    pub epoch: u64,
+    /// The first slot id of that epoch: the entry table starts there.
+    pub slot_base: u32,
 }
 
 impl AtlasUpdates {
@@ -139,11 +184,12 @@ impl AtlasUpdates {
         self.rects.clear();
         self.bytes.clear();
         self.entries.clear();
+        self.reset = false;
     }
 
     /// True when there is nothing to apply.
     pub fn is_empty(&self) -> bool {
-        self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty()
+        self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty() && !self.reset
     }
 }
 
@@ -155,6 +201,8 @@ pub struct AtlasStats {
     /// Bitmaps rasterized (cache misses).
     pub misses: u64,
     pub page_bytes: u64,
+    /// See [`Atlas::epoch`].
+    pub epoch: u64,
 }
 
 #[derive(Copy, Clone)]
@@ -186,14 +234,24 @@ struct Page {
 #[derive(Default)]
 struct Core {
     pages: Vec<Page>,
+    /// The entries of the current epoch: slot id `base + i` is `entries[i]`.
     entries: Vec<SlotEntry>,
+    /// The first slot id of the current epoch.
+    base: u32,
+    epoch: u64,
     dirty: Vec<DirtyRect>,
     reported_pages: usize,
     reported_entries: usize,
+    reported_epoch: u64,
 }
 
 struct Inner {
     page_size: u16,
+    max_pages: u16,
+    /// A copy of `Core::epoch` that is readable without its lock. It is
+    /// stored last when an epoch starts, after the key map and pages were
+    /// dropped.
+    epoch: AtomicU64,
     shards: [Shard; SHARDS],
     core: Mutex<Core>,
     pool: Mutex<Vec<Bitmap>>,
@@ -231,22 +289,57 @@ fn slot_id(i: usize) -> GlyphSlot {
     GlyphSlot(i as u32)
 }
 
+/// The id that new slots get once 2^32 have been made: no entry, so it
+/// draws nothing.
+const EXHAUSTED: GlyphSlot = GlyphSlot(u32::MAX - 1);
+
 fn bytes_per_pixel(kind: u16) -> usize {
     if kind == COLOR { 4 } else { 1 }
 }
 
 impl Atlas {
-    /// An atlas whose pages are `page_size` pixels square.
+    /// An atlas whose pages are `page_size` pixels square, with at most
+    /// [`DEFAULT_MAX_PAGES`] pages per kind.
     pub fn new(page_size: u16) -> Self {
+        Self::with_page_limit(page_size, DEFAULT_MAX_PAGES)
+    }
+
+    /// An atlas with at most `max_pages` pages of `page_size` pixels per
+    /// kind (mask, color). When one is needed beyond that, a new epoch
+    /// starts (see the module docs). Panics when `max_pages` is zero.
+    pub fn with_page_limit(page_size: u16, max_pages: u16) -> Self {
+        assert!(
+            (1..=16384).contains(&max_pages),
+            "an atlas holds 1 to 16384 pages per kind, not {max_pages}"
+        );
         Self {
             inner: Arc::new(Inner {
                 page_size,
+                max_pages,
+                epoch: AtomicU64::new(0),
                 shards: std::array::from_fn(|_| Shard(RwLock::new(FxHashMap::default()))),
                 core: Mutex::new(Core::default()),
                 pool: Mutex::new(Vec::new()),
                 misses: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// The current epoch: 0 at first, and one more each time the atlas
+    /// ran out of pages and started over. Slots from an earlier epoch draw
+    /// nothing; see the module docs.
+    pub fn epoch(&self) -> u64 {
+        self.inner.epoch.load(Ordering::Acquire)
+    }
+
+    /// Pages per kind, at most.
+    pub fn page_limit(&self) -> u16 {
+        self.inner.max_pages
+    }
+
+    /// The pages' edge in pixels.
+    pub fn page_size(&self) -> u16 {
+        self.inner.page_size
     }
 
     /// The slot for `key`. On a miss `rasterize` runs once, outside every
@@ -298,7 +391,7 @@ impl Atlas {
                 top: 0,
                 data: rgba,
             };
-            core.place(self.inner.page_size, &bitmap)
+            self.inner.place(&mut core, &bitmap)
         } else {
             SlotEntry {
                 kind: COLOR,
@@ -315,6 +408,12 @@ impl Atlas {
         out.clear();
         let mut core = self.inner.core.lock();
         let size = self.inner.page_size;
+        if core.reported_epoch != core.epoch {
+            out.reset = true;
+            core.reported_epoch = core.epoch;
+        }
+        out.epoch = core.epoch;
+        out.slot_base = core.base;
         for (i, page) in core.pages.iter().enumerate().skip(core.reported_pages) {
             out.new_pages.push(NewPage {
                 page: page_id(i),
@@ -340,17 +439,18 @@ impl Atlas {
         }
         core.dirty.clear();
         for (i, entry) in core.entries.iter().enumerate().skip(core.reported_entries) {
-            out.entries.push((slot_id(i), *entry));
+            out.entries.push((slot_id(core.base as usize + i), *entry));
         }
         core.reported_entries = core.entries.len();
     }
 
     /// The slot table entry for `slot`; a default (empty) entry when the
-    /// slot is unknown.
+    /// slot is unknown or from an earlier epoch.
     pub fn entry(&self, slot: GlyphSlot) -> SlotEntry {
         let core = self.inner.core.lock();
-        core.entries
-            .get(slot.0 as usize)
+        slot.0
+            .checked_sub(core.base)
+            .and_then(|i| core.entries.get(i as usize))
             .copied()
             .unwrap_or_default()
     }
@@ -362,6 +462,7 @@ impl Atlas {
             slots: u32::try_from(core.entries.len()).unwrap_or(u32::MAX),
             misses: self.inner.misses.load(Ordering::Relaxed),
             page_bytes: core.pages.iter().map(|p| p.pixels.len() as u64).sum(),
+            epoch: core.epoch,
         }
     }
 }
@@ -387,8 +488,8 @@ impl Inner {
         let kind = if bitmap.color { COLOR } else { MASK };
         let mut core = self.core.lock();
         let entry = if bitmap.is_complete() {
-            core.place(
-                self.page_size,
+            self.place(
+                &mut core,
                 &Placed {
                     kind,
                     w: bitmap.width,
@@ -411,15 +512,57 @@ impl Inner {
     }
 }
 
-impl Core {
-    fn push_entry(&mut self, entry: SlotEntry) -> GlyphSlot {
-        self.entries.push(entry);
-        slot_id(self.entries.len() - 1)
+impl Inner {
+    /// Places a bitmap; when its kind has no room and is at its page
+    /// limit, starts a new epoch first. The caller holds the core lock.
+    fn place(&self, core: &mut Core, bitmap: &Placed) -> SlotEntry {
+        if let Some(entry) = core.place(self.page_size, self.max_pages, bitmap) {
+            return entry;
+        }
+        self.new_epoch(core);
+        // an empty page takes any bitmap that fits one
+        core.place(self.page_size, self.max_pages, bitmap)
+            .unwrap_or_default()
     }
 
-    /// Packs and copies a bitmap; an empty or oversized one gets a
-    /// zero-size entry and no space.
-    fn place(&mut self, page_size: u16, bitmap: &Placed) -> SlotEntry {
+    /// Drops every page, entry and key. Order matters to readers without
+    /// the core lock: the key map goes first and the epoch last, so a
+    /// reader that sees the new epoch finds no key of the old one, and a
+    /// reader that still sees the old one is stale by the time it is done.
+    fn new_epoch(&self, core: &mut Core) {
+        for shard in &self.shards {
+            shard.0.write().clear();
+        }
+        core.base = core
+            .base
+            .saturating_add(u32::try_from(core.entries.len()).unwrap_or(u32::MAX));
+        core.entries.clear();
+        core.pages.clear();
+        core.dirty.clear();
+        core.reported_pages = 0;
+        core.reported_entries = 0;
+        core.epoch += 1;
+        self.epoch.store(core.epoch, Ordering::Release);
+    }
+}
+
+impl Core {
+    fn push_entry(&mut self, entry: SlotEntry) -> GlyphSlot {
+        let id = u32::try_from(self.entries.len())
+            .ok()
+            .and_then(|n| self.base.checked_add(n))
+            .filter(|id| *id < EXHAUSTED.0);
+        let Some(id) = id else {
+            return EXHAUSTED;
+        };
+        self.entries.push(entry);
+        GlyphSlot(id)
+    }
+
+    /// Packs and copies a bitmap. An empty or oversized one gets a
+    /// zero-size entry and no space. `None` means the bitmap fits a page
+    /// but its kind is at the page limit and full.
+    fn place(&mut self, page_size: u16, max_pages: u16, bitmap: &Placed) -> Option<SlotEntry> {
         let (w, h) = (bitmap.w, bitmap.h);
         let mut entry = SlotEntry {
             kind: bitmap.kind,
@@ -427,14 +570,17 @@ impl Core {
             top: bitmap.top,
             ..SlotEntry::default()
         };
-        if w == 0 || h == 0 {
-            return entry;
+        if w == 0 || h == 0 || w > page_size || h > page_size {
+            // nothing to draw, or too big for any page: the slot stays valid
+            return Some(entry);
         }
-        let Some((page, x, y)) = self.pack(page_size, bitmap.kind, u32::from(w), u32::from(h))
-        else {
-            // too big for any page: it draws nothing, and the slot stays valid
-            return entry;
-        };
+        let (page, x, y) = self.pack(
+            page_size,
+            max_pages,
+            bitmap.kind,
+            u32::from(w),
+            u32::from(h),
+        )?;
         let bpp = bytes_per_pixel(bitmap.kind);
         let edge = usize::from(page_size);
         let row = usize::from(w) * bpp;
@@ -456,7 +602,7 @@ impl Core {
             h,
             offset: 0,
         });
-        entry
+        Some(entry)
     }
 
     /// Neighbors on one shelf merge into a single upload.
@@ -477,13 +623,18 @@ impl Core {
     }
 
     /// Shelf packing: best-fit among the open shelves of pages of `kind`,
-    /// else a new shelf, else a new page.
+    /// else a new shelf, else a new page unless the kind has `max_pages`.
+    /// The bitmap must fit a page.
     #[allow(clippy::cast_possible_truncation)] // coordinates stay below the page size
-    fn pack(&mut self, page_size: u16, kind: u16, w: u32, h: u32) -> Option<(u16, u16, u16)> {
+    fn pack(
+        &mut self,
+        page_size: u16,
+        max_pages: u16,
+        kind: u16,
+        w: u32,
+        h: u32,
+    ) -> Option<(u16, u16, u16)> {
         let edge = u32::from(page_size);
-        if w > edge || h > edge {
-            return None;
-        }
         let mut best: Option<(usize, usize)> = None;
         let mut best_h = u32::MAX;
         for (pi, page) in self
@@ -515,7 +666,7 @@ impl Core {
                 return Some((page_id(pi), 0, y as u16));
             }
         }
-        if self.pages.len() > usize::from(u16::MAX) {
+        if self.pages.iter().filter(|p| p.kind == kind).count() >= usize::from(max_pages) {
             return None;
         }
         let mut page = Page {

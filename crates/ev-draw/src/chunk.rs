@@ -9,6 +9,12 @@
 //! allocates only the two boxed slices that the chunk keeps (hits and
 //! texts), and nothing when a chunk has none.
 //!
+//! Staleness: glyph and image instances name atlas slots, and an atlas that
+//! runs out of pages starts a new epoch (see `crate::atlas`), after which
+//! those slots draw nothing. A chunk records the epoch it read before it
+//! asked for its first slot; [`Chunk::is_stale`] tells its owner to build
+//! it again. A chunk without atlas slots is never stale.
+//!
 //! Limits: chunk-local coordinates are `f32`; text placed in a chunk is
 //! left to right.
 
@@ -43,6 +49,7 @@ pub struct Chunk {
     size: Size,
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
+    epoch: Option<u64>,
     arena: Arena,
 }
 
@@ -72,6 +79,18 @@ impl Chunk {
         &self.texts
     }
 
+    /// The atlas epoch the chunk was built in, or `None` when it holds no
+    /// atlas slots.
+    pub fn atlas_epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
+    /// True when `atlas` started a new epoch since the chunk was built: its
+    /// glyphs and images draw nothing until it is built again.
+    pub fn is_stale(&self, atlas: &Atlas) -> bool {
+        self.epoch.is_some_and(|epoch| epoch != atlas.epoch())
+    }
+
     /// Instances in both sublayers.
     pub fn instance_count(&self) -> u32 {
         self.back.len + self.fore.len
@@ -92,6 +111,7 @@ pub struct ChunkBuilder {
     fore: Vec<Instance>,
     hits: Vec<Hit>,
     texts: Vec<PlacedText>,
+    epoch: Option<u64>,
 }
 
 impl ChunkBuilder {
@@ -107,6 +127,15 @@ impl ChunkBuilder {
     /// Adds a foreground instance (a shape or icon).
     pub fn fore(&mut self, instance: Instance) {
         self.fore.push(instance);
+    }
+
+    /// Records that the chunk uses slots of `atlas`, so that the chunk can
+    /// tell when it went stale. Call it before the first slot is asked for
+    /// (`text` does); only the first call of a chunk counts, because it
+    /// holds the oldest epoch any slot can come from. Call it yourself
+    /// before `Atlas::image` or `Atlas::glyph`.
+    pub fn use_atlas(&mut self, atlas: &Atlas) {
+        self.epoch.get_or_insert_with(|| atlas.epoch());
     }
 
     /// Adds a hit region; later regions sit above earlier ones.
@@ -133,6 +162,7 @@ impl ChunkBuilder {
         atlas: &Atlas,
         scale: Scale,
     ) {
+        self.use_atlas(atlas);
         let s = scale.0;
         let inverse = 1.0 / s;
         for line in &lines.lines {
@@ -200,6 +230,7 @@ impl ChunkBuilder {
             size,
             hits,
             texts,
+            epoch: self.epoch.take(),
             arena: arena.clone(),
         }
     }

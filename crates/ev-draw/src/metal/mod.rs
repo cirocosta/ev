@@ -22,9 +22,12 @@
 //!   halves rounding up, after the slot offset is applied.
 //! - A slot clip with zero width or zero height means no clip.
 //!
-//! Limits: 16 mask and 16 color atlas pages (see `atlas_pages`); glyphs on
-//! later pages draw nothing. Failures during `render_to` skip the frame
-//! and are reported by [`MetalRenderer::take_error`].
+//! Limits: 16 mask and 16 color atlas pages (see `atlas_pages`). The atlas
+//! must have a page limit of at most that (`MetalRenderer::new` refuses
+//! one with more), and it starts a new epoch rather than open another
+//! page; chunks of an earlier epoch draw no glyphs until rebuilt (see
+//! `Chunk::is_stale`). Failures during `render_to` skip the frame and are
+//! reported by [`MetalRenderer::take_error`].
 //!
 //! `MetalRenderer` does not implement `Renderer`: that trait has no target,
 //! and a drawable changes every frame.
@@ -228,6 +231,13 @@ impl MetalRenderer {
         blocks: Arc<MetalBlocks>,
         atlas: Atlas,
     ) -> Result<Self, MetalError> {
+        if usize::from(atlas.page_limit()) > atlas_pages::MAX_PAGES {
+            return Err(MetalError::new(format!(
+                "the atlas allows {} pages per kind and the renderer binds {}",
+                atlas.page_limit(),
+                atlas_pages::MAX_PAGES
+            )));
+        }
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError::new("creating a command queue"))?;
@@ -396,8 +406,15 @@ impl MetalRenderer {
         };
         let scale = frame.scale().0;
         #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
-        let viewport = [texture.width() as f32, texture.height() as f32, scale, 0.0];
-        buffer.write(UNIFORMS_OFFSET, &viewport);
+        let uniforms = [
+            (texture.width() as f32).to_bits(),
+            (texture.height() as f32).to_bits(),
+            scale.to_bits(),
+            0,
+            self.pages.slot_base(),
+            self.pages.slot_count(),
+        ];
+        buffer.write(UNIFORMS_OFFSET, &uniforms);
         let frame_buffer = buffer.buffer.clone();
 
         self.attachment.setTexture(Some(&texture));

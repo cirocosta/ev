@@ -103,7 +103,7 @@ fn other_keys_do_not_wait_behind_a_rasterization() {
 #[test]
 fn shelf_packing_never_overlaps_and_updates_carry_the_pixels() {
     const PAGE: u16 = 96;
-    let atlas = Atlas::new(PAGE);
+    let atlas = Atlas::with_page_limit(PAGE, 64);
     let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
     let mut entries = Vec::new();
     for glyph in 0..400u32 {

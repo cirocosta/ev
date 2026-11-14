@@ -44,6 +44,8 @@ struct Uniforms {
   float2 viewport;  // target size in device pixels
   float scale;
   float pad;
+  uint slot_base;   // the first glyph slot id the entry table covers
+  uint slot_count;  // how many ids it covers
 };
 
 constant uint FILL_INDEXED = 1u << 24;
@@ -103,7 +105,13 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
   bool is_glyph = in.glyph != 0;
   Entry entry = Entry{0, 0, 0, 0, 0, 0, 0, 0};
   if (is_glyph) {
-    entry = entries[in.glyph - 1];
+    // an id outside the table is stale (a chunk from an earlier atlas
+    // epoch) or too new to be uploaded: it draws nothing
+    uint relative = in.glyph - 1 - u.slot_base;
+    if (in.glyph - 1 < u.slot_base || relative >= u.slot_count) {
+      return out;
+    }
+    entry = entries[relative];
     if (entry.w == 0 || entry.h == 0) {
       return out;
     }
