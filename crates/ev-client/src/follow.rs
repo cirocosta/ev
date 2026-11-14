@@ -196,17 +196,30 @@ const PART_BYTES: usize = 128 << 10;
 /// Hands each event of an NDJSON stream after `after` to `handle`,
 /// moving `after` past each persisted one. Returns whether it stopped,
 /// because the handler broke or the session closed, before the stream
-/// ended. A thread of its own reads the stream and
+/// ended. This thread delivers the first block it reads itself; then a
+/// thread of its own reads the stream and
 /// another decodes what has arrived meanwhile, on several threads, while
 /// this one delivers what was decoded before. Neither holds a decoded
 /// event while it waits for more: each wait follows the hand-off of
 /// everything read before it. The other threads end at the stream's end,
 /// or at its next line once this one returns.
 pub fn read_events(
-    body: Box<dyn BufRead + Send>,
+    mut body: Box<dyn BufRead + Send>,
     after: &mut u64,
     mut handle: impl FnMut(Signal) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
+    // the first block, a replay's start or the first live frame, would
+    // otherwise wait for the threads to start.
+    let Some(first) = next_block(&mut body)? else {
+        return Ok(false);
+    };
+    let mut decoded = Vec::new();
+    decode_lines(&first, &mut decoded);
+    for line in decoded {
+        if deliver_decoded(line, after, &mut handle)? {
+            return Ok(true);
+        }
+    }
     let (blocks_tx, blocks_rx) = std::sync::mpsc::sync_channel(64);
     let (decoded_tx, decoded_rx) = std::sync::mpsc::sync_channel(4);
     std::thread::Builder::new()
@@ -281,38 +294,30 @@ fn decode_stream(
 /// `None` at its end, until the receiver is gone.
 fn read_blocks(mut body: Box<dyn BufRead + Send>, tx: &std::sync::mpsc::SyncSender<Part<Vec<u8>>>) {
     loop {
-        let buf = match body.fill_buf() {
-            Ok(buf) => buf,
-            Err(error) => {
-                let _ = tx.send(Err(error));
-                return;
-            }
-        };
-        if buf.is_empty() {
-            let _ = tx.send(Ok(None));
-            return;
-        }
-        let block = if let Some(last) = buf.iter().rposition(|&b| b == b'\n') {
-            let block = buf[..=last].to_vec();
-            body.consume(last + 1);
-            block
-        } else {
-            // a line longer than the buffer, or the stream's last.
-            let mut line = Vec::new();
-            if let Err(error) = body
-                .by_ref()
-                .take((crate::MAX_EVENT_LINE + 1) as u64)
-                .read_until(b'\n', &mut line)
-            {
-                let _ = tx.send(Err(error));
-                return;
-            }
-            line
-        };
-        if tx.send(Ok(Some(block))).is_err() {
+        let block = next_block(&mut body);
+        let more = matches!(block, Ok(Some(_)));
+        if tx.send(block).is_err() || !more {
             return;
         }
     }
+}
+
+/// The next block of whole lines of `body`, `None` at its end.
+fn next_block(body: &mut dyn BufRead) -> Part<Vec<u8>> {
+    let buf = body.fill_buf()?;
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if let Some(last) = buf.iter().rposition(|&b| b == b'\n') {
+        let block = buf[..=last].to_vec();
+        body.consume(last + 1);
+        return Ok(Some(block));
+    }
+    // a line longer than the buffer, or the stream's last.
+    let mut line = Vec::new();
+    body.take((crate::MAX_EVENT_LINE + 1) as u64)
+        .read_until(b'\n', &mut line)?;
+    Ok(Some(line))
 }
 
 /// Decodes `blocks` in order into `out`, on several threads when they are
