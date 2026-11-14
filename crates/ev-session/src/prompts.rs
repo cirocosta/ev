@@ -667,16 +667,10 @@ mod tests {
     fn repository_text_holds_no_known_contradiction() {
         let server = Server::new();
         for (kind, session, offered) in server.native() {
-            assert_eq!(
-                contradictions(&compose(&session, &offered)),
-                Vec::<&(&str, &str)>::new(),
-                "native {kind}"
-            );
-            assert_eq!(
-                contradictions(&compose_claude(&session)),
-                Vec::<&(&str, &str)>::new(),
-                "hosted {kind}"
-            );
+            let native = contradictions(&compose(&session, &offered));
+            assert!(native.is_empty(), "native {kind}: {native:?}");
+            let hosted = contradictions(&compose_claude(&session));
+            assert!(hosted.is_empty(), "hosted {kind}: {hosted:?}");
         }
         server.end();
     }
