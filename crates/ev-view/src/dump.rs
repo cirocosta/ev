@@ -19,7 +19,7 @@ fn render_mode(t: &Transcript, full: bool) -> String {
     let _ = writeln!(out, "{}  {}", s.session.id, s.title);
     let _ = writeln!(
         out,
-        "{} · {} {} · {} in / {} out{}\n",
+        "{} · {} {} · {} in / {} out{}",
         s.session.cwd,
         s.session.settings.model,
         s.session.settings.effort,
@@ -27,6 +27,11 @@ fn render_mode(t: &Transcript, full: bool) -> String {
         s.usage.output_tokens,
         if s.closed { " · closed" } else { "" },
     );
+    // exact counts, as the header's.
+    for line in crate::cards::companion_usage(&s.companion_usage, |n| n.to_string()) {
+        let _ = writeln!(out, "{line}");
+    }
+    out.push('\n');
     let (root, skills) = t.skills();
     render_skills(&mut out, root, skills);
     let mut number = 0;
@@ -503,6 +508,34 @@ mod full_dump_tests {
         let out = render_full(&t);
         assert!(out.contains("asked choose\n  carefully:   yes\n\n界  "));
         assert!(out.contains("discarded: discard\n  this\nreason: new input"));
+    }
+
+    #[test]
+    fn dump_prints_companion_usage_after_its_header() {
+        let events = [
+            json!({"type":"session", "session":{"id":"s", "cwd":"/w"}}),
+            json!({"type":"input", "input":{"id":"i", "text":"go", "mode":"queue"}}),
+            json!({"type":"observation", "observation":{
+                "companion":ev_protocol::companion_id("s"), "exchange":"x", "base":0, "through":2,
+                "label":{"title":"t", "state":"working"},
+                "call":{"model":"label-model",
+                    "usage":{"input_tokens":1_735_659, "output_tokens":25_330, "cost_usd":0.42}}}}),
+        ];
+        let mut t = Transcript::default();
+        for (i, mut event) in events.into_iter().enumerate() {
+            event["seq"] = (i + 1).into();
+            event["time"] = "2026-10-18T12:00:00Z".into();
+            t.push(&serde_json::from_value(event).unwrap());
+        }
+        assert_eq!(t.state.last_seq, 3);
+        // exact counts, as the header's; the session's own stay 0.
+        assert!(
+            render(&t).starts_with(
+                "s  go\n/w ·   · 0 in / 0 out\nCompanion usage · label-model · 1 call · 1735659 in · 25330 out · $0.4200\n\n"
+            ),
+            "{}",
+            render(&t)
+        );
     }
 
     #[test]

@@ -873,6 +873,8 @@ pub fn diff_events(edits: usize, hunks: usize) -> Vec<ev_protocol::Event> {
 
 #[cfg(test)]
 mod timeline_tests;
+#[cfg(test)]
+mod usage_tests;
 
 #[cfg(test)]
 mod milestones;
