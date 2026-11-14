@@ -13,7 +13,8 @@ pub struct Jitter(u64);
 impl Jitter {
     /// A source that differs from every other one, in this process and in
     /// others: its seed comes from the random keys the standard library
-    /// gives each hash map.
+    /// gives each hash map. A thread asks the system for its keys once, so
+    /// only the first source a thread makes costs a system call.
     pub fn new() -> Self {
         Self(
             std::collections::hash_map::RandomState::new()
