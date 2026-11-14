@@ -5,11 +5,13 @@
 //! reader loads it from any thread without waiting on the publisher
 //! (arc-swap, no lock). A wake is a hint and state is the truth: a reader
 //! that takes a wake and then loads sees a snapshot at least as new as the
-//! publish that caused the wake. Limits: a slot keeps one snapshot, so a
-//! reader that wants every intermediate state must not use it.
+//! publish that caused the wake. Registering interest wakes once, so a
+//! publish that raced the registration (it saw an unwatched slot) is not
+//! missed. Limits: a slot keeps one snapshot, so a reader that wants every
+//! intermediate state must not use it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use arc_swap::ArcSwap;
 
@@ -109,15 +111,24 @@ impl<T> Slot<T> {
         // after the swap: a reader that sees the new generation loads the
         // new snapshot or a newer one.
         self.inner.generation.fetch_add(1, Ordering::Release);
+        // pairs with the fence in `watch`: either this load sees the
+        // registration, or the registration's wake follows this swap.
+        fence(Ordering::SeqCst);
         if self.inner.watched.load(Ordering::Acquire) {
             self.inner.wakes.wake();
         }
         drop(replaced);
     }
 
-    /// The UI registers interest: only watched slots wake it.
+    /// The UI registers interest: only watched slots wake it. Watching
+    /// wakes once, because a publish that ran before the registration
+    /// woke nobody: the UI reads the slot after that wake and sees it.
     pub fn watch(&self, watched: bool) {
         self.inner.watched.store(watched, Ordering::Release);
+        if watched {
+            fence(Ordering::SeqCst);
+            self.inner.wakes.wake();
+        }
     }
 }
 
