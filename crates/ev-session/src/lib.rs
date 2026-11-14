@@ -1387,6 +1387,15 @@ pub struct Session {
     /// This session, for work a repair starts on a borrowed one.
     me: std::sync::Weak<Session>,
 }
+/// The frames a subscriber's queue holds.
+const QUEUE: usize = 1024;
+impl Drop for Session {
+    fn drop(&mut self) {
+        // a stream may hold the counters a while longer; the total
+        // should not lose them meanwhile.
+        self.fanout.retire();
+    }
+}
 /// A durable record or live frame as subscribers receive it.
 #[derive(Debug, Clone)]
 pub struct Published {
@@ -1459,18 +1468,24 @@ impl Subscription {
     }
     /// If the session removed this subscription because its queue was full
     /// when a record or `live` frame was due, the transient frames the
-    /// queue could not take before that. The frames already queued still
-    /// arrive first.
+    /// queue could not take before that. Call it once the queue has
+    /// ended: the frames it held arrive first.
     pub fn behind(&self) -> Option<u64> {
-        self.lag
-            .slow
-            .load(Ordering::Acquire)
-            .then(|| self.lag.missed.load(Ordering::Relaxed))
+        if !self.lag.slow.load(Ordering::Acquire) {
+            // flume marks the end with a relaxed store, which orders
+            // nothing; the removal held the session's lock, which does.
+            let session = self.session.upgrade()?;
+            drop(lock(&session.inner));
+            if !self.lag.slow.load(Ordering::Acquire) {
+                return None;
+            }
+        }
+        Some(self.lag.missed.load(Ordering::Relaxed))
     }
-    /// Count the frames in the queue toward the deepest seen. Call it
-    /// after taking a frame, which counts as one of them.
-    pub fn note_depth(&self) {
-        self.fanout.deepest(self.receiver.len() as u64 + 1);
+    /// Count `depth` frames taken from the queue at once toward the
+    /// deepest seen.
+    pub fn note_depth(&self, depth: u64) {
+        self.fanout.deepest(depth);
     }
     /// Count this subscription as a stream attaching again after its
     /// previous one ended.
@@ -1723,7 +1738,7 @@ impl Session {
         let replay = owner.journal.lines()
             [usize::try_from(after).expect("validated replay cursor")..]
             .to_vec();
-        let (sender, receiver) = flume::bounded(1024);
+        let (sender, receiver) = flume::bounded(QUEUE);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
         let lag = Arc::new(Lag::default());
@@ -2348,11 +2363,13 @@ impl Session {
                     // its stream reads why once it has drained the queue.
                     subscriber.lag.slow.store(true, Ordering::Release);
                     timing::bump(&fanout.removed, 1);
+                    fanout.deepest(QUEUE as u64);
                     false
                 }
                 Err(flume::TrySendError::Full(_)) => {
                     timing::bump(&subscriber.lag.missed, 1);
                     timing::bump(&fanout.dropped, 1);
+                    fanout.deepest(QUEUE as u64);
                     true
                 }
                 Err(flume::TrySendError::Disconnected(_)) => false,

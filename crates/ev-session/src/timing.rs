@@ -232,6 +232,21 @@ impl Fanout {
         }
     }
 
+    /// Move the counts so far to the process total, for a session that
+    /// has gone. Its own counters are written only through its lock, so
+    /// nothing adds to them meanwhile; what its last streams add later
+    /// follows when this drops.
+    pub(crate) fn retire(&self) {
+        GONE.sent.fetch_add(self.sent.swap(0, Relaxed), Relaxed);
+        GONE.dropped
+            .fetch_add(self.dropped.swap(0, Relaxed), Relaxed);
+        GONE.removed
+            .fetch_add(self.removed.swap(0, Relaxed), Relaxed);
+        let reattached = self.streams.reattached.swap(0, Relaxed);
+        GONE.streams.reattached.fetch_add(reattached, Relaxed);
+        GONE.deepest(self.streams.deepest.load(Relaxed));
+    }
+
     /// Note a queue that held `depth` frames.
     pub(crate) fn deepest(&self, depth: u64) {
         // a read of the shared line, and a write only for a new maximum.
@@ -258,12 +273,7 @@ static GONE: Fanout = Fanout::new();
 
 impl Drop for Fanout {
     fn drop(&mut self) {
-        let gone = self.read();
-        GONE.sent.fetch_add(gone.sent, Relaxed);
-        GONE.dropped.fetch_add(gone.dropped, Relaxed);
-        GONE.removed.fetch_add(gone.removed, Relaxed);
-        GONE.streams.reattached.fetch_add(gone.reattached, Relaxed);
-        GONE.deepest(gone.deepest);
+        self.retire();
     }
 }
 
