@@ -15,6 +15,10 @@ perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf"]
 ev-draw.workspace = true
 ev-gauge = { workspace = true, optional = true }
 ev-host.workspace = true
+rustc-hash = "2.1"
+
+[dev-dependencies]
+ev-gauge.workspace = true
 
 [lints]
 workspace = true

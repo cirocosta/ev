@@ -1,0 +1,236 @@
+//! `Ui`: what `App::build` declares into. Every call appends nodes to the
+//! frame's flat array; nothing is boxed and no element objects exist.
+//!
+//! Ids are scoped: an id passed to any call here names a node inside the
+//! current [`Ui::scope`] (the root scope keeps ids as written). Ids must be
+//! unique among the frame's nodes; a duplicate makes two nodes share their
+//! text cache entry and retained state.
+//!
+//! Widget calls return a [`Response`] computed before the build from the
+//! events since the last frame, so `if ui.button(..).clicked()` works
+//! without callbacks.
+
+use ev_draw::text::{Shaper, TextStyle};
+use ev_host::Cursor;
+
+use crate::core::{Core, Spec};
+use crate::id::Id;
+use crate::input::{Input, Response};
+use crate::node::flag;
+use crate::style::{Anchor, Edges, Role, Sizing, Style};
+use crate::theme::Theme;
+use ev_draw::geom::Rect;
+
+/// The declaration surface of one frame.
+pub struct Ui<'f> {
+    pub(crate) core: &'f mut Core,
+    pub(crate) shaper: &'f dyn Shaper,
+}
+
+impl Ui<'_> {
+    fn spec<'a>(id: Id, role: Role, flags: u16, style: &Style, label: &'a str) -> Spec<'a> {
+        Spec {
+            id,
+            role,
+            flags,
+            style: *style,
+            label,
+            anchor: None,
+        }
+    }
+
+    /// A row or a column, by `style.direction`.
+    pub fn container(&mut self, id: Id, style: &Style, children: impl FnOnce(&mut Ui)) {
+        self.group(id, Role::None, "", style, children);
+    }
+
+    /// A container that is not interactive but has a role and a label, for
+    /// menus, dialogs, lists and groups.
+    pub fn group(
+        &mut self,
+        id: Id,
+        role: Role,
+        label: &str,
+        style: &Style,
+        children: impl FnOnce(&mut Ui),
+    ) {
+        self.core.open(&Self::spec(id, role, 0, style, label));
+        children(self);
+        self.core.close();
+    }
+
+    /// Empty space of the given sizes.
+    pub fn spacer(&mut self, width: Sizing, height: Sizing) {
+        // ids of spacers come from their position, which is stable while
+        // the declaration order is
+        let id = Id::new("ev-ui.spacer").with(self.core.table.nodes.len() as u64);
+        let style = Style::default().size(width, height);
+        self.core.open(&Self::spec(id, Role::None, 0, &style, ""));
+        self.core.close();
+    }
+
+    /// Text. It is shaped when `text` or `style` differs from last frame's,
+    /// and broken into lines (when `wrap`) only when its width changed.
+    pub fn label(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool) {
+        let full = self.core.scoped(id);
+        let sizes = self.core.texts.label(self.shaper, full, text, style, wrap);
+        let at = self
+            .core
+            .open(&Self::spec(id, Role::Label, 0, &Style::default(), text));
+        let n = &mut self.core.table.nodes[at];
+        n.text = sizes.slot;
+        n.text_w = sizes.natural;
+        n.text_min = sizes.min_content;
+        n.text_h = sizes.height;
+        self.core.close();
+    }
+
+    /// A button: a clickable row with the theme's look and a label.
+    pub fn button(&mut self, id: Id, label: &str) -> Response {
+        let t = &self.core.theme;
+        let (raised, radius, pad, body) = (t.raised, t.radius, t.padding, t.body);
+        let style = Style {
+            padding: Edges::xy(pad * 1.5, pad * 0.75),
+            fill: Some(raised),
+            radius,
+            align_main: crate::style::Align::Center,
+            align_cross: crate::style::Align::Center,
+            ..Style::row()
+        };
+        self.clickable(id, Role::Button, label, &style, |ui, _| {
+            ui.label(Id::new("label"), label, &body, false);
+        })
+    }
+
+    /// The primitive under buttons, tabs and list items: a container that
+    /// takes pointer and keyboard input and gets hover and press overlays.
+    /// Its children live in a scope named by `id`.
+    pub fn clickable(
+        &mut self,
+        id: Id,
+        role: Role,
+        label: &str,
+        style: &Style,
+        children: impl FnOnce(&mut Ui, &Response),
+    ) -> Response {
+        let mut flags = flag::HIT | flag::HIGHLIGHT;
+        if role.focusable() {
+            flags |= flag::FOCUS;
+        }
+        let at = self.core.open(&Self::spec(id, role, flags, style, label));
+        let response = self.core.response(at);
+        if response.hovered {
+            self.core.cursor = Cursor::PointingHand;
+        }
+        self.core.push_scope(id);
+        children(self, &response);
+        self.core.pop_scope();
+        self.core.close();
+        response
+    }
+
+    /// A clipped container that scrolls along its main axis, for short
+    /// content that is not virtual. The offset is retained by id; the
+    /// wheel over it is consumed.
+    pub fn scroll(&mut self, id: Id, style: &Style, children: impl FnOnce(&mut Ui)) {
+        let offset = {
+            let full = self.core.scoped(id);
+            self.core.scroll_offset(full)
+        };
+        let at = self
+            .core
+            .open(&Self::spec(id, Role::None, flag::SCROLL, &style.clip(), ""));
+        self.core.table.nodes[at].scroll = offset;
+        children(self);
+        self.core.close();
+    }
+
+    /// A layer above the tree, positioned by `anchor`. Later floats are
+    /// above earlier ones; input goes to the topmost node under the
+    /// pointer, and the float's root blocks what lies below it.
+    pub fn floating(
+        &mut self,
+        id: Id,
+        anchor: Anchor,
+        style: &Style,
+        children: impl FnOnce(&mut Ui),
+    ) {
+        let mut spec = Self::spec(id, Role::None, 0, style, "");
+        spec.anchor = Some(anchor);
+        self.core.open(&spec);
+        children(self);
+        self.core.close();
+    }
+
+    /// An empty rectangle for the application to paint in `paint`: a
+    /// surface or an editor. It is a pointer target and wants the wheel.
+    pub fn reserve(&mut self, id: Id, role: Role, width: Sizing, height: Sizing) -> Response {
+        let mut flags = flag::HIT | flag::WHEEL;
+        if role.focusable() {
+            flags |= flag::FOCUS;
+        }
+        let style = Style::default().size(width, height);
+        let at = self.core.open(&Self::spec(id, role, flags, &style, ""));
+        let response = self.core.response(at);
+        self.core.close();
+        response
+    }
+
+    /// An id namespace, for repeated groups.
+    pub fn scope(&mut self, id: Id, children: impl FnOnce(&mut Ui)) {
+        self.core.push_scope(id);
+        children(self);
+        self.core.pop_scope();
+    }
+
+    /// Retained state for `id` and type `T`, created with `T::default()`
+    /// and dropped when no node or call touched it for a whole frame.
+    pub fn state<T: Default + 'static>(&mut self, id: Id) -> &mut T {
+        let full = self.core.scoped(id);
+        self.core.states.get::<T>(full)
+    }
+
+    /// The id that `id` names in the current scope, as `Response::id` and
+    /// `PaintCx::rect` see it.
+    pub fn scoped(&self, id: Id) -> Id {
+        self.core.scoped(id)
+    }
+
+    /// The rectangle of a node in the frame on screen (the last frame).
+    pub fn rect(&self, id: Id) -> Option<Rect> {
+        self.core.prev.rect_of(self.core.scoped(id))
+    }
+
+    /// Pointer, modifiers, keys pressed since the last frame, time.
+    pub fn input(&self) -> &Input {
+        &self.core.input
+    }
+
+    /// The theme.
+    pub fn theme(&self) -> &Theme {
+        &self.core.theme
+    }
+
+    /// Asks for another frame after this one: an animation runs. Call it
+    /// in every frame that animates; the frames stop when the calls do.
+    pub fn request_frame(&mut self) {
+        self.core.request = true;
+    }
+
+    /// Moves keyboard focus to a node of this frame or the next.
+    pub fn focus(&mut self, id: Id) {
+        self.core.inter.focus = Some(self.core.scoped(id));
+    }
+
+    /// The node holding keyboard focus.
+    pub fn focused(&self) -> Option<Id> {
+        self.core.inter.focus
+    }
+
+    /// Sets the pointer's shape for this frame; it resets to the arrow at
+    /// the start of every frame, and buttons set the pointing hand while
+    /// hovered.
+    pub fn set_cursor(&mut self, cursor: Cursor) {
+        self.core.cursor = cursor;
+    }
+}

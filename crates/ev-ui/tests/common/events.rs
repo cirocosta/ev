@@ -1,0 +1,101 @@
+//! The only place tests build `ev_host` events, so a change to the
+//! events' fields touches one file.
+
+use ev_host::{
+    Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Scroll, ScrollPhase,
+    ScrollUnit,
+};
+
+fn pointer(kind: PointerKind, x: f32, y: f32, button: Option<Button>, clicks: u8) -> Event {
+    Event::Pointer(Pointer {
+        kind,
+        position: (x, y),
+        button,
+        clicks,
+        modifiers: Modifiers::NONE,
+    })
+}
+
+pub fn resized(width: f32, height: f32, scale: f32) -> Event {
+    Event::Resized {
+        size: (width, height),
+        scale,
+    }
+}
+
+pub fn pointer_move(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Moved, x, y, None, 0)
+}
+
+pub fn pointer_left() -> Event {
+    pointer(PointerKind::Left, 0.0, 0.0, None, 0)
+}
+
+pub fn pointer_down(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Down, x, y, Some(Button::Left), 1)
+}
+
+/// A press that the host counted as the `clicks`th of a series.
+pub fn pointer_down_n(x: f32, y: f32, clicks: u8) -> Event {
+    pointer(PointerKind::Down, x, y, Some(Button::Left), clicks)
+}
+
+pub fn pointer_up(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Up, x, y, Some(Button::Left), 1)
+}
+
+pub fn pointer_up_n(x: f32, y: f32, clicks: u8) -> Event {
+    pointer(PointerKind::Up, x, y, Some(Button::Left), clicks)
+}
+
+pub fn right_down(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Down, x, y, Some(Button::Right), 1)
+}
+
+pub fn right_up(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Up, x, y, Some(Button::Right), 1)
+}
+
+fn key(state: KeyState, key: Key, modifiers: Modifiers) -> Event {
+    Event::Key(KeyEvent {
+        state,
+        key,
+        modifiers,
+        repeat: false,
+        text: None,
+    })
+}
+
+pub fn key_down(k: Key) -> Event {
+    key(KeyState::Down, k, Modifiers::NONE)
+}
+
+pub fn key_down_with(k: Key, modifiers: Modifiers) -> Event {
+    key(KeyState::Down, k, modifiers)
+}
+
+pub fn key_up(k: Key) -> Event {
+    key(KeyState::Up, k, Modifiers::NONE)
+}
+
+/// A wheel step of `dy` pixels at `(x, y)`; positive moves content down.
+pub fn scroll(x: f32, y: f32, dx: f32, dy: f32) -> Event {
+    Event::Scroll(Scroll {
+        delta: (dx, dy),
+        unit: ScrollUnit::Pixels,
+        phase: ScrollPhase::None,
+        position: (x, y),
+        modifiers: Modifiers::NONE,
+    })
+}
+
+/// A notched wheel: `dy` lines.
+pub fn scroll_lines(x: f32, y: f32, dy: f32) -> Event {
+    Event::Scroll(Scroll {
+        delta: (0.0, dy),
+        unit: ScrollUnit::Lines,
+        phase: ScrollPhase::None,
+        position: (x, y),
+        modifiers: Modifiers::NONE,
+    })
+}
