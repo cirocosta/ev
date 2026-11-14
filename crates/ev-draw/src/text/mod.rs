@@ -3,8 +3,10 @@
 //! with a row. Line breaking ([`Shaped::wrap`]) fits those glyphs to a width
 //! and is cheap, so a resize only breaks lines again.
 //!
-//! A [`Shaper`] is the text backend: CoreText implements it later, and
-//! [`FixedShaper`] is the deterministic headless one.
+//! A [`Shaper`] is the text backend: CoreText implements it on macOS, and
+//! [`FixedShaper`] is the deterministic headless one. [`ShapeCache`] keeps
+//! the result of shaping, so identical text is never shaped twice, and
+//! [`Lines::align`] places wrapped lines in a width (start, center, end).
 //!
 //! Glyphs and characters need not pair one to one. A glyph's `cluster` is
 //! the byte offset of the text it draws; a ligature covers several
