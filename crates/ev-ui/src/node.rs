@@ -533,6 +533,8 @@ pub(crate) struct Span {
 pub(crate) struct Float {
     pub node: u32,
     pub anchor: Anchor,
+    /// The node whose rectangle clips the float, in full scoped form.
+    pub clip_to: Option<Id>,
     /// Input below the float is blocked and Tab stays inside it.
     pub modal: bool,
 }

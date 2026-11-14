@@ -50,6 +50,7 @@ impl Ui<'_> {
             label,
             anchor: None,
             modal: false,
+            clip_to: None,
         }
     }
 
@@ -197,6 +198,27 @@ impl Ui<'_> {
     ) {
         let mut spec = Self::spec(id, Role::None, 0, style, "");
         spec.anchor = Some(anchor);
+        self.core.open(&spec);
+        children(self);
+        self.core.close();
+    }
+
+    /// Like [`Ui::floating`], and clipped to the rectangle of `clip_to`
+    /// (a node declared in the same scope, this frame or the one on
+    /// screen): the float cannot draw outside it and takes no input
+    /// outside it. For a button that floats over a feed and must not
+    /// escape it. A `clip_to` that no frame knows hides the float.
+    pub fn floating_clipped(
+        &mut self,
+        id: Id,
+        anchor: Anchor,
+        clip_to: Id,
+        style: &Style,
+        children: impl FnOnce(&mut Ui),
+    ) {
+        let mut spec = Self::spec(id, Role::None, 0, style, "");
+        spec.anchor = Some(anchor);
+        spec.clip_to = Some(clip_to);
         self.core.open(&spec);
         children(self);
         self.core.close();

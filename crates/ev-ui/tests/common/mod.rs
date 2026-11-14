@@ -65,9 +65,14 @@ pub struct Rig {
 }
 
 pub fn driver(build: Build, width: f32, height: f32) -> TestDriver {
+    driver_with(build, width, height, Atlas::default())
+}
+
+/// A driver whose atlas is the given one: a test that holds a clone can
+/// fill it to force an epoch change.
+pub fn driver_with(build: Build, width: f32, height: f32, atlas: Atlas) -> TestDriver {
     let heap = Arc::new(HeapBlocks::new());
     let arena = Arena::new(heap.clone(), 1 << 14);
-    let atlas = Atlas::default();
     let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
     let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
@@ -91,7 +96,18 @@ impl Rig {
     /// A window of the given logical size and scale, settled: every frame
     /// the open asked for has been drawn.
     pub fn new(width: f32, height: f32, scale: f32, build: impl FnMut(&mut Ui) + 'static) -> Rig {
-        let script = Script::new(driver(Box::new(build), width, height));
+        Self::with_atlas(width, height, scale, Atlas::default(), build)
+    }
+
+    /// Like [`Rig::new`], drawing into `atlas`.
+    pub fn with_atlas(
+        width: f32,
+        height: f32,
+        scale: f32,
+        atlas: Atlas,
+        build: impl FnMut(&mut Ui) + 'static,
+    ) -> Rig {
+        let script = Script::new(driver_with(Box::new(build), width, height, atlas));
         let window = script.windows()[0];
         let mut rig = Rig { script, window };
         rig.send(events::resized(width, height, scale));

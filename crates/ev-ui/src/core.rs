@@ -31,6 +31,9 @@ pub(crate) struct Spec<'a> {
     pub label: &'a str,
     pub anchor: Option<Anchor>,
     pub modal: bool,
+    /// For a float: the node that clips it, by the id it was declared
+    /// with in the scope of the call.
+    pub clip_to: Option<Id>,
 }
 
 /// An open node: its index, whether it started a unit, and the id scope
@@ -150,6 +153,7 @@ impl Core {
             label: "",
             anchor: None,
             modal: false,
+            clip_to: None,
         });
         // top-level ids stay as the application wrote them
         self.scope = ROOT;
@@ -244,7 +248,7 @@ impl Core {
         };
         self.table.decl[at].unit = unit;
         if let Some(anchor) = spec.anchor {
-            self.add_float(index, anchor, spec.modal);
+            self.add_float(index, anchor, spec.modal, spec.clip_to);
         }
         if flags & flag::SCROLL != 0 {
             self.table.scrolls.push(ScrollNode {
@@ -435,7 +439,7 @@ impl Core {
     }
 
     /// Registers the float rooted at node `index`.
-    fn add_float(&mut self, index: u32, anchor: Anchor, modal: bool) {
+    fn add_float(&mut self, index: u32, anchor: Anchor, modal: bool, clip_to: Option<Id>) {
         let anchor = match anchor {
             // the anchor names a node in the scope of the call
             Anchor::Node {
@@ -449,11 +453,19 @@ impl Core {
                 align,
                 offset,
             },
+            Anchor::Inside { id, x, y, offset } => Anchor::Inside {
+                id: self.scoped(id),
+                x,
+                y,
+                offset,
+            },
             other => other,
         };
+        let clip_to = clip_to.map(|id| self.scoped(id));
         self.table.floats.push(Float {
             node: index,
             anchor,
+            clip_to,
             modal,
         });
     }

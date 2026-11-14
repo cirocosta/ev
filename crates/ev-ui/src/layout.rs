@@ -47,9 +47,11 @@
 //!
 //! Floating layers are separate trees: sized against the window, then
 //! placed by their anchor after the main tree. A float whose anchor node
-//! neither this frame nor the one on screen has is not shown that frame. A float is clamped to
-//! keep its top-left corner inside the window, then to keep its far
-//! edges inside when it fits.
+//! neither this frame nor the one on screen has is not shown that frame,
+//! and neither is one whose `clip_to` node no frame has. A float is
+//! clamped to keep its top-left corner inside the window, then to keep its
+//! far edges inside when it fits; its clip is the window, or the
+//! `clip_to` node's rectangle within it.
 
 // `i` (node), `a` (axis), `m` and `c` (main and cross axes) are the notation
 // of every pass; longer names would hide the symmetry between them.
@@ -587,6 +589,13 @@ fn anchor_position(
             along(y, 0.0, window.h, size.h) + offset.y,
         ),
         Anchor::Point(p) => p,
+        Anchor::Inside { id, x, y, offset } => {
+            let r = node(id)?;
+            Point::new(
+                along(x, r.x, r.w, size.w) + offset.x,
+                along(y, r.y, r.h, size.h) + offset.y,
+            )
+        }
         Anchor::Node {
             id,
             side,
@@ -698,7 +707,13 @@ pub(crate) fn run(
             used_prev.set(true);
             prev.rect_of(id)
         };
-        let Some(p) = anchor_position(&anchor, own, env.window, lookup) else {
+        // a clip node that no frame knows hides the float, like an anchor
+        let clip = match table.floats[k].clip_to {
+            Some(id) => lookup(id).map(|r| r.intersect(full)),
+            None => Some(full),
+        };
+        let place = anchor_position(&anchor, own, env.window, lookup);
+        let (Some(p), Some(clip)) = (place, clip) else {
             // the anchor's node is gone: the float is not shown this frame
             table.pos[at] = [0.0, 0.0];
             table.clip[at] = Rect::default();
@@ -710,7 +725,7 @@ pub(crate) fn run(
         let x = p.x.min(env.window.w - own.w).max(0.0);
         let y = p.y.min(env.window.h - own.h).max(0.0);
         table.pos[at] = [x, y];
-        table.clip[at] = full;
+        table.clip[at] = clip;
         position_tree(table, at, env.scale);
     }
     for r in &mut table.cached {

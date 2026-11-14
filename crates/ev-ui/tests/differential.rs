@@ -19,11 +19,11 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use common::Rig;
-use common::events::{pointer_down, pointer_move, pointer_up, resized, scroll};
+use common::events::{key_down, key_up, pointer_down, pointer_move, pointer_up, resized, scroll};
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
 use ev_draw::text::{FontId, TextStyle};
-use ev_host::Event;
+use ev_host::{Event, Key};
 use ev_ui::{Align, Anchor, Id, Role, Sizing, Style, Ui};
 
 struct Rng(u64);
@@ -74,6 +74,8 @@ impl Panel {
 struct Model {
     panels: Vec<Panel>,
     menu: Option<(f32, f32)>,
+    /// A button that floats over the panels, clipped to them.
+    jump: bool,
     status: String,
 }
 
@@ -165,6 +167,26 @@ fn build(ui: &mut Ui, model: &Model, use_cache: bool) {
     ui.container(Id::new("status"), &status, |ui| {
         ui.label(Id::new("s"), &model.status, &text(4), false);
     });
+    if model.jump {
+        let corner = Anchor::Inside {
+            id: Id::new("row"),
+            x: Align::End,
+            y: Align::End,
+            offset: Point::new(-8.0, -8.0),
+        };
+        ui.floating_clipped(
+            Id::new("jump"),
+            corner,
+            Id::new("row"),
+            &Style::column().fill(Paint::indexed(2)).pad(3.0),
+            |ui| {
+                let style = Style::row().size(Sizing::Fixed(90.0), Sizing::Fixed(24.0));
+                ui.clickable(Id::new("go"), Role::Button, "go", &style, |ui, _| {
+                    ui.label(Id::new("l"), "latest", &text(3), false);
+                });
+            },
+        );
+    }
     if let Some((x, y)) = model.menu {
         ui.floating(
             Id::new("menu"),
@@ -220,7 +242,7 @@ fn pixels(rig: &Rig) -> (Pixels, Vec<String>) {
 fn mutate(rng: &mut Rng, model: &mut Model, events: &mut Vec<Event>) -> usize {
     let panels = model.panels.len();
     let p = rng.below(panels);
-    let kind = rng.below(15);
+    let kind = rng.below(17);
     match kind {
         0 => {
             let panel = &mut model.panels[p];
@@ -287,7 +309,13 @@ fn mutate(rng: &mut Rng, model: &mut Model, events: &mut Vec<Event>) -> usize {
         }
         12 => events.push(Event::Visibility(true)),
         13 => model.panels[p].cached ^= true,
-        _ => model.panels[p].width = 60 + u32::try_from(rng.below(120)).unwrap_or(0),
+        14 => model.panels[p].width = 60 + u32::try_from(rng.below(120)).unwrap_or(0),
+        15 => {
+            // a focus ring somewhere, possibly under the menu or the button
+            events.push(key_down(Key::Tab));
+            events.push(key_up(Key::Tab));
+        }
+        _ => model.jump ^= true,
     }
     kind
 }
@@ -312,6 +340,7 @@ fn run(seed: u64) -> u32 {
     let model = Rc::new(RefCell::new(Model {
         panels,
         menu: None,
+        jump: false,
         status: "ready".into(),
     }));
     let mut retained = rig(&model, true);
