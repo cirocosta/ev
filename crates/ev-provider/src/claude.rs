@@ -344,15 +344,25 @@ fn queue_frame(
         Err(TrySendError::Closed(_)) => return false,
         Err(TrySendError::Full(frame)) => frame,
     };
-    // the run drops its receiver when it ends, which ends this wait.
-    let queued = shared
-        .runtime
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), send.send(frame)).await });
-    let Ok(queued) = queued else {
+    let Some(queued) = shared.runtime.block_on(queue_when_room(send, frame)) else {
         signals.cancel_approvals();
         return false;
     };
-    queued.is_ok()
+    queued
+}
+/// Queue `frame` when a full channel has room: whether it was queued, which
+/// it is not once the run ended, or `None` after 5 seconds without room.
+/// The wait is a place in the channel's queue, not a sleep, so the room a
+/// take makes is this frame's at once; the run drops its receiver when it
+/// ends, which ends the wait.
+pub(crate) async fn queue_when_room(
+    send: &tokio::sync::mpsc::Sender<Result<Value, Error>>,
+    frame: Result<Value, Error>,
+) -> Option<bool> {
+    tokio::time::timeout(Duration::from_secs(5), send.send(frame))
+        .await
+        .ok()
+        .map(|queued| queued.is_ok())
 }
 struct Process {
     child: Child,
