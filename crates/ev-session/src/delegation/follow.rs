@@ -648,6 +648,7 @@ fn launch_child(
                 id: super::derive(&format!("{id}/task")),
                 text: text(intent, "task").into(),
                 mode: "queue".into(),
+                from: ev_protocol::INPUT_FROM_PARENT.into(),
                 ..Default::default()
             },
         )?;

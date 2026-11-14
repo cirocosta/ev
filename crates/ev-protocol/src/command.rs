@@ -104,9 +104,11 @@ impl From<InputCommand> for crate::Input {
             attachments: value.attachments,
             voice: value.voice,
             compact: value.compact,
+            from: String::new(),
         }
     }
 }
+/// Leaves out `from`: the server that receives the command records it.
 impl From<&crate::Input> for InputCommand {
     fn from(value: &crate::Input) -> Self {
         Self {
@@ -332,5 +334,19 @@ mod tests {
         // an ordinary input does not spell the flag on the wire.
         let plain = serde_json::to_value(InputCommand::default()).unwrap();
         assert!(plain.get("compact").is_none());
+    }
+
+    #[test]
+    fn a_client_cannot_say_who_wrote_its_input() {
+        assert!(
+            decode(r#"{"type":"input.submit","id":"i","mode":"queue","text":"t","from":"parent"}"#)
+                .is_err()
+        );
+        let input = crate::Input {
+            from: crate::INPUT_FROM_PARENT.into(),
+            ..crate::Input::default()
+        };
+        let command = serde_json::to_value(InputCommand::from(&input)).unwrap();
+        assert!(command.get("from").is_none());
     }
 }

@@ -602,7 +602,15 @@ pub(crate) fn origin(m: &Value) -> &'static str {
         _ if !text(m, "skill").is_empty() => "skill",
         _ if m["planning"] == true => "planning",
         _ if m["voice"] == true => "voice",
-        _ if !text(m, "input").is_empty() => "human",
+        _ if !text(m, "input").is_empty() => match text(m, "from") {
+            // older journals mark no input, and none can be told apart.
+            "" => "human",
+            ev_protocol::INPUT_FROM_PARENT => "parent",
+            ev_protocol::INPUT_FROM_PLAN => "plan",
+            ev_protocol::INPUT_FROM_VOICE => "voice",
+            ev_protocol::INPUT_FROM_NOTIFICATION => "notification",
+            _ => "generated",
+        },
         _ => "generated",
     }
 }

@@ -695,7 +695,24 @@ pub struct Input {
         deserialize_with = "lenient"
     )]
     pub voice: Option<VoiceInput>,
+    /// Who wrote the text when a person did not: [`INPUT_FROM_PARENT`] or
+    /// [`INPUT_FROM_NOTIFICATION`]. The server sets it; the input command
+    /// has no such field. Empty, as in journals older than the field, it
+    /// reads as a person's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
+
+// who wrote an input's text, as its message records it in `from`; a
+// message without `from` is a person's.
+/// A parent session's task or stop request.
+pub const INPUT_FROM_PARENT: &str = "parent";
+/// The wrapper of a plan a person accepted, around the plan a model wrote.
+pub const INPUT_FROM_PLAN: &str = "plan";
+/// A voice assistant's delegation, with the person's transcript.
+pub const INPUT_FROM_VOICE: &str = "voice";
+/// A notification action's text, which the server wrote.
+pub const INPUT_FROM_NOTIFICATION: &str = "notification";
 
 /// An input a voice conversation delegated: the request it answers, what
 /// the person said, which is the intent, and whether it corrects an

@@ -1710,6 +1710,11 @@ impl Session {
             .map_err(SessionError::invalid)?;
         input.check_compact().map_err(SessionError::invalid)?;
         input.check_turn().map_err(SessionError::invalid)?;
+        // a remote parent's task and stop request arrive over the wire,
+        // which carries no `from`, as this client.
+        if client == remote_children::parent_client(&self.id()) {
+            input.from = ev_protocol::INPUT_FROM_PARENT.into();
+        }
         if input.implementation.is_some() {
             return self.implement_plan(client, &input);
         }
@@ -2597,6 +2602,8 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         // older servers recorded only the summary; review metadata is canonical.
         recorded.text.clone_from(&input.text);
     }
+    // the server sets `from`, and older servers recorded none.
+    recorded.from.clone_from(&input.from);
     if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",
