@@ -249,6 +249,7 @@ pub struct TextFieldState {
     clean_at: u64,
     work: view::Work,
     scratch: Vec<Rect>,
+    line_rects: Vec<Rect>,
 }
 
 impl TextFieldState {
@@ -359,6 +360,7 @@ struct Cx<'a> {
 struct Out {
     submitted: bool,
     escaped: bool,
+    /// Text a copy or a cut took.
     copy: Option<String>,
 }
 
@@ -459,6 +461,10 @@ impl Ui<'_> {
                         && let Some(cmd) = keys::resolve(k, rules)
                     {
                         state.run(cmd, &cx, &mut out);
+                        // a copy is on the clipboard for the next command
+                        if let Some(text) = out.copy.take() {
+                            self.clipboard_set(&text);
+                        }
                         e.consume();
                         if fresh {
                             unpress(&mut self.core.input.keys, k);
@@ -480,9 +486,6 @@ impl Ui<'_> {
             }
         }
         self.core.events = events;
-        if let Some(text) = out.copy.take() {
-            self.clipboard_set(&text);
-        }
 
         let cx = Cx {
             shaper: self.shaper,
@@ -536,7 +539,7 @@ impl Ui<'_> {
 
         // what the painter and the input method need
         let changed = state.revision != revision;
-        self.overlay(state, style, viewport, wrap_to, focused, lh);
+        self.overlay(state, style, viewport, wrap_to, focused, height);
         if focused {
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);
@@ -735,10 +738,9 @@ impl Ui<'_> {
         viewport: Id,
         wrapped_to: Option<f32>,
         focused: bool,
-        lh: f32,
+        height: f32,
     ) {
         let single = style.single_line;
-        let height = self.core.prev.rect_of(viewport).map_or(lh, |r| r.h);
         let range = state.buf.range();
         let rects = &mut self.core.inter.overlay_rects;
         let from = u32::try_from(rects.len()).unwrap_or(u32::MAX);
@@ -746,11 +748,15 @@ impl Ui<'_> {
             let visible = if single {
                 0..1.min(state.layout.paras().len())
             } else {
-                state.layout.visible(state.scroll, height.max(lh))
+                state.layout.visible(state.scroll, height)
             };
-            state
-                .layout
-                .selection(range, visible, style.text.size * 0.3, &mut state.scratch);
+            state.layout.selection(
+                range,
+                visible,
+                style.text.size * 0.3,
+                &mut state.scratch,
+                &mut state.line_rects,
+            );
             rects.extend_from_slice(&state.scratch);
         }
         let to = u32::try_from(rects.len()).unwrap_or(u32::MAX);
@@ -830,8 +836,22 @@ impl TextFieldState {
         }
     }
 
-    /// A point of the window in text coordinates.
+    /// A point of the window in text coordinates, kept inside the viewport
+    /// across the scrolling axis: a drag past the edge selects what is at
+    /// the edge, and scrolling brings in the rest.
     fn text_point(&self, at: (f32, f32), viewport: Rect, single: bool) -> Point {
+        let at = (
+            if single {
+                at.0.clamp(viewport.x, viewport.x + viewport.w)
+            } else {
+                at.0
+            },
+            if single {
+                at.1
+            } else {
+                at.1.clamp(viewport.y, viewport.y + viewport.h - 0.5)
+            },
+        );
         if single {
             Point::new(at.0 - viewport.x + self.scroll, at.1 - viewport.y)
         } else {
@@ -874,6 +894,7 @@ impl TextFieldState {
                     Affinity::Downstream
                 };
                 self.set_selection(anchor, head, side, cx.now, false);
+                self.reveal = false;
                 self.drag = Some(Drag { snap, origin });
                 self.edge_at = None;
             }
@@ -911,11 +932,9 @@ impl TextFieldState {
         } else {
             Affinity::Downstream
         };
-        let before = (self.buf.anchor, self.buf.head);
         self.set_selection(anchor, head, side, self.clock, false);
-        if before == (self.buf.anchor, self.buf.head) {
-            self.reveal = false;
-        }
+        // the pointer decides what is in view, not the caret
+        self.reveal = false;
     }
 
     /// While a drag is held outside the viewport, scrolls toward the
