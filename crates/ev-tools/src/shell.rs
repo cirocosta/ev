@@ -122,6 +122,9 @@ struct State {
     ended: Option<Instant>,
     drained: bool,
     stop_reader: Option<Instant>,
+    /// Wakes the output reader for a stop; see [`stop_reader`]. The
+    /// reader closes it when it ends, so a finished shell keeps no pipe.
+    reader_wake: Option<PipeWriter>,
     // diagnostic recognition outlives each consumable presentation buffer.
     failure_output: FailureOutput,
 }
@@ -278,8 +281,6 @@ struct Process {
     child: Arc<Mutex<Option<Child>>>,
     stopped: Mutex<bool>,
     publication: Arc<Publication>,
-    /// Wakes the output reader for a stop; see [`stop_reader`].
-    wake: PipeWriter,
 }
 struct Registry {
     next: u64,
@@ -534,7 +535,6 @@ struct SpawnGuard {
     child: Arc<Mutex<Option<Child>>>,
     state: Arc<(Mutex<State>, Condvar)>,
     reader: Option<JoinHandle<()>>,
-    wake: Option<PipeWriter>,
     armed: bool,
 }
 impl Drop for SpawnGuard {
@@ -545,9 +545,7 @@ impl Drop for SpawnGuard {
         // keep the unreaped child until the final group signal, including
         // failure to create the waiter that normally owns that responsibility.
         let _ = killpg(self.pid, Signal::SIGKILL);
-        if let Some(wake) = &self.wake {
-            stop_reader(&self.state, wake);
-        }
+        stop_reader(&self.state);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -647,6 +645,7 @@ impl Process {
         let state = Arc::new((
             Mutex::new(State {
                 ends_line: true,
+                reader_wake: Some(wake),
                 ..State::default()
             }),
             Condvar::new(),
@@ -657,7 +656,6 @@ impl Process {
             child: child.clone(),
             state: state.clone(),
             reader: None,
-            wake: Some(wake),
             armed: true,
         };
         let output_state = state.clone();
@@ -719,7 +717,6 @@ impl Process {
             threads: Mutex::new(vec![output_reader, waiter]),
             child,
             stopped: Mutex::new(false),
-            wake: provisional.wake.take().expect("unused reader wake"),
         })
     }
     fn running(&self) -> bool {
@@ -844,7 +841,7 @@ impl Process {
         // descendants can survive the group leader; always signal the entire group.
         let _ = killpg(self.pid, Signal::SIGKILL);
         // an escaped descendant can retain the pipe; shutdown closes our reader.
-        stop_reader(&self.state, &self.wake);
+        stop_reader(&self.state);
         let threads = std::mem::take(&mut *lock(&self.threads));
         for thread in threads {
             let _ = thread.join();
@@ -869,12 +866,16 @@ impl Drop for Process {
 const READER_GRACE: Duration = Duration::from_millis(100);
 
 /// Tell the output reader to stop within [`READER_GRACE`].
-fn stop_reader(state: &(Mutex<State>, Condvar), wake: &PipeWriter) {
-    lock(&state.0).stop_reader = Some(Instant::now());
-    state.1.notify_all();
+fn stop_reader(state: &(Mutex<State>, Condvar)) {
+    let mut stopping = lock(&state.0);
+    stopping.stop_reader = Some(Instant::now());
     // the state is the truth; the byte wakes a reader asleep on a quiet
-    // pipe. the write can fail only once the reader is gone.
-    let _ = (&*wake).write(&[0]);
+    // pipe. without the pipe the reader has ended.
+    if let Some(wake) = &stopping.reader_wake {
+        let _ = (&*wake).write(&[0]);
+    }
+    drop(stopping);
+    state.1.notify_all();
 }
 
 /// Read the group's output until the pipe ends or [`stop_reader`] is
@@ -934,7 +935,10 @@ fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex
             Err(_) => break,
         }
     }
-    lock(&output_state.0).drained = true;
+    let mut state = lock(&output_state.0);
+    state.drained = true;
+    state.reader_wake = None;
+    drop(state);
     output_state.1.notify_all();
 }
 
@@ -1451,7 +1455,6 @@ mod construction_tests {
 
     struct TracedReader {
         state: Arc<(Mutex<State>, Condvar)>,
-        wake: PipeWriter,
         /// The reader thread's `/proc` status file.
         #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         status: PathBuf,
@@ -1459,8 +1462,14 @@ mod construction_tests {
     }
     /// The output reader of `pipe` on a thread of its own.
     fn traced_reader(pipe: PipeReader) -> TracedReader {
-        let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let (woken, wake) = std::io::pipe().unwrap();
+        let state = Arc::new((
+            Mutex::new(State {
+                reader_wake: Some(wake),
+                ..State::default()
+            }),
+            Condvar::new(),
+        ));
         let output_state = state.clone();
         let (task, named) = std::sync::mpsc::channel();
         let thread = thread::spawn(move || {
@@ -1474,7 +1483,6 @@ mod construction_tests {
             .join("status");
         TracedReader {
             state,
-            wake,
             status,
             thread,
         }
@@ -1535,9 +1543,13 @@ mod construction_tests {
         let reader = traced_reader(pipe);
         // an escaped descendant keeps `writer` open past the stop.
         writer.write_all(b"last words").unwrap();
-        stop_reader(&reader.state, &reader.wake);
+        stop_reader(&reader.state);
         let state = drained(&reader.state);
         assert_eq!(state.head, b"last words");
+        assert!(
+            state.reader_wake.is_none(),
+            "an ended reader keeps its wake"
+        );
         drop(state);
         reader.thread.join().unwrap();
         drop(writer);
