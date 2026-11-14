@@ -1,0 +1,168 @@
+//! A headless rig: a scripted host, a driver with the null renderer and
+//! the fixed-metrics shaper, and an application made of a closure.
+
+// each test file uses a different part of this shared module
+#![allow(dead_code)]
+
+pub mod events;
+
+use std::sync::Arc;
+
+use ev_draw::arena::{Arena, HeapBlocks};
+use ev_draw::atlas::Atlas;
+use ev_draw::geom::Rect;
+use ev_draw::render::NullRenderer;
+use ev_draw::text::FixedShaper;
+use ev_host::{Command, Event, Script, WindowId, WindowOptions};
+use ev_ui::{App, Driver, EventCx, FrameStats, Id, PaintCx, Theme, Ui};
+
+pub type Build = Box<dyn FnMut(&mut Ui)>;
+pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
+
+/// An application that builds with a closure and records what the driver
+/// hands it.
+pub struct TestApp {
+    pub build: Build,
+    pub paint: Option<PaintFn>,
+    pub events: Vec<(Option<Id>, Event)>,
+    pub commands: Vec<Command>,
+    pub wakes: u32,
+    pub wake_result: bool,
+    pub builds: u32,
+}
+
+impl App for TestApp {
+    fn build(&mut self, ui: &mut Ui) {
+        self.builds += 1;
+        (self.build)(ui);
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        if let Some(paint) = &mut self.paint {
+            paint(cx);
+        }
+    }
+
+    fn event(&mut self, _cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        self.events.push((target, event.clone()));
+    }
+
+    fn wake(&mut self) -> bool {
+        self.wakes += 1;
+        self.wake_result
+    }
+
+    fn command(&mut self, command: Command) {
+        self.commands.push(command);
+    }
+}
+
+pub type TestDriver = Driver<TestApp, NullRenderer>;
+
+pub struct Rig {
+    pub script: Script<TestDriver>,
+    pub window: WindowId,
+}
+
+pub fn driver(build: Build, width: f32, height: f32) -> TestDriver {
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 14);
+    let atlas = Atlas::default();
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let shaper = Arc::new(FixedShaper);
+    let theme = Theme::dark(&*shaper);
+    let options = WindowOptions {
+        size: (width, height),
+        ..WindowOptions::default()
+    };
+    let app = TestApp {
+        build,
+        paint: None,
+        events: Vec::new(),
+        commands: Vec::new(),
+        wakes: 0,
+        wake_result: false,
+        builds: 0,
+    };
+    Driver::new(app, renderer, shaper, atlas, arena, options, theme)
+}
+
+impl Rig {
+    /// A window of the given logical size and scale, settled: every frame
+    /// the open asked for has been drawn.
+    pub fn new(width: f32, height: f32, scale: f32, build: impl FnMut(&mut Ui) + 'static) -> Rig {
+        let script = Script::new(driver(Box::new(build), width, height));
+        let window = script.windows()[0];
+        let mut rig = Rig { script, window };
+        rig.send(events::resized(width, height, scale));
+        rig.settle();
+        rig
+    }
+
+    pub fn send(&mut self, event: Event) {
+        self.script.send(self.window, event);
+    }
+
+    /// Draws one frame if the driver asked for one.
+    pub fn frame(&mut self) -> bool {
+        self.script.frame(self.window)
+    }
+
+    /// Draws frames until the driver stops asking; returns how many.
+    pub fn settle(&mut self) -> u64 {
+        let mut drawn = 0;
+        while self.frame() {
+            drawn += 1;
+            assert!(drawn < 1000, "the driver never goes idle");
+        }
+        drawn
+    }
+
+    /// Whether the driver has a frame pending.
+    pub fn wants_frame(&self) -> bool {
+        self.script
+            .window(self.window)
+            .is_some_and(ev_host::ScriptWindow::frame_requested)
+    }
+
+    /// Total frames the host delivered.
+    pub fn frames(&self) -> u64 {
+        self.script.frames_delivered(self.window)
+    }
+
+    pub fn driver(&self) -> &TestDriver {
+        self.script.handler()
+    }
+
+    pub fn driver_mut(&mut self) -> &mut TestDriver {
+        self.script.handler_mut()
+    }
+
+    pub fn app(&mut self) -> &mut TestApp {
+        self.driver_mut().app_mut()
+    }
+
+    pub fn stats(&self) -> FrameStats {
+        *self.driver().stats()
+    }
+
+    pub fn rect(&self, id: Id) -> Option<Rect> {
+        self.driver().geometry().rect(id)
+    }
+}
+
+/// The rectangle as `[x, y, w, h]`, for exact comparisons.
+pub fn xywh(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.w, r.h]
+}
+
+/// Asserts a node's rectangle.
+#[track_caller]
+pub fn assert_rect(rig: &Rig, id: Id, expected: [f32; 4]) {
+    let got = rig
+        .rect(id)
+        .unwrap_or_else(|| panic!("node {id:?} is not in the geometry table"));
+    let got = xywh(got);
+    let close = got.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-3);
+    assert!(close, "rect of {id:?}: got {got:?}, want {expected:?}");
+}
