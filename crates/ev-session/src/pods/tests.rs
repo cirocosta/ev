@@ -1334,7 +1334,7 @@ fn pods_without_a_directory_record_and_see_the_volumes_path() {
     assert_eq!(pod.home, compute::HOME);
     assert_eq!(*session.toolset().directory(), cwd(&session));
     assert!(
-        crate::prompts::compose(&description, &[]).contains(&format!(
+        crate::prompts::compose(&description, &[], None).contains(&format!(
             "\n\nWorking directory: {}\n",
             cwd(&session).display()
         ))

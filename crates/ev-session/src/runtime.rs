@@ -510,7 +510,7 @@ impl Session {
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
         let mut specs = tools.fixed_specs();
-        specs.push(ev_tools::codemode::spec());
+        specs.push(ev_tools::codemode::spec(self.config.prompt_lab.as_deref()));
         let pod = session["pod"].is_object();
         if !session["parent"].is_object() {
             specs.push(question_spec());
@@ -557,13 +557,14 @@ impl Session {
             None => conversation.decode(),
         };
         // the prompt names only the tools this request offers.
+        let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
             Offer::Tools(tools) => {
                 let specs = self.tool_specs(&session, tools);
-                (crate::prompts::compose(&session, &specs), specs)
+                (crate::prompts::compose(&session, &specs, lab), specs)
             }
-            Offer::Nothing => (crate::prompts::compose(&session, &[]), Vec::new()),
-            Offer::Hosted => (crate::prompts::compose_claude(&session), Vec::new()),
+            Offer::Nothing => (crate::prompts::compose(&session, &[], lab), Vec::new()),
+            Offer::Hosted => (crate::prompts::compose_claude(&session, lab), Vec::new()),
         };
         if let Some(notice) = notice {
             instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
