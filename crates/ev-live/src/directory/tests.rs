@@ -23,24 +23,31 @@ fn order(directory: &Directory) -> Vec<(String, u8)> {
         .collect()
 }
 
+fn m() -> Arc<str> {
+    "m".into()
+}
+
 use SessionStatus::{Approval, Idle, Question, Running};
 
 #[test]
 fn orders_by_attention_then_running_then_recency_and_nests_children() {
     let mut directory = Directory::new();
-    directory.relist(&[
-        summary("old", None, Idle, 10),
-        summary("new", None, Idle, 50),
-        summary("run", None, Running, 20),
-        summary("ask", None, Question, 1),
-        summary("app", None, Approval, 5),
-        // children sort the same way among their siblings.
-        summary("c-old", Some("new"), Idle, 11),
-        summary("c-run", Some("new"), Running, 12),
-        summary("gc", Some("c-old"), Idle, 3),
-        // an orphan whose parent is not listed is a root.
-        summary("orphan", Some("missing"), Idle, 30),
-    ]);
+    directory.relist(
+        &m(),
+        &[
+            summary("old", None, Idle, 10),
+            summary("new", None, Idle, 50),
+            summary("run", None, Running, 20),
+            summary("ask", None, Question, 1),
+            summary("app", None, Approval, 5),
+            // children sort the same way among their siblings.
+            summary("c-old", Some("new"), Idle, 11),
+            summary("c-run", Some("new"), Running, 12),
+            summary("gc", Some("c-old"), Idle, 3),
+            // an orphan whose parent is not listed is a root.
+            summary("orphan", Some("missing"), Idle, 30),
+        ],
+    );
     let expected = [
         ("app", 0),
         ("ask", 0),
@@ -97,7 +104,7 @@ fn apply_matches_a_fresh_build_under_random_changes() {
         if step % 50 == 0 {
             let mut fresh = Directory::new();
             let listing: Vec<Summary> = model.values().cloned().collect();
-            fresh.relist(&listing);
+            fresh.relist(&m(), &listing);
             assert_eq!(order(&directory), order(&fresh), "step {step}");
             assert_eq!(directory.running, fresh.running);
             assert_eq!(directory.waiting, fresh.waiting);
@@ -125,7 +132,7 @@ fn big(n: usize) -> Vec<Summary> {
 fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
     let mut listing = big(50_000);
     let mut directory = Directory::new();
-    directory.relist(&listing);
+    directory.relist(&m(), &listing);
     let before = directory.snapshot();
     assert_eq!(before.total, 50_000);
     let old_rows: HashSet<*const Summary> = before.rows.iter().map(Arc::as_ptr).collect();
@@ -138,7 +145,7 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
         s.status = if n % 3 == 0 { Approval } else { Running };
         changed.insert(s.key.clone());
     }
-    directory.relist(&listing);
+    directory.relist(&m(), &listing);
     let after = directory.snapshot();
     assert_eq!(after.total, 50_000);
     assert_eq!(after.generation, 2);
@@ -174,7 +181,7 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
         "only the first listing sorted everything"
     );
     let mut fresh = Directory::new();
-    fresh.relist(&listing);
+    fresh.relist(&m(), &listing);
     assert_eq!(order(&directory), order(&fresh));
 }
 
@@ -182,7 +189,7 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
 fn moving_a_parent_with_children_does_not_re_sort() {
     let mut listing = big(5000);
     let mut directory = Directory::new();
-    directory.relist(&listing);
+    directory.relist(&m(), &listing);
     // sessions that have children are the ones whose rows move in blocks.
     let parents: Vec<usize> = (0..listing.len())
         .filter(|&at| directory.children.contains_key(&listing[at].key))
@@ -196,7 +203,7 @@ fn moving_a_parent_with_children_does_not_re_sort() {
     }
     assert_eq!(directory.reorders(), 1, "every move was placed by search");
     let mut fresh = Directory::new();
-    fresh.relist(&listing);
+    fresh.relist(&m(), &listing);
     assert_eq!(order(&directory), order(&fresh));
 }
 
@@ -204,9 +211,9 @@ fn moving_a_parent_with_children_does_not_re_sort() {
 fn a_relist_of_nothing_new_changes_nothing_and_allocates_no_summary() {
     let listing = big(2000);
     let mut directory = Directory::new();
-    directory.relist(&listing);
+    directory.relist(&m(), &listing);
     let before = directory.snapshot();
-    directory.relist(&listing);
+    directory.relist(&m(), &listing);
     let after = directory.snapshot();
     let mut changes = 0;
     after.rows.diff(&before.rows, Arc::ptr_eq, |_| changes += 1);
@@ -223,11 +230,14 @@ fn a_relist_of_nothing_new_changes_nothing_and_allocates_no_summary() {
 #[test]
 fn removing_a_parent_makes_its_children_roots() {
     let mut directory = Directory::new();
-    directory.relist(&[
-        summary("p", None, Idle, 9),
-        summary("c", Some("p"), Idle, 5),
-        summary("d", None, Idle, 1),
-    ]);
+    directory.relist(
+        &m(),
+        &[
+            summary("p", None, Idle, 9),
+            summary("c", Some("p"), Idle, 5),
+            summary("d", None, Idle, 1),
+        ],
+    );
     directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "p"))]);
     assert_eq!(order(&directory), [("c".into(), 0), ("d".into(), 0)]);
     // the parent returns and nests it again.
@@ -241,8 +251,11 @@ fn removing_a_parent_makes_its_children_roots() {
 #[test]
 fn a_session_that_stops_being_listed_leaves_the_directory() {
     let mut directory = Directory::new();
-    directory.relist(&[summary("a", None, Running, 1), summary("b", None, Idle, 2)]);
-    directory.relist(&[summary("b", None, Idle, 2)]);
+    directory.relist(
+        &m(),
+        &[summary("a", None, Running, 1), summary("b", None, Idle, 2)],
+    );
+    directory.relist(&m(), &[summary("b", None, Idle, 2)]);
     assert_eq!(order(&directory), [("b".into(), 0)]);
     let snap = directory.snapshot();
     assert_eq!((snap.running, snap.total), (0, 1));
@@ -251,10 +264,13 @@ fn a_session_that_stops_being_listed_leaves_the_directory() {
 #[test]
 fn a_parent_cycle_makes_roots_without_looping() {
     let mut directory = Directory::new();
-    directory.relist(&[
-        summary("a", Some("b"), Idle, 2),
-        summary("b", Some("a"), Idle, 1),
-    ]);
+    directory.relist(
+        &m(),
+        &[
+            summary("a", Some("b"), Idle, 2),
+            summary("b", Some("a"), Idle, 1),
+        ],
+    );
     assert_eq!(directory.rows.len(), 2);
 }
 
@@ -263,4 +279,291 @@ fn the_interner_shares_equal_strings() {
     let mut strings = Interner::default();
     let (a, b) = (strings.intern("host"), strings.intern("host"));
     assert!(Arc::ptr_eq(&a, &b));
+}
+
+/// Applies random batches (upserts and removals, with cycles, orphans,
+/// and parents that arrive late) and compares with a directory built
+/// from scratch after every batch.
+#[test]
+fn random_batches_match_a_fresh_build_after_every_batch() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let statuses = [Idle, Running, Approval, Question, SessionStatus::Closed];
+    for names in [12u64, 40] {
+        let mut directory = Directory::new();
+        let mut model: FxHashMap<String, Summary> = FxHashMap::default();
+        for step in 0..1500 {
+            let mut batch = Vec::new();
+            for _ in 0..=next(10) {
+                let id = format!("s{}", next(names));
+                if next(6) == 0 {
+                    model.remove(&id);
+                    batch.push(SummaryChange::Remove(SessionKey::new("m", &id)));
+                } else {
+                    let parent = (next(10) < 6).then(|| format!("s{}", next(names)));
+                    let s = summary(
+                        &id,
+                        parent.as_deref(),
+                        statuses[usize::try_from(next(5)).expect("small")],
+                        i64::try_from(next(30)).expect("small"),
+                    );
+                    model.insert(id, s.clone());
+                    batch.push(SummaryChange::Upsert(s));
+                }
+            }
+            directory.apply(&batch);
+            let mut fresh = Directory::new();
+            let listing: Vec<Summary> = model.values().cloned().collect();
+            fresh.relist(&m(), &listing);
+            assert_eq!(
+                order(&directory),
+                order(&fresh),
+                "{names} names, step {step}"
+            );
+            assert_eq!(
+                (directory.running, directory.waiting, directory.len()),
+                (fresh.running, fresh.waiting, fresh.len())
+            );
+            // the rows hold the very summaries the map holds.
+            for row in &directory.rows {
+                assert!(Arc::ptr_eq(row, &directory.by_key[&row.key].summary));
+            }
+        }
+    }
+}
+
+#[test]
+fn many_parents_removed_in_one_batch_sort_nothing() {
+    let listing = big(20_000);
+    let mut directory = Directory::new();
+    directory.relist(&m(), &listing);
+    let parents: Vec<&Summary> = listing
+        .iter()
+        .filter(|s| directory.children.contains_key(&s.key))
+        .step_by(5)
+        .take(200)
+        .collect();
+    assert_eq!(parents.len(), 200);
+    let removals: Vec<SummaryChange> = parents
+        .iter()
+        .map(|s| SummaryChange::Remove(s.key.clone()))
+        .collect();
+    directory.apply(&removals);
+    assert_eq!(directory.reorders(), 1, "only the first listing sorted");
+    let removed: HashSet<&SessionKey> = parents.iter().map(|s| &s.key).collect();
+    let mut fresh = Directory::new();
+    let rest: Vec<Summary> = listing
+        .iter()
+        .filter(|s| !removed.contains(&s.key))
+        .cloned()
+        .collect();
+    fresh.relist(&m(), &rest);
+    assert_eq!(order(&directory), order(&fresh));
+    // and they come back, nesting their children again.
+    let restores: Vec<SummaryChange> = parents
+        .iter()
+        .map(|s| SummaryChange::Upsert((*s).clone()))
+        .collect();
+    directory.apply(&restores);
+    assert_eq!(directory.reorders(), 1);
+    let mut fresh = Directory::new();
+    fresh.relist(&m(), &listing);
+    assert_eq!(order(&directory), order(&fresh));
+}
+
+#[test]
+fn re_parenting_moves_the_block_and_shifts_its_depths() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("a", None, Idle, 9),
+            summary("b", None, Idle, 8),
+            summary("b1", Some("b"), Idle, 5),
+            summary("b2", Some("b1"), Idle, 4),
+        ],
+    );
+    // b joins a: its block nests one level deeper.
+    directory.apply(&[SummaryChange::Upsert(summary("b", Some("a"), Idle, 8))]);
+    assert_eq!(
+        order(&directory),
+        [
+            ("a".into(), 0),
+            ("b".into(), 1),
+            ("b1".into(), 2),
+            ("b2".into(), 3)
+        ]
+    );
+    // and leaves again.
+    directory.apply(&[SummaryChange::Upsert(summary("b", None, Idle, 8))]);
+    assert_eq!(
+        order(&directory),
+        [
+            ("a".into(), 0),
+            ("b".into(), 0),
+            ("b1".into(), 1),
+            ("b2".into(), 2)
+        ]
+    );
+    assert_eq!(directory.reorders(), 1);
+}
+
+#[test]
+fn a_parent_cycle_is_broken_at_its_smallest_key_and_updates_stay_cheap() {
+    let mut directory = Directory::new();
+    // c names b, b names a, a names c: a cycle, with a leaf below c and
+    // a session that is not part of it.
+    directory.relist(
+        &m(),
+        &[
+            summary("c", Some("b"), Idle, 3),
+            summary("b", Some("a"), Idle, 2),
+            summary("a", Some("c"), Idle, 1),
+            summary("leaf", Some("c"), Idle, 0),
+            summary("other", None, Idle, 7),
+        ],
+    );
+    // a has the smallest key, so its link is the one cut and it is a
+    // root; b names a, c names b, and the leaf names c.
+    assert_eq!(
+        order(&directory),
+        [
+            ("other".into(), 0),
+            ("a".into(), 0),
+            ("b".into(), 1),
+            ("c".into(), 2),
+            ("leaf".into(), 3),
+        ]
+    );
+    let sorts = directory.reorders();
+    // updates to members and to others place by search, with no sort.
+    for round in 0..50i64 {
+        directory.apply(&[
+            SummaryChange::Upsert(summary("b", Some("a"), Running, 100 + round)),
+            SummaryChange::Upsert(summary("a", Some("c"), Idle, 1 + round)),
+            SummaryChange::Upsert(summary("other", None, Idle, round)),
+            SummaryChange::Upsert(summary("leaf", Some("c"), Approval, round)),
+        ]);
+    }
+    assert_eq!(directory.reorders(), sorts, "no update sorted everything");
+    // removing a member breaks the cycle: one sort at the batch's end.
+    directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
+    assert_eq!(directory.reorders(), sorts + 1);
+    let mut fresh = Directory::new();
+    fresh.relist(
+        &m(),
+        &[
+            summary("c", Some("b"), Idle, 3),
+            summary("a", Some("c"), Idle, 50),
+            summary("leaf", Some("c"), Approval, 49),
+            summary("other", None, Idle, 49),
+        ],
+    );
+    assert_eq!(order(&directory), order(&fresh));
+}
+
+#[test]
+fn a_listing_replaces_only_its_machines_sessions() {
+    let on = |machine: &str, id: &str| Summary {
+        key: SessionKey::new(machine, id),
+        ..summary(id, None, Idle, 1)
+    };
+    let (alpha, beta): (Arc<str>, Arc<str>) = ("alpha".into(), "beta".into());
+    let mut directory = Directory::new();
+    directory.relist(&alpha, &[on("alpha", "a1"), on("alpha", "a2")]);
+    directory.relist(&beta, &[on("beta", "b1")]);
+    assert_eq!(directory.len(), 3);
+    // alpha lists again without a2; beta's session stays.
+    directory.relist(&alpha, &[on("alpha", "a1")]);
+    assert_eq!(directory.len(), 2);
+    let ids: Vec<String> = order(&directory).into_iter().map(|(id, _)| id).collect();
+    assert!(ids.contains(&"a1".into()) && ids.contains(&"b1".into()));
+    assert!(!ids.contains(&"a2".into()));
+    // an empty listing empties that machine alone.
+    directory.relist(&beta, &[]);
+    assert_eq!(order(&directory), [("a1".into(), 0)]);
+    let snap = directory.snapshot();
+    let counts: Vec<(&str, u32)> = snap
+        .machines
+        .iter()
+        .map(|m| (&*m.name, m.sessions))
+        .collect();
+    assert_eq!(counts, [("alpha", 1), ("beta", 0)]);
+}
+
+#[test]
+fn machines_show_connected_or_lost_and_the_list_is_shared_while_unchanged() {
+    let alpha: Arc<str> = "alpha".into();
+    let mut directory = Directory::new();
+    directory.relist(&alpha, &[]);
+    let first = directory.snapshot();
+    assert_eq!(first.machines.len(), 1);
+    assert_eq!(first.machines[0].status, MachineStatus::Connected);
+    let second = directory.snapshot();
+    assert!(Arc::ptr_eq(&first.machines, &second.machines));
+    directory.machine(&alpha, MachineStatus::Lost("timed out".into()));
+    let lost = directory.snapshot();
+    assert_eq!(
+        lost.machines[0].status,
+        MachineStatus::Lost("timed out".into())
+    );
+    assert!(!Arc::ptr_eq(&first.machines, &lost.machines));
+    // a machine that never listed can be reported lost too.
+    directory.machine(&"gamma".into(), MachineStatus::Lost("no route".into()));
+    assert_eq!(directory.snapshot().machines.len(), 2);
+    // listing again says it is reachable.
+    directory.relist(&alpha, &[]);
+    assert_eq!(
+        directory.snapshot().machines[0].status,
+        MachineStatus::Connected
+    );
+}
+
+#[test]
+fn the_interner_drops_what_no_summary_holds_a_part_at_a_time() {
+    let mut strings = Interner::default();
+    let mut held = Vec::new();
+    for n in 0..4000 {
+        let text = format!("/work/project-{n}");
+        let shared = strings.intern(&text);
+        if n % 10 == 0 {
+            held.push(shared);
+        }
+    }
+    assert_eq!(strings.len(), 4000);
+    assert!(
+        Arc::ptr_eq(&strings.intern(""), &strings.empty()),
+        "empty is shared"
+    );
+    let mut most = 0;
+    for _ in 0..SHARDS {
+        let before = strings.len();
+        strings.sweep();
+        most = most.max(before - strings.len());
+    }
+    assert_eq!(strings.len(), held.len(), "only referenced strings remain");
+    assert!(most < 4000 / 4, "a sweep takes one part: {most}");
+    // a string that is held stays interned.
+    assert!(Arc::ptr_eq(&held[3], &strings.intern(&held[3])));
+}
+
+#[test]
+fn free_text_is_not_interned() {
+    let info: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({
+        "id": "abc", "cwd": "/w", "title": "a title", "status": "running",
+        "updated": "2026-10-18T12:00:00Z", "activity": "reading a file"
+    }))
+    .expect("session info");
+    let mut strings = Interner::default();
+    let machine: Arc<str> = "m".into();
+    let summary = Summary::from_info(&machine, &info, &mut strings);
+    assert_eq!(&*summary.activity, "reading a file");
+    assert_eq!(&*summary.title, "a title");
+    // the id and the cwd are interned; the title and the activity are not.
+    assert_eq!(strings.len(), 2);
 }

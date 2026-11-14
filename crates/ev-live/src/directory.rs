@@ -9,21 +9,33 @@
 //! the published tree in place, so [`Tree::diff`] between two snapshots
 //! is small when few sessions changed.
 //!
-//! How: a change to one session (a field, a move, an add, a remove with
-//! no children) is placed by binary search over the rows, comparing
-//! ancestor paths, so it costs O(log n) per session. A change that
-//! re-parents, or that adds or removes a session other sessions name as
-//! parent, sorts everything once (O(n log n)) and edits the tree to match
-//! by identity. A listing that changes more than a quarter of the
-//! sessions does the same. Limits: a chain deeper than 255 parents is
-//! cut; a parent cycle makes its members roots.
+//! How: a change to one session is placed by binary search over the rows,
+//! comparing ancestor paths, so it costs O(log n) per session. A session
+//! that moves takes its descendants with it as one block: a change of
+//! sibling order, of parent (the block's depths shift), a removal (its
+//! children become roots) and an addition that others already name as
+//! parent (they nest under it) each cost O(log n + block). Only a parent
+//! cycle needs more: its members are marked and the rows are sorted once,
+//! at the end of the batch (`apply` and `relist` fix the order once per
+//! batch, never once per change). A listing that changes more than a
+//! quarter of the sessions sorts once too.
+//!
+//! A parent cycle is broken at its member with the smallest key, which
+//! becomes a root; the other members nest below it in chain order. The
+//! depths are therefore consistent and an update to a member is placed by
+//! search like any other. Limits: a chain deeper than 255 parents is cut.
+//!
+//! Machines: a listing is per machine and replaces only that machine's
+//! sessions; the snapshot also says which machines were heard from and
+//! which are unreachable ([`MachineStatus`]).
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ev_client::{SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::tree::Tree;
 
@@ -70,21 +82,73 @@ impl PartialOrd for SessionKey {
     }
 }
 
-/// Shares one `Arc<str>` per distinct string.
-#[derive(Default)]
+/// How many parts the interner is swept in: one per [`Interner::sweep`].
+const SHARDS: usize = 16;
+
+/// Shares one `Arc<str>` per distinct string, for strings that many
+/// summaries repeat: ids, machine names, and working directories. Free
+/// text (a title, an activity line) is not interned, so the set cannot
+/// grow with it. Entries that no summary holds any more are dropped by
+/// [`Interner::sweep`], a part at a time.
 pub struct Interner {
-    seen: FxHashSet<Arc<str>>,
+    shards: [FxHashSet<Arc<str>>; SHARDS],
+    next: usize,
+    empty: Arc<str>,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        Self {
+            shards: Default::default(),
+            next: 0,
+            empty: "".into(),
+        }
+    }
 }
 
 impl Interner {
     /// The shared copy of `text`.
     pub fn intern(&mut self, text: &str) -> Arc<str> {
-        if let Some(shared) = self.seen.get(text) {
+        if text.is_empty() {
+            return Arc::clone(&self.empty);
+        }
+        let mut hasher = FxHasher::default();
+        hasher.write(text.as_bytes());
+        let at = usize::try_from(hasher.finish()).unwrap_or(0) % SHARDS;
+        let part = &mut self.shards[at];
+        if let Some(shared) = part.get(text) {
             return Arc::clone(shared);
         }
         let shared: Arc<str> = text.into();
-        self.seen.insert(Arc::clone(&shared));
+        part.insert(Arc::clone(&shared));
         shared
+    }
+
+    /// The shared empty string.
+    pub fn empty(&self) -> Arc<str> {
+        Arc::clone(&self.empty)
+    }
+
+    /// Drops the entries of one part that no summary references (the
+    /// interner holds the only `Arc`). Each call takes the next part, so
+    /// work per call is a sixteenth of the set; a source calls it once per
+    /// listing it builds. Returns how many it dropped.
+    pub fn sweep(&mut self) -> usize {
+        let shard = &mut self.shards[self.next];
+        self.next = (self.next + 1) % SHARDS;
+        let before = shard.len();
+        shard.retain(|text| Arc::strong_count(text) > 1);
+        before - shard.len()
+    }
+
+    /// How many strings are held.
+    pub fn len(&self) -> usize {
+        self.shards.iter().map(FxHashSet::len).sum()
+    }
+
+    /// Whether no string is held.
+    pub fn is_empty(&self) -> bool {
+        self.shards.iter().all(FxHashSet::is_empty)
     }
 }
 
@@ -139,8 +203,9 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// The summary of a listing entry of `machine`, with strings taken
-    /// from `strings`.
+    /// The summary of a listing entry of `machine`, with ids, machine
+    /// names and working directories taken from `strings`. Title and
+    /// activity are free text and are not interned.
     pub fn from_info(machine: &Arc<str>, info: &SessionInfo, strings: &mut Interner) -> Self {
         let parent = info.parent.as_ref().map(|p| SessionKey {
             machine: if p.machine.is_empty() {
@@ -161,7 +226,11 @@ impl Summary {
             parent,
             depth: 0,
             cwd: strings.intern(&info.cwd),
-            activity: strings.intern(&info.activity),
+            activity: if info.activity.is_empty() {
+                strings.empty()
+            } else {
+                info.activity.as_str().into()
+            },
         }
     }
 
@@ -194,11 +263,39 @@ pub enum SummaryChange {
     Remove(SessionKey),
 }
 
-/// What a source reports about the directory: every session, or changes.
+/// Whether a machine answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineStatus {
+    Connected,
+    /// Unreachable, with why. Its sessions stay as last listed.
+    Lost(Arc<str>),
+}
+
+/// A machine and whether it answers, as a snapshot shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineSnap {
+    pub name: Arc<str>,
+    pub status: MachineStatus,
+    /// How many of the directory's sessions it holds.
+    pub sessions: u32,
+}
+
+/// What a source reports about the directory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirectoryUpdate {
-    Listing(Vec<Summary>),
+    /// Every session of one machine: it replaces that machine's sessions
+    /// and no other's. It also says the machine is reachable.
+    Listing {
+        machine: Arc<str>,
+        sessions: Vec<Summary>,
+    },
+    /// Changes from a push stream, for any machines.
     Changes(Vec<SummaryChange>),
+    /// A machine became unreachable, or reachable again.
+    Machine {
+        machine: Arc<str>,
+        status: MachineStatus,
+    },
 }
 
 /// A published directory.
@@ -208,8 +305,25 @@ pub struct DirectorySnap {
     pub running: u32,
     pub waiting: u32,
     pub total: u32,
+    /// The machines heard from, by name. Shared between snapshots while
+    /// unchanged.
+    pub machines: Arc<[MachineSnap]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,
+}
+
+impl DirectorySnap {
+    /// The snapshot of nothing.
+    pub fn empty() -> Self {
+        Self {
+            rows: Tree::new(),
+            running: 0,
+            waiting: 0,
+            total: 0,
+            machines: Arc::from([]),
+            generation: 0,
+        }
+    }
 }
 
 struct Entry {
@@ -218,18 +332,34 @@ struct Entry {
     mark: u32,
 }
 
+#[derive(Default)]
+struct MachineEntry {
+    status: Option<MachineStatus>,
+    sessions: u32,
+}
+
 /// The directory's state, owned by one runtime task.
 #[derive(Default)]
 pub struct Directory {
     by_key: FxHashMap<SessionKey, Entry>,
     rows: Tree<Arc<Summary>>,
-    /// How many sessions name a key as their parent, listed or not.
-    children: FxHashMap<SessionKey, u32>,
+    /// The sessions that name a key as their parent, whether or not the
+    /// key is listed.
+    children: FxHashMap<SessionKey, FxHashSet<SessionKey>>,
+    machines: BTreeMap<Arc<str>, MachineEntry>,
+    machines_snap: Option<Arc<[MachineSnap]>>,
+    /// Members of parent cycles, and the member of each at which it is
+    /// broken (a root).
+    cycles: FxHashSet<SessionKey>,
+    cut: FxHashSet<SessionKey>,
     running: u32,
     waiting: u32,
     generation: u64,
     mark: u32,
     reorders: u32,
+    /// A change left the rows out of step with the map; the batch ends
+    /// with a full sort.
+    stale_order: bool,
 }
 
 impl Directory {
@@ -262,24 +392,46 @@ impl Directory {
     /// A snapshot of the current state.
     pub fn snapshot(&mut self) -> Arc<DirectorySnap> {
         self.generation += 1;
+        let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
+            self.machines
+                .iter()
+                .map(|(name, entry)| MachineSnap {
+                    name: Arc::clone(name),
+                    status: entry.status.clone().unwrap_or(MachineStatus::Connected),
+                    sessions: entry.sessions,
+                })
+                .collect()
+        }));
         Arc::new(DirectorySnap {
             rows: self.rows.clone(),
             running: self.running,
             waiting: self.waiting,
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),
+            machines,
             generation: self.generation,
         })
     }
 
-    /// Takes a full listing: sessions it lacks are removed, those it
-    /// changed are upserted, and every other session keeps its
-    /// `Arc<Summary>`. Nothing is allocated for an unchanged session.
-    pub fn relist(&mut self, listing: &[Summary]) {
+    /// Records whether `machine` answers.
+    pub fn machine(&mut self, machine: &Arc<str>, status: MachineStatus) {
+        let entry = self.machines.entry(Arc::clone(machine)).or_default();
+        if entry.status.as_ref() != Some(&status) {
+            entry.status = Some(status);
+            self.machines_snap = None;
+        }
+    }
+
+    /// Takes the full listing of one machine: its sessions that the
+    /// listing lacks are removed, those it changed are upserted, and every
+    /// other session keeps its `Arc<Summary>`. Other machines are not
+    /// touched. Nothing is allocated for an unchanged session.
+    pub fn relist(&mut self, machine: &Arc<str>, listing: &[Summary]) {
         self.mark = self.mark.wrapping_add(1);
         let mark = self.mark;
+        self.machine(machine, MachineStatus::Connected);
         let mut changed: Vec<&Summary> = Vec::new();
         let mut seen = 0;
-        for incoming in listing {
+        for incoming in listing.iter().filter(|s| s.key.machine == *machine) {
             match self.by_key.get_mut(&incoming.key) {
                 Some(entry) => {
                     if entry.mark != mark {
@@ -293,15 +445,19 @@ impl Directory {
                 None => changed.push(incoming),
             }
         }
-        let gone: Vec<SessionKey> = if seen < self.by_key.len() {
+        let held = self.machines.get(machine).map_or(0, |m| m.sessions);
+        let gone: Vec<SessionKey> = if seen < held {
             self.by_key
                 .iter()
-                .filter(|(_, e)| e.mark != mark)
+                .filter(|(key, e)| key.machine == *machine && e.mark != mark)
                 .map(|(key, _)| key.clone())
                 .collect()
         } else {
             Vec::new()
         };
+        if changed.is_empty() && gone.is_empty() {
+            return;
+        }
         if self.rows.is_empty() || (changed.len() + gone.len()) * 4 > self.by_key.len() {
             for incoming in changed {
                 self.put(incoming.clone(), mark);
@@ -318,15 +474,26 @@ impl Directory {
         for key in &gone {
             self.remove(key);
         }
+        self.settle();
     }
 
-    /// Applies changes from a push stream, each placed in O(log n).
+    /// Applies changes from a push stream, each placed in O(log n) (plus
+    /// its block). The order is fixed once, at the end, if a change left
+    /// it open.
     pub fn apply(&mut self, changes: &[SummaryChange]) {
         for change in changes {
             match change {
                 SummaryChange::Upsert(summary) => self.upsert(summary.clone()),
                 SummaryChange::Remove(key) => self.remove(key),
             }
+        }
+        self.settle();
+    }
+
+    /// Ends a batch: sorts everything once if a change asked for it.
+    fn settle(&mut self) {
+        if self.stale_order {
+            self.reorder();
         }
     }
 
@@ -345,21 +512,37 @@ impl Directory {
         };
     }
 
-    fn child_of(&mut self, parent: Option<&SessionKey>, add: bool) {
+    fn child_of(&mut self, parent: Option<&SessionKey>, child: &SessionKey, add: bool) {
         let Some(parent) = parent else { return };
         if add {
-            *self.children.entry(parent.clone()).or_default() += 1;
-        } else if let Some(count) = self.children.get_mut(parent) {
-            *count -= 1;
-            if *count == 0 {
+            self.children
+                .entry(parent.clone())
+                .or_default()
+                .insert(child.clone());
+        } else if let Some(kids) = self.children.get_mut(parent) {
+            kids.remove(child);
+            if kids.is_empty() {
                 self.children.remove(parent);
             }
         }
     }
 
+    fn machine_count(&mut self, machine: &Arc<str>, add: bool) {
+        let entry = self.machines.entry(Arc::clone(machine)).or_default();
+        entry.sessions = if add {
+            entry.sessions + 1
+        } else {
+            entry.sessions.saturating_sub(1)
+        };
+        self.machines_snap = None;
+    }
+
     /// The depth `incoming` has under its parent now: one more than the
-    /// parent's, or zero for a root.
+    /// parent's, or zero for a root. A cycle's cut member is a root.
     fn depth_under(&self, incoming: &Summary) -> u8 {
+        if !self.cut.is_empty() && self.cut.contains(&incoming.key) {
+            return 0;
+        }
         incoming
             .parent
             .as_ref()
@@ -369,12 +552,40 @@ impl Directory {
             .unwrap_or(0)
     }
 
-    /// Stores `incoming` in the map, with counters and parent counts,
+    /// Whether `incoming`'s parent chain leads back to it: giving it that
+    /// parent makes a cycle.
+    fn would_cycle(&self, incoming: &Summary) -> bool {
+        let Some(mut at) = incoming.parent.as_ref() else {
+            return false;
+        };
+        if *at == incoming.key {
+            // naming itself is no cycle: it is a root.
+            return false;
+        }
+        for _ in 0..=usize::from(u8::MAX) {
+            if *at == incoming.key {
+                return true;
+            }
+            if self.cut.contains(at) {
+                return false;
+            }
+            match self
+                .by_key
+                .get(at)
+                .and_then(|entry| entry.summary.parent.as_ref())
+            {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Stores `incoming` in the map, with counters and parent links,
     /// without placing it in the rows. Returns the stored summary.
     fn put(&mut self, mut incoming: Summary, mark: u32) -> Arc<Summary> {
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
-        self.child_of(incoming.parent.as_ref(), true);
         let summary = Arc::new(incoming);
         let old = self
             .by_key
@@ -388,7 +599,14 @@ impl Directory {
             .map(|entry| entry.summary);
         if let Some(old) = &old {
             self.count(old.status, false);
-            self.child_of(old.parent.as_ref(), false);
+            // a status change does not move the link: skip the sets.
+            if old.parent != summary.parent {
+                self.child_of(old.parent.as_ref(), &old.key, false);
+                self.child_of(summary.parent.as_ref(), &summary.key, true);
+            }
+        } else {
+            self.child_of(summary.parent.as_ref(), &summary.key, true);
+            self.machine_count(&summary.key.machine, true);
         }
         summary
     }
@@ -396,42 +614,124 @@ impl Directory {
     fn forget(&mut self, key: &SessionKey) -> Option<Arc<Summary>> {
         let entry = self.by_key.remove(key)?;
         self.count(entry.summary.status, false);
-        self.child_of(entry.summary.parent.as_ref(), false);
+        self.child_of(entry.summary.parent.as_ref(), key, false);
+        self.machine_count(&key.machine, false);
         Some(entry.summary)
     }
 
+    /// Whether `key` is in a parent cycle, whose depths a full sort sets.
+    fn in_cycle(&self, key: &SessionKey) -> bool {
+        !self.cycles.is_empty() && self.cycles.contains(key)
+    }
+
     /// Adds or replaces one session.
-    fn upsert(&mut self, mut incoming: Summary) {
-        incoming.depth = self.depth_under(&incoming);
-        let old = self
+    fn upsert(&mut self, incoming: Summary) {
+        if self.stale_order {
+            // rows are not trusted until the batch's sort.
+            self.put(incoming, self.mark);
+            return;
+        }
+        let Some(old) = self
             .by_key
             .get(&incoming.key)
-            .map(|e| Arc::clone(&e.summary));
-        let Some(old) = old else {
-            // a new session that others already name as parent would
-            // nest them: that is a re-sort.
-            let nests = self.children.contains_key(&incoming.key);
-            let key = incoming.key.clone();
-            self.put(incoming, self.mark);
-            if nests || !self.place_new(&key) {
-                self.reorder();
-            }
+            .map(|e| Arc::clone(&e.summary))
+        else {
+            self.insert_new(incoming);
             return;
         };
+        let mut incoming = incoming;
+        incoming.depth = self.depth_under(&incoming);
         if *old == incoming {
             return;
         }
-        let same_place = old.parent == incoming.parent && old.depth == incoming.depth;
-        let in_place = same_place && sibling_order(&old, &incoming) == Ordering::Equal;
+        let same_parent = old.parent == incoming.parent;
+        if same_parent && old.depth == incoming.depth {
+            self.update_in_place(&old, incoming);
+        } else {
+            self.reparent(&old, incoming);
+        }
+    }
+
+    /// An update that keeps the session under its parent: it stays, or it
+    /// moves among its siblings with its descendants.
+    fn update_in_place(&mut self, old: &Arc<Summary>, incoming: Summary) {
+        let in_place = sibling_order(old, &incoming) == Ordering::Equal;
         // find the old row while the map still holds the old summary:
         // the descendants' rows are compared through their ancestors in
         // the map.
-        let at = if same_place { self.find(&old) } else { None };
+        let at = self.find(old);
         let new = self.put(incoming, self.mark);
         match at {
             Some(at) if in_place => self.rows.set(at, new),
             Some(at) => self.move_block(at, old.depth, new),
-            None => self.reorder(),
+            None => self.stale_order = true,
+        }
+    }
+
+    /// An update that changes the session's parent: its block moves, and
+    /// its descendants' depths shift by the difference.
+    fn reparent(&mut self, old: &Arc<Summary>, incoming: Summary) {
+        if self.in_cycle(&old.key) || (old.parent != incoming.parent && self.would_cycle(&incoming))
+        {
+            self.put(incoming, self.mark);
+            self.stale_order = true;
+            return;
+        }
+        let Some(at) = self.find(old) else {
+            self.put(incoming, self.mark);
+            self.stale_order = true;
+            return;
+        };
+        let mut block = self.take_block(at, old.depth);
+        let new = self.put(incoming, self.mark);
+        block[0] = Arc::clone(&new);
+        self.restamp(&mut block[1..], i32::from(new.depth) - i32::from(old.depth));
+        self.insert_block(block);
+    }
+
+    /// Adds a session the directory does not hold. Sessions that name it
+    /// as parent are roots now and nest under it.
+    fn insert_new(&mut self, incoming: Summary) {
+        let mut incoming = incoming;
+        incoming.depth = self.depth_under(&incoming);
+        let kids: Vec<Arc<Summary>> = self
+            .children
+            .get(&incoming.key)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.by_key.get(key))
+            .map(|entry| Arc::clone(&entry.summary))
+            .collect();
+        if kids.is_empty() {
+            let key = incoming.key.clone();
+            self.put(incoming, self.mark);
+            self.place_new(&key);
+            return;
+        }
+        if self.would_cycle(&incoming) {
+            self.put(incoming, self.mark);
+            self.stale_order = true;
+            return;
+        }
+        // take the children's blocks out while the map is as the rows
+        // have it.
+        let mut blocks = Vec::with_capacity(kids.len());
+        for kid in &kids {
+            let Some(at) = self.find(kid) else {
+                // the blocks already taken return with the final sort.
+                self.put(incoming, self.mark);
+                self.stale_order = true;
+                return;
+            };
+            blocks.push(self.take_block(at, kid.depth));
+        }
+        let new = self.put(incoming, self.mark);
+        let to = self.lower_bound(&new);
+        self.rows.splice(to..to, [Arc::clone(&new)]);
+        for mut block in blocks {
+            let shift = i32::from(new.depth) + 1 - i32::from(block[0].depth);
+            self.restamp(&mut block, shift);
+            self.insert_block(block);
         }
     }
 
@@ -440,28 +740,89 @@ impl Directory {
         let Some(old) = self.by_key.get(key).map(|e| Arc::clone(&e.summary)) else {
             return;
         };
-        let nested = self.children.contains_key(key);
-        let at = self.find(&old);
+        if self.stale_order || self.in_cycle(key) {
+            self.forget(key);
+            self.stale_order = true;
+            return;
+        }
+        let Some(at) = self.find(&old) else {
+            self.forget(key);
+            self.stale_order = true;
+            return;
+        };
+        if !self.children.contains_key(key) {
+            self.forget(key);
+            self.rows.splice(at..at + 1, std::iter::empty());
+            return;
+        }
+        let block = self.take_block(at, old.depth);
         self.forget(key);
-        match at {
-            Some(at) if !nested => self.rows.splice(at..at + 1, std::iter::empty()),
-            _ => self.reorder(),
+        // each direct child, with its descendants, is a root now.
+        let child_depth = old.depth + 1;
+        let mut rest = &block[1..];
+        let mut pieces = Vec::new();
+        while !rest.is_empty() {
+            let size = 1 + rest[1..]
+                .iter()
+                .take_while(|summary| summary.depth > child_depth)
+                .count();
+            let (piece, tail) = rest.split_at(size);
+            pieces.push(piece.to_vec());
+            rest = tail;
+        }
+        for piece in &mut pieces {
+            self.restamp(piece, -i32::from(child_depth));
+        }
+        for piece in pieces {
+            self.insert_block(piece);
         }
     }
 
-    /// Moves the session at row `at` and its descendants to where `new`
-    /// sorts.
-    fn move_block(&mut self, at: usize, depth: u8, new: Arc<Summary>) {
+    /// Removes the session at row `at` and its descendants from the rows
+    /// and returns them.
+    fn take_block(&mut self, at: usize, depth: u8) -> Vec<Arc<Summary>> {
         let size = 1 + self
             .rows
             .range(at + 1..self.rows.len())
             .take_while(|row| row.depth > depth)
             .count();
-        let mut block: Vec<Arc<Summary>> = self.rows.range(at..at + size).cloned().collect();
-        block[0] = new;
+        let block: Vec<Arc<Summary>> = self.rows.range(at..at + size).cloned().collect();
         self.rows.splice(at..at + size, std::iter::empty());
+        block
+    }
+
+    /// Gives the summaries of a block depths shifted by `delta`, in the
+    /// map too. A block that keeps its depth is left as it is.
+    fn restamp(&mut self, block: &mut [Arc<Summary>], delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        for slot in block {
+            let depth = (i32::from(slot.depth) + delta).clamp(0, i32::from(u8::MAX));
+            let moved = Arc::new(Summary {
+                depth: u8::try_from(depth).unwrap_or(u8::MAX),
+                ..(**slot).clone()
+            });
+            if let Some(entry) = self.by_key.get_mut(&moved.key) {
+                entry.summary = Arc::clone(&moved);
+            }
+            *slot = moved;
+        }
+    }
+
+    /// Puts a block, whose first row is the session that moved and whose
+    /// summaries the map already holds, where it sorts.
+    fn insert_block(&mut self, block: Vec<Arc<Summary>>) {
         let to = self.lower_bound(&block[0]);
         self.rows.splice(to..to, block);
+    }
+
+    /// Moves the session at row `at` and its descendants to where `new`
+    /// sorts.
+    fn move_block(&mut self, at: usize, depth: u8, new: Arc<Summary>) {
+        let mut block = self.take_block(at, depth);
+        block[0] = new;
+        self.insert_block(block);
     }
 
     /// Inserts a session that is in the map but not in the rows.
