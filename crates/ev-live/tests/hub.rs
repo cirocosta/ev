@@ -13,6 +13,10 @@ use tokio_util::sync::CancellationToken;
 
 const INTERVAL: Duration = Duration::from_millis(8);
 
+/// The tests that load every core run one at a time: a lag bound means
+/// nothing while another test takes the cores.
+static HEAVY: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
     let start = Instant::now();
     while !check() {
@@ -46,6 +50,7 @@ fn read_for(slots: &[Slot<SessionSnap>], wakes: &Wakes, span: Duration) -> (Dura
 
 #[test]
 fn a_firehose_load_stays_live_and_wakes_the_ui_rarely() {
+    let _alone = HEAVY.lock();
     let firehose = Arc::new(Firehose::new(Params {
         seed: 7,
         sessions: 2000,
@@ -431,6 +436,7 @@ impl Source for Mixed {
 
 #[test]
 fn a_long_replay_does_not_stall_another_follow() {
+    let _alone = HEAVY.lock();
     let params = |replay_events| Params {
         seed: 9,
         sessions: 4,
