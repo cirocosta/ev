@@ -1,12 +1,10 @@
 //! Lossless, cancellable journal following for backend consumers.
-use crate::follow::refused;
+use crate::follow::{Backoff, FIRST_DELAY, MAX_DELAY, refused};
 use crate::{Client, Endpoint, Error, Signal};
-use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
+use ev_protocol::{Event, Jitter, TYPE_CLOSE, TYPE_PING};
 use serde_json::Value;
 use std::{future::Future, io, ops::ControlFlow, time::Duration};
 use tokio_util::sync::CancellationToken;
-const FIRST_DELAY: Duration = Duration::from_millis(200);
-const MAX_DELAY: Duration = Duration::from_secs(5);
 const MAX_LINE: usize = crate::MAX_EVENT_LINE;
 // reuse ordinary split lines without retaining a one-off large record.
 const MAX_REUSED_LINE: usize = 64 << 10;
@@ -106,7 +104,7 @@ impl Client {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
     {
-        self.follow_frames(session, after, cancel, raw_frame, handle, |_| {})
+        self.follow_frames(session, after, cancel, raw_frame, handle, |_| {}, pace())
             .await
     }
 
@@ -128,11 +126,14 @@ impl Client {
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
         S: FnMut(ConnectionStatus),
     {
-        self.follow_frames(session, after, cancel, signal_frame, handle, status)
+        self.follow_frames(session, after, cancel, signal_frame, handle, status, pace())
             .await
     }
 
-    async fn follow_frames<T, D, F, Fut, S>(
+    /// Follows as its callers say, waiting before each reconnect what
+    /// `backoff` gives through `sleep`, which a test scripts.
+    #[allow(clippy::too_many_arguments)] // the pace is one more thing a test replaces.
+    async fn follow_frames<T, D, F, Fut, S, W, Wait>(
         &self,
         session: &str,
         mut after: u64,
@@ -140,18 +141,20 @@ impl Client {
         mut decode: D,
         mut handle: F,
         mut status: S,
+        (mut backoff, mut sleep): (Backoff, W),
     ) -> Result<(), Error>
     where
         D: FnMut(&[u8]) -> Result<(T, Head), Error>,
         F: FnMut(T) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
         S: FnMut(ConnectionStatus),
+        W: FnMut(Duration) -> Wait,
+        Wait: Future<Output = ()>,
     {
         if session.is_empty() || !session.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(Error::Invalid("invalid session ID".into()));
         }
         let (http, origin, token) = transport(self.endpoint())?;
-        let mut delay = FIRST_DELAY;
         let mut reconnecting = after > 0;
         loop {
             let connection = follow_once(
@@ -172,7 +175,7 @@ impl Client {
             match result {
                 Ok(Outcome::Finished) => return Ok(()),
                 Ok(Outcome::Reconnect) => {
-                    delay = FIRST_DELAY;
+                    backoff.reset();
                     status(ConnectionStatus::Lost(
                         "event stream ended; reconnecting".into(),
                     ));
@@ -182,11 +185,18 @@ impl Client {
                 }
                 Ok(Outcome::ConsumerFailed(error)) | Err(error) => return Err(error),
             }
-            tokio::select! {()=cancel.cancelled()=>return Ok(()),()=tokio::time::sleep(delay)=>{}}
+            tokio::select! {()=cancel.cancelled()=>return Ok(()),()=sleep(backoff.wait())=>{}}
             reconnecting = true;
-            delay = (delay * 2).min(MAX_DELAY);
         }
     }
+}
+/// How a follow waits before it reconnects: the backoff of the blocking
+/// follow, on the runtime's clock.
+fn pace() -> (Backoff, fn(Duration) -> tokio::time::Sleep) {
+    (
+        Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new()),
+        tokio::time::sleep,
+    )
 }
 pub(crate) fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
@@ -413,6 +423,7 @@ mod tests {
                     std::future::ready(Ok(ControlFlow::Continue(())))
                 },
                 |status| statuses.push(status),
+                pace(),
             )
             .await
             .unwrap();
@@ -435,6 +446,49 @@ mod tests {
                 .contains("authorization: bearer fixture-token")
         );
         assert!(!initial.to_lowercase().contains("origin:"));
+        server.await.unwrap();
+    }
+    /// The waits before reconnects are what the follow's backoff draws:
+    /// they grow while attempts fail and start again once a stream came
+    /// up. No test clock moves: the waits are recorded, not slept.
+    #[tokio::test]
+    async fn reconnects_wait_what_the_backoff_draws() {
+        let cut =
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (client, _requests, server) = scripted(vec![
+            response("{\"seq\":1,\"type\":\"session\"}\n"),
+            cut.to_vec(),
+            response("{\"seq\":2,\"type\":\"input\"}\n"),
+            response("{\"seq\":3,\"type\":\"close\"}\n"),
+        ])
+        .await;
+        let mut waits = Vec::new();
+        client
+            .follow_frames(
+                "s",
+                0,
+                CancellationToken::new(),
+                raw_frame,
+                |_| std::future::ready(Ok(ControlFlow::Continue(()))),
+                |_| {},
+                (
+                    Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(3)),
+                    |wait| {
+                        waits.push(wait);
+                        std::future::ready(())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        // the stream ended, a proxy refused, and the stream ended again.
+        let mut same = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(3));
+        let (first, second) = (same.wait(), same.wait());
+        same.reset();
+        assert_eq!(waits, [first, second, same.wait()]);
+        assert!((FIRST_DELAY..2 * FIRST_DELAY).contains(&waits[0]));
+        assert!((2 * FIRST_DELAY..4 * FIRST_DELAY).contains(&waits[1]));
+        assert!((FIRST_DELAY..2 * FIRST_DELAY).contains(&waits[2]));
         server.await.unwrap();
     }
     #[tokio::test]
