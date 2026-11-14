@@ -221,6 +221,34 @@ fn caret_and_index_round_trip_across_lines() {
                 });
             for index in boundaries {
                 let caret = lines.caret(&s, index, Affinity::Downstream);
+#[test]
+fn empty_paragraphs_find_their_run_among_many() {
+    // 40 one-byte runs, each with a height of its own, and a zero-length
+    // run in the middle that must not capture the offset after it
+    let mut runs: Vec<StyleRun> = (0..40u8)
+        .map(|i| run(1, 10.0, 12.0 + f32::from(i)))
+        .collect();
+    runs.insert(20, run(0, 10.0, 99.0));
+    // 40 newlines: 41 empty paragraphs, the one at byte i in run i
+    let text = "\n".repeat(40);
+    let s = shape(&FixedShaper, &text, &runs);
+    let lines = wrap(&s, None);
+    assert_eq!(lines.lines.len(), 41);
+    for (i, line) in lines.lines.iter().enumerate() {
+        // the last paragraph sits at the end of the text: the last run
+        let expected = 12.0 + f32::from(u8::try_from(i.min(39)).unwrap());
+        assert!(close(line.height, expected), "line {i}: {}", line.height);
+    }
+    // an empty paragraph after the zero-length run takes the run that
+    // starts there, not the empty one
+    let s = shape(
+        &FixedShaper,
+        "\n",
+        &[run(0, 10.0, 99.0), run(1, 10.0, 12.0)],
+    );
+    assert!(close(wrap(&s, None).lines[0].height, 12.0));
+}
+
                 let point = Point::new(caret.x + 0.5, caret.y + caret.h / 2.0);
                 assert_eq!(
                     lines.index_at(&s, point).0,
