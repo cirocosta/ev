@@ -32,6 +32,10 @@ use super::{Prepare, PrepareCx, Row, RowList};
 /// Index chunks the retention sweep visits per frame.
 pub(super) const SWEEP_CHUNKS: usize = 16;
 
+/// The priority of the jobs of a surface that is not shown: after every
+/// job of one that is.
+pub(super) const WARM_PRIO: u32 = 1 << 24;
+
 /// A finished prepare, on its way from a worker to the UI thread. The
 /// worker boxes the chunk, so installing it allocates nothing.
 pub(super) struct Done {
@@ -195,8 +199,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Planner<'_, L, P> {
         };
         if let Some(out) = self.outstanding.get_mut(&key) {
             out.seen = self.pass;
-            // a row that came into view moves up the queue
-            if !(prio == 0 && out.prio > 0 && self.pool.cancel(out.handle)) {
+            // a row that came into view, or a surface that came to the
+            // front, moves up the queue
+            let urgent = (prio == 0 && out.prio > 0) || (prio < WARM_PRIO && out.prio >= WARM_PRIO);
+            if !(urgent && self.pool.cancel(out.handle)) {
                 return;
             }
             self.exchange.discard(self.tokens, out.token);
@@ -233,7 +239,7 @@ fn ring(k: u32, favored: bool) -> u32 {
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Gives every row around the view that is not ready a job, and
     /// cancels the jobs the walk did not meet.
-    pub(super) fn schedule(&mut self) {
+    pub(super) fn schedule(&mut self, base: u32) {
         self.pass = self.pass.wrapping_add(1);
         let (width, scale) = self.keys();
         let epoch = self.atlas_epoch();
@@ -264,7 +270,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let mut last;
             loop {
                 let row = index.row(&cursor);
-                planner.consider(cursor.index(), row.id, row.data, 0);
+                planner.consider(cursor.index(), row.id, row.data, base);
                 bottom += f64::from(row.height);
                 last = cursor;
                 if !index.skip(&mut cursor) || cursor.index() >= self.view.end {
@@ -281,14 +287,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 if more_below {
                     k_below += 1;
                     let row = index.row(&below);
-                    planner.consider(below.index(), row.id, row.data, ring(k_below, down));
+                    planner.consider(below.index(), row.id, row.data, base + ring(k_below, down));
                     bottom += f64::from(row.height);
                 }
                 more_above = more_above && above_edge > -up_px && index.skip_back(&mut above);
                 if more_above {
                     k_above += 1;
                     let row = index.row(&above);
-                    planner.consider(above.index(), row.id, row.data, ring(k_above, !down));
+                    planner.consider(above.index(), row.id, row.data, base + ring(k_above, !down));
                     above_edge -= f64::from(row.height);
                 }
             }

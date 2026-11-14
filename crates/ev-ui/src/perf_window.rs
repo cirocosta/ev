@@ -28,14 +28,16 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ev_draw::arena::Arena;
+use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
+use ev_draw::chunk::ChunkBuilder;
+use ev_draw::geom::Scale;
 use ev_draw::metal::{MetalBlocks, MetalRenderer};
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
 use ev_gauge::{Case, Run};
 use ev_host::{Appearance, Event, Script, Waker, WindowId, WindowOptions};
 
-use crate::surface::Pool;
+use crate::surface::{Pool, Prepare, PrepareCx, RowList};
 use crate::{Context, Driver, MetalPresenter};
 
 #[path = "../examples/gallery/app.rs"]
@@ -55,6 +57,8 @@ pub const CASES: &[Case] = &[
     Case::new("ui.window.tab_switch", 3000, tab_switch),
     Case::new("ui.window.resize", 4000, resize),
     Case::new("ui.window.hover", 80, hover).zero_alloc(),
+    Case::new("ui.row.prepare_cold", 800, prepare_cold),
+    Case::new("ui.row.prepare_warm", 400, prepare_warm),
 ];
 
 const WIDTH: f32 = 1512.0;
@@ -321,4 +325,99 @@ fn hover(run: &mut Run) {
         }
         w.finish(run, &sums);
     });
+}
+
+/// What preparing gallery rows needs, without a window: the real CoreText
+/// shaper and a shape cache of the application's, a warm glyph atlas.
+struct RowEnv {
+    shaper: Arc<dyn Shaper>,
+    shapes: Arc<ShapeCache>,
+    atlas: Atlas,
+    arena: Arena,
+    builder: ChunkBuilder,
+    prepare: rows::FeedPrepare,
+    rows: Vec<content::FeedRow>,
+}
+
+impl RowEnv {
+    fn new() -> Self {
+        let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
+        let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
+        let styles = rows::Styles::new(&*shaper);
+        let feed = content::Feed::new(0xFEED);
+        // a run of generated rows of every kind, away from the big group
+        let sample = (100_000..100_160).filter_map(|i| feed.get(i)).collect();
+        let mut env = Self {
+            prepare: rows::FeedPrepare {
+                styles,
+                shapes: Arc::clone(&cache),
+            },
+            shaper,
+            shapes: cache,
+            atlas: Atlas::default(),
+            arena: Arena::new(Arc::new(HeapBlocks::new()), 1 << 16),
+            builder: ChunkBuilder::new(),
+            rows: sample,
+        };
+        // every glyph the rows use is in the atlas: only shaping and
+        // wrapping are in question
+        for i in 0..env.rows.len() {
+            env.prepare_row(i, 900.0);
+        }
+        env
+    }
+
+    fn prepare_row(&mut self, i: usize, width: f32) -> f32 {
+        let mut cx = PrepareCx {
+            builder: &mut self.builder,
+            shaper: &*self.shaper,
+            atlas: &self.atlas,
+            arena: &self.arena,
+            scale: Scale(2.0),
+            width,
+        };
+        self.prepare.prepare(&self.rows[i], &mut cx).height
+    }
+}
+
+/// A row whose text is not in the shape cache: shaping, wrapping, glyph
+/// instances.
+fn prepare_cold(run: &mut Run) {
+    let mut env = RowEnv::new();
+    for n in 0..SAMPLES {
+        env.shapes.clear();
+        let i = n % env.rows.len();
+        run.sample(|| env.prepare_row(i, 900.0));
+    }
+}
+
+/// A row whose text is cached, at a width it was not prepared for: only
+/// the line breaking and the instances are redone.
+fn prepare_warm(run: &mut Run) {
+    let mut env = RowEnv::new();
+    let misses = env.shapes.stats().misses;
+    for n in 0..SAMPLES {
+        let i = n % env.rows.len();
+        // a width of its own each time, so lines are broken again
+        let width = 700.0 + (n % 37) as f32 * 11.0;
+        run.sample(|| env.prepare_row(i, width));
+    }
+    run.note("shape_misses", (env.shapes.stats().misses - misses) as f64);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_width_breaks_lines_again_and_does_not_shape_again() {
+        let mut env = RowEnv::new();
+        let before = env.shapes.stats();
+        for i in 0..env.rows.len() {
+            env.prepare_row(i, 640.0);
+        }
+        let after = env.shapes.stats();
+        assert_eq!(after.misses, before.misses, "re-shaped at a new width");
+        assert!(after.hits > before.hits);
+    }
 }

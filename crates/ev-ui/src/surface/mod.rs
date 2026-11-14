@@ -18,6 +18,10 @@
 //!   the anchored row.
 //! - **Revisions and resizes** keep drawing the previous chunk until the
 //!   new one arrives; a row is never blank when it had a chunk once.
+//! - **Warm surfaces**: [`Surface::warm`] prepares the rows around the
+//!   anchor of a surface that is not shown (a background tab) for a
+//!   given size, at a priority below every shown surface's, so showing it
+//!   finds its chunks ready.
 //! - **Memory**: chunks are kept for rows within a retention window around
 //!   the view and dropped beyond it, a few chunks per frame. Heights are
 //!   kept for every row.
@@ -29,6 +33,8 @@
 //! | --- | --- |
 //! | `layout`, nothing changed | O(1) |
 //! | `layout`, scrolled | O(log m + v + w), plus prepares within the budget |
+//! | `warm`, nothing changed | O(1) |
+//! | `warm`, changed | O(log m + w) |
 //! | `paint`, `hit` | O(v) |
 //! | `set_rows` | O(rows in the changes, each with log m) |
 //! | `set_folded` | O(log m + rows at the two edges + chunks covered) |

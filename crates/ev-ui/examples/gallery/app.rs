@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_draw::color::Palette;
-use ev_draw::geom::Point;
+use ev_draw::geom::{Point, Size};
 use ev_host::{Command, Event, Time};
 use ev_ui::surface::{Anchor, RowList, Surface};
 use ev_ui::{
@@ -481,7 +481,20 @@ impl App for Gallery {
 
     fn paint(&mut self, cx: &mut PaintCx) {
         self.sidebar.paint(cx);
-        self.tabs[self.active].view.paint(cx);
+        let active = self.active;
+        self.tabs[active].view.paint(cx);
+        // the tabs that are not shown prepare their rows around the
+        // anchor for the size the shown one has, so that a switch finds
+        // them ready
+        if let Some(rect) = self.tabs[active].view.rect(cx) {
+            let size = Size::new(rect.w, rect.h);
+            let scale = cx.scale();
+            for (i, tab) in self.tabs.iter_mut().enumerate() {
+                if i != active {
+                    tab.view.surface_mut().warm(size, scale);
+                }
+            }
+        }
     }
 
     fn wake(&mut self) -> bool {
