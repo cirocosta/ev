@@ -336,3 +336,31 @@ fn first_item<T>(run: Refs<'_, T>) -> Option<&T> {
         Node::Branch(_) => None,
     })
 }
+
+#[cfg(feature = "perf")]
+impl<T> Tree<T> {
+    /// How many nodes of `self` an older snapshot does not share: what
+    /// the edits between them copied.
+    pub(crate) fn unshared_nodes(&self, old: &Tree<T>) -> usize {
+        fn count<T>(new: &Arc<Node<T>>, old: &Arc<Node<T>>) -> usize {
+            if Arc::ptr_eq(new, old) {
+                return 0;
+            }
+            1 + match (&**new, &**old) {
+                (Node::Branch(a), Node::Branch(b)) => {
+                    a.kids.len().abs_diff(b.kids.len())
+                        + a.kids
+                            .iter()
+                            .zip(&b.kids)
+                            .map(|(x, y)| count(&x.node, &y.node))
+                            .sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        match (&self.root, &old.root) {
+            (Some(new), Some(old)) => count(new, old),
+            _ => 0,
+        }
+    }
+}

@@ -6,6 +6,8 @@ pub mod directory;
 pub mod firehose;
 pub mod hub;
 mod pace;
+#[cfg(feature = "perf")]
+pub mod perf;
 pub mod row;
 pub mod session;
 pub mod slot;
