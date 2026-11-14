@@ -41,6 +41,15 @@ impl Provider for Recording {
                 text: "done".into(),
                 ..Message::default()
             }),
+            // what the chat and Codex adapters report of the request.
+            stats: ev_provider::Stats {
+                cache: Some(ev_provider::Cache {
+                    reported: ev_provider::CacheReported::default(),
+                    images_left_out: ev_provider::images_left_out(request, None),
+                    breakpoints: ev_provider::Breakpoints::Unmarked,
+                }),
+                ..ev_provider::Stats::default()
+            },
             ..Response::default()
         })
     }
@@ -146,10 +155,11 @@ fn reply(text: &str) -> Message {
     }
 }
 
-/// Pass `check` every provider request of a session with six turns, and
-/// the index of each turn's first request, while the session can still
-/// read their images. With `reload`, the session unloads after each turn.
-fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
+/// Pass `check` every provider request of a session with six turns, the
+/// index of each turn's first request, and the call the journal recorded
+/// for each request, while the session can still read their images. With
+/// `reload`, the session unloads after each turn.
+fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize], &[Value])) {
     let snap = || ("snap", json!({}));
     let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
     let turns = vec![
@@ -197,7 +207,16 @@ fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
             scene = scene.reload();
         }
     }
-    check(&scene.requests(), &starts);
+    // every request here was answered, so each has its assistant message.
+    let calls: Vec<Value> = scene
+        .session
+        .events()
+        .iter()
+        .map(|event| &event["message"]["call"])
+        .filter(|call| !call.is_null())
+        .cloned()
+        .collect();
+    check(&scene.requests(), &starts, &calls);
     scene.end();
 }
 
@@ -452,7 +471,26 @@ fn a_reload_after_each_turn_keeps_the_prompt_and_its_mcp_tools() {
     conversation(true, extends_the_previous_prompt);
 }
 
-fn extends_the_previous_prompt(requests: &[Request], starts: &[usize]) {
+fn extends_the_previous_prompt(requests: &[Request], starts: &[usize], calls: &[Value]) {
+    // the calls where the journal says more images were left out than in
+    // the call before; no call leaves out fewer.
+    assert_eq!(calls.len(), requests.len());
+    let left_out: Vec<_> = calls
+        .iter()
+        .map(|call| call["images_left_out"].as_u64().expect("a recorded count"))
+        .collect();
+    assert!(left_out.is_sorted(), "{left_out:?}");
+    assert_eq!((left_out[0], left_out[left_out.len() - 1]), (0, 4));
+    let recorded_aging: Vec<_> = (1..left_out.len())
+        .filter(|&index| left_out[index] > left_out[index - 1])
+        .collect();
+    // each call links to the records its request was built from: all
+    // those before its own message, here.
+    let record_ends: Vec<_> = calls
+        .iter()
+        .map(|call| call["record_end"].as_u64().expect("a recorded boundary"))
+        .collect();
+    assert!(record_ends.windows(2).all(|pair| pair[0] < pair[1]));
     let images: usize = requests
         .last()
         .unwrap()
@@ -487,6 +525,14 @@ fn extends_the_previous_prompt(requests: &[Request], starts: &[usize]) {
             [&Break::ToolsAdded, &Break::ToolsAdded, &Break::ImageAged],
             "{name}: {found:?}"
         );
+        // the journal alone names the request where images aged: the
+        // recorded count rises there, and at no added tool.
+        let aged: Vec<_> = found
+            .iter()
+            .filter(|(_, _, reason)| *reason == Break::ImageAged)
+            .map(|(index, _, _)| *index)
+            .collect();
+        assert_eq!(aged, recorded_aging, "{name}: {left_out:?}");
     }
     // the Claude CLI runs a turn's calls itself; ev sends the turns.
     let turns: Vec<_> = starts.iter().map(|&i| claude(&requests[i])).collect();

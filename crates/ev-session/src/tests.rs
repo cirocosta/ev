@@ -1636,6 +1636,92 @@ fn native_turn_repairs_invalid_visual_and_accounts_for_both_model_calls() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Answers with the cache facts an adapter gives, or with none.
+#[derive(Clone)]
+struct Reporting(Option<ev_provider::Cache>);
+impl Provider for Reporting {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "done".into(),
+                ..Message::default()
+            },
+            stats: ev_provider::Stats {
+                cache: self.0,
+                ..ev_provider::Stats::default()
+            },
+            ..Response::default()
+        })
+    }
+}
+impl RuntimeFactory for Reporting {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[test]
+fn a_call_records_the_cache_facts_its_adapter_gives_and_no_others() {
+    let facts = ev_provider::Cache {
+        reported: ev_provider::CacheReported {
+            read: true,
+            write: false,
+        },
+        images_left_out: 4,
+        breakpoints: ev_provider::Breakpoints::Refused,
+    };
+    for cache in [None, Some(facts)] {
+        let (root, manager, session) = fixture_with(Arc::new(Reporting(cache)));
+        session.submit("client", input("hello")).unwrap();
+        done(&session);
+        let events = session.events();
+        let recorded = events
+            .iter()
+            .rfind(|event| !event["message"]["call"].is_null())
+            .unwrap();
+        let call = &recorded["message"]["call"];
+        if cache.is_some() {
+            // a count of zero that was reported: the usage holds no count.
+            assert!(call["usage"].get("cached_input_tokens").is_none(), "{call}");
+            assert_eq!(call["cache_reported"], json!({"read":true,"write":false}));
+            assert_eq!(call["images_left_out"], 4);
+            assert_eq!(call["cache_breakpoints"], "refused");
+        } else {
+            // unknown, which no zero or false stands in for.
+            for key in ["cache_reported", "images_left_out", "cache_breakpoints"] {
+                assert!(call.get(key).is_none(), "{call}");
+            }
+        }
+        // the request held every message before the answer.
+        let before = events
+            .iter()
+            .filter(|event| {
+                text(event, "type") == "message" && event["seq"].as_u64() < recorded["seq"].as_u64()
+            })
+            .count();
+        assert!(before > 0);
+        assert_eq!(call["record_end"], before);
+        // a client reads the record as the protocol's call.
+        let event: ev_protocol::Event = serde_json::from_value(recorded.clone()).unwrap();
+        let read = event.message.unwrap().call.unwrap();
+        assert_eq!(read.cache_reported, cache.map(|cache| cache.reported));
+        assert_eq!(read.images_left_out, cache.map(|_| 4));
+        assert_eq!(read.cache_breakpoints, cache.map(|cache| cache.breakpoints));
+        assert_eq!(read.record_end, Some(before));
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn a_dropped_mcp_tool_says_how_to_get_it_back() {
     let script = Script::new(vec![Message {
