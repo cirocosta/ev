@@ -231,10 +231,21 @@ run loop modes, so menus, sheets, and a live resize do not stop frames.
 Its scripted host runs the same handler with a virtual clock and no OS,
 on Linux too.
 
-The frame clock is `CAMetalDisplayLink`, which macOS 14 added, so
-ev-desk needs macOS 14. A frame is drawn on the main thread against the
-link's deadline, the drawable is acquired last, and the first input
-after idle draws at once instead of waiting for the clock to restart.
+The frame clock is a `CADisplayLink` from the view, which macOS 14
+added, so ev-desk needs macOS 14. The renderer acquires the drawable
+itself, as the last step before it encodes the pass. When the clock is
+idle, the first request draws at once and does not wait for a tick.
+During a live resize each frame is presented inside the resize
+transaction.
+
+Measured from a stimulus to the presented frame, on an Apple M4 Pro at
+120 Hz (`host_demo latency`): about 29 ms for a frame on the clock, 22 ms
+for the immediate frame after idle, and 24 ms with the frame delayed to
+4 ms before the refresh (`frame_lead`), which samples input later. A
+`CAMetalDisplayLink` presented every frame 42 ms after its callback,
+whatever its settings, which is why the host does not use it. With the
+layer's display sync off, the system reports about 3 ms; no one has
+checked that number with a camera, so it is an option, not the default.
 
 ## Measuring (`ev-gauge`)
 
@@ -273,10 +284,10 @@ the same machine, are kept in the baseline's note as the reference.
 | --- | --- |
 | Crate skeletons, dependency check, make targets | Present |
 | `ev-gauge` | Present; no instruction counts on Linux |
-| `ev-draw` | Geometry, color, instances, arena, atlas, text shaping and breaking with the headless backend, chunks, frames, and the `null` renderer are present. The CoreText and Metal backends are not |
-| `ev-host` | Present: AppKit host and scripted host. Frames, idle, wakes, pointer, scroll, keys, and menus were run; input-method composition, file drops, and live resize were only compiled |
-| `ev-ui` | Planned |
-| `ev-live` | Planned |
+| `ev-draw` | Present: the headless core, the CoreText backend, and the Metal renderer. Right-to-left text is not laid out correctly |
+| `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
+| `ev-live` | Slots, the row tree, the directory, follows, the hub, and the firehose are present, with a simple row model. The `ev-client` source and requests are not |
+| `ev-ui` | In review: the toolkit core and surfaces exist on a branch |
 | `ev-desk` | Planned |
 
 ## Related
