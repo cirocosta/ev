@@ -232,14 +232,52 @@ fn a_request_for_a_turn_that_ended_is_refused_and_starts_no_turn() {
     assert_eq!(invalid.code, ErrorCode::Invalid, "{invalid}");
     assert_eq!(kinds(&child, "turn.start").len(), 1);
     assert_eq!(lock(&child.inner).state.queue(), []);
-    // a stop that finds the task finished sends nothing, as before.
+    // a stop that finds the task finished returns its recorded outcome.
     wait(|| status_of(&parent, &id) == "done");
     let result = delegate(&parent, "stop", stop(&id));
-    assert_eq!(
-        result.text,
-        format!("subagent {id}: stop requested; status interrupted")
-    );
+    assert_eq!(result.text, format!("subagent {id}: done; status done"));
     assert_eq!(kinds(&child, "turn.start").len(), 1);
+}
+
+#[test]
+fn a_stop_of_a_finished_delegation_leaves_a_later_turn_alone() {
+    for now in [false, true] {
+        let fixture = Fixture::new();
+        let (parent, child) = working_child(&fixture);
+        let id = id_of(&child);
+        let worker = fixture.script("worker");
+        let report = "finished: parsed all the files";
+        worker.reply(Message {
+            role: "assistant".into(),
+            text: report.into(),
+            ..Message::default()
+        });
+        release(&worker);
+        wait(|| status_of(&parent, &id) == "done");
+        idle_after_turns(&child, 1);
+        hold(&worker);
+        child.submit("client", input("later work")).unwrap();
+        wait(|| worker.requests().len() == 2);
+        let cancel = lock(&child.inner).cancel.clone().unwrap();
+        let result = delegate(
+            &parent,
+            "stop",
+            json!({"action":"stop","session":id,"now":now}),
+        );
+        assert!(
+            !cancel.load(Ordering::Acquire),
+            "stop interrupted a later turn: {}",
+            result.text
+        );
+        assert!(!result.failed, "{}", result.text);
+        assert_eq!(json!(result.facts)["subagent"]["status"], "done");
+        assert_eq!(result.text, format!("subagent {id}: {report}; status done"));
+        assert_eq!(request(&child), None);
+        assert_eq!(turn_ends(&child), ["done"]);
+        release(&worker);
+        idle_after_turns(&child, 2);
+        assert_eq!(turn_ends(&child), ["done", "done"]);
+    }
 }
 
 #[test]
@@ -288,7 +326,7 @@ fn the_tool_offers_now_and_names_the_grace_it_waits() {
 }
 
 #[test]
-fn a_stop_of_an_idle_or_finished_child_behaves_as_before() {
+fn a_stop_of_an_idle_child_interrupts_and_a_finished_child_reports() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);
     // a child with no turn: a request would start one.
@@ -308,15 +346,15 @@ fn a_stop_of_an_idle_or_finished_child_behaves_as_before() {
     idle_after_turns(&parent, 1);
     let finished = fixture.manager.get(&finished).unwrap();
     let started = Instant::now();
-    for child in [&idle, &finished] {
+    for (child, outcome) in [
+        (&idle, "stop requested; status interrupted"),
+        (&finished, "done; status done"),
+    ] {
         let id = id_of(child);
         let turns = kinds(child, "turn.start").len();
         let result = delegate(&parent, "stop", stop(&id));
         assert!(!result.failed, "{}", result.text);
-        assert_eq!(
-            result.text,
-            format!("subagent {id}: stop requested; status interrupted")
-        );
+        assert_eq!(result.text, format!("subagent {id}: {outcome}"));
         assert_eq!(request(child), None);
         assert_eq!(kinds(child, "turn.start").len(), turns);
     }
