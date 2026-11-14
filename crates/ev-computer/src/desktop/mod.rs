@@ -22,7 +22,7 @@ pub use request::{ACTIONS, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -169,6 +169,9 @@ pub struct Computer {
     backend: Option<Box<dyn Backend>>,
     windows: VecDeque<(String, Node)>,
     snapshots: VecDeque<Snapshot>,
+    /// native window ids each recent `windows` call read, for `newer_than`;
+    /// pruning retains them so a listed window keeps its native id.
+    listings: VecDeque<(String, HashSet<String>)>,
 }
 impl Computer {
     pub fn new() -> Self {
@@ -181,6 +184,9 @@ impl Computer {
         self.backend = None;
         self.windows.clear();
         self.snapshots.clear();
+        // a new helper assigns new native ids, so old listings would call
+        // every window new.
+        self.listings.clear();
     }
     pub fn execute(&mut self, request: &Request, cx: &Context<'_>) -> crate::Observation {
         let result = self.run(request, cx);
@@ -261,14 +267,41 @@ impl Computer {
         ))
     }
     fn list(&mut self, request: &Request, cx: &Context<'_>) -> Result<Value> {
+        let seen = if request.fields.contains_key("newer_than") {
+            Some(
+                self.listings
+                    .iter()
+                    .position(|(id, _)| id == request.string("newer_than"))
+                    .ok_or_else(|| {
+                        Failure::new(
+                            "STALE_REF",
+                            "unknown or expired listing; call windows again",
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
         let nodes = self.backend()?.windows(cx)?;
+        // every window read counts as seen, including rows the output limit drops.
+        let listing = (request.action() == "windows").then(|| {
+            (
+                format!("l{}", uuid::Uuid::new_v4().simple()),
+                nodes
+                    .iter()
+                    .take(256)
+                    .map(|n| n.id.clone())
+                    .collect::<HashSet<_>>(),
+            )
+        });
         let mut listed = Vec::new();
         let mut evicted = Vec::new();
         let mut bytes = 1024;
         let mut truncated = false;
         let pid = request.fields.get("pid").and_then(Value::as_u64);
         for node in nodes.into_iter().take(256) {
-            if pid.is_some_and(|pid| node.pid.map(u64::from) != Some(pid))
+            if seen.is_some_and(|index| self.listings[index].1.contains(&node.id))
+                || pid.is_some_and(|pid| node.pid.map(u64::from) != Some(pid))
                 || !value_matches(
                     node.app_path.as_deref(),
                     request.string("app_path"),
@@ -313,10 +346,16 @@ impl Computer {
             }
             listed.push(row);
         }
+        let mut data = json!({"windows":listed,"evicted_windows":evicted,"complete":!truncated,"truncated":truncated,"reason":if truncated {Some("output_limit")} else {None},"delivery":"not_delivered","retry_safe":true});
+        if let Some((id, ids)) = listing {
+            data["listing"] = id.as_str().into();
+            if self.listings.len() == 4 {
+                self.listings.pop_front();
+            }
+            self.listings.push_back((id, ids));
+        }
         self.prune(cx)?;
-        Ok(
-            json!({"windows":listed,"evicted_windows":evicted,"complete":!truncated,"truncated":truncated,"reason":if truncated {Some("output_limit")} else {None},"delivery":"not_delivered","retry_safe":true}),
-        )
+        Ok(data)
     }
     #[allow(clippy::too_many_lines)] // one bounded traversal and publication transaction.
     fn observe(&mut self, request: &Request, cx: &Context<'_>) -> Result<Value> {
@@ -523,6 +562,11 @@ impl Computer {
                 self.snapshots
                     .iter()
                     .flat_map(|s| s.entries.iter().map(|e| e.node.id.clone())),
+            )
+            .chain(
+                self.listings
+                    .iter()
+                    .flat_map(|(_, ids)| ids.iter().cloned()),
             )
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

@@ -1110,6 +1110,88 @@ fn wait_window_selects_one_instance_by_process() {
     }
 }
 #[test]
+fn wait_window_selects_windows_a_listing_did_not_see() {
+    let (mut computer, world) = setup();
+    two_viewers(&world);
+    let before = run(&mut computer, json!({"action":"windows"}));
+    let listing = before["data"]["listing"].clone();
+    assert!(listing.is_string(), "{before}");
+    let none = run(
+        &mut computer,
+        json!({"action":"wait_window","app":"ev-view","newer_than":listing,"timeout_ms":1}),
+    );
+    assert_eq!(none["error"]["code"], "TIMEOUT", "{none}");
+    // a relaunch opens a third window with the same app and title.
+    world.lock().unwrap().nodes.insert(
+        "window-relaunched".into(),
+        Node {
+            id: "window-relaunched".into(),
+            role: "window".into(),
+            app: "ev-view".into(),
+            title: "ev".into(),
+            pid: Some(77),
+            ..Default::default()
+        },
+    );
+    let fresh = run(
+        &mut computer,
+        json!({"action":"wait_window","app":"ev-view","title":"ev","newer_than":listing}),
+    );
+    let rows = fresh["data"]["windows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{fresh}");
+    assert_eq!(rows[0]["pid"], 77);
+    // newer_than alone waits for any new window; wait_window records no listing.
+    let alone = run(
+        &mut computer,
+        json!({"action":"wait_window","newer_than":listing}),
+    );
+    assert_eq!(alone["data"]["windows"].as_array().unwrap().len(), 1);
+    assert!(alone["data"].get("listing").is_none(), "{alone}");
+    // only the last four listings are kept.
+    for _ in 0..4 {
+        run(&mut computer, json!({"action":"windows"}));
+    }
+    let expired = run(
+        &mut computer,
+        json!({"action":"wait_window","newer_than":listing}),
+    );
+    assert_eq!(expired["error"]["code"], "STALE_REF", "{expired}");
+    let unknown = run(
+        &mut computer,
+        json!({"action":"wait_window","newer_than":"nope"}),
+    );
+    assert_eq!(unknown["error"]["code"], "STALE_REF", "{unknown}");
+    assert!(Request::parse(&json!({"action":"windows","newer_than":"x"})).is_err());
+}
+#[test]
+fn a_listing_remembers_windows_its_output_truncated() {
+    let (mut computer, world) = setup();
+    {
+        let mut state = world.lock().unwrap();
+        for index in 0..200 {
+            let id = format!("{index:03}");
+            state.nodes.insert(
+                id.clone(),
+                Node {
+                    id,
+                    role: "window".into(),
+                    title: "\n".repeat(512),
+                    app: "other".into(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let listed = run(&mut computer, json!({"action":"windows"}));
+    assert_eq!(listed["data"]["truncated"], true);
+    let listing = listed["data"]["listing"].clone();
+    let none = run(
+        &mut computer,
+        json!({"action":"wait_window","app":"other","newer_than":listing,"timeout_ms":1}),
+    );
+    assert_eq!(none["error"]["code"], "TIMEOUT", "{none}");
+}
+#[test]
 fn truncated_labels_cannot_satisfy_exact_matches() {
     let label = format!("{}...", "a".repeat(509));
     assert!(!matches_label(&label, &label, "exact", true));
