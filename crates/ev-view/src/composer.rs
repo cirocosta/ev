@@ -308,26 +308,30 @@ pub struct Composer<'a> {
 
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
 
-impl Composer<'_> {
-    fn hint(&self, cx: &ev_gui::App) -> SharedString {
-        match &self.chips {
-            Chips::Commands { items, at } => items
-                .get(*at)
-                .map_or_else(
-                    || crate::shortcuts::hints::clear(cx),
-                    |s| {
-                        if s.pick == crate::commands::Pick::Unavailable {
-                            "Unavailable".into()
-                        } else {
-                            s.detail.clone()
-                        }
-                    },
-                )
-                .into(),
-            _ => crate::shortcuts::hints::composer(cx),
-        }
-    }
+/// The footer's text, only while commands are listed: the highlighted
+/// command's detail, or how to clear the box when none is highlighted.
+fn hint(chips: &Chips, cx: &ev_gui::App) -> Option<SharedString> {
+    let Chips::Commands { items, at } = chips else {
+        return None;
+    };
+    Some(
+        items
+            .get(*at)
+            .map_or_else(
+                || crate::shortcuts::hints::clear(cx),
+                |s| {
+                    if s.pick == crate::commands::Pick::Unavailable {
+                        "Unavailable".into()
+                    } else {
+                        s.detail.clone()
+                    }
+                },
+            )
+            .into(),
+    )
+}
 
+impl Composer<'_> {
     fn metadata(
         &self,
         draw: Option<OnClick>,
@@ -337,9 +341,9 @@ impl Composer<'_> {
         mode: Mode,
     ) -> ev_gui::Div {
         let hint = if self.initial {
-            "".into()
+            None
         } else {
-            self.hint(cx)
+            hint(&self.chips, cx)
         };
         let settings = if destination.is_some() {
             div()
@@ -959,7 +963,7 @@ pub fn search_footer(
         div()
             .text_color(theme::muted())
             .child(format!("{model}  {effort}")),
-        hint.to_owned().into(),
+        Some(hint.to_owned().into()),
         None,
         div().flex().items_center().children(stop),
         Mode::Search.footer_indicator(),
@@ -1001,7 +1005,7 @@ fn footer_action(
 fn metadata(
     control: &Control,
     pickers: ev_gui::Div,
-    hint: SharedString,
+    hint: Option<SharedString>,
     draw: Option<OnClick>,
     actions: ev_gui::Div,
     indicator: Option<AnyElement>,
@@ -1036,15 +1040,15 @@ fn metadata(
                 .text_color(theme::faint())
                 .child(status)
         }))
-        .child(
+        .children(hint.map(|hint| {
             div()
-                .debug_selector(|| "composer-shortcut-hint".into())
+                .debug_selector(|| "composer-hint".into())
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(hint),
-        )
+                .child(hint)
+        }))
         .children(draw)
         .child(actions.flex_none().ml_auto())
 }
@@ -1111,7 +1115,7 @@ mod tests {
         send_disabled: bool,
         send: OnClick,
         pickers: ev_gui::Div,
-        hint: SharedString,
+        hint: Option<SharedString>,
     ) -> ev_gui::Div {
         metadata(
             control,
@@ -1327,7 +1331,7 @@ mod tests {
                 div()
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
-                "Ctrl+Enter".into(),
+                None,
             )
         }
     }
@@ -1344,16 +1348,13 @@ mod tests {
             has_status,
             "unexpected status visibility for {control:?}"
         );
-        for selector in [
-            "composer-picker-actions",
-            "composer-shortcut-hint",
-            "composer-send-button",
-        ] {
+        for selector in ["composer-picker-actions", "composer-send-button"] {
             assert!(
                 cx.debug_bounds(selector).is_some(),
                 "{selector} remains visible"
             );
         }
+        assert!(cx.debug_bounds("composer-hint").is_none());
         let footer = cx
             .debug_bounds("composer-footer")
             .expect("footer row remains visible");
@@ -1369,6 +1370,58 @@ mod tests {
         let other = assert_footer(cx, &Control::Other("ev-view-peer".into()), true);
         assert_eq!(free.size.height, mine.size.height);
         assert!(other.size.height >= px(28.));
+    }
+
+    #[ev_gui::test]
+    fn footer_keeps_no_room_for_an_absent_hint(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FooterFixture(Control::Mine));
+        for width in [160., 240., 624.] {
+            cx.simulate_resize(ev_gui::size(px(width), px(200.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let footer = cx.debug_bounds("composer-footer").unwrap();
+            let pickers = cx.debug_bounds("composer-picker-actions").unwrap();
+            let actions = cx.debug_bounds("composer-actions").unwrap();
+            assert_eq!(pickers.left(), footer.left(), "width {width}");
+            assert_eq!(pickers.right(), actions.left(), "width {width}");
+            assert_eq!(actions.right(), footer.right(), "width {width}");
+            assert!(footer.size.height <= px(30.), "width {width}: {footer:?}");
+        }
+    }
+
+    #[ev_gui::test]
+    fn footer_hint_is_only_a_listed_command(cx: &mut TestAppContext) {
+        use crate::commands::{Command, Pick};
+        let items = [
+            Suggestion {
+                label: "/help".into(),
+                detail: "List the commands".into(),
+                pick: Pick::Run(Command::Help),
+                current: false,
+            },
+            Suggestion {
+                label: "/goal".into(),
+                detail: "Needs a goal-capable provider".into(),
+                pick: Pick::Unavailable,
+                current: false,
+            },
+        ];
+        for values in [
+            &[][..],
+            &[
+                ("composer.send", Some("ctrl-enter")),
+                ("composer.interrupt", None),
+            ][..],
+        ] {
+            cx.update(|cx| {
+                crate::shortcuts::tests::install_values(values, cx);
+                assert_eq!(hint(&Chips::None, cx), None);
+                assert_eq!(hint(&Chips::Review(2), cx), None);
+                let at = |at| hint(&Chips::Commands { items: &items, at }, cx);
+                assert_eq!(at(0), Some("List the commands".into()));
+                assert_eq!(at(1), Some("Unavailable".into()));
+                assert_eq!(at(2), Some(crate::shortcuts::hints::clear(cx).into()));
+            });
+        }
     }
 
     struct CompactFooter {
@@ -1400,7 +1453,7 @@ mod tests {
                     },
                     false,
                 ),
-                "Enter to send, Cmd+Enter to queue".into(),
+                None,
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()
