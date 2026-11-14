@@ -1,0 +1,323 @@
+//! A synthetic source: sessions and their events generated in process,
+//! deterministically from a seed, at a chosen rate. It exists for perf
+//! cases and the showcase, so it is always compiled.
+//!
+//! Contract: `sessions` sessions, about 30% of them children of earlier
+//! ones, whose summaries change `summary_changes_per_sec` times a second
+//! in total. A followed session gets a valid journal (it folds without a
+//! `Note::Error`): `replay_events` persisted events delivered as fast as
+//! the consumer takes them, a `live` frame, then `events_per_sec`
+//! persisted events a second in batches every 2 ms, with the streamed
+//! `text` frames a live model call sends in between (they come on top of
+//! the rate). Limits: the rate is best effort; a slow consumer gets fewer
+//! events, never a queue.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use ev_protocol::Event;
+use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
+use tokio::sync::mpsc::Sender;
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
+
+use crate::directory::{
+    DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary, SummaryChange,
+};
+use crate::source::{BoxFuture, Signal, Source};
+
+mod journal;
+
+use journal::{Journal, Rng};
+
+/// How long a live batch spans: within the 1 to 5 ms of a real stream.
+const BATCH_EVERY: Duration = Duration::from_millis(2);
+/// Persisted events per replay batch.
+const REPLAY_BATCH: usize = 512;
+/// How often directory changes are sent.
+const DIRECTORY_EVERY: Duration = Duration::from_millis(10);
+
+/// What to generate.
+#[derive(Clone, Debug)]
+pub struct Params {
+    pub seed: u64,
+    pub sessions: usize,
+    /// Summary changes a second, over all sessions.
+    pub summary_changes_per_sec: f64,
+    /// Persisted events of history a followed session replays.
+    pub replay_events: usize,
+    /// Persisted events a second a followed session gets once live.
+    pub events_per_sec: f64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            sessions: 100,
+            summary_changes_per_sec: 0.0,
+            replay_events: 1000,
+            events_per_sec: 100.0,
+        }
+    }
+}
+
+struct Shared {
+    paused: AtomicBool,
+    /// Persisted events delivered so far, per followed session.
+    delivered: Mutex<FxHashMap<SessionKey, Arc<AtomicU64>>>,
+}
+
+/// The synthetic source.
+pub struct Firehose {
+    params: Params,
+    keys: Vec<SessionKey>,
+    shared: Arc<Shared>,
+}
+
+const MACHINES: [&str; 3] = ["alpha", "beta", "gamma"];
+const PROJECTS: usize = 40;
+
+impl Firehose {
+    pub fn new(params: Params) -> Self {
+        let mut strings = Interner::default();
+        let mut rng = Rng::new(params.seed);
+        let machines: Vec<Arc<str>> = MACHINES.iter().map(|m| strings.intern(m)).collect();
+        let keys = (0..params.sessions)
+            .map(|at| SessionKey {
+                machine: Arc::clone(&machines[at % machines.len()]),
+                id: strings.intern(&rng.hex()),
+            })
+            .collect();
+        Self {
+            params,
+            keys,
+            shared: Arc::new(Shared {
+                paused: AtomicBool::new(false),
+                delivered: Mutex::new(FxHashMap::default()),
+            }),
+        }
+    }
+
+    /// The key of session `n`, in creation order.
+    pub fn key(&self, n: usize) -> Option<&SessionKey> {
+        self.keys.get(n)
+    }
+
+    /// The sessions' summaries as first listed: deterministic from the
+    /// seed.
+    pub fn summaries(&self) -> Vec<Summary> {
+        let mut strings = Interner::default();
+        let mut rng = Rng::new(self.params.seed ^ 0x5eed);
+        let cwds: Vec<Arc<str>> = (0..PROJECTS)
+            .map(|p| strings.intern(&format!("/work/project-{p}")))
+            .collect();
+        let none: Arc<str> = strings.intern("");
+        self.keys
+            .iter()
+            .enumerate()
+            .map(|(at, key)| {
+                // a child names an earlier session, so there is no cycle.
+                let parent =
+                    (at > 0 && rng.below(10) < 3).then(|| self.keys[rng.below(at)].clone());
+                Summary {
+                    key: key.clone(),
+                    title: format!("session {at}: {}", &key.id[..8]).into(),
+                    status: status(&mut rng),
+                    updated_ms: 1_700_000_000_000
+                        + i64::try_from(rng.below(86_400_000)).unwrap_or(0),
+                    parent,
+                    depth: 0,
+                    cwd: Arc::clone(&cwds[rng.below(PROJECTS)]),
+                    activity: Arc::clone(&none),
+                }
+            })
+            .collect()
+    }
+
+    /// Persisted events delivered for `session` so far; zero for a
+    /// session that is not followed.
+    pub fn delivered(&self, session: &SessionKey) -> u64 {
+        self.shared
+            .delivered
+            .lock()
+            .get(session)
+            .map_or(0, |count| count.load(Ordering::Acquire))
+    }
+
+    /// Stops generating live events, so a test can compare what a
+    /// follow folded with what was delivered.
+    pub fn pause_live(&self) {
+        self.shared.paused.store(true, Ordering::Release);
+    }
+
+    /// Resumes live events.
+    pub fn resume_live(&self) {
+        self.shared.paused.store(false, Ordering::Release);
+    }
+}
+
+fn status(rng: &mut Rng) -> SessionStatus {
+    match rng.below(100) {
+        0..=49 => SessionStatus::Idle,
+        50..=84 => SessionStatus::Running,
+        85..=91 => SessionStatus::Approval,
+        92..=96 => SessionStatus::Question,
+        _ => SessionStatus::Closed,
+    }
+}
+
+impl Source for Firehose {
+    fn follow(
+        &self,
+        session: SessionKey,
+        after: u64,
+        cancel: CancellationToken,
+        out: Sender<Vec<Signal>>,
+    ) -> BoxFuture<'static, ()> {
+        let params = self.params.clone();
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            let delivered = Arc::clone(shared.delivered.lock().entry(session.clone()).or_default());
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                () = stream(&params, &shared, &session, after, &delivered, &out) => {}
+            }
+        })
+    }
+
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        let mut summaries = self.summaries();
+        let rate = self.params.summary_changes_per_sec;
+        let mut rng = Rng::new(self.params.seed ^ 0xd1ec);
+        Box::pin(async move {
+            let listing = DirectoryUpdate::Listing(summaries.clone());
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                sent = out.send(listing) => if sent.is_err() { return },
+            }
+            if rate <= 0.0 || summaries.is_empty() {
+                cancel.cancelled().await;
+                return;
+            }
+            let mut tick = tokio::time::interval(DIRECTORY_EVERY);
+            tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let (mut owed, mut clock) = (0.0, 1_700_000_100_000i64);
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    _ = tick.tick() => {}
+                }
+                owed += rate * DIRECTORY_EVERY.as_secs_f64();
+                clock += i64::try_from(DIRECTORY_EVERY.as_millis()).unwrap_or(10);
+                let mut changes = Vec::new();
+                while owed >= 1.0 {
+                    owed -= 1.0;
+                    let at = rng.below(summaries.len());
+                    let summary = &mut summaries[at];
+                    summary.status = status(&mut rng);
+                    summary.updated_ms = clock;
+                    changes.push(SummaryChange::Upsert(summary.clone()));
+                }
+                if changes.is_empty() {
+                    continue;
+                }
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    sent = out.send(DirectoryUpdate::Changes(changes)) => if sent.is_err() { return },
+                }
+            }
+        })
+    }
+}
+
+/// Sends a session's replay, its `live` frame, and its live events.
+async fn stream(
+    params: &Params,
+    shared: &Shared,
+    session: &SessionKey,
+    after: u64,
+    delivered: &AtomicU64,
+    out: &Sender<Vec<Signal>>,
+) {
+    let mut seed = Rng::new(params.seed);
+    // each session gets its own stream from its id.
+    let mix = session
+        .id
+        .bytes()
+        .fold(seed.next(), |h, b| h.rotate_left(5) ^ u64::from(b));
+    let mut journal = Journal::new(mix, &session.id, "/work/firehose");
+    if out.send(vec![Signal::Connected]).await.is_err() {
+        return;
+    }
+    let mut batch = Vec::with_capacity(REPLAY_BATCH);
+    while usize::try_from(journal.seq()).unwrap_or(usize::MAX) < params.replay_events {
+        let event = journal.persisted();
+        if event.seq > after {
+            batch.push(Signal::Event(Box::new(event)));
+        }
+        if batch.len() == REPLAY_BATCH {
+            if out.send(std::mem::take(&mut batch)).await.is_err() {
+                return;
+            }
+            batch.reserve(REPLAY_BATCH);
+            delivered.store(journal.seq(), Ordering::Release);
+        }
+    }
+    batch.push(Signal::Event(Box::new(live_frame(&journal))));
+    if out.send(batch).await.is_err() {
+        return;
+    }
+    delivered.store(journal.seq(), Ordering::Release);
+
+    let mut tick = tokio::time::interval(BATCH_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let (mut owed, mut last) = (0.0, Instant::now());
+    loop {
+        tick.tick().await;
+        let now = Instant::now();
+        // a slow consumer must not make the next batch a flood.
+        owed +=
+            (params.events_per_sec * (now - last).as_secs_f64()).min(params.events_per_sec / 10.0);
+        last = now;
+        if shared.paused.load(Ordering::Acquire) {
+            owed = 0.0;
+            continue;
+        }
+        let mut batch = Vec::new();
+        while owed >= 1.0 {
+            owed -= 1.0;
+            journal.step(&mut batch, true);
+        }
+        if batch.is_empty() {
+            continue;
+        }
+        if out.send(batch).await.is_err() {
+            return;
+        }
+        delivered.store(journal.seq(), Ordering::Release);
+    }
+}
+
+/// The frame that ends a replay, with the text streamed so far.
+fn live_frame(journal: &Journal) -> Event {
+    let mut frame = journal_frame();
+    if let Some(live) = frame.live.as_mut() {
+        journal.streamed().clone_into(&mut live.text);
+    }
+    frame
+}
+
+fn journal_frame() -> Event {
+    serde_json::from_value(
+        serde_json::json!({"seq": 0, "time": "2026-10-18T12:00:00+02:00",
+        "type": "live", "live": {"status": {"activity": ""}, "controller": "", "text": ""}}),
+    )
+    .unwrap_or_else(|e| panic!("firehose live frame: {e}"))
+}
