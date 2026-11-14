@@ -28,11 +28,22 @@ fn size(w: f32, h: f32) -> Style {
     Style::row().size(Sizing::Fixed(w), Sizing::Fixed(h))
 }
 
+/// Containers whose children the scenarios look up by the key they were
+/// declared with: a node's full id is its key within the container's id.
+const SCOPES: [Id; 6] = [
+    Id::new("clip"),
+    Id::within(Id::new("menu"), Id::new("sub")),
+    Id::new("row"),
+    Id::new("menu"),
+    Id::new("list"),
+    Id::new("viewport"),
+];
+
 fn last(log: &Log, id: Id) -> Response {
     *log.borrow()
         .iter()
         .rev()
-        .find(|r| r.id == id)
+        .find(|r| r.id == id || SCOPES.iter().any(|&s| r.id == Id::within(s, id)))
         .unwrap_or_else(|| panic!("no response for {id:?}"))
 }
 
@@ -330,7 +341,7 @@ fn keys_the_toolkit_does_not_use_reach_the_app_with_the_focused_id() {
     let events = &rig.app().events;
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].0, None);
-    assert_eq!(events[1].0, Some(A));
+    assert_eq!(events[1].0, Some(Id::within(Id::new("row"), A)));
 }
 
 #[test]
@@ -606,4 +617,53 @@ fn ids_in_scopes_do_not_collide() {
     rig.send(pointer_up(c.0, c.1));
     rig.settle();
     assert!(last(&log, second.id).clicked && !last(&log, first.id).clicked);
+}
+
+#[test]
+fn overlapping_floats_take_clicks_in_the_order_they_paint() {
+    // a submenu declared between two items of its menu paints over the
+    // later item, so it must take the click there too
+    let log: Log = Rc::default();
+    let sink = log.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        sink.borrow_mut().clear();
+        ui.floating(
+            MENU,
+            Anchor::Point(ev_draw::geom::Point::new(0.0, 0.0)),
+            &Style::column(),
+            |ui| {
+                let first = ui.clickable(A, Role::MenuItem, "a", &size(100.0, 30.0), |_, _| {});
+                sink.borrow_mut().push(first);
+                ui.floating(
+                    Id::new("sub"),
+                    Anchor::Point(ev_draw::geom::Point::new(50.0, 30.0)),
+                    &Style::column(),
+                    |ui| {
+                        let r = ui.clickable(
+                            ITEM,
+                            Role::MenuItem,
+                            "sub",
+                            &size(100.0, 30.0),
+                            |_, _| {},
+                        );
+                        sink.borrow_mut().push(r);
+                    },
+                );
+                let later = ui.clickable(B, Role::MenuItem, "b", &size(100.0, 30.0), |_, _| {});
+                sink.borrow_mut().push(later);
+            },
+        );
+    });
+    // 75, 40 is over the submenu item and the later menu item
+    rig.send(pointer_move(75.0, 40.0));
+    rig.send(pointer_down(75.0, 40.0));
+    rig.send(pointer_up(75.0, 40.0));
+    rig.settle();
+    assert!(last(&log, ITEM).clicked, "the submenu is on top");
+    assert!(!last(&log, B).clicked);
+    // where only the later item is, it answers
+    rig.send(pointer_down(10.0, 40.0));
+    rig.send(pointer_up(10.0, 40.0));
+    rig.settle();
+    assert!(last(&log, B).clicked);
 }

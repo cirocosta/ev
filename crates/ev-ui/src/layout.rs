@@ -55,7 +55,7 @@
 use ev_draw::geom::{Point, Rect, Size};
 
 use crate::id::Id;
-use crate::node::{Float, NONE, Node, Table, Unit, flag};
+use crate::node::{NONE, Table, flag};
 use crate::style::{Align, Anchor, Side, Sizing};
 use crate::text_cache::TextCache;
 
@@ -72,7 +72,7 @@ fn px(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale
 }
 
-/// Walks the non-floating children of a node without borrowing the array
+/// Walks the non-floating children of a node without borrowing the table
 /// between steps, so the caller can write to the children it visits.
 struct Kids {
     next: usize,
@@ -80,18 +80,18 @@ struct Kids {
 }
 
 impl Kids {
-    fn of(nodes: &[Node], parent: usize) -> Kids {
+    fn of(t: &Table, parent: usize) -> Kids {
         Kids {
             next: parent + 1,
-            end: nodes[parent].end as usize,
+            end: t.hot[parent].end as usize,
         }
     }
 
-    fn advance(&mut self, nodes: &[Node]) -> Option<usize> {
+    fn advance(&mut self, t: &Table) -> Option<usize> {
         while self.next < self.end {
             let c = self.next;
-            self.next = nodes[c].end as usize;
-            if !nodes[c].has(flag::FLOAT) {
+            self.next = t.hot[c].end as usize;
+            if t.hot[c].flags & flag::FLOAT == 0 {
                 return Some(c);
             }
         }
@@ -101,53 +101,52 @@ impl Kids {
 
 /// What a child adds to a fit parent along axis `a`: its size and its
 /// minimum.
-fn contribution(c: &Node, a: usize) -> (f32, f32) {
-    match c.style.sizing(a) {
+fn contribution(t: &Table, c: usize, a: usize) -> (f32, f32) {
+    match t.style(c).sizing(a) {
         Sizing::Fixed(v) => (v, v),
-        Sizing::Fit { .. } => (c.intrinsic[a], c.min[a]),
+        Sizing::Fit { .. } => (t.intrinsic[c][a], t.min[c][a]),
         Sizing::Grow { min, .. } => (min, min),
         Sizing::Percent(_) => (0.0, 0.0),
     }
 }
 
 /// Bottom-up: intrinsic and minimum size along axis `a` for every node.
-fn fit(nodes: &mut [Node], a: usize) {
-    for i in (0..nodes.len()).rev() {
-        let (mut ci, mut cm) = content(nodes, i, a);
-        let n = &mut nodes[i];
-        if n.has(flag::CLIP | flag::SCROLL) {
+fn fit(t: &mut Table, a: usize) {
+    for i in (0..t.len()).rev() {
+        let (mut ci, mut cm) = content(t, i, a);
+        if t.hot[i].flags & (flag::CLIP | flag::SCROLL) != 0 {
             cm = 0.0;
         }
-        let (ps, pe) = n.style.padding.axis(a);
+        let style = t.style(i);
+        let (ps, pe) = style.padding.axis(a);
+        let sizing = style.sizing(a);
         ci += ps + pe;
         cm += ps + pe;
-        let (intrinsic, min) = match n.style.sizing(a) {
+        let (intrinsic, min) = match sizing {
             Sizing::Fixed(v) => (v, v),
             Sizing::Fit { min, max } => (clamp(ci, min, max), clamp(cm, min, max)),
             Sizing::Grow { min, max, .. } => (clamp(ci, min, max), min),
             Sizing::Percent(_) => (0.0, 0.0),
         };
-        n.intrinsic[a] = intrinsic;
-        n.min[a] = min;
+        t.intrinsic[i][a] = intrinsic;
+        t.min[i][a] = min;
     }
 }
 
 /// What the content of node `i` asks for along axis `a`, without padding.
-fn content(nodes: &[Node], i: usize, a: usize) -> (f32, f32) {
-    let n = &nodes[i];
-    if n.text != NONE {
-        return if a == 0 {
-            (n.text_w, n.text_min)
-        } else {
-            (n.text_h, n.text_h)
-        };
+fn content(t: &Table, i: usize, a: usize) -> (f32, f32) {
+    if t.hot[i].flags & flag::TEXT != 0 {
+        let l = &t.labels[t.decl[i].label as usize];
+        return if a == 0 { (l.w, l.min) } else { (l.h, l.h) };
     }
-    let main = n.style.direction.axis() == a;
+    let style = t.style(i);
+    let main = style.direction.axis() == a;
+    let gap = style.gap;
     let (mut sum, mut sum_min, mut most, mut most_min, mut count) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0u32);
-    let mut kids = Kids::of(nodes, i);
-    while let Some(c) = kids.advance(nodes) {
-        let (extent, shrunk) = contribution(&nodes[c], a);
+    let mut kids = Kids::of(t, i);
+    while let Some(c) = kids.advance(t) {
+        let (extent, shrunk) = contribution(t, c, a);
         sum += extent;
         sum_min += shrunk;
         most = most.max(extent);
@@ -156,7 +155,7 @@ fn content(nodes: &[Node], i: usize, a: usize) -> (f32, f32) {
     }
     if main {
         #[allow(clippy::cast_precision_loss)] // child counts are small
-        let gaps = n.style.gap * count.saturating_sub(1) as f32;
+        let gaps = gap * count.saturating_sub(1) as f32;
         (sum + gaps, sum_min + gaps)
     } else {
         (most, most_min)
@@ -164,41 +163,41 @@ fn content(nodes: &[Node], i: usize, a: usize) -> (f32, f32) {
 }
 
 /// Top-down: the size of a tree's root against the window.
-fn root_size(n: &Node, a: usize, window: f32) -> f32 {
-    match n.style.sizing(a) {
+fn root_size(t: &Table, i: usize, a: usize, window: f32) -> f32 {
+    match t.style(i).sizing(a) {
         Sizing::Fixed(v) => v,
-        Sizing::Fit { .. } => n.intrinsic[a],
+        Sizing::Fit { .. } => t.intrinsic[i][a],
         Sizing::Grow { min, max, .. } => clamp(window, min, max),
         Sizing::Percent(p) => p / 100.0 * window,
     }
 }
 
 /// Top-down: sizes along axis `a` for every node.
-fn size(nodes: &mut [Node], a: usize, window: [f32; 2]) {
-    for i in 0..nodes.len() {
-        if nodes[i].parent == NONE || nodes[i].has(flag::FLOAT) {
-            nodes[i].size[a] = root_size(&nodes[i], a, window[a]);
+fn size(t: &mut Table, frozen: &mut [bool], a: usize, window: [f32; 2]) {
+    for i in 0..t.len() {
+        if t.decl[i].parent == NONE || t.hot[i].flags & flag::FLOAT != 0 {
+            t.size[i][a] = root_size(t, i, a, window[a]);
         }
-        if nodes[i].text == NONE && nodes[i].end as usize > i + 1 {
-            place(nodes, i, a);
+        if t.hot[i].flags & flag::TEXT == 0 && t.hot[i].end as usize > i + 1 {
+            place(t, frozen, i, a);
         }
     }
 }
 
 /// Sizes the children of `i` along axis `a`.
-fn place(nodes: &mut [Node], i: usize, a: usize) {
-    let n = &nodes[i];
-    let main = n.style.direction.axis() == a;
-    let (ps, pe) = n.style.padding.axis(a);
-    let avail = (n.size[a] - ps - pe).max(0.0);
-    let (gap, scrolls) = (n.style.gap, n.has(flag::SCROLL));
-    let mut kids = Kids::of(nodes, i);
+fn place(t: &mut Table, frozen: &mut [bool], i: usize, a: usize) {
+    let style = t.style(i);
+    let main = style.direction.axis() == a;
+    let (ps, pe) = style.padding.axis(a);
+    let gap = style.gap;
+    let avail = (t.size[i][a] - ps - pe).max(0.0);
+    let scrolls = t.hot[i].flags & flag::SCROLL != 0;
+    let mut kids = Kids::of(t, i);
     if !main {
-        while let Some(c) = kids.advance(nodes) {
-            let c = &mut nodes[c];
-            c.size[a] = match c.style.sizing(a) {
+        while let Some(c) = kids.advance(t) {
+            t.size[c][a] = match t.style(c).sizing(a) {
                 Sizing::Fixed(v) => v,
-                Sizing::Fit { .. } => c.intrinsic[a].min(avail.max(c.min[a])),
+                Sizing::Fit { .. } => t.intrinsic[c][a].min(avail.max(t.min[c][a])),
                 Sizing::Grow { min, max, .. } => clamp(avail, min, max),
                 Sizing::Percent(p) => p / 100.0 * avail,
             };
@@ -208,13 +207,12 @@ fn place(nodes: &mut [Node], i: usize, a: usize) {
 
     let (mut used, mut grow_min, mut weight, mut count, mut grows) =
         (0.0f32, 0.0f32, 0.0f32, 0u32, 0u32);
-    while let Some(c) = kids.advance(nodes) {
+    while let Some(c) = kids.advance(t) {
         count += 1;
-        let c = &mut nodes[c];
-        c.frozen = false;
-        let v = match c.style.sizing(a) {
+        let sizing = t.style(c).sizing(a);
+        let v = match sizing {
             Sizing::Fixed(v) => v,
-            Sizing::Fit { .. } => c.intrinsic[a],
+            Sizing::Fit { .. } => t.intrinsic[c][a],
             Sizing::Percent(p) => p / 100.0 * avail,
             Sizing::Grow { weight: w, min, .. } => {
                 grow_min += min;
@@ -224,8 +222,9 @@ fn place(nodes: &mut [Node], i: usize, a: usize) {
                 min
             }
         };
-        c.size[a] = v;
-        if !matches!(c.style.sizing(a), Sizing::Grow { .. }) {
+        t.size[c][a] = v;
+        frozen[c] = false;
+        if !matches!(sizing, Sizing::Grow { .. }) {
             used += v;
         }
     }
@@ -233,47 +232,46 @@ fn place(nodes: &mut [Node], i: usize, a: usize) {
     let gaps = gap * count.saturating_sub(1) as f32;
     if scrolls {
         // unbounded: nothing is left to share, grow children take their content
-        let mut kids = Kids::of(nodes, i);
-        while let Some(c) = kids.advance(nodes) {
-            let c = &mut nodes[c];
-            if let Sizing::Grow { min, max, .. } = c.style.sizing(a) {
-                c.size[a] = clamp(c.intrinsic[a], min, max);
+        let mut kids = Kids::of(t, i);
+        while let Some(c) = kids.advance(t) {
+            if let Sizing::Grow { min, max, .. } = t.style(c).sizing(a) {
+                t.size[c][a] = clamp(t.intrinsic[c][a], min, max);
             }
         }
         return;
     }
     let excess = used + gaps + grow_min - avail;
     if excess > EPS {
-        used -= shrink(nodes, i, a, excess);
+        used -= shrink(t, i, a, excess);
     }
     if grows > 0 {
-        grow(nodes, i, a, (avail - used - gaps).max(0.0), weight);
+        grow(t, frozen, i, a, (avail - used - gaps).max(0.0), weight);
     }
 }
 
 /// Takes `excess` out of the `Fit` children of `i`, each in proportion to
 /// how far it is above its minimum. Returns how much it took.
-fn shrink(nodes: &mut [Node], i: usize, a: usize, excess: f32) -> f32 {
-    let room = |c: &Node| {
-        if matches!(c.style.sizing(a), Sizing::Fit { .. }) {
-            (c.size[a] - c.min[a]).max(0.0)
+fn shrink(t: &mut Table, i: usize, a: usize, excess: f32) -> f32 {
+    let room = |t: &Table, c: usize| {
+        if matches!(t.style(c).sizing(a), Sizing::Fit { .. }) {
+            (t.size[c][a] - t.min[c][a]).max(0.0)
         } else {
             0.0
         }
     };
     let mut total = 0.0;
-    let mut kids = Kids::of(nodes, i);
-    while let Some(c) = kids.advance(nodes) {
-        total += room(&nodes[c]);
+    let mut kids = Kids::of(t, i);
+    while let Some(c) = kids.advance(t) {
+        total += room(t, c);
     }
     if total <= 0.0 {
         return 0.0;
     }
     let share = (excess / total).min(1.0);
-    let mut kids = Kids::of(nodes, i);
-    while let Some(c) = kids.advance(nodes) {
-        let r = room(&nodes[c]);
-        nodes[c].size[a] -= r * share;
+    let mut kids = Kids::of(t, i);
+    while let Some(c) = kids.advance(t) {
+        let r = room(t, c);
+        t.size[c][a] -= r * share;
     }
     total * share
 }
@@ -281,21 +279,20 @@ fn shrink(nodes: &mut [Node], i: usize, a: usize, excess: f32) -> f32 {
 /// Shares `space` among the grow children of `i` by weight. A share
 /// outside a child's limits freezes the child at the limit; the space it
 /// frees or takes goes back to the rest, until no share violates.
-fn grow(nodes: &mut [Node], i: usize, a: usize, mut space: f32, mut weight: f32) {
+fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, mut weight: f32) {
     loop {
         let (mut taken, mut gone, mut froze) = (0.0f32, 0.0f32, false);
-        let mut kids = Kids::of(nodes, i);
-        while let Some(c) = kids.advance(nodes) {
-            let c = &mut nodes[c];
+        let mut kids = Kids::of(t, i);
+        while let Some(c) = kids.advance(t) {
             let Sizing::Grow {
                 weight: w,
                 min,
                 max,
-            } = c.style.sizing(a)
+            } = t.style(c).sizing(a)
             else {
                 continue;
             };
-            if c.frozen {
+            if frozen[c] {
                 continue;
             }
             let share = if weight > 0.0 {
@@ -304,9 +301,9 @@ fn grow(nodes: &mut [Node], i: usize, a: usize, mut space: f32, mut weight: f32)
                 0.0
             };
             let v = clamp(share, min, max);
-            c.size[a] = v;
+            t.size[c][a] = v;
             if (v - share).abs() > EPS {
-                c.frozen = true;
+                frozen[c] = true;
                 taken += v;
                 gone += w;
                 froze = true;
@@ -321,9 +318,9 @@ fn grow(nodes: &mut [Node], i: usize, a: usize, mut space: f32, mut weight: f32)
 }
 
 /// Breaks every text at its resolved width and records its height.
-fn wrap(nodes: &mut [Node], texts: &mut TextCache) {
-    for n in nodes.iter_mut().filter(|n| n.text != NONE) {
-        n.text_h = texts.wrap_to(n.text, n.size[0]);
+fn wrap(t: &mut Table, texts: &mut TextCache) {
+    for l in &mut t.labels {
+        l.h = texts.wrap_to(l.slot, t.size[l.node as usize][0]);
     }
 }
 
@@ -338,21 +335,22 @@ fn align(align: Align, free: f32) -> f32 {
 
 /// Positions the children of `i` (absolute, device-pixel rounded), their
 /// clips, and the scroll offset of `i` if it scrolls.
-fn position_children(nodes: &mut [Node], i: usize, scale: f32) {
-    let n = &nodes[i];
-    let m = n.style.direction.axis();
+fn position_children(t: &mut Table, i: usize, scale: f32) {
+    let style = t.style(i);
+    let m = style.direction.axis();
     let c = 1 - m;
-    let (pms, pme) = n.style.padding.axis(m);
-    let (pcs, pce) = n.style.padding.axis(c);
-    let avail_m = (n.size[m] - pms - pme).max(0.0);
-    let avail_c = (n.size[c] - pcs - pce).max(0.0);
-    let (gap, scrolls, at, clip) = (n.style.gap, n.has(flag::SCROLL), n.pos, n.clip);
-    let (align_m, align_c, requested) = (n.style.align_main, n.style.align_cross, n.scroll);
+    let (pms, pme) = style.padding.axis(m);
+    let (pcs, pce) = style.padding.axis(c);
+    let (gap, align_m, align_c) = (style.gap, style.align_main, style.align_cross);
+    let avail_m = (t.size[i][m] - pms - pme).max(0.0);
+    let avail_c = (t.size[i][c] - pcs - pce).max(0.0);
+    let (at, clip) = (t.pos[i], t.clip[i]);
+    let scrolls = t.hot[i].flags & flag::SCROLL != 0;
 
     let (mut total, mut count) = (0.0f32, 0u32);
-    let mut kids = Kids::of(nodes, i);
-    while let Some(k) = kids.advance(nodes) {
-        total += nodes[k].size[m];
+    let mut kids = Kids::of(t, i);
+    while let Some(k) = kids.advance(t) {
+        total += t.size[k][m];
         count += 1;
     }
     #[allow(clippy::cast_precision_loss)] // child counts are small
@@ -360,39 +358,41 @@ fn position_children(nodes: &mut [Node], i: usize, scale: f32) {
         total += gap * count.saturating_sub(1) as f32;
     }
     let start = if scrolls {
+        let requested = t.scroll_of(i).map_or(0.0, |s| s.offset);
         let offset = px(clamp(requested, 0.0, (total - avail_m).max(0.0)), scale);
-        nodes[i].scroll = offset;
-        nodes[i].content = total + pms + pme;
+        if let Some(s) = t.scroll_of_mut(i) {
+            s.offset = offset;
+            s.content = total + pms + pme;
+        }
         pms - offset
     } else {
         pms + align(align_m, avail_m - total)
     };
 
     let mut cursor = start;
-    let mut kids = Kids::of(nodes, i);
-    while let Some(k) = kids.advance(nodes) {
-        let k = &mut nodes[k];
-        k.pos[m] = px(at[m] + cursor, scale);
-        k.pos[c] = px(at[c] + pcs + align(align_c, avail_c - k.size[c]), scale);
-        k.clip = if k.has(flag::CLIP) {
-            clip.intersect(k.rect())
+    let mut kids = Kids::of(t, i);
+    while let Some(k) = kids.advance(t) {
+        t.pos[k][m] = px(at[m] + cursor, scale);
+        t.pos[k][c] = px(at[c] + pcs + align(align_c, avail_c - t.size[k][c]), scale);
+        t.clip[k] = if t.hot[k].flags & flag::CLIP != 0 {
+            clip.intersect(t.rect(k))
         } else {
             clip
         };
-        cursor += k.size[m] + gap;
+        cursor += t.size[k][m] + gap;
     }
 }
 
 /// Positions the tree under `root`, leaving other floats' trees alone.
-fn position_tree(nodes: &mut [Node], root: usize, scale: f32) {
-    let end = nodes[root].end as usize;
+fn position_tree(t: &mut Table, root: usize, scale: f32) {
+    let end = t.hot[root].end as usize;
     let mut i = root;
     while i < end {
-        if i != root && nodes[i].has(flag::FLOAT) {
-            i = nodes[i].end as usize;
+        if i != root && t.hot[i].flags & flag::FLOAT != 0 {
+            i = t.hot[i].end as usize;
             continue;
         }
-        position_children(nodes, i, scale);
+        position_children(t, i, scale);
         i += 1;
     }
 }
@@ -438,67 +438,110 @@ pub(crate) struct Env {
     pub scale: f32,
 }
 
+/// What the last layout was computed for, to tell when a frame can take
+/// its results unchanged.
+#[derive(Default)]
+pub(crate) struct Laid {
+    env: Option<([f32; 2], f32)>,
+    /// The results do not depend on the frame before (no anchor was
+    /// placed from it).
+    reusable: bool,
+}
+
+/// Lays the table out, or takes the results of `prev` when every input
+/// is the same as in the frame that produced them. Returns whether it did
+/// reuse them, which also means every paint hash is the same as before.
+pub(crate) fn layout(
+    table: &mut Table,
+    prev: &mut Table,
+    frozen: &mut Vec<bool>,
+    texts: &mut TextCache,
+    env: Env,
+    laid: &mut Laid,
+) -> bool {
+    let key = Some(([env.window.w, env.window.h], env.scale));
+    let same = laid.reusable && laid.env == key && table.same_inputs(prev);
+    if same {
+        table.take_layout(prev);
+    } else {
+        laid.reusable = !run(table, frozen, texts, env, prev);
+        laid.env = key;
+    }
+    place_units(table);
+    same
+}
+
 /// Runs the three passes and positions every tree. `prev` is the frame on
 /// screen, consulted for anchors whose node this frame has not placed yet.
+/// `frozen` is scratch for the grow pass. Returns whether an anchor used
+/// `prev`.
 pub(crate) fn run(
     table: &mut Table,
-    floats: &[Float],
+    frozen: &mut Vec<bool>,
     texts: &mut TextCache,
     env: Env,
     prev: &Table,
-) {
+) -> bool {
+    let used_prev = std::cell::Cell::new(false);
     let window = [env.window.w, env.window.h];
-    {
-        let nodes = &mut table.nodes[..];
-        fit(nodes, 0);
-        size(nodes, 0, window);
-        wrap(nodes, texts);
-        fit(nodes, 1);
-        size(nodes, 1, window);
-    }
+    let n = table.len();
+    table.intrinsic.resize(n, [0.0; 2]);
+    table.min.resize(n, [0.0; 2]);
+    table.size.resize(n, [0.0; 2]);
+    table.pos.resize(n, [0.0; 2]);
+    table.clip.resize(n, Rect::default());
+    frozen.resize(n, false);
+    fit(table, 0);
+    size(table, frozen, 0, window);
+    wrap(table, texts);
+    fit(table, 1);
+    size(table, frozen, 1, window);
     let full = Rect::new(0.0, 0.0, env.window.w, env.window.h);
-    table.nodes[0].pos = [0.0, 0.0];
-    table.nodes[0].clip = full;
-    position_tree(&mut table.nodes, 0, env.scale);
-    for (k, f) in floats.iter().enumerate() {
-        let at = f.node as usize;
-        let own = Size::new(table.nodes[at].size[0], table.nodes[at].size[1]);
+    table.pos[0] = [0.0, 0.0];
+    table.clip[0] = full;
+    position_tree(table, 0, env.scale);
+    for k in 0..table.floats.len() {
+        let (at, anchor) = (table.floats[k].node as usize, table.floats[k].anchor);
+        let own = Size::new(table.size[at][0], table.size[at][1]);
         // a node in a later float has no position yet
-        let placed = |j: usize| {
-            !floats[k + 1..]
+        let placed = |t: &Table, j: usize| {
+            !t.floats[k + 1..]
                 .iter()
-                .any(|g| (g.node as usize..table.nodes[g.node as usize].end as usize).contains(&j))
+                .any(|g| (g.node as usize..t.end(g.node as usize)).contains(&j))
         };
         let lookup = |id: Id| {
-            let found = table.find(id, 0).filter(|&j| placed(j));
+            let found = table.find(id).filter(|&j| placed(table, j));
+            if found.is_none() && matches!(anchor, Anchor::Node { .. }) {
+                used_prev.set(true);
+            }
             match found {
-                Some(j) => Some(table.nodes[j].rect()),
+                Some(j) => Some(table.rect(j)),
                 None => prev.rect_of(id),
             }
         };
-        let p = anchor_position(&f.anchor, own, env.window, lookup);
+        let p = anchor_position(&anchor, own, env.window, lookup);
         // keep the far edges in the window when the float fits, then the
         // near edges in regardless
         let x = p.x.min(env.window.w - own.w).max(0.0);
         let y = p.y.min(env.window.h - own.h).max(0.0);
-        let n = &mut table.nodes[at];
-        n.pos = [px(x, env.scale), px(y, env.scale)];
-        n.clip = full;
-        position_tree(&mut table.nodes, at, env.scale);
+        table.pos[at] = [px(x, env.scale), px(y, env.scale)];
+        table.clip[at] = full;
+        position_tree(table, at, env.scale);
     }
+    used_prev.get()
 }
 
 /// Fills in each unit's origin and clip from the laid out nodes: a
 /// scroll container's chunk origin moves with its offset, so scrolling
 /// changes a slot and rebuilds nothing.
-pub(crate) fn place_units(nodes: &[Node], units: &mut [Unit]) {
-    for u in units {
-        let n = &nodes[u.root as usize];
-        let mut origin = [n.pos[0], n.pos[1]];
-        if n.has(flag::SCROLL) {
-            origin[n.style.direction.axis()] -= n.scroll;
+fn place_units(t: &mut Table) {
+    for u in 0..t.units.len() {
+        let root = t.units[u].root as usize;
+        let mut origin = t.pos[root];
+        if let Some(s) = t.scroll_of(root) {
+            origin[t.style(root).direction.axis()] -= s.offset;
         }
-        u.origin = Point::new(origin[0], origin[1]);
-        u.clip = n.clip;
+        t.units[u].origin = Point::new(origin[0], origin[1]);
+        t.units[u].clip = t.clip[root];
     }
 }

@@ -9,13 +9,12 @@
 use ev_draw::geom::Rect;
 
 use crate::id::Id;
-use crate::node::{NONE, Node, Table, flag};
+use crate::node::{NONE, Table, flag};
 use crate::style::Role;
 
 /// One node of the geometry table.
 #[derive(Copy, Clone)]
 pub struct GeoNode<'a> {
-    node: &'a Node,
     table: &'a Table,
     index: usize,
 }
@@ -23,23 +22,23 @@ pub struct GeoNode<'a> {
 impl<'a> GeoNode<'a> {
     /// The node's id, scope included.
     pub fn id(&self) -> Id {
-        self.node.id
+        self.table.id(self.index)
     }
 
     /// What the node is.
     pub fn role(&self) -> Role {
-        self.node.role
+        self.table.decl[self.index].role
     }
 
     /// The node's label: a label's text, a button's caption, or what the
     /// widget was given for accessibility.
     pub fn label(&self) -> &'a str {
-        self.table.label(self.node)
+        self.table.label(self.index)
     }
 
     /// The node's rectangle in the window.
     pub fn rect(&self) -> Rect {
-        self.node.rect()
+        self.table.rect(self.index)
     }
 
     /// Position in declaration order.
@@ -49,22 +48,23 @@ impl<'a> GeoNode<'a> {
 
     /// The declaring parent's index; `None` for the root.
     pub fn parent(&self) -> Option<usize> {
-        (self.node.parent != NONE).then_some(self.node.parent as usize)
+        let parent = self.table.decl[self.index].parent;
+        (parent != NONE).then_some(parent as usize)
     }
 
     /// Whether Tab reaches the node.
     pub fn focusable(&self) -> bool {
-        self.node.has(flag::FOCUS)
+        self.table.has(self.index, flag::FOCUS)
     }
 
     /// Whether the node is a pointer target.
     pub fn interactive(&self) -> bool {
-        self.node.has(flag::HIT)
+        self.table.has(self.index, flag::HIT)
     }
 
     /// The paint layer (unit) the node belongs to, in declaration order.
     pub fn layer(&self) -> usize {
-        self.node.unit as usize
+        self.table.decl[self.index].unit as usize
     }
 }
 
@@ -81,19 +81,17 @@ impl<'a> Geometry<'a> {
 
     /// How many nodes the frame had, the implicit root included.
     pub fn len(&self) -> usize {
-        self.table.nodes.len()
+        self.table.len()
     }
 
     /// Whether no frame has been committed yet.
     pub fn is_empty(&self) -> bool {
-        self.table.nodes.is_empty()
+        self.table.len() == 0
     }
 
     /// The node at `index` in declaration order.
     pub fn node(&self, index: usize) -> Option<GeoNode<'a>> {
-        let node = self.table.nodes.get(index)?;
-        Some(GeoNode {
-            node,
+        (index < self.table.len()).then_some(GeoNode {
             table: self.table,
             index,
         })
@@ -101,7 +99,7 @@ impl<'a> Geometry<'a> {
 
     /// The node with this id (as returned in `Response::id`).
     pub fn get(&self, id: Id) -> Option<GeoNode<'a>> {
-        self.node(self.table.find(id, 0)?)
+        self.node(self.table.find(id)?)
     }
 
     /// The rectangle of the node with this id.

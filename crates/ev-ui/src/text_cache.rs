@@ -46,6 +46,7 @@ pub(crate) struct TextSizes {
     pub natural: f32,
     pub min_content: f32,
     pub height: f32,
+    pub rev: u64,
 }
 
 /// All labels' shaped text.
@@ -162,6 +163,7 @@ impl TextCache {
             natural: e.natural,
             min_content: if wrap { e.min_content } else { e.natural },
             height: e.lines.size.h,
+            rev: e.rev,
         }
     }
 

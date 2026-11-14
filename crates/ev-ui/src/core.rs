@@ -1,7 +1,6 @@
 //! The frame state behind `Ui`: the two node tables (the one being built
-//! and the one on screen), the units and floats of the frame being built,
-//! the text cache, retained state, interaction state, and the stack of
-//! open nodes.
+//! and the one on screen), the text cache, retained state, interaction
+//! state, and the stack of open nodes.
 //!
 //! All buffers are reused from frame to frame: starting a frame clears
 //! them and keeps their capacity, so a steady frame allocates nothing.
@@ -12,7 +11,7 @@ use ev_host::{Cursor, Time};
 use crate::id::{Id, ROOT};
 use crate::input::{Input, Response};
 use crate::interact::Interaction;
-use crate::node::{Float, NONE, Node, Table, Unit, UnitKind, flag};
+use crate::node::{Decl, Float, Hot, NONE, ScrollNode, Table, Unit, UnitKind, flag};
 use crate::state::{ScrollState, StateStore};
 use crate::style::{Anchor, Direction, Role, Sizing, Style};
 use crate::text_cache::TextCache;
@@ -26,9 +25,17 @@ pub(crate) struct Spec<'a> {
     pub id: Id,
     pub role: Role,
     pub flags: u16,
-    pub style: Style,
+    pub style: &'a Style,
     pub label: &'a str,
     pub anchor: Option<Anchor>,
+}
+
+/// An open node: its index, whether it started a unit, and the id scope
+/// to go back to when it closes.
+struct Open {
+    index: u32,
+    owns_unit: bool,
+    scope: Id,
 }
 
 pub(crate) struct Core {
@@ -36,23 +43,19 @@ pub(crate) struct Core {
     pub table: Table,
     /// The frame on screen: the geometry table input resolves against.
     pub prev: Table,
-    pub units: Vec<Unit>,
-    pub floats: Vec<Float>,
     pub texts: TextCache,
     pub states: StateStore,
     pub inter: Interaction,
     pub input: Input,
     pub theme: Theme,
-    /// Open nodes, each with whether it started a unit.
-    open: Vec<(u32, bool)>,
+    open: Vec<Open>,
     unit_stack: Vec<u32>,
     scope: Id,
-    scopes: Vec<Id>,
-    /// Scroll containers of this frame, to write their offsets back.
-    scrolls: Vec<u32>,
     /// An animation or a state change needs another frame.
     pub request: bool,
     pub cursor: Cursor,
+    /// Ids that were declared twice under one parent this frame.
+    pub duplicate_ids: u32,
 }
 
 impl Core {
@@ -60,8 +63,6 @@ impl Core {
         Self {
             table: Table::new(),
             prev: Table::new(),
-            units: Vec::new(),
-            floats: Vec::new(),
             texts: TextCache::new(),
             states: StateStore::new(),
             inter: Interaction::new(),
@@ -70,10 +71,9 @@ impl Core {
             open: Vec::new(),
             unit_stack: Vec::new(),
             scope: ROOT,
-            scopes: Vec::new(),
-            scrolls: Vec::new(),
             request: false,
             cursor: Cursor::Arrow,
+            duplicate_ids: 0,
         }
     }
 
@@ -81,12 +81,8 @@ impl Core {
     /// window.
     pub fn begin(&mut self, size: Size, scale: Scale, now: Time) {
         self.table.clear();
-        self.units.clear();
-        self.floats.clear();
         self.open.clear();
         self.unit_stack.clear();
-        self.scopes.clear();
-        self.scrolls.clear();
         self.scope = ROOT;
         self.texts.begin();
         self.states.begin();
@@ -95,6 +91,7 @@ impl Core {
         self.input.scale = scale;
         self.request = false;
         self.cursor = Cursor::Arrow;
+        self.duplicate_ids = 0;
         let style = Style {
             direction: Direction::Column,
             width: Sizing::Fixed(size.w),
@@ -105,10 +102,12 @@ impl Core {
             id: ROOT_NODE,
             role: Role::None,
             flags: 0,
-            style,
+            style: &style,
             label: "",
             anchor: None,
         });
+        // top-level ids stay as the application wrote them
+        self.scope = ROOT;
     }
 
     /// The id `id` names in the current scope.
@@ -116,46 +115,72 @@ impl Core {
         Id::within(self.scope, id)
     }
 
-    pub fn push_scope(&mut self, id: Id) {
-        self.scopes.push(self.scope);
+    pub fn push_scope(&mut self, id: Id) -> Id {
+        let saved = self.scope;
         self.scope = Id::within(self.scope, id);
+        saved
     }
 
-    pub fn pop_scope(&mut self) {
-        self.scope = self.scopes.pop().unwrap_or(ROOT);
+    pub fn pop_scope(&mut self, saved: Id) {
+        self.scope = saved;
     }
 
     /// Opens a node under the innermost open one; returns its index. The
-    /// scope is applied to `spec.id`.
+    /// scope is applied to `spec.id`, and the node's id becomes the scope
+    /// of its children until it closes.
     pub fn open(&mut self, spec: &Spec) -> usize {
-        let at = self.table.nodes.len();
-        let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
-        let parent = self.open.last().map_or(NONE, |&(p, _)| p);
+        let parent = self.open.last().map_or(NONE, |o| o.index);
         let id = self.scoped(spec.id);
         let mut flags = spec.flags;
-        let style = spec.style.sanitized();
+        let style = self.table.intern(spec.style);
+        let sty = &self.table.styles[usize::from(style)];
+        let clip = sty.clip;
+        let layer = sty.layer;
         if spec.anchor.is_some() {
             flags |= flag::FLOAT | flag::IN_FLOAT;
-        } else if parent != NONE && self.table.nodes[parent as usize].has(flag::IN_FLOAT) {
+        } else if parent != NONE && self.table.has(parent as usize, flag::IN_FLOAT) {
             flags |= flag::IN_FLOAT;
         }
-        if style.clip {
+        if clip {
             flags |= flag::CLIP;
         }
+        let start = u32::try_from(self.table.strings.len()).unwrap_or(0);
+        self.table.strings.push_str(spec.label);
+        let end = u32::try_from(self.table.strings.len()).unwrap_or(0);
+        let (at, first) = self.table.push(
+            Hot {
+                end: u32::try_from(self.table.len() + 1).unwrap_or(u32::MAX),
+                flags,
+                style,
+            },
+            Decl {
+                id,
+                role: spec.role,
+                parent,
+                unit: NONE,
+                label: NONE,
+                text: (start, end),
+            },
+        );
+        let id = match first {
+            Some(first) => self.duplicate(at, first),
+            None => id,
+        };
+        let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
         // a float is its own layer; a clip is one too (see the paint module)
         let kind = if parent == NONE {
             Some(UnitKind::Root)
         } else if spec.anchor.is_some() {
             Some(UnitKind::Float)
-        } else if style.clip {
+        } else if clip {
             Some(UnitKind::Clip)
-        } else if style.layer {
+        } else if layer {
             Some(UnitKind::Layer)
         } else {
             None
         };
         let unit = if let Some(kind) = kind {
-            self.units.push(Unit {
+            self.table.units.push(Unit {
                 root: index,
                 id,
                 kind,
@@ -163,37 +188,13 @@ impl Core {
                 origin: Point::new(0.0, 0.0),
                 clip: Rect::default(),
             });
-            let u = u32::try_from(self.units.len() - 1).unwrap_or(0);
+            let u = u32::try_from(self.table.units.len() - 1).unwrap_or(0);
             self.unit_stack.push(u);
             u
         } else {
             self.unit_stack.last().copied().unwrap_or(0)
         };
-        let start = u32::try_from(self.table.strings.len()).unwrap_or(0);
-        self.table.strings.push_str(spec.label);
-        let end = u32::try_from(self.table.strings.len()).unwrap_or(0);
-        self.table.push(Node {
-            id,
-            role: spec.role,
-            flags,
-            style,
-            parent,
-            end: index + 1,
-            unit,
-            text: NONE,
-            label: (start, end),
-            text_w: 0.0,
-            text_min: 0.0,
-            text_h: 0.0,
-            scroll: 0.0,
-            content: 0.0,
-            intrinsic: [0.0; 2],
-            min: [0.0; 2],
-            size: [0.0; 2],
-            pos: [0.0; 2],
-            clip: Rect::default(),
-            frozen: false,
-        });
+        self.table.decl[at].unit = unit;
         if let Some(anchor) = spec.anchor {
             let anchor = match anchor {
                 // the anchor names a node in the scope of the call
@@ -210,27 +211,63 @@ impl Core {
                 },
                 other => other,
             };
-            self.floats.push(Float {
+            self.table.floats.push(Float {
                 node: index,
                 anchor,
             });
         }
         if flags & flag::SCROLL != 0 {
-            self.scrolls.push(index);
+            self.table.scrolls.push(ScrollNode {
+                node: index,
+                offset: 0.0,
+                content: 0.0,
+            });
         }
-        self.open.push((index, kind.is_some()));
+        self.open.push(Open {
+            index,
+            owns_unit: kind.is_some(),
+            scope: self.scope,
+        });
+        self.scope = id;
         at
+    }
+
+    /// The node at `at` shares its id with the earlier node `first`: a
+    /// bug of the application. Debug builds stop with both labels;
+    /// release builds give this node a derived id, so each node still
+    /// has its own text, state and unit. Returns the final id.
+    fn duplicate(&mut self, at: usize, first: usize) -> Id {
+        let id = self.table.decl[at].id;
+        debug_assert!(
+            false,
+            "duplicate id {id:?}: node {first} ({:?}) and node {at} ({:?}) \
+             are declared with the same id under the same parent",
+            self.table.label(first),
+            self.table.label(at),
+        );
+        self.duplicate_ids += 1;
+        let mut occurrence = 1u64;
+        loop {
+            let derived = id.with(occurrence);
+            let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
+            if self.table.map_insert(derived, index) {
+                self.table.decl[at].id = derived;
+                return derived;
+            }
+            occurrence += 1;
+        }
     }
 
     /// Closes the innermost open node.
     pub fn close(&mut self) {
-        let Some((index, owns_unit)) = self.open.pop() else {
+        let Some(open) = self.open.pop() else {
             debug_assert!(false, "close without open");
             return;
         };
-        self.table.nodes[index as usize].end =
-            u32::try_from(self.table.nodes.len()).unwrap_or(u32::MAX);
-        if owns_unit {
+        self.table.hot[open.index as usize].end =
+            u32::try_from(self.table.len()).unwrap_or(u32::MAX);
+        self.scope = open.scope;
+        if open.owns_unit {
             self.unit_stack.pop();
         }
     }
@@ -247,8 +284,8 @@ impl Core {
     /// The response for the node at `at`, from the last frame's
     /// rectangle and this frame's interaction state.
     pub fn response(&self, at: usize) -> Response {
-        let id = self.table.nodes[at].id;
-        let rect = self.prev.find(id, at).map(|j| self.prev.nodes[j].rect());
+        let id = self.table.id(at);
+        let rect = self.prev.find_hint(id, at).map(|j| self.prev.rect(j));
         self.inter.response(id, rect)
     }
 
@@ -261,10 +298,9 @@ impl Core {
     /// the geometry table: writes back applied scroll offsets, drops what
     /// nothing used, and swaps the tables. Returns whether hover changed.
     pub fn commit(&mut self) -> bool {
-        for &s in &self.scrolls {
-            let n = &self.table.nodes[s as usize];
-            let (id, applied) = (n.id, n.scroll);
-            self.states.get::<ScrollState>(id).offset = applied;
+        for s in &self.table.scrolls {
+            let id = self.table.decl[s.node as usize].id;
+            self.states.get::<ScrollState>(id).offset = s.offset;
         }
         self.texts.sweep();
         self.states.sweep();

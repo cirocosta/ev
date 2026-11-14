@@ -43,7 +43,7 @@ use rustc_hash::FxHashMap;
 
 use crate::id::Id;
 use crate::interact::Interaction;
-use crate::node::{Node, Table, Unit, UnitKind, flag};
+use crate::node::{Table, UnitKind, flag};
 use crate::text_cache::TextCache;
 use crate::theme::Theme;
 
@@ -59,7 +59,6 @@ struct ChunkEntry {
 /// What the paint phase needs to read.
 pub(crate) struct PaintEnv<'a> {
     pub table: &'a Table,
-    pub units: &'a [Unit],
     pub texts: &'a TextCache,
     pub shaper: &'a dyn Shaper,
     pub atlas: &'a Atlas,
@@ -112,37 +111,39 @@ fn empty(r: Rect) -> bool {
     !(r.w > 0.0 && r.h > 0.0)
 }
 
-fn decorated(n: &Node) -> bool {
-    n.style.fill.is_some() || n.style.border.is_some()
+fn decorated(table: &Table, i: usize) -> bool {
+    let s = table.style(i);
+    s.fill.is_some() || s.border.is_some()
 }
 
 /// Calls `f(node, decoration_only)` for what unit `u` paints, in paint
 /// order. A clipping child unit's own decoration is painted here; its
 /// subtree is not.
-fn visit(table: &Table, units: &[Unit], u: usize, mut f: impl FnMut(&Node, bool)) {
-    let nodes = &table.nodes;
+fn visit(table: &Table, u: usize, mut f: impl FnMut(usize, bool)) {
+    let units = &table.units;
     let root = units[u].root as usize;
-    let end = nodes[root].end as usize;
+    let end = table.end(root);
     let mut i = root;
     while i < end {
-        let n = &nodes[i];
-        if n.unit as usize == u {
+        let unit = table.decl[i].unit as usize;
+        if unit == u {
             // a clipping root's own decoration is its parent's
             if !(i == root && units[u].kind == UnitKind::Clip) {
-                f(n, false);
+                f(i, false);
             }
             i += 1;
         } else {
-            if units[n.unit as usize].kind == UnitKind::Clip {
-                f(n, true);
+            if units[unit].kind == UnitKind::Clip {
+                f(i, true);
             }
-            i = n.end as usize;
+            i = table.end(i);
         }
     }
 }
 
+#[allow(clippy::many_single_char_names)] // the hash chain reads best with short names
 fn unit_hash(env: &PaintEnv, u: usize) -> u64 {
-    let unit = &env.units[u];
+    let unit = &env.table.units[u];
     let mut h = mix(
         u64::from(env.scale.to_bits()) << 8
             | u64::from(unit.in_float) << 1
@@ -150,21 +151,23 @@ fn unit_hash(env: &PaintEnv, u: usize) -> u64 {
         0xA5A5,
     );
     let (ox, oy) = (unit.origin.x, unit.origin.y);
-    visit(env.table, env.units, u, |n, only_decoration| {
-        let has_text = n.text != crate::node::NONE && !only_decoration;
-        if !decorated(n) && !has_text {
+    let t = env.table;
+    visit(t, u, |i, only_decoration| {
+        let has_text = t.has(i, flag::TEXT) && !only_decoration;
+        if !decorated(t, i) && !has_text {
             return;
         }
-        h = mix(h, pack(n.pos[0] - ox, n.pos[1] - oy));
-        h = mix(h, pack(n.size[0], n.size[1]));
-        let (bw, bp) = match n.style.border {
+        h = mix(h, pack(t.pos[i][0] - ox, t.pos[i][1] - oy));
+        h = mix(h, pack(t.size[i][0], t.size[i][1]));
+        let style = t.style(i);
+        let (bw, bp) = match style.border {
             Some((w, p)) => (w, Some(p)),
             None => (0.0, None),
         };
-        h = mix(h, paint_code(n.style.fill) ^ paint_code(bp).rotate_left(21));
-        h = mix(h, quant(n.style.radius) << 32 | quant(bw));
+        h = mix(h, paint_code(style.fill) ^ paint_code(bp).rotate_left(21));
+        h = mix(h, quant(style.radius) << 32 | quant(bw));
         if has_text {
-            h = mix(h, env.texts.rev(n.text));
+            h = mix(h, env.texts.rev(t.labels[t.decl[i].label as usize].slot));
         }
     });
     h
@@ -192,14 +195,14 @@ impl Painter {
     /// Hashes every unit.
     pub fn hash(&mut self, env: &PaintEnv) {
         self.hashes.clear();
-        for u in 0..env.units.len() {
+        for u in 0..env.table.units.len() {
             self.hashes.push(unit_hash(env, u));
         }
     }
 
     /// Rebuilds the chunk of every unit whose hash changed or is new.
     pub fn build(&mut self, env: &PaintEnv) {
-        for (u, unit) in env.units.iter().enumerate() {
+        for (u, unit) in env.table.units.iter().enumerate() {
             let hash = self.hashes[u];
             if let Some(entry) = self.chunks.get_mut(&unit.id) {
                 entry.seen = self.epoch;
@@ -222,19 +225,26 @@ impl Painter {
     }
 
     fn paint_unit(&mut self, env: &PaintEnv, u: usize) -> Chunk {
-        let unit = &env.units[u];
-        let root = &env.table.nodes[unit.root as usize];
+        let t = env.table;
+        let unit = &t.units[u];
+        let root = unit.root as usize;
         let b = &mut self.builder;
         let o = unit.origin;
-        visit(env.table, env.units, u, |n, only_decoration| {
-            let rect = Rect::new(n.pos[0] - o.x, n.pos[1] - o.y, n.size[0], n.size[1]);
-            if decorated(n) {
-                let fill = n.style.fill.unwrap_or(Paint::Literal(Rgba::TRANSPARENT));
+        visit(t, u, |i, only_decoration| {
+            let rect = Rect::new(
+                t.pos[i][0] - o.x,
+                t.pos[i][1] - o.y,
+                t.size[i][0],
+                t.size[i][1],
+            );
+            let style = t.style(i);
+            if decorated(t, i) {
+                let fill = style.fill.unwrap_or(Paint::Literal(Rgba::TRANSPARENT));
                 let mut quad = Instance::quad(rect, fill);
-                if n.style.radius > 0.0 {
-                    quad = quad.radius(n.style.radius);
+                if style.radius > 0.0 {
+                    quad = quad.radius(style.radius);
                 }
-                if let Some((w, p)) = n.style.border {
+                if let Some((w, p)) = style.border {
                     quad = quad.border(w, p);
                 }
                 // a float's layers paint over what lies below: all in fore
@@ -244,8 +254,8 @@ impl Painter {
                     b.back(quad);
                 }
             }
-            if n.text != crate::node::NONE && !only_decoration {
-                let (shaped, lines) = env.texts.parts(n.text);
+            if t.has(i, flag::TEXT) && !only_decoration {
+                let (shaped, lines) = env.texts.parts(t.labels[t.decl[i].label as usize].slot);
                 b.text(
                     Point::new(rect.x, rect.y),
                     shaped,
@@ -256,7 +266,7 @@ impl Painter {
                 );
             }
         });
-        b.finish(Size::new(root.size[0], root.size[1]), env.arena)
+        b.finish(Size::new(t.size[root][0], t.size[root][1]), env.arena)
     }
 
     /// Drops chunks of units that no frame used since the last sweep.
@@ -268,11 +278,12 @@ impl Painter {
     /// Draws the chunks of tree units (`floats == false`) or of floating
     /// layers, each with a slot for its origin and clip.
     pub fn draw(&mut self, env: &PaintEnv, frame: &mut Frame, floats: bool) {
-        if self.slots.len() != env.units.len() {
+        let units = &env.table.units;
+        if self.slots.len() != units.len() {
             self.slots.clear();
-            self.slots.resize(env.units.len(), SlotId(0));
+            self.slots.resize(units.len(), SlotId(0));
         }
-        for (u, unit) in env.units.iter().enumerate() {
+        for (u, unit) in units.iter().enumerate() {
             if unit.in_float != floats {
                 continue;
             }
@@ -301,33 +312,31 @@ impl Painter {
     ) {
         let table = env.table;
         let overlay = |id: Id, paint: Paint| {
-            let i = table.find(id, 0)?;
-            let n = &table.nodes[i];
-            n.has(flag::HIGHLIGHT).then_some((n, paint))
+            let i = table.find(id)?;
+            table.has(i, flag::HIGHLIGHT).then_some((i, paint))
         };
         let pressed_here = inter.pressed.filter(|&p| inter.hover == Some(p));
         let shown = match pressed_here {
             Some(id) => overlay(id, theme.press),
             None => inter.hover.and_then(|id| overlay(id, theme.hover)),
         };
-        if let Some(((rect, slot), n, paint)) =
-            shown.and_then(|(n, p)| Some((self.local(env, n)?, n, p)))
+        if let Some(((rect, slot), i, paint)) =
+            shown.and_then(|(i, p)| Some((self.local(env, i)?, i, p)))
         {
-            let quad = Instance::quad(rect, paint).radius(n.style.radius);
-            if n.has(flag::IN_FLOAT) {
+            let quad = Instance::quad(rect, paint).radius(table.style(i).radius);
+            if table.has(i, flag::IN_FLOAT) {
                 frame.over(quad, slot);
             } else {
                 frame.mid(quad, slot);
             }
             self.emitted += 1;
         }
-        if let Some(i) = inter.focus.and_then(|id| table.find(id, 0)) {
-            let n = &table.nodes[i];
-            let Some((rect, slot)) = self.local(env, n) else {
+        if let Some(i) = inter.focus.and_then(|id| table.find(id)) {
+            let Some((rect, slot)) = self.local(env, i) else {
                 return;
             };
             let ring = Instance::quad(rect, Paint::Literal(Rgba::TRANSPARENT))
-                .radius(n.style.radius)
+                .radius(table.style(i).radius)
                 .border(theme.focus_width, theme.focus);
             frame.over(ring, slot);
             self.emitted += 1;
@@ -336,14 +345,21 @@ impl Painter {
 
     /// A node's rectangle in its unit's coordinates, and the unit's slot;
     /// `None` when nothing of the node shows.
-    fn local(&self, env: &PaintEnv, n: &Node) -> Option<(Rect, SlotId)> {
-        let o = env.units[n.unit as usize].origin;
-        let slot = self.slots[n.unit as usize];
-        if slot == SKIPPED || empty(n.clip) {
+    fn local(&self, env: &PaintEnv, i: usize) -> Option<(Rect, SlotId)> {
+        let t = env.table;
+        let unit = t.decl[i].unit as usize;
+        let o = t.units[unit].origin;
+        let slot = self.slots[unit];
+        if slot == SKIPPED || empty(t.clip[i]) {
             return None;
         }
         Some((
-            Rect::new(n.pos[0] - o.x, n.pos[1] - o.y, n.size[0], n.size[1]),
+            Rect::new(
+                t.pos[i][0] - o.x,
+                t.pos[i][1] - o.y,
+                t.size[i][0],
+                t.size[i][1],
+            ),
             slot,
         ))
     }

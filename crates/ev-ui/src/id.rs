@@ -42,8 +42,11 @@ impl Id {
     }
 
     /// The id `id` names inside `scope`. The root scope keeps ids as
-    /// written, so top-level ids are the ones the application wrote.
-    pub(crate) const fn within(scope: Id, id: Id) -> Id {
+    /// written, so top-level ids are the ones the application wrote. A
+    /// node's id is the scope of its children: the full id of a node
+    /// declared as `b` inside a container `a` at the top level is
+    /// `Id::within(Id::new("a"), Id::new("b"))`.
+    pub const fn within(scope: Id, id: Id) -> Id {
         if scope.0 == 0 {
             id
         } else {

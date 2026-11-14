@@ -14,7 +14,7 @@ use ev_draw::geom::Rect;
 use ev_draw::render::NullRenderer;
 use ev_draw::text::FixedShaper;
 use ev_host::{Command, Event, Script, WindowId, WindowOptions};
-use ev_ui::{App, Driver, EventCx, FrameStats, Id, PaintCx, Theme, Ui};
+use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, PaintCx, Theme, Ui};
 
 pub type Build = Box<dyn FnMut(&mut Ui)>;
 pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
@@ -146,9 +146,32 @@ impl Rig {
         *self.driver().stats()
     }
 
-    pub fn rect(&self, id: Id) -> Option<Rect> {
-        self.driver().geometry().rect(id)
+    /// The rectangle of the node declared with `key`; see [`resolve`].
+    pub fn rect(&self, key: Id) -> Option<Rect> {
+        let geo = self.driver().geometry();
+        geo.rect(resolve(geo, key)?)
     }
+}
+
+/// The full id of the node declared with `key`: `key` itself at the top
+/// level, else the first node whose id is `key` inside its parent's id,
+/// which is how containers scope their children.
+pub fn resolve(geo: Geometry, key: Id) -> Option<Id> {
+    if geo.get(key).is_some() {
+        return Some(key);
+    }
+    geo.iter().find_map(|n| {
+        let parent = geo.node(n.parent().filter(|&p| p != 0)?)?;
+        (Id::within(parent.id(), key) == n.id()).then(|| n.id())
+    })
+}
+
+/// The id of the node reached through `path`, outermost container first.
+pub fn path(path: &[Id]) -> Id {
+    path.iter()
+        .copied()
+        .reduce(Id::within)
+        .unwrap_or(Id::new(""))
 }
 
 /// The rectangle as `[x, y, w, h]`, for exact comparisons.
