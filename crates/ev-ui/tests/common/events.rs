@@ -126,3 +126,67 @@ pub fn text_commit(text: &str) -> Event {
         Time::default(),
     )
 }
+
+/// Marked text from the input method; `selection` and `replacement` count
+/// UTF-16 units.
+pub fn compose(
+    text: &str,
+    selection: (usize, usize),
+    replacement: Option<(usize, usize)>,
+) -> Event {
+    Event::Text(
+        ev_host::TextEvent::Compose {
+            text: text.to_string(),
+            selection,
+            replacement,
+        },
+        Time::default(),
+    )
+}
+
+/// Final text that replaces a range of the text the host was given.
+pub fn commit_replacing(text: &str, range: (usize, usize)) -> Event {
+    Event::Text(
+        ev_host::TextEvent::CommitReplacing {
+            text: text.to_string(),
+            range,
+        },
+        Time::default(),
+    )
+}
+
+/// The composition ended with nothing to insert.
+pub fn cancel_compose() -> Event {
+    Event::Text(ev_host::TextEvent::CancelCompose, Time::default())
+}
+
+/// A character key with modifiers, as a Latin layout sends it.
+pub fn key_char(c: char, modifiers: Modifiers) -> Event {
+    key(KeyState::Down, Key::char(c), modifiers)
+}
+
+/// A character key with a hardware code, as a layout whose character is
+/// not Latin sends it.
+pub fn key_coded(c: char, code: u16, modifiers: Modifiers) -> Event {
+    Event::Key(KeyEvent {
+        state: KeyState::Down,
+        key: Key::char(c),
+        modifiers,
+        code,
+        repeat: false,
+        text: None,
+        time: Time::default(),
+    })
+}
+
+/// A primary-button pointer event with modifiers down.
+pub fn pointer_with(kind: PointerKind, x: f32, y: f32, clicks: u8, modifiers: Modifiers) -> Event {
+    Event::Pointer(Pointer {
+        kind,
+        position: (x, y),
+        button: Some(Button::Left),
+        clicks,
+        modifiers,
+        time: Time::default(),
+    })
+}
