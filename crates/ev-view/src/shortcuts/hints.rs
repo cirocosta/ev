@@ -156,9 +156,7 @@ mod tests {
             let owner = cx.new(|_| super::super::Owner {
                 active: Overrides::from([
                     ("composer.send".into(), Some("ctrl-enter".into())),
-                    ("composer.queue".into(), None),
                     ("composer.interrupt".into(), None),
-                    ("composer.edit".into(), Some("ctrl-o".into())),
                 ]),
                 snapshot: None,
                 busy: false,
