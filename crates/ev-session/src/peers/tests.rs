@@ -1,3 +1,4 @@
+mod stops;
 mod subagents;
 
 use super::*;
@@ -944,6 +945,8 @@ struct Machines(
     Mutex<HashMap<String, Manager>>,
     AtomicBool,
     Mutex<Vec<String>>,
+    /// Set for servers that cannot take a stop request.
+    AtomicBool,
 );
 impl Machines {
     fn manager(&self, machine: &str) -> Result<Manager> {
@@ -1032,8 +1035,23 @@ impl crate::RemoteChildren for Machines {
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
     }
-    fn stop(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
-        Err(SessionError::unavailable("unused"))
+    fn request_stop(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<bool> {
+        if self.3.load(Ordering::Acquire) {
+            return Err(SessionError::unavailable(
+                "this server takes no stop request",
+            ));
+        }
+        let session = self.manager(&handle.machine)?.get(&handle.session)?;
+        let running = lock(&session.inner).state.turn.is_some();
+        if running {
+            session.submit("parent", crate::delegation::stop_request(&handle.session))?;
+        }
+        Ok(running)
+    }
+    fn stop(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
+        let session = self.manager(&handle.machine)?.get(&handle.session)?;
+        let _ = session.discard("parent", &crate::delegation::stop_id(&handle.session));
+        session.interrupt("parent", "")
     }
     fn machines(&self, _: &AtomicBool) -> Result<Value> {
         Ok(json!([]))

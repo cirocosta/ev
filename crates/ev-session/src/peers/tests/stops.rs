@@ -1,0 +1,448 @@
+//! A stop of a child: the child is asked to end its turn with a report,
+//! and is interrupted when the grace passes, when the parent's turn is
+//! cancelled, or at once when the stop says `now`.
+use super::subagents::{child_of, hold, recorded, release, spawn};
+use super::*;
+use crate::delegation::STOP_GRACE;
+use std::sync::atomic::AtomicUsize;
+
+/// A clock a test moves, which counts how often it is read.
+struct Clock {
+    start: Instant,
+    passed: Mutex<Duration>,
+    reads: AtomicUsize,
+}
+impl Clock {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            passed: Mutex::default(),
+            reads: AtomicUsize::new(0),
+        }
+    }
+    fn now(&self) -> Instant {
+        self.reads.fetch_add(1, Ordering::AcqRel);
+        self.start + *lock(&self.passed)
+    }
+    /// Move the clock, and wake the waits of `parent` to read it: under
+    /// its lock, so that a wait about to sleep does not miss the wake.
+    fn advance(&self, parent: &Session, by: Duration) {
+        let _owner = lock(&parent.inner);
+        *lock(&self.passed) += by;
+        parent.changed.notify_all();
+    }
+    /// Wait until the clock was read twice more: the first of those reads
+    /// did not end the wait that made it.
+    fn read_again(&self, parent: &Session) {
+        let read = self.reads.load(Ordering::Acquire);
+        wait(|| {
+            parent.changed.notify_all();
+            self.reads.load(Ordering::Acquire) >= read + 2
+        });
+    }
+}
+/// Make the model hold every call until its own release.
+fn stepping(fixture: &Fixture, model: &str) {
+    let mut scripts = lock(&fixture.router.0);
+    let script = scripts.entry(model.into()).or_default();
+    script.disable = Some(script.release.clone());
+}
+
+/// A parent, idle again, whose child `worker` is held in the first model
+/// call of its task.
+fn working_child(fixture: &Fixture) -> (Arc<Session>, Arc<Session>) {
+    let parent = fixture.session("stopper", &new_id(), None);
+    let child = child_of(&parent, "worker");
+    hold(&fixture.script("worker"));
+    fixture
+        .script("stopper")
+        .reply(spawn(&fixture.root, &[("worker", "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| fixture.script("worker").requests().len() == 1);
+    idle_after_turns(&parent, 1);
+    (parent, fixture.manager.get(&child).unwrap())
+}
+/// The steering input the child was sent, if any: its task is queued.
+fn request(child: &Session) -> Option<Value> {
+    kinds(child, "input")
+        .into_iter()
+        .map(|e| e["input"].clone())
+        .find(|input| input["mode"] == "steer")
+}
+fn turn_ends(session: &Session) -> Vec<String> {
+    kinds(session, "turn.end")
+        .iter()
+        .map(|e| text(&e["turn_end"], "status").to_owned())
+        .collect()
+}
+fn status_of(parent: &Session, child: &str) -> String {
+    let owner = lock(&parent.inner);
+    let delegations = &owner.state.view.delegations;
+    let delegation = delegations.iter().find(|d| d.child == child).unwrap();
+    delegation.status.clone()
+}
+fn stop(child: &str) -> Value {
+    json!({"action":"stop","session":child})
+}
+
+#[test]
+fn a_stopped_child_ends_its_turn_with_a_report_the_parent_receives() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let worker = fixture.script("worker");
+    // the call in flight asks for more work; the next one reads the request.
+    worker.reply(call("more", "session_self", json!({})));
+    let report = "stopped: parsed half the files; the rest are listed in notes.md";
+    worker.reply(Message {
+        role: "assistant".into(),
+        text: report.into(),
+        ..Message::default()
+    });
+    fixture
+        .script("stopper")
+        .reply(call("stop", "subagent", stop(&id)));
+    parent.submit("client", input("stop it")).unwrap();
+    wait(|| request(&child).is_some());
+    // the stop waits for the child: it has not answered, nor interrupted.
+    assert!(recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_none());
+    assert_eq!(turn_ends(&child), [""; 0]);
+    release(&worker);
+    wait(|| recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_some());
+    let result = result_of(&parent, "stop");
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(
+        text(&result, "text"),
+        format!(
+            "subagent {id}: its turn ended after the stop request; results are delivered automatically at a safe turn boundary; status done"
+        )
+    );
+    assert_eq!(result["facts"]["subagent"]["status"], "done");
+    // the child read the request as its last message, and answered it.
+    let asked = request(&child).unwrap();
+    let requests = worker.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages.last().unwrap().text,
+        text(&asked, "text")
+    );
+    assert!(text(&asked, "text").len() < 300, "{asked}");
+    // the call it had asked for did not run, and it made no other.
+    assert_eq!(result_of(&child, "more")["skipped"], true);
+    assert_eq!(turn_ends(&child), ["done"]);
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+    // the report reaches the parent as any result does.
+    wait(|| recorded(&parent, |e| e["message"]["delegation"] == id).is_some());
+    let delivery = recorded(&parent, |e| e["message"]["delegation"] == id).unwrap();
+    assert_eq!(
+        text(&parent.events()[delivery]["message"], "text"),
+        format!("Subagent {id} on this machine (done):\n{report}")
+    );
+    idle_after_turns(&parent, 2);
+}
+
+#[test]
+fn now_interrupts_at_once_and_sends_the_child_nothing() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let result = delegate(
+        &parent,
+        "stop",
+        json!({"action":"stop","session":id,"now":true}),
+    );
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(
+        result.text,
+        format!("subagent {id}: interrupted at once; status interrupted")
+    );
+    wait(|| turn_ends(&child) == ["interrupted"]);
+    wait(|| status_of(&parent, &id) == "interrupted");
+    assert_eq!(request(&child), None);
+    assert_eq!(fixture.script("worker").requests().len(), 1);
+    for (arguments, error) in [
+        (
+            json!({"action":"stop","session":id,"now":"yes"}),
+            "now must be true or false",
+        ),
+        (json!({"session":id,"now":true}), "now requires action=stop"),
+        (
+            json!({"task":"work","now":true}),
+            "now requires action=stop",
+        ),
+    ] {
+        let result = delegate(&parent, "bad", arguments.clone());
+        assert!(result.failed, "{arguments}");
+        assert!(result.text.contains(error), "{arguments}: {}", result.text);
+    }
+}
+
+#[test]
+fn a_stop_of_an_idle_or_finished_child_behaves_as_before() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    // a child with no turn: a request would start one.
+    let idle = fixture.child(&parent, "idle", "idle");
+    let finished = child_of(&parent, "finished");
+    fixture
+        .script("stopper")
+        .reply(spawn(&fixture.root, &[("finished", "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| {
+        let owner = lock(&parent.inner);
+        let delegations = &owner.state.view.delegations;
+        delegations
+            .iter()
+            .any(|d| d.child == finished && d.delivered)
+    });
+    idle_after_turns(&parent, 1);
+    let finished = fixture.manager.get(&finished).unwrap();
+    let started = Instant::now();
+    for child in [&idle, &finished] {
+        let id = id_of(child);
+        let turns = kinds(child, "turn.start").len();
+        let result = delegate(&parent, "stop", stop(&id));
+        assert!(!result.failed, "{}", result.text);
+        assert_eq!(
+            result.text,
+            format!("subagent {id}: stop requested; status interrupted")
+        );
+        assert_eq!(request(child), None);
+        assert_eq!(kinds(child, "turn.start").len(), turns);
+    }
+    // neither stop waited for a report.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(status_of(&parent, &id_of(&finished)), "done");
+}
+
+#[test]
+fn the_parents_cancel_during_the_grace_ends_the_wait_and_interrupts() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    fixture
+        .script("stopper")
+        .reply(call("stop", "subagent", stop(&id)));
+    parent.submit("client", input("stop it")).unwrap();
+    wait(|| request(&child).is_some());
+    let started = Instant::now();
+    parent.interrupt("client", "").unwrap();
+    wait(|| turn_ends(&child) == ["interrupted"]);
+    wait(|| turn_ends(&parent) == ["done", "interrupted"]);
+    // the grace, which the child never used, would have held the turn.
+    assert!(started.elapsed() < STOP_GRACE / 2);
+    assert_eq!(
+        text(&result_of(&parent, "stop"), "text"),
+        format!(
+            "subagent {id}: interrupted with this turn, before it reported; status interrupted"
+        )
+    );
+    // the request the child never read went with its turn: it starts none.
+    let withdrawn = recorded(&child, |e| {
+        e["discard"]["input"] == request(&child).unwrap()["id"]
+    });
+    let ended = recorded(&child, |e| text(e, "type") == "turn.end");
+    assert!(withdrawn.is_some_and(|at| Some(at) < ended));
+    assert_eq!(fixture.script("worker").requests().len(), 1);
+}
+
+#[test]
+fn a_child_that_keeps_working_is_interrupted_when_the_grace_passes() {
+    let fixture = Fixture::new();
+    stepping(&fixture, "worker");
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let worker = fixture.script("worker");
+    worker.reply(call("first", "session_self", json!({})));
+    worker.reply(call("second", "session_self", json!({})));
+    let clock = Clock::new();
+    let cancel = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
+        wait(|| request(&child).is_some());
+        // the child reads the request, and goes on working all the same.
+        release(&worker);
+        wait(|| worker.requests().len() == 2);
+        release(&worker);
+        wait(|| worker.requests().len() == 3);
+        assert_eq!(result_of(&child, "second")["failed"], false);
+        // a moment short of the grace, the stop still waits.
+        let moment = Duration::from_millis(1);
+        clock.advance(&parent, STOP_GRACE.saturating_sub(moment));
+        clock.read_again(&parent);
+        assert_eq!(turn_ends(&child), [""; 0]);
+        clock.advance(&parent, moment);
+        stopping.join().unwrap().unwrap()
+    });
+    assert_eq!(
+        result.text,
+        format!(
+            "subagent {id}: sent no report within 30 s of the stop request; interrupted; status interrupted"
+        )
+    );
+    assert_eq!(json!(result.facts)["subagent"]["status"], "interrupted");
+    wait(|| turn_ends(&child) == ["interrupted"]);
+    wait(|| status_of(&parent, &id) == "interrupted");
+    assert_eq!(worker.requests().len(), 3);
+}
+
+#[test]
+fn a_request_the_child_never_read_is_withdrawn_when_the_grace_passes() {
+    let fixture = Fixture::new();
+    let (parent, child) = working_child(&fixture);
+    let id = id_of(&child);
+    let clock = Clock::new();
+    let cancel = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
+        wait(|| request(&child).is_some());
+        clock.advance(&parent, STOP_GRACE);
+        stopping.join().unwrap().unwrap()
+    });
+    assert!(result.text.contains("sent no report"), "{}", result.text);
+    wait(|| turn_ends(&child) == ["interrupted"]);
+    // left queued, the request would have started a turn of its own.
+    let withdrawn = recorded(&child, |e| {
+        e["discard"]["input"] == request(&child).unwrap()["id"]
+    });
+    let ended = recorded(&child, |e| text(e, "type") == "turn.end");
+    assert!(withdrawn.is_some_and(|at| Some(at) < ended));
+    wait(|| status_of(&parent, &id) == "interrupted");
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+    assert_eq!(fixture.script("worker").requests().len(), 1);
+}
+
+/// Two servers, and a parent on `near`, idle again, whose child `worker`
+/// on `far` is held in the first model call of its task.
+struct TwoServers {
+    directory: PathBuf,
+    router: Arc<Router>,
+    machines: Arc<Machines>,
+    near: Manager,
+    far: Manager,
+    parent: Arc<Session>,
+    child: Arc<Session>,
+}
+impl TwoServers {
+    fn new() -> Self {
+        let directory = std::env::temp_dir().join(format!("ev-remote-stop-{}", new_id()));
+        fs::create_dir(&directory).unwrap();
+        let router = Arc::new(Router::default());
+        let machines = Arc::new(Machines::default());
+        let open = |name: &'static str| {
+            let root = directory.join(name);
+            fs::create_dir(&root).unwrap();
+            let mut config = config(&root, router.clone());
+            config.machine = Some(Arc::new(move || name.into()));
+            config.remote_children = Some(machines.clone());
+            let manager = Manager::open(config).unwrap();
+            lock(&machines.0).insert(name.into(), manager.clone());
+            manager
+        };
+        let (near, far) = (open("near"), open("far"));
+        let script = |model: &str| lock(&router.0).entry(model.into()).or_default().clone();
+        let settings = Settings {
+            provider: "test".into(),
+            model: "stopper".into(),
+            permissions: "full-access".into(),
+            ..Default::default()
+        };
+        let parent = near
+            .create(
+                &new_id(),
+                directory.to_str().unwrap(),
+                vec![],
+                settings,
+                None,
+            )
+            .unwrap();
+        hold(&script("worker"));
+        script("stopper").reply(spawn(&directory, &[("worker", "far")]));
+        parent.submit("client", input("delegate")).unwrap();
+        wait(|| script("worker").requests().len() == 1);
+        idle_after_turns(&parent, 1);
+        let child = far.get(&child_of(&parent, "worker")).unwrap();
+        Self {
+            directory,
+            router,
+            machines,
+            near,
+            far,
+            parent,
+            child,
+        }
+    }
+    fn worker(&self) -> Script {
+        lock(&self.router.0)
+            .entry("worker".into())
+            .or_default()
+            .clone()
+    }
+    fn close(self) {
+        lock(&self.machines.0).clear();
+        self.far.shutdown().unwrap();
+        self.near.shutdown().unwrap();
+        fs::remove_dir_all(self.directory).unwrap();
+    }
+}
+
+#[test]
+fn a_remote_child_that_takes_the_request_reports() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    let worker = remote.worker();
+    worker.reply(call("more", "session_self", json!({})));
+    worker.reply(Message {
+        role: "assistant".into(),
+        text: "stopped: built the first target only".into(),
+        ..Message::default()
+    });
+    // the clock stands still: only the report ends the wait.
+    let clock = Clock::new();
+    let cancel = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
+        wait(|| request(child).is_some());
+        release(&worker);
+        stopping.join().unwrap().unwrap()
+    });
+    assert_eq!(
+        result.text,
+        format!(
+            "subagent {id}: its turn ended after the stop request; results are delivered automatically at a safe turn boundary; status done"
+        )
+    );
+    assert_eq!(result_of(child, "more")["skipped"], true);
+    assert_eq!(turn_ends(child), ["done"]);
+    wait(|| recorded(parent, |e| e["message"]["delegation"] == id).is_some());
+    let delivery = recorded(parent, |e| e["message"]["delegation"] == id).unwrap();
+    assert_eq!(
+        text(&parent.events()[delivery]["message"], "text"),
+        format!("Subagent {id} on far (done):\nstopped: built the first target only")
+    );
+    idle_after_turns(parent, 2);
+    remote.close();
+}
+
+#[test]
+fn a_remote_child_whose_server_refuses_the_request_is_interrupted() {
+    let remote = TwoServers::new();
+    let (parent, child) = (&remote.parent, &remote.child);
+    let id = id_of(child);
+    remote.machines.3.store(true, Ordering::Release);
+    let started = Instant::now();
+    let result = delegate(parent, "stop", stop(&id));
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(
+        result.text,
+        format!("subagent {id}: interrupted at once; status interrupted")
+    );
+    // the stop did not wait for a report that was never asked for.
+    assert!(started.elapsed() < STOP_GRACE / 2);
+    assert_eq!(request(child), None);
+    wait(|| turn_ends(child) == ["interrupted"]);
+    wait(|| status_of(parent, &id) == "interrupted");
+    assert_eq!(remote.worker().requests().len(), 1);
+    remote.close();
+}

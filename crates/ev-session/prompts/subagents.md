@@ -7,7 +7,9 @@ The tool schedules a task in a child session and returns a handle promptly.
 Children outlive this turn. Omit task to wait: session names one child, sessions
 several, and neither means every owned child whose result is undelivered. A wait
 returns when any awaited child finishes and names it; waiting yields to
-steering. Use action=stop with session to stop an owned child. Results arrive as
+steering. Use action=stop with session to stop an owned child: it is asked to
+end its turn with a report, and interrupted if none comes within 30 seconds;
+add now=true to interrupt at once. Results arrive as
 attributed child messages, not human instructions. Several subagent calls in one
 response run in parallel. The whole task tree shares a default limit of 50 active
 subagents, not a ceiling. Any model may set a positive integer
