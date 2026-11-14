@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,37 +17,54 @@ const FOLLOWERS: u64 = 100;
 /// Reconnects each follower tries: enough for its wait to reach the most
 /// it grows to.
 const ATTEMPTS: usize = 6;
+/// How long a server waits to hear that a follower connected. A follower
+/// that failed first then fails the test, where it would hang it.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(30);
 
-/// Accepts every follower's stream, then restarts: it stops listening
-/// and cuts all of them once `cut` says each is connected, and refuses
-/// whoever comes back.
-fn restarting_server(listener: TcpListener, cut: &mpsc::Receiver<()>) {
-    let mut streams: Vec<TcpStream> = Vec::new();
-    for _ in 0..FOLLOWERS {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut head = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        while line != "\r\n" {
-            line.clear();
-            head.read_line(&mut line).unwrap();
-        }
-        stream
-            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
-            .unwrap();
-        streams.push(stream);
+/// Accepts a follower and opens its event stream, which stays open
+/// until the returned connection drops.
+fn open_stream(listener: &TcpListener) -> TcpStream {
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut head = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    while line != "\r\n" {
+        line.clear();
+        assert_ne!(head.read_line(&mut line).unwrap(), 0, "a cut request");
     }
-    for _ in 0..FOLLOWERS {
-        cut.recv().unwrap();
-    }
-    // a follower that came back before the listener closed would wait in
-    // its queue.
-    drop(listener);
-    drop(streams);
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .unwrap();
+    stream
 }
 
-/// What one follower waits before each reconnect, from when its stream
-/// is cut. Nothing sleeps: the waits move a clock of the follower's own.
-fn waits(endpoint: Endpoint, seed: u64, connected: &mpsc::Sender<()>) -> Vec<Duration> {
+/// Accepts a follower and cuts it before any answer.
+fn refuse(listener: &TcpListener) {
+    drop(listener.accept().unwrap());
+}
+
+/// Opens every follower's stream, then restarts: it cuts all of them
+/// once each says it is connected, and cuts whoever comes back, until
+/// `done`. It keeps its port meanwhile, which another test could
+/// otherwise be given while the followers still return to it.
+fn restarting_server(listener: &TcpListener, connected: &mpsc::Receiver<()>, done: &AtomicBool) {
+    let streams: Vec<TcpStream> = (0..FOLLOWERS).map(|_| open_stream(listener)).collect();
+    for _ in 0..FOLLOWERS {
+        connected.recv_timeout(CONNECTS_WITHIN).unwrap();
+    }
+    drop(streams);
+    while !done.load(Ordering::Acquire) {
+        refuse(listener);
+    }
+}
+
+/// What one follower waits before each of `attempts` reconnects. Nothing
+/// sleeps: the waits only move a clock of the follower's own.
+fn waits(
+    endpoint: Endpoint,
+    seed: u64,
+    attempts: usize,
+    connected: &mpsc::Sender<()>,
+) -> Vec<Duration> {
     let client = Client::new(endpoint, "follower");
     let waits = RefCell::new(Vec::new());
     let mut lost = 0;
@@ -56,15 +74,11 @@ fn waits(endpoint: Endpoint, seed: u64, connected: &mpsc::Sender<()>) -> Vec<Dur
             0,
             |signal| {
                 match signal {
-                    Signal::Connected => {
-                        // the first connection waits for nothing.
-                        assert!(waits.borrow().is_empty());
-                        connected.send(()).unwrap();
-                    }
+                    Signal::Connected => connected.send(()).unwrap(),
                     Signal::Lost(_) => lost += 1,
                     _ => {}
                 }
-                if lost > ATTEMPTS {
+                if lost > attempts {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
@@ -98,22 +112,29 @@ fn most_within(instants: &[Duration], width: Duration) -> usize {
 #[test]
 fn followers_of_a_restarted_server_reconnect_apart() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
-    let (connected, cut) = mpsc::channel();
-    let followers: Vec<Vec<Duration>> = std::thread::scope(move |scope| {
-        scope.spawn(move || restarting_server(listener, &cut));
+    let address = listener.local_addr().unwrap();
+    let endpoint = Endpoint::Tcp(address.to_string());
+    let (connected, connects) = mpsc::channel();
+    let done = AtomicBool::new(false);
+    let followers: Vec<Vec<Duration>> = std::thread::scope(|scope| {
+        // the server owns the listener, so one that fails stops listening
+        // and its followers end at once.
+        let (server, done) = (listener, &done);
+        scope.spawn(move || restarting_server(&server, &connects, done));
         let followers: Vec<_> = (0..FOLLOWERS)
             .map(|seed| {
                 let (endpoint, connected) = (endpoint.clone(), connected.clone());
-                scope.spawn(move || waits(endpoint, seed, &connected))
+                scope.spawn(move || waits(endpoint, seed, ATTEMPTS, &connected))
             })
             .collect();
-        // a follower that fails ends the server's wait for it.
-        drop(connected);
-        followers
+        let followers: Vec<_> = followers
             .into_iter()
-            .map(|follower| follower.join().unwrap())
-            .collect()
+            .map(std::thread::ScopedJoinHandle::join)
+            .collect();
+        // the server leaves its accept for one more connection.
+        done.store(true, Ordering::Release);
+        drop(TcpStream::connect(address));
+        followers.into_iter().map(Result::unwrap).collect()
     });
 
     // when each follower's clock reads at its last attempt.
@@ -148,8 +169,38 @@ fn followers_of_a_restarted_server_reconnect_apart() {
     }
 }
 
+/// The first connection waits for nothing, the waits grow while the
+/// attempts fail, and a stream that opens starts them again.
 #[test]
-fn the_waits_start_again_once_a_connection_comes_up() {
+fn the_waits_grow_until_a_stream_opens() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+    let (connected, connects) = mpsc::channel();
+    let waits = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for refusals in [2, 1] {
+                let stream = open_stream(&listener);
+                connects.recv_timeout(CONNECTS_WITHIN).unwrap();
+                drop(stream);
+                for _ in 0..refusals {
+                    refuse(&listener);
+                }
+            }
+        });
+        scope
+            .spawn(move || waits(endpoint, 1, 4, &connected))
+            .join()
+            .unwrap()
+    });
+    let floors = [1, 2, 4, 1].map(|times| times * FIRST_DELAY);
+    assert_eq!(waits.len(), floors.len(), "{waits:?}");
+    for (wait, floor) in waits.iter().zip(floors) {
+        assert!((floor..2 * floor).contains(wait), "{waits:?}");
+    }
+}
+
+#[test]
+fn the_waits_stop_growing_at_half_the_longest() {
     let mut backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1));
     for _ in 0..8 {
         backoff.wait();
