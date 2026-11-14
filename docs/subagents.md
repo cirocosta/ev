@@ -176,6 +176,13 @@ with the parent's turn. Once the server loads the parent again, it still
 interrupts the child when 30 seconds have passed since the request,
 unless the child's task ended first.
 
+An interrupt that does not reach the child, as for a machine out of
+reach, is tried again after 250 ms, then after twice as long each time,
+up to 5 seconds, until it lands, the child's task ends, or the parent
+unloads. The stop call that saw it fail ends with its error and `the
+server tries the interrupt again`. A stop with `now: true` records
+nothing, and is not tried again.
+
 `now: true` skips the request and interrupts at once. Use it for a child
 that must not run another step. Interrupting the parent's turn during
 the wait ends the wait and interrupts the child too. The request is

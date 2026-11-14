@@ -30,6 +30,13 @@ const WAIT_CAP: Duration = Duration::from_secs(60);
 /// in a long command, or one that ignores the request, is not worth
 /// holding the parent's turn for longer.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(30);
+/// The first wait before a stop's failed interrupt is tried again; each
+/// later one doubles, up to `STOP_RETRY`.
+const STOP_FIRST_RETRY: Duration = Duration::from_millis(250);
+/// The longest wait between tries of a stop's interrupt, as for a machine
+/// out of reach: a few times the second between observations of a remote
+/// child, so that a child reached again is stopped within seconds.
+const STOP_RETRY: Duration = Duration::from_secs(5);
 /// The most of a child's report that its parent stores; a longer one
 /// loses its middle.
 pub(crate) const REPORT_CAP: usize = 64 << 10;
@@ -216,7 +223,7 @@ impl Session {
     /// that: until `STOP_GRACE` passes on `clock`, or `cancel` is set.
     /// Then, as with no turn to ask, the child is interrupted.
     pub(crate) fn stop_child(
-        &self,
+        self: &Arc<Self>,
         child: &str,
         now: bool,
         cancel: &AtomicBool,
@@ -253,9 +260,19 @@ impl Session {
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
-        let interrupted = |how: &str| {
-            self.interrupt_child(&machine, child, lasting)?;
-            Ok(delegation_result(child, "interrupted", how))
+        // a stop it recorded is not given up when the interrupt fails, as
+        // for a machine out of reach: it is tried again, as after a restart.
+        let asked_for = !now && !finished && recorded;
+        let interrupted = |how: &str| match self.interrupt_child(&machine, child, lasting) {
+            Ok(()) => Ok(delegation_result(child, "interrupted", how)),
+            Err(error) if asked_for => {
+                self.enforce_stop(child.to_owned(), retry_at(STOP_FIRST_RETRY));
+                Err(SessionError::new(
+                    error.code,
+                    format!("{}; the server tries the interrupt again", error.message),
+                ))
+            }
+            Err(error) => Err(error),
         };
         if now || !recorded {
             return interrupted("interrupted at once");
@@ -417,60 +434,83 @@ impl Session {
     /// its request, as the stop that asked it did until a restart ended
     /// its wait.
     fn resume_stops(self: &Arc<Self>) {
+        let grace = chrono::TimeDelta::from_std(STOP_GRACE).unwrap_or_default();
         let stops: Vec<_> = {
             let owner = lock(&self.inner);
             let delegations = owner.state.view.delegations.iter();
             let unfinished = delegations.filter(|d| !d.terminal());
             unfinished
-                .filter_map(|d| Some((d.child.clone(), d.stop_requested?)))
+                .filter_map(|d| Some((d.child.clone(), d.stop_requested? + grace)))
                 .collect()
         };
-        for (child, requested) in stops {
-            let weak = Arc::downgrade(self);
-            let started = thread::Builder::new()
-                .name("ev-stop".into())
-                .spawn(move || {
-                    if let Some(session) = weak.upgrade() {
-                        session.finish_stop(&child, requested);
+        for (child, due) in stops {
+            self.enforce_stop(child, due);
+        }
+    }
+    /// Interrupt `child` from `due` on, on a thread of its own: a stop is
+    /// rare, and its wait is short unless the child's machine is out of
+    /// reach.
+    fn enforce_stop(self: &Arc<Self>, child: String, due: ev_protocol::Time) {
+        let weak = Arc::downgrade(self);
+        let started = thread::Builder::new()
+            .name("ev-stop".into())
+            .spawn(move || {
+                if let Some(session) = weak.upgrade() {
+                    session.finish_stop(&child, due);
+                }
+            });
+        if let Err(error) = started {
+            eprintln!("ev subagents: cannot stop child: {error}");
+        }
+    }
+    /// Interrupt `child` once `due` has passed, and again after each
+    /// failure, waiting `STOP_FIRST_RETRY` and then twice as long each
+    /// time, up to `STOP_RETRY`, until an interrupt lands, its task ends,
+    /// or this session unloads.
+    fn finish_stop(&self, child: &str, due: ev_protocol::Time) {
+        let mut due = due;
+        let mut delay = STOP_FIRST_RETRY;
+        let mut failures = 0_u32;
+        while let Some(machine) = self.stop_due(child, due) {
+            match self.interrupt_child(&machine, child, self.observer_cancel.flag()) {
+                Ok(()) => return,
+                Err(error) => {
+                    // once, rather than at every try for a machine gone long.
+                    if failures == 0 {
+                        eprintln!("ev subagents: cannot stop child {child} yet: {error}");
                     }
-                });
-            if let Err(error) = started {
-                eprintln!("ev subagents: cannot resume a stop: {error}");
+                    failures = failures.saturating_add(1);
+                    due = retry_at(delay);
+                    delay = (delay * 2).min(STOP_RETRY);
+                }
             }
         }
     }
-    /// Interrupt `child`, asked to stop at `requested`, once `STOP_GRACE`
-    /// from then has passed, unless its task ends first or this session
-    /// unloads. Each record wakes the wait, and it reads the state again.
-    fn finish_stop(&self, child: &str, requested: ev_protocol::Time) {
-        let deadline = requested + chrono::TimeDelta::from_std(STOP_GRACE).unwrap_or_default();
+    /// Wait until `due` to interrupt `child`: the machine it runs on then,
+    /// or `None` once its task ended or this session unloads. Each record
+    /// wakes the wait, and it reads the state again.
+    fn stop_due(&self, child: &str, due: ev_protocol::Time) -> Option<String> {
         let mut owner = lock(&self.inner);
-        let machine = loop {
-            if owner.ending() {
-                return;
+        loop {
+            if owner.ending() || self.observer_cancel.is_set() {
+                return None;
             }
             let delegations = &owner.state.view.delegations;
-            let Some(delegation) = delegations.iter().find(|d| d.child == child) else {
-                return;
-            };
+            let delegation = delegations.iter().find(|d| d.child == child)?;
             if delegation.terminal() {
-                return;
+                return None;
             }
             // a deadline already past is no error: it leaves no time.
-            let left = deadline.signed_duration_since(chrono::Utc::now());
+            let left = due.signed_duration_since(chrono::Utc::now());
             let left = left.to_std().unwrap_or_default();
             if left.is_zero() {
-                break delegation.machine.clone();
+                return Some(delegation.machine.clone());
             }
             owner = self
                 .changed
                 .wait_timeout(owner, left.min(crate::RECHECK))
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
-        };
-        drop(owner);
-        if let Err(error) = self.interrupt_child(&machine, child, self.observer_cancel.flag()) {
-            eprintln!("ev subagents: cannot stop child {child} after a restart: {error}");
         }
     }
     fn follow_delegation(self: &Arc<Self>, intent: Value) {
@@ -590,6 +630,10 @@ fn wait_result<'a>(
 }
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
+}
+/// The wall time `delay` from now, at which a stop's interrupt is tried.
+fn retry_at(delay: Duration) -> ev_protocol::Time {
+    chrono::Utc::now().fixed_offset() + chrono::TimeDelta::from_std(delay).unwrap_or_default()
 }
 /// The id of the stop request of `child`'s `turn`: one for a turn, so a
 /// stop sent again is the same input.
