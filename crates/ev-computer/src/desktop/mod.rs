@@ -266,8 +266,15 @@ impl Computer {
         let mut evicted = Vec::new();
         let mut bytes = 1024;
         let mut truncated = false;
+        let pid = request.fields.get("pid").and_then(Value::as_u64);
         for node in nodes.into_iter().take(256) {
-            if !matches_text(&node.app, request.string("app"), request.string("match"))
+            if pid.is_some_and(|pid| node.pid.map(u64::from) != Some(pid))
+                || !value_matches(
+                    node.app_path.as_deref(),
+                    request.string("app_path"),
+                    request.string("match"),
+                )
+                || !matches_text(&node.app, request.string("app"), request.string("match"))
                 || !matches_label(
                     &node.title,
                     request.string("title"),

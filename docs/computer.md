@@ -65,8 +65,11 @@ flowchart LR
 
 `windows` lists the on-screen windows and gives each one a handle, a
 string such as `w3f9c...`. `wait_window` does the same but polls until a
-window matches an `app` or `title` filter. A handle stays valid for the
-session until the window goes away or the handle is evicted.
+window matches its `app`, `title`, `pid`, or `app_path` filters. Each row
+names the window's process (`pid`) and its app bundle or executable
+(`app_path`), so two instances of one application can be told apart. A
+handle stays valid for the session until the window goes away or the
+handle is evicted.
 
 `snapshot` walks one window's control tree and returns a row per control:
 its role, name, value, states, the actions it supports, and a ref. `find`
@@ -177,7 +180,7 @@ Physical actions, `press`, `focus_window`, `focus_element`, and
 | --- | --- | --- | --- |
 | Check setup | `diagnostics` | | |
 | List windows | `windows` | | |
-| Wait for a window | `wait_window` | `app` or `title` | `match` |
+| Wait for a window | `wait_window` | `app`, `title`, `pid`, or `app_path` | `match` |
 | Read a control tree | `snapshot` | `window` | `root`, `mode`, `depth`, `child_offset`, `max_nodes`, `projection` |
 | Search controls | `find` | `window`; `role` or `name` | `root`, `match`, `state`, `depth`, `max_nodes`, `projection` |
 | Wait for a control | `wait` | `window`; `role` or `name` | same as `find` |
@@ -217,6 +220,8 @@ Notes on fields:
   `Cmd+Shift+S`. The reference lists the key names.
 - `windows` takes no filters. The `app` filter of `wait_window` matches
   the displayed application name, not the identifier `launch` takes.
+  `pid` and `app_path` match the row fields of the same names; a window
+  whose row omits a field never matches a filter on it.
 - `physical_type` accepts Unicode on macOS. On X11 it accepts printable
   ASCII, Tab, and newline that the keyboard map contains.
 

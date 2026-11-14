@@ -1035,6 +1035,81 @@ fn window_rows_carry_the_owning_process() {
     assert_eq!(again["data"]["windows"][1]["window"], rows[1]["window"]);
 }
 #[test]
+fn wait_window_accepts_process_filters_alone() {
+    for value in [
+        json!({"action":"wait_window","pid":42}),
+        json!({"action":"wait_window","app_path":"/src/ev/target/debug/ev-view"}),
+        json!({"action":"wait_window","pid":42,"app_path":"/a","title":"ev","app":"ev-view","match":"contains"}),
+        json!({"action":"wait_window","pid":2_147_483_647_u64}),
+        json!({"action":"wait_window","app_path":"/".repeat(1024)}),
+    ] {
+        assert!(Request::parse(&value).is_ok(), "{value}");
+    }
+    for value in [
+        json!({"action":"wait_window"}),
+        json!({"action":"wait_window","pid":0}),
+        json!({"action":"wait_window","pid":-1}),
+        json!({"action":"wait_window","pid":2_147_483_648_u64}),
+        json!({"action":"wait_window","pid":"42"}),
+        json!({"action":"wait_window","pid":4.5}),
+        json!({"action":"wait_window","app_path":""}),
+        json!({"action":"wait_window","app_path":"/".repeat(1025)}),
+        // windows still lists everything and takes no filters.
+        json!({"action":"windows","pid":42}),
+        json!({"action":"windows","app_path":"/a"}),
+    ] {
+        assert!(Request::parse(&value).is_err(), "{value}");
+    }
+}
+#[test]
+fn wait_window_selects_one_instance_by_process() {
+    let (mut computer, world) = setup();
+    two_viewers(&world);
+    let pids = |result: &Value| -> Vec<Value> {
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["pid"].clone())
+            .collect()
+    };
+    let by_pid = run(&mut computer, json!({"action":"wait_window","pid":42}));
+    assert_eq!(pids(&by_pid), [json!(42)]);
+    let by_path = run(
+        &mut computer,
+        json!({"action":"wait_window","app_path":"/src/ev/target/debug/ev-view"}),
+    );
+    assert_eq!(pids(&by_path), [json!(42)]);
+    // match applies to the path as it does to app and title.
+    let contains = run(
+        &mut computer,
+        json!({"action":"wait_window","app_path":"EV-VIEW.APP","match":"contains"}),
+    );
+    assert_eq!(pids(&contains), [json!(41)]);
+    let with_title = run(
+        &mut computer,
+        json!({"action":"wait_window","title":"ev","pid":41,"app_path":"/Applications/ev-view.app"}),
+    );
+    assert_eq!(pids(&with_title), [json!(41)]);
+    // the same handle comes back whichever filter selected the window.
+    let listed = run(&mut computer, json!({"action":"windows"}));
+    assert_eq!(
+        listed["data"]["windows"][1]["window"],
+        by_pid["data"]["windows"][0]["window"]
+    );
+    // a row without the field never satisfies a stated filter, and
+    // conflicting filters time out instead of matching either instance.
+    for filters in [
+        json!({"action":"wait_window","pid":43,"timeout_ms":1}),
+        json!({"action":"wait_window","pid":41,"app_path":"/src/ev/target/debug/ev-view","timeout_ms":1}),
+        json!({"action":"wait_window","title":"other","pid":42,"timeout_ms":1}),
+    ] {
+        let missed = run(&mut computer, filters.clone());
+        assert_eq!(missed["error"]["code"], "TIMEOUT", "{filters}: {missed}");
+    }
+}
+#[test]
 fn truncated_labels_cannot_satisfy_exact_matches() {
     let label = format!("{}...", "a".repeat(509));
     assert!(!matches_label(&label, &label, "exact", true));
