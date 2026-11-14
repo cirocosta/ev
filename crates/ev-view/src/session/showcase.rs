@@ -55,7 +55,14 @@ impl SessionView {
         let anchor = self.rows.get(top.item_ix).map(|(row, _)| *row);
         self.terminal_surfaces.showcase_expand(expanded, cx);
         self.folds.calls.clear();
+        // the details show in open groups, whatever compact mode says.
+        let open = if self.folds.compact {
+            self.activity_keys()
+        } else {
+            Vec::new()
+        };
         self.folds.activities.clear();
+        self.folds.activities.extend(open);
         for (entry, value) in self.transcript.entries.iter().enumerate() {
             let Entry::Turn(turn) = value else {
                 continue;

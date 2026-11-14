@@ -168,3 +168,16 @@ fn restored_folds_follow_the_mode_they_were_saved_under(cx: &mut TestAppContext)
         assert!(view.folds.activity_collapsed(Key::top(1, 1)));
     });
 }
+
+#[ev_gui::test]
+fn showcase_expansion_opens_groups_under_compact(cx: &mut TestAppContext) {
+    let view = turns(2, cx);
+    view.update(cx, SessionView::toggle_compact);
+    view.update(cx, |view, cx| {
+        view.showcase_expand(true, cx);
+        assert!(view.folds.compact, "expanding is no release");
+        let keys = view.activity_keys();
+        assert!(keys.iter().all(|key| !view.folds.activity_collapsed(*key)));
+        assert!(nested(view) > 0);
+    });
+}
