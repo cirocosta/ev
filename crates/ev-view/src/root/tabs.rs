@@ -760,6 +760,15 @@ impl Root {
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };
+        let changes = Surface::Changes { owner: key.clone() };
+        let closes_selection = self.workbench.focused_session() == Some(key)
+            || self.workbench.focused.as_ref() == Some(&changes);
+        // a session's Changes tab closes with it, before it can be picked
+        // as the neighbour that takes the focus.
+        if let Some(view) = self.retained.get(key) {
+            view.update(cx, crate::session::SessionView::close_changes);
+        }
+        self.workbench.remove(&changes);
         let surface = Surface::from(key);
         let neighbour = self.workbench.columns.iter().find_map(|column| {
             let position = column.tabs.iter().position(|tab| *tab == surface)?;
@@ -769,14 +778,6 @@ impl Root {
                 .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
                 .cloned()
         });
-        let changes = Surface::Changes { owner: key.clone() };
-        let closes_selection = self.workbench.focused_session() == Some(key)
-            || self.workbench.focused.as_ref() == Some(&changes);
-        // a session's Changes tab closes with it.
-        if let Some(view) = self.retained.get(key) {
-            view.update(cx, crate::session::SessionView::close_changes);
-        }
-        self.workbench.remove(&changes);
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
