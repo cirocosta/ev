@@ -57,12 +57,12 @@ pub fn main(cases: &[Case], baseline_path: &Path, args: &[String]) -> u8 {
         }
     };
 
-    let gate = load::wait_for_calm();
+    let high_load = load::high_load();
+    let gate = load::wait_for_calm(high_load);
     if gate.high {
         eprintln!(
-            "warning: load {:.2} is above {}: timing failures are warnings",
-            gate.load.unwrap_or(0.0),
-            load::HIGH_LOAD
+            "warning: load {:.2} is above {high_load}: timing failures are warnings",
+            gate.load.unwrap_or(0.0)
         );
         if opts.write_baseline && !opts.force {
             eprintln!("refusing to write a baseline under high load; use --force");
