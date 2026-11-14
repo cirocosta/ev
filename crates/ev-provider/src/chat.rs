@@ -528,9 +528,17 @@ impl<'a> Stream<'a> {
         let output = count(usage, "completion_tokens")?.unwrap_or_default();
         // OpenRouter reports cache use in the details; LiteLLM also
         // passes Anthropic's own counts.
-        let (cached, read) = cache_count(usage, "cached_tokens", "cache_read_input_tokens")?;
-        let (written, write) =
+        let (mut cached, read) = cache_count(usage, "cached_tokens", "cache_read_input_tokens")?;
+        let (mut written, write) =
             cache_count(usage, "cache_write_tokens", "cache_creation_input_tokens")?;
+        // a later usage of the same answer may leave out a count an earlier
+        // one held; that count still stands. a stream is one attempt's.
+        if !read && self.reported.read {
+            cached = self.usage.cached_input_tokens;
+        }
+        if !write && self.reported.write {
+            written = self.usage.cache_write_tokens;
+        }
         let reasoning =
             count(&usage["completion_tokens_details"], "reasoning_tokens")?.unwrap_or_default();
         let cost = usage["cost"].as_f64().unwrap_or_default();
@@ -547,7 +555,10 @@ impl<'a> Stream<'a> {
             reasoning_tokens: reasoning,
             cost_usd: cost,
         };
-        self.reported = CacheReported { read, write };
+        self.reported = CacheReported {
+            read: read || self.reported.read,
+            write: write || self.reported.write,
+        };
         Ok(())
     }
     fn record_call(&mut self, delta: &Value) -> Result<(), Error> {
@@ -859,6 +870,39 @@ mod tests {
         ] {
             assert_eq!(read(usage.clone()), (counts, reported), "{usage}");
         }
+        // a later usage of the same answer without a count keeps the one
+        // before; one with a count replaces it.
+        let mut progress = |_| {};
+        let mut state = Stream::new("fixture", "m", &mut progress, Instant::now());
+        for usage in [
+            json!({"prompt_tokens":7,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":0}}),
+            json!({"prompt_tokens":7,"completion_tokens":5}),
+        ] {
+            state.record_usage(&usage).unwrap();
+        }
+        assert_eq!(
+            (
+                state.usage.cached_input_tokens,
+                state.usage.cache_write_tokens
+            ),
+            (3, 0)
+        );
+        assert_eq!(
+            (state.usage.input_tokens, state.usage.output_tokens),
+            (7, 5)
+        );
+        assert_eq!((state.reported.read, state.reported.write), (true, true));
+        state
+            .record_usage(&json!({"prompt_tokens":7,"cache_read_input_tokens":0}))
+            .unwrap();
+        assert_eq!(
+            (
+                state.usage.cached_input_tokens,
+                state.usage.cache_write_tokens
+            ),
+            (0, 0)
+        );
+        assert_eq!((state.reported.read, state.reported.write), (true, true));
         // a stream without a usage reported nothing.
         let mut progress = |_| {};
         let state = Stream::new("fixture", "m", &mut progress, Instant::now());
