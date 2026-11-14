@@ -97,7 +97,12 @@ impl std::error::Error for MetalError {}
 /// Where a frame goes.
 #[derive(Copy, Clone)]
 pub enum Target<'a> {
-    /// A layer's drawable.
+    /// A layer: `render_to` encodes everything it can first, asks the layer
+    /// for its next drawable as late as it can (just before the render pass
+    /// begins), then presents. When the layer has no drawable the frame is
+    /// skipped and `RenderStats::skipped` is set.
+    Layer(&'a CAMetalLayer),
+    /// A drawable the caller already holds.
     Drawable(&'a ProtocolObject<dyn CAMetalDrawable>),
     /// A `BGRA8Unorm` texture with render-target usage; nothing is presented.
     Texture(&'a ProtocolObject<dyn MTLTexture>),
@@ -120,6 +125,8 @@ pub enum Present {
 struct Completion {
     serial: AtomicU64,
     gpu_nanos: AtomicU64,
+    /// The last presented time, as `f64` seconds bits; zero until one.
+    presented: AtomicU64,
 }
 
 pub struct MetalRenderer {
@@ -139,6 +146,7 @@ pub struct MetalRenderer {
     lists: IndexLists,
     completion: Arc<Completion>,
     serial: u64,
+    track_presented: bool,
     error: Option<MetalError>,
 }
 
@@ -242,6 +250,7 @@ impl MetalRenderer {
             lists: IndexLists::default(),
             completion: Arc::new(Completion::default()),
             serial: 0,
+            track_presented: false,
             error: None,
             device,
         })
@@ -254,6 +263,8 @@ impl MetalRenderer {
 
     /// Sets the device and pixel format the renderer draws with. The layer
     /// is framebuffer-only: drawables are render targets, never sampled.
+    /// Everything else, such as `displaySyncEnabled`,
+    /// `presentsWithTransaction` and the drawable size, belongs to the host.
     pub fn configure_layer(&self, layer: &CAMetalLayer) {
         layer.setDevice(Some(&self.device));
         layer.setPixelFormat(PIXEL_FORMAT);
@@ -270,6 +281,28 @@ impl MetalRenderer {
     /// count frames submitted, from 1, as `Arena::begin_frame` does.
     pub fn completed_serial(&self) -> u64 {
         self.completion.serial.load(Ordering::Acquire)
+    }
+
+    /// Starts or stops recording when drawables reach the screen (an
+    /// `addPresentedHandler` per presented frame), for
+    /// [`MetalRenderer::last_presented_time`]. Off by default.
+    pub fn track_presentation(&mut self, on: bool) {
+        self.track_presented = on;
+    }
+
+    /// When the most recent presented frame reached the screen, in seconds
+    /// on the clock of `CACurrentMediaTime`, once tracking is on and a
+    /// frame has been presented. It lags the present by the display's
+    /// latency: it is for latency measurements, not for pacing.
+    pub fn last_presented_time(&self) -> Option<Duration> {
+        let seconds = f64::from_bits(self.completion.presented.load(Ordering::Acquire));
+        (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
+    }
+
+    /// The serial of the most recent frame `render_to` began (zero before
+    /// the first). Once `completed_serial` reaches it, that frame is done.
+    pub fn submitted_serial(&self) -> u64 {
+        self.serial
     }
 
     /// The failure that made the last `render_to` skip its frame, if any.
@@ -332,17 +365,37 @@ impl MetalRenderer {
         let buffer = self
             .ring
             .take(&self.device, layout.total, completed, serial)?;
-        let texture = match target {
-            Target::Drawable(drawable) => drawable.texture(),
-            Target::Texture(texture) => Retained::from(texture),
+        buffer.write(PALETTE_OFFSET, &palette.colors);
+        buffer.write(SLOTS_OFFSET, frame.slots());
+        fill_transients(buffer, &layout, frame);
+
+        // as late as possible: the drawable is held only from here on
+        let acquired = match target {
+            Target::Layer(layer) => match layer.nextDrawable() {
+                Some(drawable) => Some(drawable),
+                None => {
+                    return Ok(RenderStats {
+                        skipped: true,
+                        ..RenderStats::default()
+                    });
+                }
+            },
+            _ => None,
+        };
+        let drawable = match target {
+            Target::Drawable(drawable) => Some(*drawable),
+            Target::Layer(_) => acquired.as_deref(),
+            Target::Texture(_) => None,
+        };
+        let texture = match (drawable, target) {
+            (Some(drawable), _) => drawable.texture(),
+            (None, Target::Texture(texture)) => Retained::from(*texture),
+            (None, _) => return Err(MetalError::new("a target without a texture")),
         };
         let scale = frame.scale().0;
         #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
         let viewport = [texture.width() as f32, texture.height() as f32, scale, 0.0];
-        buffer.write(PALETTE_OFFSET, &palette.colors);
         buffer.write(UNIFORMS_OFFSET, &viewport);
-        buffer.write(SLOTS_OFFSET, frame.slots());
-        fill_transients(buffer, &layout, frame);
         let frame_buffer = buffer.buffer.clone();
 
         self.attachment.setTexture(Some(&texture));
@@ -388,7 +441,7 @@ impl MetalRenderer {
         encoder.endEncoding();
         let draw_calls = draws.calls;
 
-        self.finish(&command_buffer, target, present);
+        self.finish(&command_buffer, drawable, present);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ok(RenderStats {
             draw_calls,
@@ -397,6 +450,7 @@ impl MetalRenderer {
             slot_bytes: count(size_of_val(frame.slots())),
             atlas_bytes: count(self.updates.bytes.len()),
             index_list_reused: reused,
+            skipped: false,
         })
     }
 
@@ -425,7 +479,7 @@ impl MetalRenderer {
     fn finish(
         &self,
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
-        target: &Target<'_>,
+        drawable: Option<&ProtocolObject<dyn CAMetalDrawable>>,
         present: Present,
     ) {
         let completion = Arc::clone(&self.completion);
@@ -446,17 +500,31 @@ impl MetalRenderer {
         // SAFETY: the block lives until Metal copies it; the handler only
         // touches the `Arc` it owns.
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&handler)) };
-        match (target, present) {
-            (Target::Drawable(drawable), Present::Now) => {
-                command_buffer.presentDrawable(ProtocolObject::from_ref(*drawable));
+        if let (true, Some(drawable)) = (self.track_presented, drawable) {
+            let completion = Arc::clone(&self.completion);
+            let presented =
+                RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                    // SAFETY: Metal passes the presented drawable, alive for
+                    // the duration of the handler.
+                    let seconds = unsafe { drawable.as_ref() }.presentedTime();
+                    completion
+                        .presented
+                        .store(seconds.to_bits(), Ordering::Release);
+                });
+            // SAFETY: Metal copies the block; it only touches its own `Arc`.
+            unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };
+        }
+        match (drawable, present) {
+            (Some(drawable), Present::Now) => {
+                command_buffer.presentDrawable(ProtocolObject::from_ref(drawable));
                 command_buffer.commit();
             }
-            (Target::Drawable(drawable), Present::InTransaction) => {
+            (Some(drawable), Present::InTransaction) => {
                 command_buffer.commit();
                 command_buffer.waitUntilScheduled();
                 drawable.present();
             }
-            (Target::Texture(_), _) => command_buffer.commit(),
+            (None, _) => command_buffer.commit(),
         }
     }
 }

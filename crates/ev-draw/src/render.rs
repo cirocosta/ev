@@ -37,6 +37,8 @@ pub struct RenderStats {
     /// Atlas pixels uploaded this frame.
     pub atlas_bytes: u32,
     pub index_list_reused: bool,
+    /// Nothing was drawn: the target could not supply a drawable.
+    pub skipped: bool,
 }
 
 /// A backend that draws a [`Frame`].
@@ -223,6 +225,7 @@ impl Renderer for NullRenderer {
             slot_bytes: count(self.slots.len() * size_of::<Slot>()),
             atlas_bytes: count(self.updates.bytes.len()),
             index_list_reused: reused,
+            skipped: false,
         }
     }
 }
