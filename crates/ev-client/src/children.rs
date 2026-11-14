@@ -33,6 +33,23 @@ impl Client {
     ) -> Result<(), Error> {
         self.command_within(session, &crate::interrupt(turn), timeout)
     }
+    /// Withdraws an input the child has queued; one it already delivered
+    /// or discarded stays as it is.
+    pub fn child_discard(
+        &self,
+        session: &str,
+        input: &str,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        let discard = ev_protocol::command::Discard {
+            input: input.to_owned(),
+        };
+        self.command_within(
+            session,
+            &ev_protocol::command::Command::Discard(discard),
+            timeout,
+        )
+    }
     /// Returns complete durable frames even when a deadline interrupts replay.
     /// A caller must reach the live boundary before acting on transient state.
     pub fn child_event_batch(
