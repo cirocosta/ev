@@ -63,6 +63,11 @@ pub struct FrameTime {
     pub now: Time,
     /// When this frame will be on screen.
     pub target: Time,
+    /// When the frame's commands should be committed to make `target`. On
+    /// macOS this is much earlier than `target`: the display pipeline
+    /// takes several refreshes after the deadline. Equal to `target` when
+    /// the host has no better answer.
+    pub deadline: Time,
     /// The refresh interval in nanoseconds.
     pub interval: u64,
     drawable: Option<Rc<dyn Any>>,
@@ -74,9 +79,17 @@ impl FrameTime {
         Self {
             now,
             target,
+            deadline: target,
             interval,
             drawable: None,
         }
+    }
+
+    /// Sets the commit deadline when it differs from `target`.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Time) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Attaches the platform's drawable, opaque to portable code.
@@ -97,6 +110,7 @@ impl fmt::Debug for FrameTime {
         f.debug_struct("FrameTime")
             .field("now", &self.now)
             .field("target", &self.target)
+            .field("deadline", &self.deadline)
             .field("interval", &self.interval)
             .field("drawable", &self.drawable.is_some())
             .finish()

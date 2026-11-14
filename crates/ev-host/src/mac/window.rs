@@ -1,0 +1,358 @@
+//! One macOS window: the `NSWindow`, its view, and the state that the
+//! view, the window delegate and the frame clock share.
+//!
+//! Contract: `WindowShared` is the only state `AppKit` callbacks read. It
+//! sits behind `Rc` with interior mutability so that a callback never
+//! needs the host, which the running handler may be borrowing.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowStyleMask, NSWindowTitleVisibility,
+};
+use objc2_foundation::{
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
+use objc2_metal::MTLPixelFormat;
+use objc2_quartz_core::CAMetalLayer;
+
+use super::app::{Queued, post};
+use super::cursor;
+use super::input::Marked;
+use super::link::Link;
+use super::view::EvView;
+use crate::{Cursor, Event, Modifiers, TextInput, Window, WindowId, WindowOptions};
+
+/// State shared by the window's callbacks. See the module contract.
+pub(super) struct WindowShared {
+    pub(super) id: WindowId,
+    pub(super) layer: Retained<CAMetalLayer>,
+    /// A frame was asked for and not yet delivered.
+    pub(super) requested: Cell<bool>,
+    link: RefCell<Option<Link>>,
+    /// The input method description, `None` when text input is off.
+    pub(super) input: RefCell<Option<TextInput>>,
+    /// Composition in progress.
+    pub(super) marked: RefCell<Option<Marked>>,
+    /// An input method callback ran during the current `keyDown`.
+    pub(super) touched: Cell<bool>,
+    /// Key codes (bit per code) whose down the input method took: their
+    /// up is not sent either, so a handler never sees an up without a down.
+    pub(super) consumed: Cell<u128>,
+    /// Modifiers at the last `flagsChanged`, to tell press from release.
+    pub(super) modifiers: Cell<Modifiers>,
+    pub(super) cursor: Cell<Cursor>,
+    pub(super) cursor_hidden: Cell<bool>,
+    /// The last visibility sent to the handler.
+    visible: Cell<bool>,
+    /// The size and scale last sent as `Resized`, to send changes only.
+    pub(super) reported: Cell<((f32, f32), f32)>,
+    /// A file drag over the view carries files.
+    pub(super) drag_has_files: Cell<bool>,
+}
+
+impl WindowShared {
+    fn new(id: WindowId, layer: Retained<CAMetalLayer>) -> Rc<Self> {
+        Rc::new(Self {
+            id,
+            layer,
+            requested: Cell::new(false),
+            link: RefCell::new(None),
+            input: RefCell::new(None),
+            marked: RefCell::new(None),
+            touched: Cell::new(false),
+            consumed: Cell::new(0),
+            modifiers: Cell::new(Modifiers::NONE),
+            cursor: Cell::new(Cursor::Arrow),
+            cursor_hidden: Cell::new(false),
+            visible: Cell::new(true),
+            reported: Cell::new(((0.0, 0.0), 0.0)),
+            drag_has_files: Cell::new(false),
+        })
+    }
+
+    /// Sends an event to the handler, now or after the running callback.
+    pub(super) fn post(&self, event: Event) {
+        post(Queued::Event(self.id, event));
+    }
+
+    /// Asks for one frame. With `report`, a missing layer device is an
+    /// error on stderr; without it (internal requests after a resize) the
+    /// call stays quiet.
+    pub(super) fn request_frame(self: &Rc<Self>, report: bool) {
+        if self.layer.device().is_none() {
+            if report {
+                eprintln!(
+                    "ev-host: request_frame on window {} before its CAMetalLayer has a device; \
+                     set one with `metal_layer(window).setDevice(..)` first, no frame will come",
+                    self.id.0
+                );
+            }
+            return;
+        }
+        if self.requested.replace(true) {
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let mut link = self.link.borrow_mut();
+        link.get_or_insert_with(|| Link::new(mtm, self))
+            .set_paused(false);
+    }
+
+    /// Reports a visibility change, if there is one.
+    fn set_visible(&self, visible: bool) {
+        if self.visible.replace(visible) != visible {
+            self.post(Event::Visibility(visible));
+        }
+    }
+
+    fn teardown(&self) {
+        self.requested.set(false);
+        if let Some(link) = self.link.borrow_mut().take() {
+            link.invalidate();
+        }
+        cursor::release(&self.cursor_hidden);
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and the class has
+    // no Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Weak<WindowShared>]
+    struct WindowDelegate;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for WindowDelegate {}
+
+    // SAFETY: the signatures match the NSWindowDelegate ones.
+    unsafe impl NSWindowDelegate for WindowDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _sender: &NSWindow) -> bool {
+            // the handler decides, through `Host::close_window`.
+            self.with(|shared| shared.post(Event::CloseRequested));
+            false
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn did_become_key(&self, _n: &NSNotification) {
+            self.with(|shared| shared.post(Event::Focus(true)));
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn did_resign_key(&self, _n: &NSNotification) {
+            self.with(|shared| {
+                cursor::release(&shared.cursor_hidden);
+                shared.post(Event::Focus(false));
+            });
+        }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn did_change_occlusion(&self, n: &NSNotification) {
+            self.visibility(n);
+        }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn did_miniaturize(&self, n: &NSNotification) {
+            self.visibility(n);
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn did_deminiaturize(&self, n: &NSNotification) {
+            self.visibility(n);
+        }
+    }
+);
+
+impl WindowDelegate {
+    fn new(mtm: MainThreadMarker, shared: Weak<WindowShared>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(shared);
+        // SAFETY: NSObject's `init` has this signature.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn with(&self, f: impl FnOnce(&WindowShared)) {
+        if let Some(shared) = self.ivars().upgrade() {
+            f(&shared);
+        }
+    }
+
+    fn visibility(&self, notification: &NSNotification) {
+        let object = notification.object();
+        let Some(window) = object.and_then(|o| o.downcast::<NSWindow>().ok()) else {
+            return;
+        };
+        self.with(|shared| shared.set_visible(window_visible(&window)));
+    }
+}
+
+/// Visible means at least partly on screen and not in the dock.
+fn window_visible(window: &NSWindow) -> bool {
+    window
+        .occlusionState()
+        .contains(NSWindowOcclusionState::Visible)
+        && !window.isMiniaturized()
+}
+
+/// A window on macOS. Reach it from a `&mut dyn Window` through
+/// [`metal_layer`] or `Window::as_any`.
+pub struct MacWindow {
+    shared: Rc<WindowShared>,
+    window: Retained<NSWindow>,
+    view: Retained<EvView>,
+    // the window holds its delegate weakly.
+    _delegate: Retained<WindowDelegate>,
+}
+
+impl MacWindow {
+    pub(super) fn open(mtm: MainThreadMarker, id: WindowId, options: &WindowOptions) -> Self {
+        let layer = CAMetalLayer::new();
+        layer.setFramebufferOnly(true);
+        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        layer.setOpaque(true);
+        // old contents stay put during a resize instead of stretching.
+        layer.setContentsGravity(&NSString::from_str("topLeft"));
+        let shared = WindowShared::new(id, layer);
+
+        let (width, height) = (f64::from(options.size.0), f64::from(options.size.1));
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
+        let view = EvView::new(mtm, Rc::clone(&shared), rect);
+
+        let mut style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable;
+        if options.resizable {
+            style |= NSWindowStyleMask::Resizable;
+        }
+        if options.transparent_titlebar {
+            style |= NSWindowStyleMask::FullSizeContentView;
+        }
+        // SAFETY: the rect and style are valid, and `setReleasedWhenClosed`
+        // below stops AppKit from releasing a window that Rust also owns.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: the window is owned by `Retained`; AppKit must not also
+        // free it when it closes.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str(&options.title));
+        let min = NSSize::new(f64::from(options.min_size.0), f64::from(options.min_size.1));
+        window.setContentMinSize(min);
+        if options.transparent_titlebar {
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+        window.setAcceptsMouseMovedEvents(true);
+        window.setContentView(Some(&view));
+        let delegate = WindowDelegate::new(mtm, Rc::downgrade(&shared));
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        window.center();
+        window.makeKeyAndOrderFront(None);
+        window.makeFirstResponder(Some(&view));
+        view.sync_layer();
+        Self {
+            shared,
+            window,
+            view,
+            _delegate: delegate,
+        }
+    }
+
+    /// Closes the window and stops its frame clock.
+    pub(super) fn close(&mut self) {
+        self.shared.teardown();
+        self.window.setDelegate(None);
+        self.window.close();
+    }
+
+    /// The window's Metal layer. The renderer sets its device before the
+    /// first frame request.
+    pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
+        self.shared.layer.clone()
+    }
+}
+
+/// The Metal layer of a window from the host, if it is a macOS window.
+pub fn metal_layer(window: &mut dyn Window) -> Option<Retained<CAMetalLayer>> {
+    window
+        .as_any()
+        .downcast_mut::<MacWindow>()
+        .map(|w| w.metal_layer())
+}
+
+impl Window for MacWindow {
+    fn size(&self) -> (f32, f32) {
+        let size = self.view.bounds().size;
+        // logical pixels are small; f32 holds them exactly enough.
+        #[allow(clippy::cast_possible_truncation)]
+        (size.width as f32, size.height as f32)
+    }
+
+    fn scale(&self) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let scale = self.window.backingScaleFactor() as f32;
+        scale
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.window.setTitle(&NSString::from_str(title));
+    }
+
+    fn request_frame(&mut self) {
+        self.shared.request_frame(true);
+    }
+
+    fn set_cursor(&mut self, cursor: Cursor) {
+        if self.shared.cursor.replace(cursor) == cursor {
+            return;
+        }
+        self.window.invalidateCursorRectsForView(&self.view);
+        cursor::apply(cursor, &self.shared.cursor_hidden);
+    }
+
+    fn set_text_input(&mut self, input: Option<TextInput>) {
+        super::input::update(&self.view, &self.shared, input);
+    }
+
+    fn is_focused(&self) -> bool {
+        self.window.isKeyWindow()
+    }
+
+    fn is_visible(&self) -> bool {
+        window_visible(&self.window)
+    }
+
+    fn minimize(&mut self) {
+        self.window.miniaturize(None);
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.window.toggleFullScreen(None);
+    }
+
+    fn start_drag(&mut self) {
+        let mtm = self.view.mtm();
+        if let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() {
+            self.window.performWindowDragWithEvent(&event);
+        }
+    }
+
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}

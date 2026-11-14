@@ -10,6 +10,8 @@
 
 mod event;
 mod keys;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod script;
 mod types;
 mod waker;
