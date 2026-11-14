@@ -162,7 +162,8 @@ impl Root {
             // the session view takes it while it holds the focus.
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleChanges, _, cx| {
-                    if root.settings.visible {
+                    // as the actions beside it: a page in front owns the keys.
+                    if !root.shows_conversation() {
                         return;
                     }
                     if let Some(owner) = root.workbench.focused.as_ref().map(|s| s.owner().clone())
