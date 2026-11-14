@@ -339,6 +339,24 @@ impl Ui<'_> {
         self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
     }
 
+    /// What the frame before did: counters for a status bar. They lag the
+    /// frame being built by one.
+    pub fn stats(&self) -> &crate::FrameStats {
+        &self.core.stats
+    }
+
+    /// Input-to-present latency over the recent frames; see
+    /// [`Driver::latency`](crate::Driver::latency).
+    pub fn latency(&self) -> crate::Latency {
+        self.core.latency.summary()
+    }
+
+    /// Asks for the pixels of this frame, delivered to `App::captured`
+    /// with `tag` after the frame is presented. For screenshots.
+    pub fn capture(&mut self, tag: u64) {
+        self.core.capture = Some(tag);
+    }
+
     /// The node the pointer is over, as of the events since the last frame.
     pub fn hovered(&self) -> Option<Id> {
         self.core.inter.hover

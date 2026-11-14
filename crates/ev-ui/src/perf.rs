@@ -22,7 +22,7 @@ use ev_host::{Event, Modifiers, Pointer, PointerKind, Script, Time, WindowId, Wi
 
 use crate::core::Core;
 use crate::layout::{self, Env};
-use crate::{Align, Anchor, App, Driver, Id, Role, Sizing, Style, Theme, Ui};
+use crate::{Align, Anchor, App, Driver, Id, NullPresenter, Role, Sizing, Style, Theme, Ui};
 
 /// The cases of this crate, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
@@ -201,7 +201,7 @@ impl App for Chrome {
     }
 }
 
-type Bench = Script<Driver<Chrome, NullRenderer>>;
+type Bench = Script<Driver<Chrome, NullPresenter>>;
 
 fn bench(items: usize, cached: bool) -> (Bench, WindowId) {
     let heap = Arc::new(HeapBlocks::new());
@@ -216,7 +216,7 @@ fn bench(items: usize, cached: bool) -> (Bench, WindowId) {
     };
     let driver = Driver::new(
         Chrome::new(items, cached),
-        renderer,
+        NullPresenter(renderer),
         shaper,
         atlas,
         arena,

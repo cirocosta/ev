@@ -311,7 +311,7 @@ fn a_color_change_repaints_the_text_without_shaping_it_again() {
     let s = rig.stats();
     assert_eq!(s.texts_shaped, 0, "color is not part of the shaping key");
     assert_eq!(s.layers_rebuilt, 1, "but the layer's pixels changed");
-    let all: Vec<_> = rig.driver().renderer().resolved().collect();
+    let all: Vec<_> = rig.driver().presenter().0.resolved().collect();
     assert_eq!(all.len(), 5, "one glyph per letter");
     assert!(
         all.iter().all(|(i, _)| i.fill_paint() == Paint::indexed(9)),

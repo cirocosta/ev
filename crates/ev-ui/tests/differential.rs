@@ -217,7 +217,8 @@ type Pixels = Vec<([f32; 4], [f32; 2], [f32; 4], u32, Paint)>;
 fn pixels(rig: &Rig) -> (Pixels, Vec<String>) {
     let drawn = rig
         .driver()
-        .renderer()
+        .presenter()
+        .0
         .resolved()
         .map(|(i, s)| {
             let r = i.rect();

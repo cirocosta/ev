@@ -243,7 +243,8 @@ fn a_layout_change_under_a_still_pointer_updates_hover() {
     let hover = ev_ui::Theme::dark(&ev_draw::text::FixedShaper).hover;
     let overlays = rig
         .driver()
-        .renderer()
+        .presenter()
+        .0
         .resolved()
         .filter(|(i, _)| i.fill_paint() == hover)
         .count();
