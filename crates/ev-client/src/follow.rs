@@ -3,12 +3,51 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
+use ev_protocol::{Event, Jitter, TYPE_CLOSE, TYPE_PING};
 
 use crate::{Client, Error, ended};
 
-const FIRST_DELAY: Duration = Duration::from_millis(200);
-const MAX_DELAY: Duration = Duration::from_secs(5);
+/// How long following a session waits before it reconnects, at least
+/// and at most.
+pub(crate) const FIRST_DELAY: Duration = Duration::from_millis(200);
+pub(crate) const MAX_DELAY: Duration = Duration::from_secs(5);
+
+/// The wait before each reconnect of a follow. Its floor doubles from
+/// `first` while the attempts fail, and each wait is drawn from the floor
+/// up to twice it: followers that lose their server in the same instant,
+/// as when it restarts, would otherwise all return in the same instant
+/// at every step. No wait is under `first`, which a server that is
+/// starting needs, or over `max`; `first` is at most half of `max`.
+pub(crate) struct Backoff {
+    first: Duration,
+    max: Duration,
+    floor: Duration,
+    jitter: Jitter,
+}
+
+impl Backoff {
+    pub(crate) fn new(first: Duration, max: Duration, jitter: Jitter) -> Self {
+        Self {
+            first,
+            max,
+            floor: first,
+            jitter,
+        }
+    }
+
+    /// Starts again from the first wait, as a connection came up.
+    pub(crate) fn reset(&mut self) {
+        self.floor = self.first;
+    }
+
+    /// The wait before the next attempt.
+    pub(crate) fn wait(&mut self) -> Duration {
+        let wait = self.jitter.at_least(self.floor);
+        // twice the last floor is the most a wait reaches.
+        self.floor = (self.floor * 2).min(self.max / 2);
+        wait
+    }
+}
 
 /// What a follow reports to its handler.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,15 +84,28 @@ impl Client {
     pub fn follow(
         &self,
         session: &str,
+        after: u64,
+        handle: impl FnMut(Signal) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
+        self.follow_paced(session, after, handle, backoff, std::thread::sleep)
+    }
+
+    /// [`Client::follow`], waiting what `backoff` gives through `sleep`,
+    /// which a test scripts.
+    fn follow_paced(
+        &self,
+        session: &str,
         mut after: u64,
         mut handle: impl FnMut(Signal) -> ControlFlow<()>,
+        mut backoff: Backoff,
+        mut sleep: impl FnMut(Duration),
     ) -> Result<(), Error> {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
-        let mut delay = FIRST_DELAY;
         loop {
-            let lost = match self.follow_once(session, &mut after, &mut delay, &mut handle) {
+            let lost = match self.follow_once(session, &mut after, &mut backoff, &mut handle) {
                 Ok(End::Stop) => return Ok(()),
                 Ok(End::Reset) => {
                     after = 0;
@@ -68,8 +120,7 @@ impl Client {
             if handle(Signal::Lost(lost)).is_break() {
                 return Ok(());
             }
-            std::thread::sleep(delay);
-            delay = (delay * 2).min(MAX_DELAY);
+            sleep(backoff.wait());
         }
     }
 
@@ -77,7 +128,7 @@ impl Client {
         &self,
         session: &str,
         after: &mut u64,
-        delay: &mut Duration,
+        backoff: &mut Backoff,
         handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
     ) -> Result<End, Error> {
         let path = format!("/v1/sessions/{session}/events?after={after}");
@@ -85,7 +136,7 @@ impl Client {
             Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
             result => result?,
         };
-        *delay = FIRST_DELAY;
+        backoff.reset();
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
@@ -391,14 +442,14 @@ impl Client {
         stop: &AtomicBool,
         mut handle: impl FnMut(S) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let mut delay = LINES_FIRST_DELAY;
+        let mut backoff = Backoff::new(LINES_FIRST_DELAY, LINES_MAX_DELAY, Jitter::new());
         loop {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
             let err = match self.stream(path) {
                 Ok(body) => {
-                    delay = LINES_FIRST_DELAY;
+                    backoff.reset();
                     match lines_until(body, what, &mut decode, &mut handle, stop) {
                         Ok(()) => return Ok(()),
                         Err(err) => err,
@@ -410,8 +461,7 @@ impl Client {
             if handle(lost(err.to_string())).is_break() {
                 return Ok(());
             }
-            std::thread::sleep(delay);
-            delay = (delay * 2).min(LINES_MAX_DELAY);
+            std::thread::sleep(backoff.wait());
         }
     }
 }
@@ -635,3 +685,6 @@ mod workload_perf;
 
 #[cfg(test)]
 mod line_tests;
+
+#[cfg(test)]
+mod reconnect_tests;
