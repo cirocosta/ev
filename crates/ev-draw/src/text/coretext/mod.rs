@@ -38,7 +38,7 @@ mod raster;
 mod shape;
 
 use crate::atlas::{Bitmap, GlyphKey};
-use crate::text::{FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
+use crate::text::{FontId, FontMetrics, LineMetrics, ShapedGlyph, Shaper, StyleRun};
 use fonts::Fonts;
 
 /// Shapes and rasterizes with CoreText. Share one behind an `Arc`: every
@@ -81,6 +81,10 @@ impl Shaper for CoreTextShaper {
 
     fn metrics(&self, font: FontId) -> FontMetrics {
         self.fonts.metrics(font)
+    }
+
+    fn line_metrics(&self, font: FontId) -> LineMetrics {
+        self.fonts.line_metrics(font)
     }
 
     fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {

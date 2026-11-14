@@ -185,6 +185,9 @@ fn style(size: f32) -> TextStyle {
         size,
         line_height: size * 1.25,
         paint: Paint::indexed(2),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 

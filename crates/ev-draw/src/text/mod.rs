@@ -36,7 +36,7 @@ use crate::color::Paint;
 #[cfg(target_os = "macos")]
 pub use coretext::CoreTextShaper;
 pub use fixed::FixedShaper;
-pub use lines::{Affinity, Line, Lines};
+pub use lines::{Affinity, Align, Line, Lines};
 pub use shaped::{Shaped, shape};
 
 /// A font a [`Shaper`] knows, by an id it chose.
@@ -51,6 +51,33 @@ pub struct FontMetrics {
     pub line_gap: f32,
 }
 
+/// Where a font draws underlines and strikethroughs, for size 1.0; scale by
+/// the font size.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LineMetrics {
+    /// From the baseline down to the underline's top edge.
+    pub underline_position: f32,
+    pub underline_thickness: f32,
+    /// From the baseline up to the strikethrough's center.
+    pub strike_position: f32,
+    pub strike_thickness: f32,
+}
+
+impl LineMetrics {
+    /// What a font without its own numbers gets, from its [`FontMetrics`]:
+    /// strokes a twentieth of the size thick, the underline starting
+    /// halfway down the descent, the strikethrough centered at 30% of the
+    /// ascent.
+    pub fn derived(metrics: FontMetrics) -> Self {
+        Self {
+            underline_position: metrics.descent * 0.5,
+            underline_thickness: 0.05,
+            strike_position: metrics.ascent * 0.3,
+            strike_thickness: 0.05,
+        }
+    }
+}
+
 /// How a run of text looks.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextStyle {
@@ -60,6 +87,13 @@ pub struct TextStyle {
     /// Logical pixels; a line is as tall as its tallest run's line height.
     pub line_height: f32,
     pub paint: Paint,
+    /// Draw a line under the run, in `paint`.
+    pub underline: bool,
+    /// Draw a line through the run, in `paint`.
+    pub strike: bool,
+    /// A paint behind the run (inline code, a search hit), as tall as its
+    /// lines.
+    pub background: Option<Paint>,
 }
 
 /// A span of bytes with one style. Runs cover the text in order.
@@ -91,6 +125,12 @@ pub trait Shaper: Send + Sync {
     fn font(&self, family: &str, weight: u16, italic: bool) -> FontId;
 
     fn metrics(&self, font: FontId) -> FontMetrics;
+
+    /// Where `font` puts underlines and strikethroughs. The default
+    /// derives them from [`Shaper::metrics`].
+    fn line_metrics(&self, font: FontId) -> LineMetrics {
+        LineMetrics::derived(self.metrics(font))
+    }
 
     /// Appends the glyphs of `text` (one paragraph, no newlines) in visual
     /// order. `runs` cover `text` exactly; cluster offsets are relative to

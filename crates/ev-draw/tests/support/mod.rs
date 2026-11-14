@@ -212,6 +212,9 @@ pub fn text_chunk(
         size: 10.0,
         line_height: 12.0,
         paint,
+        underline: false,
+        strike: false,
+        background: None,
     };
     let runs = [StyleRun {
         len: u32::try_from(text.len()).expect("short text"),

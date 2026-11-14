@@ -84,6 +84,9 @@ fn shaped(text: &str) -> ev_draw::text::Shaped {
             size: 10.0,
             line_height: 12.0,
             paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+            underline: false,
+            strike: false,
+            background: None,
         },
     }];
     shape(&LigatureShaper, text, &runs)
@@ -306,6 +309,9 @@ fn shape_bad(text: &str) -> ev_draw::text::Shaped {
             size: 10.0,
             line_height: 12.0,
             paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+            underline: false,
+            strike: false,
+            background: None,
         },
     }];
     shape(&BadShaper, text, &runs)
