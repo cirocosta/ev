@@ -276,6 +276,10 @@ impl SessionView {
         self.reviewing
             .comment_editor
             .update(cx, |editor, cx| editor.set_text(text, cx));
+        // the box is the conversation's, which a Changes tab may cover.
+        if self.presentation.managed && self.presentation.focus == super::pane::Focus::Changes {
+            cx.emit(super::PresentComment);
+        }
         self.focus_box(window, cx);
         self.relayout(false);
         cx.notify();

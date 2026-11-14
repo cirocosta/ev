@@ -100,55 +100,6 @@ fn each_entry_point_opens_or_focuses_the_tab(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn a_comment_from_the_tab_reaches_the_owner_composer(cx: &mut TestAppContext) {
-    let (root, cx) = opened(cx);
-    let view = session(&root, cx);
-    view.update(cx, |view, cx| {
-        view.apply_events(crate::session::diff_events(1, 1), cx);
-    });
-    root.update(cx, |root, cx| {
-        root.open_changes(&key(), cx);
-        root.workbench.beside(changes());
-    });
-    let tab = view.read_with(cx, |view, _| view.changes_tab().unwrap().clone());
-    tab.update(cx, |tab, cx| tab.set_steps(true, cx));
-    cx.redraw();
-    let pane = cx
-        .debug_bounds("session-changes")
-        .expect("the tab draws Changes");
-    let feed = cx
-        .debug_bounds("transcript-viewport")
-        .expect("the feed stays");
-    assert!(feed.right() <= pane.left(), "Changes sits beside the feed");
-    assert!(
-        pane.size.height > feed.size.height / 2.,
-        "the tab fills its pane: {pane:?}"
-    );
-    cx.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.comment_in_changes("Use a guard.", window, cx);
-        });
-    });
-    cx.run_until_parked();
-    cx.redraw();
-    let marker = cx
-        .debug_bounds("comment-source-marker")
-        .expect("the diff line marks the comment");
-    assert!(pane.contains(&marker.center()), "the marker is in the tab");
-    let composer = cx
-        .debug_bounds("comment-composer")
-        .expect("the owner's box writes the comment");
-    assert!(composer.right() <= pane.left(), "the box is the session's");
-    view.update(cx, |view, cx| {
-        assert_eq!(
-            view.add_changes_comment(cx),
-            1,
-            "the session's composer holds it"
-        );
-    });
-}
-
-#[ev_gui::test]
 fn the_tab_is_saved_and_restored(cx: &mut TestAppContext) {
     let mut workbench = Workbench::default();
     workbench.focus(&key());
@@ -370,5 +321,86 @@ fn closing_the_session_beside_its_tab_does_not_reopen_it(cx: &mut TestAppContext
         assert_eq!(root.workbench.focused, None);
         assert_eq!(root.selected, None);
         assert!(!root.retained.contains_key(&key()), "nothing keeps it");
+    });
+}
+
+/// Opens a comment from the Changes tab with its line's button, then types
+/// it and presses Enter, as a reader does.
+fn comment_by_keyboard(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.bind_keys(crate::editor::bindings());
+        cx.bind_keys(crate::shortcuts::bindings(
+            &std::collections::BTreeMap::default(),
+        ));
+    });
+    let view = session(root, cx);
+    view.update(cx, |view, cx| {
+        view.forget_draft_file();
+        view.apply_events(crate::session::diff_events(1, 1), cx);
+    });
+    let tab = view.read_with(cx, |view, _| view.changes_tab().unwrap().clone());
+    tab.update(cx, |tab, cx| tab.set_steps(true, cx));
+    cx.redraw();
+    // the second line of the first step quotes code; the button shows on hover.
+    let button = cx.debug_bounds("changes-comment-2").expect("a step line");
+    cx.simulate_mouse_move(button.center(), None, ev_gui::Modifiers::default());
+    cx.redraw();
+    cx.simulate_click(button.center(), ev_gui::Modifiers::default());
+    cx.run_until_parked();
+    cx.redraw();
+    let pane = cx
+        .debug_bounds("session-changes")
+        .expect("the diff stays in view");
+    let marker = cx.debug_bounds("comment-source-marker").unwrap();
+    assert!(
+        pane.contains(&marker.center()),
+        "the line marks the comment"
+    );
+    let composer = cx
+        .debug_bounds("comment-composer")
+        .expect("the owner's box shows the comment");
+    assert!(composer.right() <= pane.left(), "the box is the session's");
+    let selected = tab.read_with(cx, |tab, _| (tab.selected, tab.steps));
+    cx.simulate_input("jk then a guard");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.redraw();
+    assert_eq!(
+        tab.read_with(cx, |tab, _| (tab.selected, tab.steps)),
+        selected,
+        "the keys went to the comment, not the diff"
+    );
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.draft_comments(), ["jk then a guard"]);
+    });
+    root.read_with(cx, |root, _| {
+        assert!(root.workbench.contains(changes()), "the tab stays open");
+    });
+}
+
+#[ev_gui::test]
+fn quoting_from_a_tab_in_the_session_column_shows_the_box(cx: &mut TestAppContext) {
+    let (root, cx) = opened(cx);
+    root.update(cx, |root, cx| root.open_changes(&key(), cx));
+    comment_by_keyboard(&root, cx);
+    root.read_with(cx, |root, _| {
+        // the conversation got a column of its own, left of the diff.
+        assert_eq!(root.workbench.columns.len(), 2);
+        assert_eq!(root.workbench.columns[0].tabs, [Surface::Session(key())]);
+        assert_eq!(root.workbench.columns[1].tabs, [changes()]);
+        assert_eq!(root.workbench.focused, Some(Surface::Session(key())));
+    });
+}
+
+#[ev_gui::test]
+fn quoting_from_a_tab_beside_the_session_types_in_the_box(cx: &mut TestAppContext) {
+    let (root, cx) = opened(cx);
+    root.update(cx, |root, cx| {
+        root.open_changes(&key(), cx);
+        root.workbench.beside(changes());
+    });
+    comment_by_keyboard(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.workbench.columns.len(), 2, "the layout stays");
     });
 }

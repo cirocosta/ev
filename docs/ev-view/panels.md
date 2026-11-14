@@ -338,7 +338,9 @@ list's width lasts while the session is open.
 
 You can review from here. **Add comment** or **Suggest edit** on a diff
 line or range writes the comment in that session's message box, and the
-line shows `Commenting in composer`. Comments also attach to parts of an
+line shows `Commenting in composer`. The conversation comes into view and
+takes the keys; when it shared a column with the Changes tab, it moves to
+a column of its own on the left, so the diff and the box both show. Comments also attach to parts of an
 answer, prompts, tool calls, and plan steps. Drafts stay local until you
 send them, and they go to the session together as one message.
 

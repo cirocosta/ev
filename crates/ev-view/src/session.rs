@@ -328,6 +328,10 @@ pub(crate) struct PresentChanges;
 /// Asks the workbench to show this session's conversation tab.
 impl EventEmitter<PresentConversation> for SessionView {}
 pub(crate) struct PresentConversation;
+/// Asks the workbench to show the conversation whose box holds a comment
+/// begun in the Changes tab, keeping that tab in view.
+impl EventEmitter<PresentComment> for SessionView {}
+pub(crate) struct PresentComment;
 
 impl SessionView {
     /// The Changes tab's view, while it is open.
@@ -396,6 +400,7 @@ impl SessionView {
     pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
         if self.presentation.managed
             && self.presentation.focus == pane::Focus::Changes
+            && !self.commenting()
             && let Some(tab) = &self.changing.tab
         {
             tab.read(cx).focus.focus(window);

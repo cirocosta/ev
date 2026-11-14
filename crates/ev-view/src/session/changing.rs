@@ -189,14 +189,19 @@ impl ChangesTab {
 
 impl ev_gui::Render for ChangesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_pending) {
-            self.focus.focus(window);
-        }
+        let pending = std::mem::take(&mut self.focus_pending);
         let tab = cx.entity();
         let Some(session) = self.session.upgrade() else {
             return div().into_any_element();
         };
         let view = session.read(cx);
+        // only while the workbench focuses it: a comment begun here moves
+        // the focus to its session's box first.
+        let focused =
+            view.changes_in_feed() || view.presentation.focus == super::pane::Focus::Changes;
+        if pending && focused {
+            self.focus.focus(window);
+        }
         if self.laid_out != Some(view.changing.layout.get()) {
             self.relayout(view);
         }
@@ -865,6 +870,7 @@ impl SessionView {
                     view.update(cx, |v, cx| v.compose_at(spot, path, extend, window, cx));
                 }),
             )
+            .debug_selector(move || format!("changes-comment-{ix}"))
         };
         diff::Extra {
             button: Some(button),
@@ -1055,36 +1061,6 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<ChangesTa
 
 #[cfg(test)]
 impl SessionView {
-    /// Opens a comment on the first line of the tab's first step, as the
-    /// line's button does, and writes `text` in it.
-    pub(crate) fn comment_in_changes(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // drafts stay in memory, not in the state directory.
-        self.reviewing.drafts = crate::review::Drafts::load_from(None);
-        let tab = self.changing.tab.clone().expect("an open tab");
-        let (selected, rows) = {
-            let tab = tab.read(cx);
-            (tab.selected, tab.pane_rows.clone())
-        };
-        let model = self.changes_model();
-        // the first line a comment can quote; a hunk header quotes nothing.
-        for (row, _) in rows {
-            if let Some((spot, path)) = Self::pane_spot(&model, selected, row) {
-                self.compose_at(spot, path, false, window, cx);
-                if self.reviewing.composing.is_some() {
-                    break;
-                }
-            }
-        }
-        self.reviewing
-            .comment_editor
-            .update(cx, |editor, cx| editor.set_text(text, cx));
-    }
-
     /// Applies session events as the feed does.
     pub(crate) fn apply_events(&mut self, events: Vec<ev_protocol::Event>, cx: &mut Context<Self>) {
         let batch = events
@@ -1094,10 +1070,15 @@ impl SessionView {
         self.apply(batch, cx);
     }
 
-    /// Adds the open comment to the composer's drafts; how many it holds.
-    pub(crate) fn add_changes_comment(&mut self, cx: &mut Context<Self>) -> usize {
-        self.add_comment(cx);
-        self.draft_count()
+    /// The comments the composer's drafts hold.
+    pub(crate) fn draft_comments(&self) -> Vec<String> {
+        let drafts = &self.reviewing.drafts.comments;
+        drafts.iter().map(|c| c.comment.clone()).collect()
+    }
+
+    /// Keeps drafts in memory, not in the state directory.
+    pub(crate) fn forget_draft_file(&mut self) {
+        self.reviewing.drafts = crate::review::Drafts::load_from(None);
     }
 }
 
