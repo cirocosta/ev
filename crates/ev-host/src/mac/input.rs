@@ -11,22 +11,35 @@
 //! - otherwise (arrows, Enter, Ctrl combinations) the handler gets a `Key`
 //!   event with no text.
 //!
+//! - a key that both inserted text and issued a command in the same call
+//!   (a Korean syllable committed, then `moveLeft:`) also gets its `Key`
+//!   event, after the `Text`.
+//!
 //! A command-key combination skips the input method: a menu item may
-//! claim it, else the handler sees it as a `Key` event. `AppKit` may not
-//! send the matching key up.
+//! claim it, else the handler sees it as a `Key` event. `AppKit` never
+//! sends the matching key up to the view, so a local event monitor
+//! (`install_key_up_monitor`) sees every key up first. A bit per key code
+//! (`WindowShared::held`) records which downs the handler saw, so each
+//! down gets exactly one up and an up without a down is dropped, whichever
+//! path it takes.
 
+use std::ptr::NonNull;
+
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags};
 use objc2_foundation::{
     NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize,
     NSString,
 };
 
+use super::guard::guard;
+use super::host::{media_time, now};
 use super::view::EvView;
 use super::window::WindowShared;
-use crate::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, TextInput};
+use crate::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, TextInput, Time};
 
 /// Composition in progress: the marked text and where it sits.
 pub(super) struct Marked {
@@ -147,19 +160,37 @@ fn typed_text(event: &NSEvent) -> Option<String> {
     (!text.is_empty() && text.chars().all(plain)).then_some(text)
 }
 
+/// The OS timestamp of an event, in the host's timebase.
+pub(super) fn stamp(event: &NSEvent) -> Time {
+    media_time(event.timestamp())
+}
+
 fn post_key(shared: &WindowShared, event: &NSEvent, state: KeyState, with_text: bool) {
     let modifiers = modifiers(event.modifierFlags());
     let command = modifiers.meta() || modifiers.ctrl();
     let text = (with_text && state == KeyState::Down && !command)
         .then(|| typed_text(event))
         .flatten();
+    let code = event.keyCode();
+    if state == KeyState::Down {
+        set_held(shared, code, true);
+    }
     shared.post(Event::Key(KeyEvent {
         state,
         key: key_of(event),
+        code,
         modifiers,
         repeat: event.isARepeat(),
         text,
+        time: stamp(event),
     }));
+}
+
+/// Whether a key down also needs a `Key` event after the input method ran:
+/// not when the method took the key (inserted or marked text, or a
+/// composition was open) unless it also issued a command.
+fn posts_key(touched: bool, was_composing: bool, commanded: bool) -> bool {
+    commanded || !(touched || was_composing)
 }
 
 /// `keyDown:`. See the module contract for the two paths.
@@ -171,32 +202,71 @@ pub(super) fn key_down(view: &EvView, event: &NSEvent) {
     }
     let was_composing = shared.marked.borrow().is_some();
     shared.touched.set(false);
+    shared.commanded.set(false);
+    shared.event_time.set(Some(stamp(event)));
     view.interpretKeyEvents(&NSArray::from_slice(&[event]));
-    if shared.touched.replace(false) || was_composing {
-        set_consumed(shared, event.keyCode(), true);
-    } else {
+    shared.event_time.set(None);
+    let touched = shared.touched.replace(false);
+    let commanded = shared.commanded.replace(false);
+    if posts_key(touched, was_composing, commanded) {
         post_key(shared, event, KeyState::Down, false);
     }
 }
 
-/// Marks or clears a key code as taken by the input method. Codes above
-/// 127 do not exist on Apple keyboards; they are never marked.
-fn set_consumed(shared: &WindowShared, code: u16, taken: bool) -> bool {
+/// `doCommandBySelector:`: the input method turned the key into a command.
+pub(super) fn command_issued(shared: &WindowShared) {
+    shared.commanded.set(true);
+}
+
+/// Marks or clears a key code as down for the handler, returning whether
+/// it was. Codes above 127 do not exist on Apple keyboards; they are never
+/// marked, so their ups are dropped.
+fn set_held(shared: &WindowShared, code: u16, down: bool) -> bool {
     let Some(bit) = 1_u128.checked_shl(u32::from(code)) else {
         return false;
     };
-    let before = shared.consumed.get();
+    let before = shared.held.get();
     shared
-        .consumed
-        .set(if taken { before | bit } else { before & !bit });
+        .held
+        .set(if down { before | bit } else { before & !bit });
     before & bit != 0
 }
 
-/// `keyUp:`.
+/// Forgets every held key, for when the window stops receiving keys: the
+/// ups go elsewhere, and the handler resets on `Focus(false)`.
+pub(super) fn release_all(shared: &WindowShared) {
+    shared.held.set(0);
+}
+
+/// `keyUp:` and the key-up monitor. Posts the up only for a down that the
+/// handler saw, once.
 pub(super) fn key_up(shared: &WindowShared, event: &NSEvent) {
-    if !set_consumed(shared, event.keyCode(), false) {
+    if set_held(shared, event.keyCode(), false) {
         post_key(shared, event, KeyState::Up, false);
     }
+}
+
+/// Installs the local monitor that routes every key up of an `EvView`
+/// window through `key_up`, including the ones `AppKit` swallows while the
+/// command key is down. The caller keeps the returned token alive.
+pub(super) fn install_key_up_monitor() -> Option<Retained<AnyObject>> {
+    let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        guard(|| {
+            // SAFETY: AppKit passes a valid event that outlives the call.
+            let ns_event = unsafe { event.as_ref() };
+            let view = MainThreadMarker::new()
+                .and_then(|mtm| ns_event.window(mtm))
+                .and_then(|window| window.contentView())
+                .and_then(|content| content.downcast::<EvView>().ok());
+            if let Some(view) = view {
+                key_up(view.ivars(), ns_event);
+            }
+            // the event goes on to the window unchanged.
+            event.as_ptr()
+        })
+    });
+    // SAFETY: the block returns its argument, a valid event pointer.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyUp, &handler) }
 }
 
 /// `flagsChanged:`: a modifier key alone went down or up.
@@ -214,9 +284,11 @@ pub(super) fn flags_changed(shared: &WindowShared, event: &NSEvent) {
     shared.post(Event::Key(KeyEvent {
         state,
         key,
+        code: event.keyCode(),
         modifiers: now,
         repeat: false,
         text: None,
+        time: stamp(event),
     }));
 }
 
@@ -270,65 +342,96 @@ fn not_found() -> NSRange {
     NSRange::new(NSNotFound.cast_unsigned(), 0)
 }
 
+/// When to stamp a text event: the key press being interpreted, or now
+/// for text that comes from elsewhere, such as the accent menu.
+fn text_time(shared: &WindowShared) -> Time {
+    shared.event_time.get().unwrap_or_else(now)
+}
+
+fn post_text(shared: &WindowShared, event: TextEvent) {
+    shared.post(Event::Text(event, text_time(shared)));
+}
+
 /// `insertText:replacementRange:`: final text.
 pub(super) fn insert_text(shared: &WindowShared, text: &str, replacement: NSRange) {
     shared.touched.set(true);
     let was_composing = shared.marked.borrow_mut().take().is_some();
     if text.is_empty() {
         if was_composing {
-            shared.post(Event::Text(TextEvent::CancelCompose));
+            post_text(shared, TextEvent::CancelCompose);
         }
         return;
     }
     let event = if !was_composing && range_is_set(replacement) {
         // the accent menu replaces the character it already inserted.
-        let range = (
-            replacement.location,
-            replacement.location + replacement.length,
-        );
         TextEvent::CommitReplacing {
             text: text.to_owned(),
-            range,
+            range: (
+                replacement.location,
+                replacement.location.saturating_add(replacement.length),
+            ),
         }
     } else {
         TextEvent::Commit(text.to_owned())
     };
-    shared.post(Event::Text(event));
+    post_text(shared, event);
 }
 
 /// `setMarkedText:selectedRange:replacementRange:`: composition text.
-pub(super) fn set_marked_text(shared: &WindowShared, text: String, selected: NSRange) {
+pub(super) fn set_marked_text(
+    shared: &WindowShared,
+    text: String,
+    selected: NSRange,
+    replacement: NSRange,
+) {
     shared.touched.set(true);
     if text.is_empty() {
         if shared.marked.borrow_mut().take().is_some() {
-            shared.post(Event::Text(TextEvent::CancelCompose));
+            post_text(shared, TextEvent::CancelCompose);
         }
         return;
     }
     let len = utf16_len(&text);
-    let start = match shared.marked.borrow().as_ref() {
-        Some(marked) => marked.start,
-        None => shared.input.borrow().as_ref().map_or(0, |i| i.selection.0),
+    let replaced = range_is_set(replacement).then(|| {
+        (
+            replacement.location,
+            replacement.location.saturating_add(replacement.length),
+        )
+    });
+    let start = match (replaced, shared.marked.borrow().as_ref()) {
+        // the method names where the marked text goes.
+        (Some((from, _)), _) => from,
+        (None, Some(marked)) => marked.start,
+        (None, None) => shared.input.borrow().as_ref().map_or(0, |input| {
+            normalize_selection(input.selection, utf16_len(&input.text)).0
+        }),
     };
     let from = if range_is_set(selected) {
         selected.location.min(len)
     } else {
         len
     };
-    let selection = (from, (from + selected.length).min(len));
+    let selection = (from, from.saturating_add(selected.length).min(len));
     *shared.marked.borrow_mut() = Some(Marked {
         text: text.clone(),
         start,
         selection,
     });
-    shared.post(Event::Text(TextEvent::Compose { text, selection }));
+    post_text(
+        shared,
+        TextEvent::Compose {
+            text,
+            selection,
+            replacement: replaced,
+        },
+    );
 }
 
 /// `unmarkText`: the input method accepts the marked text as it stands.
 pub(super) fn unmark_text(shared: &WindowShared) {
     if let Some(marked) = shared.marked.borrow_mut().take() {
         shared.touched.set(true);
-        shared.post(Event::Text(TextEvent::Commit(marked.text)));
+        post_text(shared, TextEvent::Commit(marked.text));
     }
 }
 
@@ -340,14 +443,25 @@ pub(super) fn marked_range(shared: &WindowShared) -> NSRange {
     }
 }
 
+/// An (anchor, head) selection as an ordered pair inside a text of `len`
+/// UTF-16 units. A backwards selection is the same range as a forwards
+/// one; offsets past the text end clamp to it.
+fn normalize_selection(selection: (usize, usize), len: usize) -> (usize, usize) {
+    let (anchor, head) = selection;
+    (anchor.min(head).min(len), anchor.max(head).min(len))
+}
+
 /// `selectedRange`, in `TextInput::text` offsets.
 pub(super) fn selected_range(shared: &WindowShared) -> NSRange {
     if let Some(marked) = shared.marked.borrow().as_ref() {
         let (from, to) = marked.selection;
-        return NSRange::new(marked.start + from, to - from);
+        return NSRange::new(marked.start + from, to.saturating_sub(from));
     }
     match shared.input.borrow().as_ref() {
-        Some(input) => NSRange::new(input.selection.0, input.selection.1 - input.selection.0),
+        Some(input) => {
+            let (from, to) = normalize_selection(input.selection, utf16_len(&input.text));
+            NSRange::new(from, to - from)
+        }
         None => not_found(),
     }
 }
@@ -426,6 +540,29 @@ mod tests {
         assert_eq!(modifiers(flags), Modifiers::SHIFT | Modifiers::META);
         assert_eq!(modifiers(NSEventModifierFlags::empty()), Modifiers::NONE);
         assert!(modifiers(NSEventModifierFlags::Option | NSEventModifierFlags::Control).alt());
+    }
+
+    #[test]
+    fn a_backwards_selection_is_the_same_range() {
+        assert_eq!(normalize_selection((1, 4), 5), (1, 4));
+        assert_eq!(normalize_selection((4, 1), 5), (1, 4));
+        assert_eq!(normalize_selection((3, 3), 5), (3, 3));
+        // offsets past the end clamp, in either order.
+        assert_eq!(normalize_selection((2, 99), 5), (2, 5));
+        assert_eq!(normalize_selection((99, 2), 5), (2, 5));
+        assert_eq!(normalize_selection((99, 98), 5), (5, 5));
+        assert_eq!(normalize_selection((usize::MAX, 0), 0), (0, 0));
+    }
+
+    #[test]
+    fn a_command_posts_the_key_even_when_text_was_committed() {
+        // (touched, was_composing, commanded)
+        assert!(!posts_key(true, false, false), "text only: no key");
+        assert!(!posts_key(false, true, false), "composition took it");
+        assert!(posts_key(false, false, false), "nobody took it");
+        assert!(posts_key(false, false, true), "a bare command");
+        assert!(posts_key(true, false, true), "commit then moveLeft:");
+        assert!(posts_key(true, true, true), "composing, then a command");
     }
 
     #[test]
