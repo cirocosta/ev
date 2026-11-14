@@ -410,7 +410,15 @@ impl EvView {
             // the frame follows the size at once, inside this callback
             // (or right after the handler that is running returns), so
             // the new content and the new window edge arrive together.
-            shared.post_resize_frame();
+            // A program that sizes its own window gets an ordinary frame
+            // from the `Resized` event instead: a frame presented in the
+            // transaction holds its drawable until the transaction
+            // commits, which waits for the run loop, so a sweep of sizes
+            // delivered in one turn ran out of the layer's two drawables
+            // and each further frame waited one second for one.
+            if !shared.programmatic.get() {
+                shared.post_resize_frame();
+            }
         }
     }
 

@@ -60,6 +60,9 @@ pub(super) struct WindowShared {
     visible: Cell<bool>,
     /// The size and scale last sent as `Resized`, to send changes only.
     pub(super) reported: Cell<((f32, f32), f32)>,
+    /// `Window::set_size` is running: the program is resizing its own
+    /// window, and no one drags an edge that a frame must follow.
+    pub(super) programmatic: Cell<bool>,
     /// A file drag over the view carries files.
     pub(super) drag_has_files: Cell<bool>,
 }
@@ -81,6 +84,7 @@ impl WindowShared {
             cursor_hidden: Cell::new(false),
             visible: Cell::new(true),
             reported: Cell::new(((0.0, 0.0), 0.0)),
+            programmatic: Cell::new(false),
             drag_has_files: Cell::new(false),
         })
     }
@@ -321,10 +325,12 @@ impl Window for MacWindow {
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
-        // the delegate's resize callback reports the new size to the
-        // handler, queued until the running callback returns
+        // the view reports the new size to the handler, queued until the
+        // running callback returns
+        self.shared.programmatic.set(true);
         self.window
             .setContentSize(NSSize::new(f64::from(width), f64::from(height)));
+        self.shared.programmatic.set(false);
     }
 
     fn request_frame(&mut self) {

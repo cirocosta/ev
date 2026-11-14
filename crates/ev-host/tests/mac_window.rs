@@ -27,7 +27,7 @@ mod window_test {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSScreen};
     use objc2_foundation::NSSize;
-    use objc2_metal::MTLCreateSystemDefaultDevice;
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDrawable};
 
     use super::probes::{self, Env};
 
@@ -106,6 +106,8 @@ mod window_test {
         /// Frames the handler still asks for after each frame.
         animate: u32,
         step: usize,
+        /// Sizes the handler still sets, one per frame, in the sweep.
+        sweep: u32,
         log_mark: usize,
         quit_requests: u32,
     }
@@ -397,7 +399,30 @@ mod window_test {
                     }
                     Self::probe(host, probes::press_after_lost_up);
                 }
-                18 => Self::probe(host, probes::terminate_later),
+                // a program that resizes its own window every frame
+                18 => {
+                    self.log_mark = log_len();
+                    self.sweep = 40;
+                    self.request(host);
+                    after(host, 1500);
+                }
+                19 => {
+                    let frames = frames_since(self.log_mark);
+                    self.sweep = 0;
+                    // 40 sizes at one per refresh take well under a second;
+                    // a starved drawable queue stalls each frame for one
+                    let late = frames
+                        .windows(2)
+                        .filter(|w| w[1].now.since(w[0].now) > Duration::from_millis(100))
+                        .count();
+                    check(frames.len() >= 40 && late == 0, || {
+                        format!(
+                            "{} frames for 40 sizes, {late} gaps over 100 ms",
+                            frames.len()
+                        )
+                    });
+                    Self::probe(host, probes::terminate_later);
+                }
                 _ => {
                     check(self.quit_requests == 1, || {
                         format!("{} QuitRequested commands, wanted 1", self.quit_requests)
@@ -464,6 +489,21 @@ mod window_test {
             match event {
                 Event::Resized { size, scale } if !self.sizes_checked => {
                     self.check_sizes(host, size, scale);
+                }
+                Event::Frame(_) if self.sweep > 0 => {
+                    self.sweep -= 1;
+                    let k = f32::from(u8::try_from(self.sweep % 20).unwrap_or(0));
+                    let width = 300.0 + 6.0 * k;
+                    if let Some(w) = self.window_of(host) {
+                        // what a renderer does: take the frame's drawable
+                        // (this blocks when both are still in flight) and
+                        // present it
+                        if let Some(drawable) = metal_layer(w).and_then(|l| l.nextDrawable()) {
+                            drawable.present();
+                        }
+                        w.set_size(width, 240.0 + 3.0 * k);
+                    }
+                    self.request(host);
                 }
                 Event::Frame(_) if self.animate > 0 => {
                     self.animate -= 1;
@@ -573,6 +613,7 @@ mod window_test {
             alloc_measured: 0,
             animate: 0,
             step: 0,
+            sweep: 0,
             log_mark: 0,
             quit_requests: 0,
         });
