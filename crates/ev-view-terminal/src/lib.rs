@@ -33,6 +33,10 @@ pub enum Intent {
     Paste(String),
     Resize(Size, (u16, u16)),
     Resync,
+    /// the viewer's appearance changed: the server's default colors follow.
+    Appearance {
+        dark: bool,
+    },
 }
 
 pub type InputSink = Rc<dyn Fn(Intent) -> Result<(), String>>;
@@ -96,6 +100,9 @@ pub struct Terminal {
     size: Size,
     metrics: Metrics,
     requested: Option<(Size, (u16, u16))>,
+    /// whether the viewer draws dark, and what the server last heard.
+    dark: bool,
+    told_dark: Option<bool>,
     snapshot: Snapshot,
     /// the shape of every run seen recently, by its text and style.
     shaped: HashMap<u64, WrappedLine>,
@@ -130,6 +137,17 @@ impl Terminal {
         self.detail = self.origin.detail();
         cx.notify();
     }
+    /// The appearance the server heard with the attachment itself.
+    pub fn attached_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        self.told_dark = Some(dark);
+    }
+    /// Follows the viewer's appearance: the server hears of a change at
+    /// once while this terminal holds the input, else once it does.
+    pub fn set_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.dark = dark;
+        self.request_appearance(cx);
+    }
     pub fn set_input(&mut self, input: InputSink) {
         self.input = Some(input);
     }
@@ -155,6 +173,8 @@ impl Terminal {
         self.title = Some(title);
         self.dirty = true;
         self.request_size(cx);
+        // the appearance may have changed while the attachment was made.
+        self.request_appearance(cx);
         if self.watching {
             cx.notify();
         }
@@ -176,6 +196,8 @@ impl Terminal {
             size,
             metrics,
             requested: None,
+            dark: true,
+            told_dark: None,
             snapshot: Snapshot::default(),
             shaped: HashMap::new(),
             shaped_rows: Rc::new(Vec::new()),
@@ -313,6 +335,15 @@ impl Terminal {
             && self.send(Intent::Resize(request.0, request.1), cx)
         {
             self.requested = Some(request);
+        }
+    }
+
+    fn request_appearance(&mut self, cx: &mut Context<Self>) {
+        if self.input.is_some()
+            && self.told_dark != Some(self.dark)
+            && self.send(Intent::Appearance { dark: self.dark }, cx)
+        {
+            self.told_dark = Some(self.dark);
         }
     }
 
@@ -773,6 +804,38 @@ mod tests {
             *sent.borrow(),
             [(Size::new(80, 24), (8, 16)), (Size::new(80, 24), (9, 18))]
         );
+    }
+    #[ev_gui::test]
+    fn an_appearance_change_is_sent_once_while_the_terminal_holds_input(cx: &mut TestAppContext) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = sent.clone();
+        let terminal = cx.new(|cx| {
+            Terminal::remote(
+                cx,
+                Origin {
+                    session_machine: "fixture".into(),
+                    directory: "/fixture".into(),
+                },
+                Size::new(80, 24),
+                Metrics::default(),
+            )
+        });
+        terminal.update(cx, |terminal, cx| {
+            // the attachment itself named light.
+            terminal.attached_dark(false);
+            // before the first state there is no input to carry a change.
+            terminal.set_dark(true, cx);
+            terminal.set_input(Rc::new(move |intent| {
+                if let Intent::Appearance { dark } = intent {
+                    sink.borrow_mut().push(dark);
+                }
+                Ok(())
+            }));
+            terminal.set_dark(true, cx);
+            terminal.set_dark(true, cx);
+            terminal.set_dark(false, cx);
+        });
+        assert_eq!(*sent.borrow(), [true, false]);
     }
     #[ev_gui::test]
     fn enter_and_tab_are_keys_though_the_platform_gives_them_a_character(cx: &mut TestAppContext) {

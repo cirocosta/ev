@@ -289,13 +289,18 @@ fn open_main_window(open: Option<root::OpenTarget>, cx: &mut App) {
         },
         |window, cx| {
             theme::set_appearance(window.appearance());
+            let root = cx.new(|cx| root::Root::new(open, feed, cx));
+            let follower = root.downgrade();
             window
-                .observe_window_appearance(|window, _| {
+                .observe_window_appearance(move |window, cx| {
                     theme::set_appearance(window.appearance());
                     window.refresh();
+                    // the terminals' colors are the server's: tell it.
+                    if let Some(root) = follower.upgrade() {
+                        root.update(cx, root::Root::follow_appearance);
+                    }
                 })
                 .detach();
-            let root = cx.new(|cx| root::Root::new(open, feed, cx));
             root.update(cx, |root, cx| root.watch_window(window, cx));
             window.focus(&root.read(cx).focus);
             root
