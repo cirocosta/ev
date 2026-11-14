@@ -87,6 +87,9 @@ pub struct Config {
     pub config_directory: PathBuf,
     pub user_home: PathBuf,
     pub build: String,
+    /// The server's `EV_PROMPT_LAB` directory, whose files replace built-in
+    /// prompt text; read from the environment once, here.
+    pub(crate) prompt_lab: Option<PathBuf>,
     pub(crate) claude_executable: Option<PathBuf>,
     pub(crate) bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
@@ -132,6 +135,7 @@ impl Config {
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
+            prompt_lab: std::env::var_os("EV_PROMPT_LAB").map(PathBuf::from),
             claude_executable: None,
             bugs: None,
         }
