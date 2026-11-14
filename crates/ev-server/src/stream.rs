@@ -151,7 +151,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         ()=sender.closed()=>return,
                         _=shutdown.changed()=>return,
                         _=heartbeat.tick()=>None,
-                        frame=subscription.receiver.recv_async()=>match frame {Ok(frame)=>Some(frame),Err(_)=>break},
+                        frame=subscription.recv_async()=>match frame {Some(frame)=>Some(frame),None=>break},
                     };
                     let (bytes, in_order) = match frame {
                         None => match line(&crate::ping()) {
@@ -330,12 +330,7 @@ fn forward(
     next: &mut u64,
 ) -> (Bytes, bool) {
     let mut in_order = true;
-    // the frames taken at once are the queue's depth while a write holds
-    // them all; reading its length takes the lock `publish` sends under,
-    // so only a full write, which leaves frames behind, reads it.
-    let mut taken = 0;
     let mut advance = |published: ev_session::Published| {
-        taken += 1;
         let seq = published["seq"].as_u64().unwrap_or(0);
         in_order = seq == 0 || seq == *next + 1;
         if in_order && seq > 0 {
@@ -346,19 +341,9 @@ fn forward(
     let Some(first) = advance(first) else {
         return (Bytes::new(), false);
     };
-    let bytes = coalesce(first, || {
-        subscription.receiver.try_recv().ok().and_then(&mut advance)
-    });
-    let depth = if bytes.len() >= WRITE {
-        taken + subscription.receiver.len() as u64
-    } else {
-        taken
-    };
-    subscription.note_read(taken, depth);
+    let bytes = coalesce(first, || subscription.try_recv().and_then(&mut advance));
     (bytes, in_order)
 }
-/// The bytes `coalesce` joins into one write before it stops.
-const WRITE: usize = 64 << 10;
 /// `first` and what `ready` yields after it, up to 64 KB, as one write: a
 /// streaming turn publishes many small text deltas. A lone frame is not copied.
 fn coalesce(first: Bytes, mut ready: impl FnMut() -> Option<Bytes>) -> Bytes {
@@ -368,7 +353,7 @@ fn coalesce(first: Bytes, mut ready: impl FnMut() -> Option<Bytes>) -> Bytes {
     let mut buffer = Vec::with_capacity((first.len() + second.len()).max(4 << 10));
     buffer.extend_from_slice(&first);
     buffer.extend_from_slice(&second);
-    while buffer.len() < WRITE {
+    while buffer.len() < 64 << 10 {
         let Some(next) = ready() else {
             break;
         };

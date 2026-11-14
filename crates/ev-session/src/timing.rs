@@ -202,6 +202,12 @@ pub(crate) struct Fanout {
     pub(crate) sent: AtomicU64,
     pub(crate) dropped: AtomicU64,
     pub(crate) removed: AtomicU64,
+    /// Frames published to at least one subscriber. A subscription's own
+    /// frames sent follow from it: those published while it was
+    /// subscribed, less those its queue dropped. Stored with `Release`
+    /// after each frame's other counts, so a reader that loads it first
+    /// sees no count ahead of it.
+    pub(crate) published: AtomicU64,
     /// On a line of its own, so a stream's read of `deepest` after each
     /// frame does not take the line the publisher writes.
     pub(crate) streams: Streams,
@@ -233,6 +239,7 @@ impl Fanout {
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             removed: AtomicU64::new(0),
+            published: AtomicU64::new(0),
             streams: Streams {
                 reattached: AtomicU64::new(0),
                 deepest: AtomicU64::new(0),

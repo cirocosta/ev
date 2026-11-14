@@ -916,6 +916,79 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+/// The row of subscription `id` of `session` in the timing route.
+fn subscriber_row(
+    manager: &Manager,
+    session: &Session,
+    id: u64,
+) -> Option<ev_protocol::timing::SubscriberTiming> {
+    let session = text(&session.info(), "id").to_owned();
+    let timing = manager.timing();
+    let row = timing.sessions.into_iter().find(|row| row.id == session)?;
+    row.subscribers.into_iter().find(|row| row.id == id)
+}
+#[test]
+fn each_subscriber_counts_what_its_queue_took() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let reader = session.subscribe(0).unwrap();
+    let idle = session.subscribe(0).unwrap();
+    let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
+    for offset in 0..100 {
+        session.broadcast(&mut lock(&session.inner), delta(offset));
+    }
+    // consumed as any consumer does; no counter is touched by hand.
+    for _ in 0..100 {
+        reader.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    let reading = subscriber_row(&manager, &session, reader.id).unwrap();
+    let waiting = subscriber_row(&manager, &session, idle.id).unwrap();
+    // both queues took every frame; the reader found 99 left after its
+    // first, and the idle one was never read.
+    assert_eq!((reading.fanout.sent, reading.fanout.deepest), (100, 99));
+    assert_eq!((waiting.fanout.sent, waiting.fanout.deepest), (100, 0));
+    for offset in 100..1025 {
+        session.broadcast(&mut lock(&session.inner), delta(offset));
+    }
+    let waiting = subscriber_row(&manager, &session, idle.id).unwrap();
+    assert_eq!(
+        (
+            waiting.fanout.sent,
+            waiting.fanout.dropped,
+            waiting.fanout.deepest
+        ),
+        (1024, 1, 1024)
+    );
+    let reading = subscriber_row(&manager, &session, reader.id).unwrap();
+    assert_eq!(reading.fanout.sent, 1025);
+    drop((reader, idle));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_refilled_queue_never_counts_past_its_capacity() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let subscription = session.subscribe(0).unwrap();
+    let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
+    for offset in 0..1024 {
+        session.broadcast(&mut lock(&session.inner), delta(offset));
+    }
+    // a frame taken frees a slot that the next one fills at once.
+    for offset in 1024..1034 {
+        subscription.recv_timeout(Duration::from_secs(1)).unwrap();
+        session.broadcast(&mut lock(&session.inner), delta(offset));
+        let row = subscriber_row(&manager, &session, subscription.id).unwrap();
+        assert_eq!((row.fanout.deepest, row.fanout.dropped), (1023, 0));
+    }
+    // the queue is full again: the next frame is dropped.
+    session.broadcast(&mut lock(&session.inner), delta(1034));
+    let row = subscriber_row(&manager, &session, subscription.id).unwrap();
+    assert_eq!((row.fanout.deepest, row.fanout.dropped), (1024, 1));
+    let timing = manager.timing();
+    assert!(timing.fanout.deepest <= 1024, "{:?}", timing.fanout);
+    drop(subscription);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
 #[test]
 fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
@@ -929,8 +1002,7 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
         // the quick subscriber takes each frame; the slow one takes none.
         for offset in 0..1026 {
             session.broadcast(&mut owner, delta(offset));
-            quick.receiver.try_recv().unwrap();
-            quick.note_read(1, 1);
+            quick.recv_timeout(Duration::from_secs(1)).unwrap();
             taken += 1;
         }
         // the slow queue took 1024 and dropped the last two.
@@ -994,8 +1066,10 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
         deepest,
     };
     assert_eq!(row.subscribers.len(), 3);
-    assert_eq!(counts(&quick), Some((false, own(taken, 0, 0, 0, 1))));
-    assert_eq!(counts(&slow), Some((false, own(0, 2, 1, 0, 1024))));
+    // frames sent are those its queue took: the quick one took the record
+    // too, the slow one the 1024 that filled it.
+    assert_eq!(counts(&quick), Some((false, own(taken + 1, 0, 0, 0, 0))));
+    assert_eq!(counts(&slow), Some((false, own(1024, 2, 1, 0, 1024))));
     assert_eq!(counts(&resumed), Some((true, own(0, 0, 0, 1, 0))));
     // the process total keeps a session's counts after it goes, though
     // a subscription still holds them.
