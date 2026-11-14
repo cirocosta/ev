@@ -44,6 +44,7 @@ flowchart LR
 | `chat` | Any Chat Completions endpoint you name with `base_url` | API key | `work`, `background` |
 | `router` | A fixed router endpoint compiled into ev | API key | `work`, `background` |
 | `typesafe` | The Jev decision service | API key | `decisions` |
+| `apple` | Speech recognition on this Mac; see [Dictation](ev-view/dictation.md) | None | `dictation` |
 
 A `chat` connection requires a `base_url`. The URL must use HTTPS, or
 HTTP to `localhost` or a loopback address, and must not contain a user

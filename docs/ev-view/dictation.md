@@ -3,8 +3,8 @@
 Dictation types what you say into the text field that has keyboard focus,
 in any macOS app. The ev viewer hosts it: while the viewer runs and the
 setting is on, you hold left Option and Space, speak, and release. ev
-sends the audio to a transcription service and types the words as they
-arrive.
+transcribes the audio, with the Codex service or on this Mac, and types
+the words as they arrive.
 
 To turn it on, open Settings in the viewer, choose **General**, click
 **Dictation: Off** so that it reads **Dictation: On**, and click **Save**.
@@ -12,9 +12,10 @@ Then put the caret in any text field, hold left Option + Space, say a
 sentence, and release Space.
 
 **Dictation is off by default. Turning it on installs a keyboard tap that
-receives every key event in your login session, and each dictation sends
-microphone audio to `chatgpt.com`. Read "What leaves your machine" before
-you enable it.**
+receives every key event in your login session. With the default `codex`
+engine, each dictation sends microphone audio to `chatgpt.com`; the
+`apple` engine keeps it on this Mac. Read "What leaves your machine"
+before you enable it.**
 
 This page covers dictation into other apps. Talking to a session from the
 message box is a separate feature; see [Composer](composer.md).
@@ -87,13 +88,15 @@ viewer process stays alive. Quitting ev stops it.
 
 ## Permissions
 
-The first time you turn dictation on, macOS asks for two grants. Both are
-in System Settings > Privacy & Security.
+The first time you turn dictation on, macOS asks for two grants. The
+`apple` engine needs a third, which macOS asks for at the first
+dictation that uses it. All are in System Settings > Privacy & Security.
 
 | Grant | Why | Without it |
 | --- | --- | --- |
 | Microphone | Records while you hold the hotkey | `microphone access denied; allow ev in System Settings > Privacy & Security > Microphone` |
 | Accessibility | Lets ev watch for the hotkey and post key events | `allow ev in System Settings > Privacy & Security > Accessibility` |
+| Speech Recognition | Only for the `apple` engine: transcribes on this Mac | `speech recognition access denied; allow ev in System Settings > Privacy & Security > Speech Recognition` |
 
 ev checks once a second for the Accessibility grant and installs the
 keyboard tap as soon as it arrives. You do not need to relaunch the viewer
@@ -104,22 +107,62 @@ for that grant.
 Dictation uses the `dictation` provider role of the machine that runs the
 viewer. The adapter of the role's connection is the engine setting: it
 selects the engine that transcribes. ev never picks an engine from which
-logins happen to exist. Only one engine exists today:
+logins happen to exist.
 
 | Engine | Adapter | Credentials | Where audio goes |
 | --- | --- | --- | --- |
 | `codex` | `codex` | Your Codex CLI login (`codex login`) | `chatgpt.com` |
+| `apple` | `apple` | None; the Speech Recognition grant | Nowhere: it stays on this Mac |
 
-The role takes no model. The default configuration already assigns the
-`codex` connection to this role, enabled, and provider settings saved by
-earlier versions keep selecting the `codex` engine. See
-[Providers](../providers.md) for roles and connections.
+The role takes no model. The default configuration assigns the `codex`
+connection to this role, enabled, and provider settings saved by earlier
+versions keep selecting the `codex` engine. To use the `apple` engine,
+open Settings > Providers for this Mac, click **Add Apple Speech**, and
+save; then choose that connection for **Dictation** under
+Settings > Defaults. See [Providers](../providers.md) for roles and
+connections.
 
 ev reads this configuration from `~/.ev` (or `EV_HOME`) and the login from
 `~/.codex` (or `CODEX_HOME`). It checks the role before it opens the
 microphone, so a disabled role never records. The `codex` engine reads
 the login only after the microphone is ready, and checks the role again
-before it does.
+before it does. The `apple` engine reads no login and makes its own
+checks before the microphone opens.
+
+### The apple engine
+
+The `apple` engine uses Apple's Speech framework (`SFSpeechRecognizer`)
+and requires on-device recognition, so the framework never falls back
+to Apple's servers. It reads the same 24 kHz audio the `codex` engine
+reads. Before any audio starts, for the microphone and for `--input`
+alike, it checks, in order:
+
+1. The Speech Recognition grant. If macOS has no answer yet and ev runs
+   from its app bundle, ev asks and waits for your answer. If you release
+   the hotkey first, that dictation ends without text and the next one
+   uses your answer. A denied or restricted grant fails with the message
+   in the troubleshooting table.
+2. The language: the system's current language, from System Settings >
+   General > Language & Region. If the framework would use another
+   language instead, ev refuses rather than transcribe the wrong one.
+3. The on-device model for that language, and that the recognizer is
+   available now.
+
+Its limits:
+
+- It transcribes only in the system language, unlike the `codex`
+  engine, which always asks for English.
+- macOS installs on-device speech models outside ev. ev only checks that
+  the model is present; it has not verified which system setting
+  triggers the download. Turning on Dictation for the language in
+  System Settings > Keyboard is the likely route.
+- A recognition that ends before you release fails with `speech
+  recognition ended before release; try again`; ev does not restart it.
+  The 5 minute limit applies as for `codex`.
+- After release, ev waits up to 10 seconds for the final text. If the
+  recognizer fails or sends nothing more, ev types its last partial
+  text instead.
+- ev has not compared its accuracy with the `codex` engine.
 
 ## What leaves your machine
 
@@ -137,10 +180,12 @@ before it does.
   closes when you release it or cancel. Audio is converted to 16-bit mono
   PCM at 24 kHz. One dictation records at most 5 minutes; at the limit ev
   stops the microphone and finishes the transcript.
-- **Where audio goes.** ev streams it over a WebSocket to
-  `wss://chatgpt.com/backend-api/dictation/stream`, authenticated with
-  your Codex login token and account ID. The request asks for English
-  (`"language":"en"`).
+- **Where audio goes.** With the `codex` engine, ev streams it over a
+  WebSocket to `wss://chatgpt.com/backend-api/dictation/stream`,
+  authenticated with your Codex login token and account ID. The request
+  asks for English (`"language":"en"`). With the `apple` engine, the
+  audio and the transcript stay in the ev process and the Speech
+  framework on this Mac.
 - **Log.** ev appends state changes and errors to
   `~/Library/Logs/ev-dictation.log`. The log records how many characters a
   dictation typed, never the transcript. Setting `EV_DICTATION_DEBUG` in
@@ -160,7 +205,13 @@ for example `dictation provider role is disabled; try again`.
 | `microphone access denied; allow ev in System Settings > Privacy & Security > Microphone` | Grant Microphone access. |
 | `microphone needs permission in System Settings; restart ev and try again` | Grant Microphone access, then quit and reopen ev. |
 | `microphone did not start; check microphone permission in System Settings and try again` | The microphone did not deliver audio within 10 seconds. |
-| `dictation requires the configured Codex subscription` | The `dictation` role points to a connection whose adapter has no dictation engine; only `codex` has one. Fix it in Settings > Defaults. |
+| `dictation requires a codex or apple connection` | The `dictation` role points to a connection whose adapter has no dictation engine. Fix it in Settings > Defaults. |
+| `speech recognition access denied; ...` | `apple` engine: allow ev in System Settings > Privacy & Security > Speech Recognition. |
+| `speech recognition is restricted on this Mac; ...` | `apple` engine: Screen Time or a device profile blocks it. Choose `codex`, or ask the Mac's administrator. |
+| `speech recognition needs permission, and macOS asks for it only from an app bundle; ...` | `apple` engine run outside the ev app, such as a bare `ev dictate`. See [The `ev dictate` command](#the-ev-dictate-command). |
+| `on-device speech recognition for LANGUAGE is not installed; ...` | The language has no on-device model. See [The apple engine](#the-apple-engine). |
+| `speech recognition does not support LANGUAGE; ...` or `speech recognition would use OTHER instead of LANGUAGE; ...` | The system language has no speech recognizer. Change the system language, or choose `codex`. |
+| `speech recognition ended before release; try again` | The recognizer stopped while you spoke. Dictate again. |
 | `dictation provider role is disabled` | Enable the Dictation role in Settings > Defaults. |
 | `dictation requires complete Codex credentials; run codex login` | Run `codex login` on this machine. |
 | `dictation provider changed; restart dictation to use its new settings` | The role changed during a dictation. Start a new one. |
@@ -192,6 +243,15 @@ per line to standard output, and reads control lines from standard input.
 Write `finish` on a line to stop recording and get the final transcript,
 or `cancel` to stop without one. Closing standard input cancels.
 
+With the `apple` engine, a bare `ev dictate` (one not started from the ev
+app bundle) runs only if macOS already allows speech recognition for the
+app that started it, such as your terminal. A process outside an app
+bundle has no usage description, and Apple documents that asking for
+the grant without one crashes it, so ev refuses with `speech recognition
+needs permission, and macOS asks for it only from an app bundle; ...`
+instead of asking. Which app macOS attributes the grant to is not
+verified.
+
 `--input FILE` transcribes a WAV file in place of the microphone. The file
 must be 16-bit mono PCM at 24 kHz and at most 48 MiB. Microphone capture
 works only on macOS, so on Linux `--input` is required:
@@ -220,6 +280,9 @@ ev dictate --stdio --input note.wav
   [transcription.rs](../../crates/ev-voice/src/transcription.rs): capture,
   limits, the stdio protocol, the `Engine` that transcribes, and the
   WebSocket client.
+- [apple.rs](../../crates/ev-voice/src/dictate/apple.rs) and
+  [native.rs](../../crates/ev-voice/src/dictate/apple/native.rs): the
+  `apple` engine's checks and its Speech framework calls.
 - [dictation.rs](../../crates/ev-provider/src/dictation.rs): the provider
   role policy and engine choice shared by the viewer and the CLI.
 - [dictate.rs](../../crates/ev-cli/src/dictate.rs): the `ev dictate`
