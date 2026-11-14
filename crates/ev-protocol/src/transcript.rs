@@ -1605,8 +1605,7 @@ fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<us
     None
 }
 
-/// The session a subagent call runs in: the one it names when it
-/// continues an earlier child, else the id derived from the call.
+/// The session a subagent call names, or the id derived for a new task.
 fn child(parent: &str, call: &ToolCall) -> Option<Child> {
     if call.name != crate::event::SUBAGENT_TOOL {
         return None;
@@ -1622,6 +1621,20 @@ fn child(parent: &str, call: &ToolCall) -> Option<Child> {
     // a call that names a session waits on that child again, as
     // subagent.Run does, whatever its task says.
     let session = if named.is_empty() {
+        let task = argument("task");
+        let sessions_empty = match call.arguments.get("sessions") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Array(sessions)) => sessions.is_empty(),
+            Some(_) => false,
+        };
+        // waits and rejected task shapes must not invent a child.
+        if task.trim().is_empty()
+            || task.len() > 32768
+            || !argument("action").is_empty()
+            || !sessions_empty
+        {
+            return None;
+        }
         child_id(parent, &call.id)
     } else {
         named
