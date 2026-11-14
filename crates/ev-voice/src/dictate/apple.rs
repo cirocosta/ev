@@ -28,6 +28,9 @@ const EARLY: &str = "speech recognition ended before release; try again";
 const DRAIN: Duration = Duration::from_secs(10);
 
 /// Speech recognition permission, as the framework reports it.
+// only the macOS framework and tests report one; elsewhere `Unsupported`
+// fails before any answer exists.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Authorization {
     NotDetermined,
