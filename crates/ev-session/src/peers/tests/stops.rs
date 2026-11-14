@@ -491,8 +491,9 @@ impl TwoServers {
             child,
         }
     }
-    /// Stop the parent's server and open it again, as a restart does.
-    fn restart_near(self) -> Self {
+    /// Stop the parent's server and open it again, as a restart does, with
+    /// `offline` run on the child while the server is down.
+    fn restart_near(self, offline: impl FnOnce(&Arc<Session>)) -> Self {
         let Self {
             directory,
             router,
@@ -506,6 +507,7 @@ impl TwoServers {
         near.shutdown().unwrap();
         // the journal has one writer: the first session lets go of it.
         drop((parent, near));
+        offline(&child);
         let near = open_server(&directory, &router, &machines, "near");
         let parent = near.get(&id).unwrap();
         Self {
@@ -653,7 +655,7 @@ fn restarted_while_stopping(remote: TwoServers) -> TwoServers {
     let turn = lock(&remote.child.inner).state.turn.clone().unwrap();
     let asked = crate::delegation::stop_request(&id, &turn);
     remote.child.submit("parent", asked).unwrap();
-    remote.restart_near()
+    remote.restart_near(|_| {})
 }
 
 #[test]
@@ -677,7 +679,7 @@ fn a_parent_that_restarts_while_stopping_interrupts_the_child_once() {
 
 #[test]
 fn a_parent_that_restarts_interrupts_no_child_it_did_not_stop() {
-    let remote = TwoServers::new().restart_near();
+    let remote = TwoServers::new().restart_near(|_| {});
     let id = id_of(&remote.child);
     // the follower observes the child again, and leaves it running.
     let worker = remote.worker();
@@ -685,5 +687,42 @@ fn a_parent_that_restarts_interrupts_no_child_it_did_not_stop() {
     wait(|| turn_ends(&remote.child) == ["done"]);
     wait(|| status_of(&remote.parent, &id) == "done");
     assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
+    remote.close();
+}
+
+#[test]
+fn a_parent_that_restarts_leaves_a_later_turn_of_its_child_alone() {
+    let remote = TwoServers::new();
+    let id = id_of(&remote.child);
+    let worker = remote.worker();
+    // the stop is recorded, and the server goes down before it asks.
+    let status = status_of(&remote.parent, &id);
+    remote
+        .parent
+        .append(
+            &mut lock(&remote.parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":id,"status":status,"text":"","stop":true}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let remote = remote.restart_near(|child| {
+        // the task ends while the parent is down, and a later turn starts.
+        release(&worker);
+        wait(|| turn_ends(child) == ["done"] && text(&child.info(), "status") == "idle");
+        hold(&worker);
+        let asked = worker.requests().len();
+        child.submit("parent", input("later work")).unwrap();
+        wait(|| worker.requests().len() == asked + 1);
+    });
+    let (parent, child) = (&remote.parent, &remote.child);
+    // the follower tried its one interrupt before it saw the task done.
+    wait(|| status_of(parent, &id) == "done");
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 1);
+    assert!(lock(&child.inner).state.turn.is_some());
+    assert_eq!(turn_ends(child), ["done"]);
+    release(&worker);
+    wait(|| turn_ends(child) == ["done", "done"]);
     remote.close();
 }

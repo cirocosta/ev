@@ -954,6 +954,21 @@ struct Machines(
     std::sync::atomic::AtomicUsize,
 );
 impl Machines {
+    /// The delegated task of the child `handle` names, folded from its
+    /// journal as a parent folds it.
+    fn task(&self, handle: &crate::RemoteHandle) -> Result<crate::delegation::task::Task> {
+        let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
+        let lines = events
+            .iter()
+            .map(|event| crate::journal::encode(event).unwrap())
+            .collect::<Vec<_>>();
+        let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
+            "{}/task",
+            handle.session
+        )));
+        task.observe(&lines);
+        Ok(task)
+    }
     fn manager(&self, machine: &str) -> Result<Manager> {
         lock(&self.0)
             .get(machine)
@@ -1032,16 +1047,7 @@ impl crate::RemoteChildren for Machines {
         })
     }
     fn observe(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Value> {
-        let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
-        let lines = events
-            .iter()
-            .map(|event| crate::journal::encode(event).unwrap())
-            .collect::<Vec<_>>();
-        let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
-            "{}/task",
-            handle.session
-        )));
-        task.observe(&lines);
+        let task = self.task(handle)?;
         Ok(match task.outcome {
             Some(outcome) => json!({"ended":{"status":outcome.status},"text":outcome.text}),
             None => json!({"turn":"pending"}),
@@ -1081,8 +1087,17 @@ impl crate::RemoteChildren for Machines {
             ));
         }
         self.5.fetch_add(1, Ordering::AcqRel);
+        // as the transport does: only the task's turn, named, so that a turn
+        // that ended meanwhile refuses it.
+        let task = self.task(handle)?;
+        let Some(turn) = task.turn.filter(|_| task.outcome.is_none()) else {
+            return Ok(());
+        };
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
-        session.interrupt("parent", "")
+        match session.interrupt("parent", &turn) {
+            Err(error) if error.code == ErrorCode::Conflict => Ok(()),
+            interrupted => interrupted,
+        }
     }
     fn machines(&self, _: &AtomicBool) -> Result<Value> {
         Ok(json!([]))
