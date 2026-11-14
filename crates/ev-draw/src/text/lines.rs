@@ -121,11 +121,11 @@ impl Shaped {
     /// offset, or the first run.
     fn empty_line(&self, p: &Paragraph, top: f32) -> Line {
         let at = p.bytes.start;
-        let run = self
-            .runs
-            .iter()
-            .rfind(|r| r.start <= at)
-            .or_else(|| self.runs.first());
+        // runs are in order, so the last one that starts at or before `at`
+        let run = match self.runs.partition_point(|r| r.start <= at) {
+            0 => self.runs.first(),
+            n => self.runs.get(n - 1),
+        };
         let (height, ascent, descent) = run.map_or((0.0, 0.0, 0.0), |r| {
             (r.style.line_height, r.ascent, r.descent)
         });
