@@ -1197,18 +1197,155 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
 
 #[test]
 fn only_an_open_question_or_approval_is_waiting() {
-    for (proposed, pending, turn, state) in [
-        ("waiting", false, false, "done"),
-        ("waiting", false, true, "working"),
-        ("done", true, false, "waiting"),
-        ("working", true, true, "waiting"),
-        ("blocked", false, false, "blocked"),
-        ("done", false, false, "done"),
+    for (proposed, pending, turn, behind, state) in [
+        ("waiting", false, false, false, "done"),
+        ("waiting", false, true, false, "working"),
+        ("done", true, false, false, "waiting"),
+        ("working", true, true, false, "waiting"),
+        ("blocked", false, false, false, "blocked"),
+        ("done", false, false, false, "done"),
+        // behind a finished turn's answer, the session decides.
+        ("working", false, false, true, "done"),
+        ("blocked", false, false, true, "done"),
+        ("blocked", false, true, true, "working"),
+        ("done", false, true, true, "working"),
+        ("done", true, false, true, "waiting"),
     ] {
         assert_eq!(
-            grounded_state(proposed.into(), pending, turn),
+            grounded_state(proposed.into(), pending, turn, behind),
             state,
-            "{proposed} {pending} {turn}"
+            "{proposed} {pending} {turn} {behind}"
         );
     }
+}
+
+/// Records a turn of `steps` progress messages that ends `done` with a
+/// final answer, and returns that answer's seq.
+fn burst_turn(session: &Session, steps: usize) -> u64 {
+    let mut owner = lock(&session.inner);
+    let mut add = |kind: &str, key: &str, value: Value| {
+        session
+            .append(&mut owner, kind, key, value, AppendClass::Normal)
+            .unwrap();
+        owner.state.last_seq
+    };
+    add("turn.start", "turn_start", json!({"id":"burst"}));
+    for step in 0..steps {
+        add(
+            "message",
+            "message",
+            json!({"role":"assistant","phase":"commentary","text":format!("step {step} of the change")}),
+        );
+    }
+    let answer = add(
+        "message",
+        "message",
+        json!({"role":"assistant","text":"The pull request is created."}),
+    );
+    add(
+        "turn.end",
+        "turn_end",
+        json!({"id":"burst","status":"done"}),
+    );
+    answer
+}
+const UNFINISHED: &str = "Pushing the branch and creating the PR are still unconfirmed";
+const UNFINISHED_NEXT: &str = "Confirm the push and the pull request";
+/// What a model answers from a batch that ends before the final answer.
+fn unfinished_reply(state: &str) -> String {
+    json!({"label":{"title":"Open the pull request","description":"Ship the change","summary":"Changing the retry path","briefing":UNFINISHED,"state":state,"next":UNFINISHED_NEXT},"milestones":[]}).to_string()
+}
+fn finished_reply() -> String {
+    json!({"label":{"title":"Open the pull request","description":"Ship the change","summary":"Changed the retry path","briefing":"The pull request is created","state":"done","next":""},"milestones":[]}).to_string()
+}
+
+#[test]
+fn a_lagging_batch_never_publishes_a_finished_turn_as_unfinished() {
+    let script = Script::default();
+    // the first two batches end before the final answer.
+    script.reply(said(&unfinished_reply("working")));
+    script.reply(said(&unfinished_reply("blocked")));
+    script.reply(said(&finished_reply()));
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 70);
+    let id = text(&session.info(), "id").to_owned();
+    for _ in 0..3 {
+        background.observe(&id, &AtomicBool::new(false)).unwrap();
+    }
+    assert_eq!(lock(&script.requests).len(), 3);
+    let published: Vec<Value> = session
+        .events()
+        .iter()
+        .filter(|event| text(event, "type") == "observation")
+        .map(|event| event["observation"].clone())
+        .collect();
+    assert_eq!(published.len(), 3);
+    for observation in &published[..2] {
+        assert!(observation["through"].as_u64().unwrap() < answer);
+        let label = &observation["label"];
+        assert_ne!(text(label, "briefing"), UNFINISHED, "{label}");
+        assert_ne!(text(label, "next"), UNFINISHED_NEXT, "{label}");
+        assert_eq!(text(label, "state"), "done", "{label}");
+        // the host's own words, and the rest of the label as proposed.
+        assert_eq!(text(label, "briefing"), CATCHING_UP);
+        assert_eq!(text(label, "next"), "");
+        assert_eq!(text(label, "summary"), "Changing the retry path");
+    }
+    assert!(published[2]["through"].as_u64().unwrap() >= answer);
+    assert_eq!(
+        text(&published[2]["label"], "briefing"),
+        "The pull request is created"
+    );
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn a_batch_that_reaches_the_final_answer_is_published_as_proposed() {
+    let script = Script::default();
+    script.reply(said(&unfinished_reply("blocked")));
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let answer = burst_turn(&session, 3);
+    let id = text(&session.info(), "id").to_owned();
+    let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert!(label["through"].as_u64().unwrap() >= answer);
+    // the model read the answer: what it says of the work is its own.
+    let proposed: Value = serde_json::from_str(&unfinished_reply("blocked")).unwrap();
+    for field in [
+        "title",
+        "description",
+        "summary",
+        "briefing",
+        "state",
+        "next",
+    ] {
+        assert_eq!(label[field], proposed["label"][field], "{field}");
+    }
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn a_saved_reply_is_guarded_by_the_turn_that_ended_since() {
+    let script = Script::default();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    // recorded while the turn ran, and not yet published.
+    let mut observation: Value = serde_json::from_str(&unfinished_reply("working")).unwrap();
+    observation["companion"] = json!(ev_protocol::companion_id(&id));
+    observation["exchange"] = json!("pending");
+    observation["base"] = json!(0);
+    observation["through"] = json!(2);
+    let companion = background.companion(&id).unwrap();
+    lock(&companion).append("companion.exchange","companion_exchange",json!({"input":"source batch","reply":{"role":"assistant","text":"recorded"},"usage":{},"observation":observation})).unwrap();
+    drop(companion);
+    burst_turn(&session, 3);
+    let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(label["through"], 2);
+    assert_eq!(label["briefing"], CATCHING_UP);
+    assert_eq!(label["next"], "");
+    assert_eq!(label["state"], "done");
+    assert!(lock(&script.requests).is_empty());
+    cleanup(root, manager, background);
 }
