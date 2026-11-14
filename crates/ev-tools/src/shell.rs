@@ -1391,7 +1391,8 @@ mod construction_tests {
             Arc::default(),
             |_job| {
                 let until = Instant::now() + Duration::from_secs(2);
-                while !pid_file.exists() {
+                // the redirection creates the file before echo writes it.
+                while !std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
                     assert!(Instant::now() < until);
                     thread::sleep(Duration::from_millis(2));
                 }
