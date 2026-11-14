@@ -89,7 +89,7 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     // durable records and live control frames, interleaved.
     title(&session, "second");
     title(&session, "third");
-    let published: Vec<_> = witness.receiver.try_iter().collect();
+    let published: Vec<_> = std::iter::from_fn(|| witness.try_recv()).collect();
     assert_eq!(published.len(), 4);
     assert_eq!(
         published
@@ -169,9 +169,7 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
         };
         session.set_meta("client", change).unwrap();
     }
-    let lines: Vec<u8> = witness
-        .receiver
-        .try_iter()
+    let lines: Vec<u8> = std::iter::from_fn(|| witness.try_recv())
         .flat_map(|frame| frame.line.to_vec())
         .collect();
     let mut writes = 0;
@@ -438,16 +436,24 @@ async fn a_queue_of_large_frames_counts_its_depth() {
     for _ in 0..100 {
         session.claim(&client).unwrap();
     }
+    // a wake takes the first frame, as the stream does, and writes drain
+    // the rest at most two at a time.
     let mut next = 1;
     let mut writes = 0;
-    while let Ok(first) = subscription.receiver.try_recv() {
-        forward(&subscription, first, &mut next);
+    let mut first = subscription.recv_async().await;
+    while let Some(frame) = first {
+        forward(&subscription, frame, &mut next);
         writes += 1;
+        first = subscription.try_recv();
     }
     assert!(writes >= 50, "{writes} writes");
+    // 99 waited behind the first, whatever the writes held.
     let timing = app.sessions.timing();
     let row = timing.sessions.iter().find(|row| row.id == session_id());
-    assert_eq!(row.unwrap().fanout.deepest, 100);
+    let row = row.unwrap();
+    assert_eq!(row.fanout.deepest, 99);
+    assert_eq!(row.subscribers[0].fanout.deepest, 99);
+    assert_eq!(row.subscribers[0].fanout.sent, 100);
     drop(subscription);
     drop(session);
     app.sessions.shutdown().unwrap();

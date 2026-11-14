@@ -751,7 +751,7 @@ impl Manager {
                 )?;
             }
             owner.stopping = true;
-            owner.subscribers.clear();
+            session.end_subscribers(&mut owner);
             // the summary kept with the delete still counts them.
             session.summary_changed();
         }
@@ -1151,7 +1151,7 @@ impl Session {
     }
 
     fn release_closed(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
-        owner.subscribers.clear();
+        self.end_subscribers(&mut owner);
         self.summary_changed();
         self.close_resources(owner)
     }
