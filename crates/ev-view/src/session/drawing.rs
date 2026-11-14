@@ -68,7 +68,7 @@ impl SessionView {
             &summary.calls,
             summary.last,
             self.cwd_for(key),
-            self.feed_search.is_some() || !self.folds.activities.contains(&key),
+            self.feed_search.is_some() || !self.folds.activity_collapsed(key),
             (summary.live, summary.failed),
             summary.thinking,
             &self.tool_views,

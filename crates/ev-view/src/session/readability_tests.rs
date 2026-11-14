@@ -642,7 +642,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
 fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestAppContext) {
     for width in [460., 1120.] {
         let session = session(&crate::session::fixture::headers(true, true), cx);
-        session.update(cx, |v, cx| v.fold_groups(None, true, cx));
+        session.update(cx, |v, cx| v.toggle_compact(cx));
         session.read_with(cx, |v, _| {
             assert_eq!(
                 v.rows

@@ -480,7 +480,7 @@ impl SessionView {
         }
         self.folds.open.insert(key.0);
         if let Some(activity) = self.containing_activity(Key::top(key.0, key.1)) {
-            self.folds.activities.remove(&activity);
+            self.folds.reveal_activity(activity);
         }
         if matches!(
             self.transcript.item(key.0, key.1),

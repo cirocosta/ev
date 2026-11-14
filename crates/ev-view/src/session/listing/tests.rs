@@ -28,7 +28,7 @@ fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<Se
 
 /// A disclosure shows only in rows, so it draws the transcript and reuses
 /// the bar, the inspector and the box. A child it follows shows in the
-/// inspector too, and the bar's folding menu closes on a bulk fold.
+/// inspector too.
 #[ev_gui::test]
 fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) {
     type Toggle = fn(&mut SessionView, &mut Context<SessionView>);
@@ -52,7 +52,7 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
             )
         })
     };
-    let toggles: [(&str, Toggle); 14] = [
+    let toggles: [(&str, Toggle); 13] = [
         ("toggle", |v, cx| v.toggle(Key::top(0, 1), cx)),
         ("text", |v, cx| {
             v.text_disclosure_changed(Key::top(0, 1), cx);
@@ -79,7 +79,6 @@ fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) 
         ("activity", |v, cx| v.toggle_activity(Key::top(0, 1), cx)),
         ("turn", |v, cx| v.toggle_turn(0, cx)),
         ("fold all", |v, cx| v.fold_all(false, cx)),
-        ("fold groups", |v, cx| v.fold_groups(None, true, cx)),
     ];
     for (name, toggle) in toggles {
         let (chrome, boxed, rows) = drawn(&view, cx);
@@ -203,7 +202,7 @@ fn later_shell_completion_refreshes_an_earlier_activity_header() {
 }
 
 #[test]
-fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
+fn activity_folds_reveal_compact_and_child_collapse_anchor() {
     with_fixture("shell", |view, cx| {
         install_child(view, 5);
         let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
@@ -232,25 +231,29 @@ fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
             item_ix,
             offset_in_item: px(5.),
         });
-        view.fold_groups(None, true, cx);
+        view.at_tail.set(false);
+        view.toggle_compact(cx);
         assert_eq!(
             view.rows[view.list.logical_scroll_top().item_ix].0,
             super::super::rows::activity_header(parent)
         );
-        assert!(view.folds.activities.contains(&parent));
-        assert!(view.folds.activities.contains(&child));
+        assert!(view.folds.activity_collapsed(parent));
+        assert!(view.folds.activity_collapsed(child));
         view.relayout_after_events(false, 0);
-        assert!(view.folds.activities.contains(&parent));
+        assert!(view.folds.activity_collapsed(parent));
+        // a jump opens its group and leaves the mode on.
         view.reveal((0, 1), cx);
-        assert!(!view.folds.activities.contains(&parent));
-        assert!(view.folds.activities.contains(&child));
-        view.fold_groups(None, false, cx);
-        assert!(view.folds.activities.is_empty());
+        assert!(view.folds.compact);
+        assert!(crate::layout::Panes::of(cx).compact);
+        assert!(!view.folds.activity_collapsed(parent));
+        assert!(view.folds.activity_collapsed(child));
+        view.toggle_compact(cx);
+        assert!(!view.folds.compact && view.folds.activities.is_empty());
     });
 }
 
 #[test]
-fn group_actions_preserve_turns_outputs_and_viewport_scope() {
+fn compact_preserves_turns_outputs_and_answers() {
     with_fixture("shell", |view, cx| {
         view.transcript =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
@@ -261,55 +264,46 @@ fn group_actions_preserve_turns_outputs_and_viewport_scope() {
         view.folds.calls.insert(Key::top(0, 2));
         view.rows.clear();
         view.relayout(true);
-        let top = view
-            .rows
-            .iter()
-            .position(|(r, _)| *r == Row::Activity(0, 1))
-            .unwrap();
-        view.list.scroll_to(ListOffset {
-            item_ix: top,
-            offset_in_item: px(0.),
-        });
-        assert_eq!(view.visible_turn(), Some(0), "not the latest turn");
         let open = view.folds.open.clone();
         let calls = view.folds.calls.clone();
-        view.fold_groups(Some(0), false, cx);
-        assert!(!view.folds.activities.contains(&Key::top(0, 1)));
-        // inspect a nested row: a relayout must not undo the explicit collapse.
-        let nested = view
-            .rows
-            .iter()
-            .position(|(r, _)| *r == Row::Nested(0, 2))
-            .unwrap();
-        view.list.scroll_to(ListOffset {
-            item_ix: nested,
-            offset_in_item: px(0.),
-        });
-        view.fold_groups(Some(0), true, cx);
-        assert!(view.folds.activities.contains(&Key::top(0, 1)));
-        view.relayout(false);
-        assert!(view.folds.activities.contains(&Key::top(0, 1)));
-        view.fold_groups(None, false, cx);
-        for entry in 0..3 {
-            assert!(!view.folds.activities.contains(&Key::top(entry, 1)));
-        }
-        view.fold_groups(Some(1), true, cx);
-        assert!(!view.folds.activities.contains(&Key::top(0, 1)));
-        assert!(view.folds.activities.contains(&Key::top(1, 1)));
-        view.fold_groups(None, true, cx);
-        assert_eq!(view.folds.activities.len(), 3);
-        assert_eq!(view.folds.open, open);
-        assert_eq!(view.folds.calls, calls);
-        assert!(view.rows.iter().any(|(r, _)| matches!(r, Row::Item(0, 0))));
-        view.fold_all(true, cx);
-        assert!(view.folds.open.is_empty());
-        view.fold_all(false, cx);
+        let answers = |view: &SessionView| {
+            view.rows
+                .iter()
+                .filter(|(row, _)| {
+                    matches!(row, Row::Item(e, i)
+                        if matches!(view.transcript.item(*e, *i), Some(Item::Assistant { .. })))
+                })
+                .count()
+        };
+        let shown = answers(view);
+        assert!(shown > 0);
+        view.toggle_compact(cx);
+        assert_eq!(view.activity_keys().len(), 3);
+        assert!(
+            view.activity_keys()
+                .iter()
+                .all(|key| view.folds.activity_collapsed(*key))
+        );
+        assert_eq!((&view.folds.open, &view.folds.calls), (&open, &calls));
+        assert_eq!(answers(view), shown, "compact never hides an answer");
+        // whole-turn folding stays its own: `/fold` and `/unfold`.
+        view.fold_command(true, cx);
+        assert!(view.folds.open.is_empty() && view.folds.compact);
+        view.fold_command(false, cx);
         assert_eq!(view.folds.open.len(), 3);
+        assert!(view.folds.compact);
+        view.toggle_compact(cx);
+        assert_eq!(view.folds.calls, calls);
+        assert!(
+            view.activity_keys()
+                .iter()
+                .all(|key| !view.folds.activity_collapsed(*key))
+        );
     });
 }
 
 #[test]
-fn collapsing_all_groups_keeps_the_later_group_in_view() {
+fn compact_keeps_the_later_group_in_view() {
     with_fixture("shell", |view, cx| {
         view.transcript =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
@@ -317,7 +311,7 @@ fn collapsing_all_groups_keeps_the_later_group_in_view() {
         view.transcript.entries = vec![turn; 3];
         view.folds = Folds::default();
         view.folds.open.extend(0..3);
-        view.fold_groups(None, false, cx);
+        view.relayout(false);
         let nested = view
             .rows
             .iter()
@@ -327,7 +321,8 @@ fn collapsing_all_groups_keeps_the_later_group_in_view() {
             item_ix: nested,
             offset_in_item: px(3.),
         });
-        view.fold_groups(None, true, cx);
+        view.at_tail.set(false);
+        view.toggle_compact(cx);
         assert_eq!(
             view.rows[view.list.logical_scroll_top().item_ix].0,
             Row::Activity(2, 1)
@@ -336,33 +331,70 @@ fn collapsing_all_groups_keeps_the_later_group_in_view() {
 }
 
 #[test]
-fn group_actions_include_loaded_children_in_the_owning_turn() {
+fn loaded_child_activity_follows_the_mode() {
     with_fixture("shell", |view, cx| {
+        view.toggle_compact(cx);
         install_child(view, 5);
         let child = Key::child((0, 1), 0, 1);
-        view.fold_groups(Some(1), true, cx);
-        assert!(!view.folds.activities.contains(&child));
-        view.fold_groups(Some(0), true, cx);
-        assert!(view.folds.activities.contains(&child));
-        view.fold_groups(Some(0), false, cx);
-        let nested = view
-            .rows
-            .iter()
-            .position(|(r, _)| *r == Row::Child((0, 1), Step::Nested(0, 2)))
-            .unwrap();
-        view.list.scroll_to(ListOffset {
-            item_ix: nested,
-            offset_in_item: px(0.),
-        });
-        assert_eq!(view.visible_turn(), Some(0));
-        view.fold_groups(Some(0), true, cx);
-        assert_eq!(
-            view.rows[view.list.logical_scroll_top().item_ix].0,
-            Row::Child((0, 1), Step::Activity(0, 1))
+        assert!(view.folds.activities.is_empty(), "nothing was inserted");
+        assert!(view.folds.activity_collapsed(child));
+        assert!(
+            !view
+                .rows
+                .iter()
+                .any(|r| r.0 == Row::Child((0, 1), Step::Nested(0, 2)))
         );
-        assert!(view.folds.activities.contains(&child));
         assert!(view.folds.open.contains(&0));
         assert!(view.folds.calls.contains(&Key::top(0, 1)));
+        view.toggle_compact(cx);
+        assert!(!view.folds.activity_collapsed(child));
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| r.0 == Row::Child((0, 1), Step::Nested(0, 2)))
+        );
+    });
+}
+
+#[test]
+fn opening_a_group_by_hand_releases_compact_and_keeps_the_others() {
+    with_fixture("shell", |view, cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+        let turn = view.transcript.entries[0].clone();
+        view.transcript.entries = vec![turn; 3];
+        view.folds = Folds::default();
+        view.folds.open.extend(0..3);
+        view.relayout(false);
+        view.toggle_compact(cx);
+        let keys = view.activity_keys();
+        assert_eq!(keys.len(), 3);
+        view.toggle_activity(keys[1], cx);
+        let panes = crate::layout::Panes::of(cx);
+        assert!(
+            !panes.compact && panes.compact_released,
+            "released, and saved off"
+        );
+        assert!(!view.folds.compact);
+        assert!(!view.folds.activity_collapsed(keys[1]));
+        assert!(view.folds.activity_collapsed(keys[0]));
+        assert!(view.folds.activity_collapsed(keys[2]));
+        // a later turn's group starts open.
+        let turn = view.transcript.entries[0].clone();
+        view.transcript.entries.push(turn);
+        view.folds.open.insert(3);
+        view.relayout(false);
+        assert!(!view.folds.activity_collapsed(Key::top(3, 1)));
+        assert!(view.rows.iter().any(|(r, _)| *r == Row::Nested(3, 2)));
+        // the toggle again collapses every group, then opens every one.
+        view.toggle_compact(cx);
+        assert!(view.folds.activities.is_empty());
+        view.toggle_compact(cx);
+        assert!(
+            view.activity_keys()
+                .iter()
+                .all(|key| !view.folds.activity_collapsed(*key))
+        );
     });
 }
 
@@ -617,7 +649,10 @@ fn install_child(view: &mut SessionView, count: usize) {
         ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(count, 1));
     child.transcript.state.session.cwd = "/elsewhere".into();
     view.children.insert(call, child);
-    view.folds = Folds::default();
+    view.folds = Folds {
+        compact: view.folds.compact,
+        ..Folds::default()
+    };
     view.folds.open.insert(0);
     view.folds.calls.insert(Key::top(0, 1));
     view.rows.clear();

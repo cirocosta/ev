@@ -256,8 +256,6 @@ pub struct SessionView {
     picker_at: usize,
     picker_scroll: ev_gui::ScrollHandle,
     picker_focus: [ev_gui::FocusHandle; 2],
-    /// the viewport turn captured when the folding menu opened.
-    folding_menu: Option<bar::FoldingMenu>,
     /// The commands the box suggests.
     slash: Slash,
     /// Where the session sits: its project and the sessions that led to
@@ -543,7 +541,10 @@ impl SessionView {
             compaction: None,
             compaction_clock: None,
             connection: Connection::Connecting,
-            folds: Folds::default(),
+            folds: Folds {
+                compact: crate::layout::Panes::of(cx).compact,
+                ..Folds::default()
+            },
             closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
             answer_texts: RefCell::default(),
@@ -601,12 +602,11 @@ impl SessionView {
             picker_at: 0,
             picker_scroll: ev_gui::ScrollHandle::new(),
             picker_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            folding_menu: None,
             slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
             follow_task,
-            _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
+            _panes: Self::observe_panes(cx),
             reviewing,
             changing: changing::Changing::new(),
             files: files::Files::default(),

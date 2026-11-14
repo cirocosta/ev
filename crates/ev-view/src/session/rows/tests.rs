@@ -592,6 +592,113 @@ fn activity_chronology_boundaries_counts_and_sticky_folds() {
     assert_eq!(serde_json::from_value::<Folds>(json).unwrap(), folds);
 }
 
+#[test]
+fn compact_mode_collapses_every_section_but_its_exceptions() {
+    let mut t = foreground_shells(2);
+    let Entry::Turn(turn) = &mut t.entries[0] else {
+        panic!("turn")
+    };
+    let tool = (turn.items.iter())
+        .find(|i| matches!(i, Item::Tool(_)))
+        .unwrap()
+        .clone();
+    let prose = Item::Assistant {
+        seq: 0,
+        time: turn.start,
+        text: "answer".into(),
+        interrupted: false,
+        marks: vec![],
+    };
+    let thinking = Item::Thinking {
+        segment: "a".into(),
+        text: "reason".into(),
+        duration_ms: Some(35),
+        ended: true,
+        truncated: false,
+        interrupted: false,
+    };
+    turn.items = vec![
+        thinking.clone(),
+        tool.clone(),
+        prose.clone(),
+        thinking.clone(),
+        tool.clone(),
+    ];
+    let mut folds = Folds::default();
+    folds.open.insert(0);
+    let project = |t: &Transcript, folds: &Folds| {
+        shaped_rows(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+            .into_iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = (Key::top(0, 0), Key::top(0, 3));
+    let header_shapes = |t: &Transcript, folds: &Folds| {
+        shaped_rows(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+            .into_iter()
+            .filter(|(row, _)| matches!(row, Row::Activity(..)))
+            .map(|r| r.1)
+            .collect::<Vec<_>>()
+    };
+    let open = header_shapes(&t, &folds);
+
+    // on, every section folds to its header; the answer and the turn stay.
+    folds.set_compact(true, None);
+    assert!(folds.activity_collapsed(first) && folds.activity_collapsed(second));
+    assert_eq!(
+        project(&t, &folds),
+        vec![
+            Row::Turn(0),
+            Row::Activity(0, 0),
+            Row::Item(0, 2),
+            Row::Activity(0, 3)
+        ]
+    );
+    let compact = header_shapes(&t, &folds);
+    assert!(open.iter().zip(&compact).all(|(a, b)| a != b));
+
+    // a section added later needs no entry to start collapsed.
+    let Entry::Turn(turn) = &mut t.entries[0] else {
+        unreachable!()
+    };
+    turn.items.extend([prose, thinking, tool]);
+    let third = Key::top(0, 6);
+    assert!(folds.activity_collapsed(third));
+    let rows = project(&t, &folds);
+    assert!(rows.contains(&Row::Activity(0, 6)) && !rows.contains(&Row::Nested(0, 7)));
+
+    // a reveal is an exception; the mode holds for the others.
+    folds.reveal_activity(second);
+    assert!(folds.compact && !folds.activity_collapsed(second));
+    assert!(folds.activity_collapsed(first) && folds.activity_collapsed(third));
+
+    // keeping what shows: the revealed one stays open, the rest collapsed,
+    // and later sections start open.
+    folds.set_compact(false, Some(&[first, second, third]));
+    assert!(!folds.compact);
+    assert!(folds.activity_collapsed(first) && folds.activity_collapsed(third));
+    assert!(!folds.activity_collapsed(second));
+    assert!(!folds.activity_collapsed(Key::top(0, 9)));
+
+    // turning the mode on or off clears every exception.
+    folds.set_compact(true, None);
+    assert!(folds.activities.is_empty());
+    folds.set_compact(false, None);
+    assert!(folds.activities.is_empty());
+    assert_eq!(header_shapes(&t, &folds)[..2], open[..]);
+
+    // a state saved before the mode loads as off, its set as collapses.
+    folds.activities.insert(first);
+    let mut legacy = serde_json::to_value(&folds).unwrap();
+    legacy.as_object_mut().unwrap().remove("compact");
+    let legacy = serde_json::from_value::<Folds>(legacy).unwrap();
+    assert!(!legacy.compact && legacy.activity_collapsed(first));
+    assert!(!legacy.activity_collapsed(second));
+    folds.set_compact(true, None);
+    let json = serde_json::to_value(&folds).unwrap();
+    assert_eq!(serde_json::from_value::<Folds>(json).unwrap(), folds);
+}
+
 fn foreground_events(count: usize) -> Vec<Event> {
     let base = include_str!("../../../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
     let mut events: Vec<Event> = base

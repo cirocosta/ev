@@ -155,7 +155,7 @@ pub(in crate::session) struct ActivitySummary<Calls> {
 
 /// What a section's header shows, folded or not: the shape of its row.
 pub(super) fn activity_shape(turn: &Turn, context: ActivityContext<'_>, views: &ToolCache) -> u64 {
-    header(turn, context, views).0 ^ u64::from(context.folds.activities.contains(&context.key))
+    header(turn, context, views).0 ^ u64::from(context.folds.activity_collapsed(context.key))
 }
 
 /// What a section's header says, hashed, and whether it is live.
@@ -406,8 +406,7 @@ impl<'a> Grouping<'a> {
             return Some(false);
         };
         // search retains original rows; explicit reveal opens the containing section.
-        let folds = &self.folds.activities;
-        let folded = !folds.is_empty() && folds.contains(&owner);
+        let folded = self.folds.activity_collapsed(owner);
         let level = &mut self.shown[usize::from(owner.call.is_some())];
         if *level != Some(owner) {
             *level = Some(owner);

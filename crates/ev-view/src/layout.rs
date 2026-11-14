@@ -1,5 +1,6 @@
 //! How the window splits: the sidebar's width, the inspector's width and
-//! whether they show, shared by every session and kept across launches.
+//! whether they show, and whether the feed is compact, shared by every
+//! session and kept across launches.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -41,6 +42,12 @@ pub struct Panes {
     pub sidebar_open: bool,
     pub inspector: f32,
     pub inspector_open: bool,
+    /// activity groups start collapsed in every session.
+    pub compact: bool,
+    /// compact mode ended with a manual expansion, not the toggle: open
+    /// sessions keep the groups they show collapsed.
+    #[serde(skip)]
+    pub compact_released: bool,
     /// shared: every frame reads the panes through `of` several times.
     #[serde(skip)]
     path: Option<Rc<Path>>,
@@ -53,6 +60,8 @@ impl Default for Panes {
             sidebar_open: true,
             inspector: INSPECTOR,
             inspector_open: true,
+            compact: false,
+            compact_released: false,
             path: None,
         }
     }
@@ -162,6 +171,39 @@ impl Panes {
         });
     }
 
+    /// Whether the window splits as in `other`, whatever the feed's mode.
+    pub fn same_split(&self, other: &Self) -> bool {
+        (
+            self.sidebar,
+            self.sidebar_open,
+            self.inspector,
+            self.inspector_open,
+        ) == (
+            other.sidebar,
+            other.sidebar_open,
+            other.inspector,
+            other.inspector_open,
+        )
+    }
+
+    /// Turns compact mode on or off with its toggle, and saves it.
+    pub fn set_compact(compact: bool, cx: &mut App) {
+        Self::change(cx, |p| {
+            p.compact = compact;
+            p.compact_released = false;
+        });
+        Self::save(cx);
+    }
+
+    /// Ends compact mode for a manual expansion, and saves it off.
+    pub fn release_compact(cx: &mut App) {
+        Self::change(cx, |p| {
+            p.compact = false;
+            p.compact_released = true;
+        });
+        Self::save(cx);
+    }
+
     /// Writes the record, once a drag ends.
     pub fn save(cx: &App) {
         let panes = Self::of(cx);
@@ -254,5 +296,38 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&hidden).unwrap()).unwrap();
         assert!(!restored.sidebar_open);
         assert_eq!(restored.sidebar, 360.);
+    }
+
+    #[test]
+    fn compact_survives_a_restart_and_old_records_load_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view-layout.json");
+        std::fs::write(&path, br#"{"sidebar":320,"inspector_open":false}"#).unwrap();
+        let load = || -> Panes { crate::record::load(Some(&path)).unwrap() };
+        assert!(!load().compact, "a record from before the mode");
+        let cx = ev_gui::TestAppContext::single();
+        cx.update(|cx| {
+            cx.set_global(Panes {
+                path: Some(Rc::from(path.as_path())),
+                ..load()
+            });
+            Panes::set_compact(true, cx);
+        });
+        let saved = load();
+        assert!(saved.compact && !saved.compact_released);
+        assert_eq!((saved.sidebar, saved.inspector_open), (320., false));
+        cx.update(|cx| {
+            Panes::release_compact(cx);
+            assert!(Panes::of(cx).compact_released);
+        });
+        let released = load();
+        assert!(
+            !released.compact && !released.compact_released,
+            "release is not saved"
+        );
+        cx.update(|cx| {
+            Panes::set_compact(true, cx);
+            assert!(!Panes::of(cx).compact_released);
+        });
     }
 }

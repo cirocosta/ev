@@ -547,7 +547,10 @@ impl SessionView {
         self.transcript = Transcript::default();
         self.strip.forget();
         self.summary_memo = summary::Memo::default();
-        self.folds = Folds::default();
+        self.folds = Folds {
+            compact: self.folds.compact,
+            ..Folds::default()
+        };
         self.stream_anchor.set(None);
         self.replayed = false;
         self.markdown.borrow_mut().clear();

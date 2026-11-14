@@ -9,9 +9,14 @@ use crate::session::Key;
 /// What a reader opened or folded.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Folds {
-    /// activity sections explicitly collapsed by the reader.
+    /// activity sections whose state differs from `compact`: the
+    /// exceptions a reader or a reveal made to the mode.
     #[serde(default)]
     pub(in crate::session) activities: FxHashSet<Key>,
+    /// the compact mode `activities` are exceptions to; a state saved
+    /// before the mode existed reads as off, where the set held collapses.
+    #[serde(default)]
+    pub(in crate::session) compact: bool,
     pub(in crate::session) setup: rustc_hash::FxHashSet<usize>,
     /// Tool calls whose output, or child, shows.
     pub(in crate::session) calls: rustc_hash::FxHashSet<Key>,
@@ -47,6 +52,37 @@ pub(crate) struct Folds {
 }
 
 impl Folds {
+    /// Whether an activity section shows only its header.
+    pub(in crate::session) fn activity_collapsed(&self, key: Key) -> bool {
+        // the set is often empty, and hashing a key costs more than the check.
+        self.compact != (!self.activities.is_empty() && self.activities.contains(&key))
+    }
+
+    /// Opens a section without changing the mode, as a jump does.
+    pub(in crate::session) fn reveal_activity(&mut self, key: Key) {
+        if self.compact {
+            self.activities.insert(key);
+        } else {
+            self.activities.remove(&key);
+        }
+    }
+
+    /// Follows `compact` from now on. Every section follows it, or with
+    /// `keep`, those sections keep what they show and later ones follow.
+    pub(in crate::session) fn set_compact(&mut self, compact: bool, keep: Option<&[Key]>) {
+        if self.compact == compact {
+            return;
+        }
+        let kept = keep.map(|keys| {
+            keys.iter()
+                .copied()
+                .filter(|key| self.activity_collapsed(*key) != compact)
+                .collect()
+        });
+        self.activities = kept.unwrap_or_default();
+        self.compact = compact;
+    }
+
     pub(in crate::session) fn text_full(&self, key: Key) -> bool {
         self.latest == Some(key)
             || self.full.contains(&key)
