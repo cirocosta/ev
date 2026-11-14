@@ -459,7 +459,12 @@ fn exchange(socket: &Path, request: Request, deadline: Instant) -> Result<(), Se
             Err(error) => return Err(fail(error)),
         }
     };
-    stream.set_write_timeout(Some(left()?)).map_err(fail)?;
+    // both before the write: once the owner has answered and closed, macOS
+    // refuses to set an option (EINVAL). a refusal is not fatal, as the
+    // caller's own deadline still bounds the exchange.
+    let budget = left()?;
+    let _ = stream.set_write_timeout(Some(budget));
+    let _ = stream.set_read_timeout(Some(budget));
     wire::write_line(
         &mut stream,
         &wire::Envelope {
@@ -468,7 +473,6 @@ fn exchange(socket: &Path, request: Request, deadline: Instant) -> Result<(), Se
         },
     )
     .map_err(fail)?;
-    stream.set_read_timeout(Some(left()?)).map_err(fail)?;
     let line = wire::read_line(&stream).map_err(|error| match error.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
             SendError::Timeout(socket.to_owned())
