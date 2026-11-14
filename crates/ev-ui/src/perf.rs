@@ -22,6 +22,7 @@ use ev_host::{Event, Modifiers, Pointer, PointerKind, Script, Time, WindowId, Wi
 
 use crate::core::Core;
 use crate::layout::{self, Env};
+use crate::perf_text_field as field;
 use crate::{Align, Anchor, App, Driver, Id, NullPresenter, Role, Sizing, Style, Theme, Ui};
 
 /// The cases of this crate, with p95 budgets in microseconds.
@@ -34,6 +35,11 @@ pub const CASES: &[Case] = &[
     Case::new("ui.frame.big", 300, frame_big).zero_alloc(),
     Case::new("ui.frame.big_cached", 30, frame_big_cached).zero_alloc(),
     Case::new("ui.layout", 30, layout_only).zero_alloc(),
+    Case::new("ui.field.steady", 20, field::steady).zero_alloc(),
+    Case::new("ui.field.caret", 20, field::caret),
+    Case::new("ui.field.type", 60, field::typing),
+    Case::new("ui.field.type_64k", 400, field::typing_64k),
+    Case::new("ui.field.select_drag", 30, field::select_drag),
 ];
 
 const SAMPLES: usize = 300;
