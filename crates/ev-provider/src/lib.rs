@@ -12,8 +12,9 @@ pub mod metrics;
 mod sse;
 
 pub use ev_protocol::model::{
-    Attachment, CacheReported, Message, Replay, ToolCall, ToolSpec, Usage,
+    Attachment, Breakpoints, CacheReported, Message, Replay, ToolCall, ToolSpec, Usage,
 };
+pub use images::images_left_out;
 use std::{
     fmt,
     path::PathBuf,
@@ -86,6 +87,10 @@ pub struct Cache {
     /// Whether the answer counted the cache. The usage of a call sums
     /// its attempts; this is of the one that answered.
     pub reported: CacheReported,
+    /// `images_left_out` of the request.
+    pub images_left_out: usize,
+    /// How the request that was answered marked breakpoints.
+    pub breakpoints: Breakpoints,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Response {

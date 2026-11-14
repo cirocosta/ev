@@ -1,6 +1,6 @@
 use crate::{
-    Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request, Response, Stats,
-    ToolCall, Usage,
+    Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request,
+    Response, Stats, ToolCall, Usage,
     images::{self, Budget},
     sse,
 };
@@ -75,6 +75,19 @@ impl Chat {
     /// them and its endpoint has not refused them.
     fn breakpoints(&self) -> bool {
         self.config.cache_control && !lock_refused().contains(&self.config.url)
+    }
+    /// What a call records of the attempt that answered, which sent
+    /// `request` with or without `breakpoints`.
+    fn cache(&self, request: &Request, breakpoints: bool, reported: CacheReported) -> Cache {
+        Cache {
+            reported,
+            images_left_out: images::images_left_out(request, self.config.vision),
+            breakpoints: match (breakpoints, self.config.cache_control) {
+                (true, _) => Breakpoints::Marked,
+                (false, true) => Breakpoints::Refused,
+                (false, false) => Breakpoints::Unmarked,
+            },
+        }
     }
     fn body_marked(&self, request: &Request, breakpoints: bool) -> Result<Value, Error> {
         let output_limit = request
@@ -194,7 +207,7 @@ impl Chat {
             match result {
                 Ok(mut response) => {
                     metrics.first_output = response.stats.first_output;
-                    metrics.cache = Some(Cache { reported });
+                    metrics.cache = Some(self.cache(request, breakpoints, reported));
                     response.stats = metrics;
                     failed_usage.add(response.usage);
                     response.usage = failed_usage;

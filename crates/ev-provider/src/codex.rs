@@ -1,6 +1,6 @@
 use crate::{
-    Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request, Response, Stats,
-    ToolCall, Usage,
+    Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request,
+    Response, Stats, ToolCall, Usage,
     auth::CodexAuth,
     images::{self, Budget},
     sse,
@@ -126,6 +126,7 @@ impl Codex {
         crate::check_cancel(cancel)?;
         // shared, not copied, by each attempt's request.
         let json = bytes::Bytes::from(self.encode(request, compact)?);
+        let images_left_out = images::images_left_out(request, None);
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
@@ -201,7 +202,12 @@ impl Codex {
                     usage.add(response.usage);
                     response.usage = usage;
                     metrics.first_output = response.stats.first_output;
-                    metrics.cache = Some(Cache { reported });
+                    // the service caches by the request's key, with no marks.
+                    metrics.cache = Some(Cache {
+                        reported,
+                        images_left_out,
+                        breakpoints: Breakpoints::Unmarked,
+                    });
                     response.stats = metrics;
                     return Ok(response);
                 }

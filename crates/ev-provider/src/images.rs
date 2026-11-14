@@ -83,6 +83,17 @@ fn left_out_of(request: &Request) -> usize {
     }
     skip
 }
+/// How many images, the earliest, a request leaves out to fit its image
+/// limits, as its call records: the cut `Budget` makes. A model without
+/// image input (`vision` false) gets a note for each image whatever its
+/// age, so none ages out and a new image rewrites no history.
+pub fn images_left_out(request: &Request, vision: Option<bool>) -> usize {
+    if vision == Some(false) {
+        0
+    } else {
+        left_out_of(request)
+    }
+}
 pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
@@ -265,6 +276,53 @@ mod tests {
         let newest = shown(&[1, 1, 16, 16]);
         assert_eq!(newest.len(), 1);
         assert!(newest[0].ends_with(&STANDARD.encode("3")), "{newest:?}");
+    }
+    #[test]
+    fn a_call_counts_the_images_its_request_leaves_out_to_fit() {
+        let request = |sizes: &[i64]| Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                attachments: sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, size)| Attachment {
+                        size: size << 20,
+                        ..image(index)
+                    })
+                    .collect(),
+                ..Message::default()
+            })],
+            blobs: Some(Arc::new(|_: &str| Ok(vec![1]))),
+            ..Request::default()
+        };
+        // by count, by bytes, and by both: as many as the request notes.
+        for sizes in [
+            &[][..],
+            &[1; 8],
+            &[1; 9],
+            &[1; 12],
+            &[1; 13],
+            &[6, 6, 6, 6, 1],
+            &[1, 1, 16, 16],
+        ] {
+            let request = request(sizes);
+            let notes = Budget::new(&request)
+                .parts(&request.messages[0], true, None, "model")
+                .iter()
+                .filter(|part| {
+                    part["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("left out"))
+                })
+                .count();
+            assert_eq!(images_left_out(&request, None), notes, "{sizes:?}");
+            assert_eq!(images_left_out(&request, Some(true)), notes, "{sizes:?}");
+        }
+        assert_eq!(images_left_out(&request(&[1; 13]), None), 8);
+        assert_eq!(images_left_out(&request(&[6, 6, 6, 6, 1]), None), 4);
+        // a model without image input gets a note for each image, whatever
+        // its age: a new image rewrites none of the history.
+        assert_eq!(images_left_out(&request(&[1; 13]), Some(false)), 0);
     }
     #[test]
     fn latest_images_are_loaded_and_missing_blobs_become_notes() {
