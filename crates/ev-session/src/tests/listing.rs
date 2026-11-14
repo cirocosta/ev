@@ -282,6 +282,106 @@ fn journal_ids_are_kept_while_the_directory_stands() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A journal this manager creates, forks, deletes or removes as empty in
+/// the tick of the last read of the directory leaves the directory's
+/// time as the kept ids have it. Read before the change is noted, the
+/// ids still show the directory as it is.
+#[test]
+fn journal_ids_show_a_change_made_within_their_tick() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let directory = root.join("sessions");
+    let noted = Arc::new(Mutex::new(Vec::new()));
+    BEFORE_NOTE.set(Some(Box::new({
+        let (manager, directory, noted) = (manager.clone(), directory.clone(), noted.clone());
+        move |changed: &str| {
+            // the change lands in the tick of the kept read.
+            let modified = lock(&manager.ids).as_ref().map(|kept| kept.modified);
+            if let Some(modified) = modified {
+                fs::File::open(&directory)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            }
+            let ids = manager.journal_ids().unwrap();
+            let held = directory.join(format!("{changed}.jsonl")).exists();
+            assert_eq!(ids.iter().any(|id| id == changed), held, "{changed}");
+            lock(&noted).push(changed.to_owned());
+        }
+    })));
+    manager.journal_ids().unwrap();
+    let created = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let created = text(&created.info(), "id").to_owned();
+    let fork = manager.fork(&id, &new_id(), 1).unwrap();
+    let fork = text(&fork.info(), "id").to_owned();
+    manager.archive(&created, "client", false, false).unwrap();
+    manager.delete(&created).unwrap();
+    // an empty journal a crash left behind goes at its first load.
+    let empty = new_id();
+    fs::File::create(directory.join(format!("{empty}.jsonl"))).unwrap();
+    manager.journal_ids().unwrap();
+    assert!(
+        manager
+            .get(&empty)
+            .is_err_and(|e| e.code == ErrorCode::NotFound)
+    );
+    BEFORE_NOTE.take();
+    assert_eq!(*lock(&noted), [created.clone(), fork, created, empty]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A listing on another thread while this manager creates a session,
+/// whose journal the directory holds in the tick of the kept read, lists
+/// what the directory holds; so does the next one.
+#[test]
+fn a_listing_during_a_create_lists_its_journal() {
+    let script = Script::new(vec![]);
+    let (root, manager, _session) = fixture(&script);
+    let directory = root.join("sessions");
+    manager.list().unwrap();
+    let listed = |manager: &Manager, id: &str| {
+        let list = std::thread::scope(|scope| scope.spawn(|| manager.list().unwrap()).join());
+        list.unwrap().iter().any(|row| row["id"] == id)
+    };
+    BEFORE_NOTE.set(Some(Box::new({
+        let (manager, directory) = (manager.clone(), directory.clone());
+        move |changed: &str| {
+            let modified = lock(&manager.ids).as_ref().map(|kept| kept.modified);
+            if let Some(modified) = modified {
+                fs::File::open(&directory)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            }
+            let folds = manager.describe_folded(changed).is_ok();
+            assert_eq!(listed(&manager, changed), folds);
+        }
+    })));
+    let created = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    BEFORE_NOTE.take();
+    assert!(listed(&manager, text(&created.info(), "id")));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn unloaded_sessions_list_no_shells_rather_than_none() {
     let script = Script::new(vec![]);

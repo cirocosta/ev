@@ -1018,6 +1018,11 @@ impl Manager {
     /// it, 40% of a listing of thousands. Call it once the directory
     /// holds the change.
     pub(crate) fn journal_changed(&self, id: &str, exists: bool) {
+        #[cfg(test)]
+        if let Some(mut hook) = BEFORE_NOTE.take() {
+            hook(id);
+            BEFORE_NOTE.set(Some(hook));
+        }
         let mut kept = lock(&self.ids);
         let Some(held) = kept.as_mut() else {
             return;
@@ -3039,6 +3044,14 @@ struct KeptIds {
 /// How long a directory must have stood before its entries are kept by
 /// its modification time.
 const RACY: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+thread_local! {
+    /// Run on this thread where the manager notes a change of the journal
+    /// it names, which the directory already holds.
+    static BEFORE_NOTE: std::cell::Cell<Option<Box<dyn FnMut(&str)>>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// When a listing last stamped every kept journal, and the sessions
 /// loaded or sent mail since, whose kept summaries it cannot trust.
