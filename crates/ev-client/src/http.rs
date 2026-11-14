@@ -315,7 +315,7 @@ const REUSED_WAIT: Duration = CONNECT_TIMEOUT;
 
 /// The OS rejects a socket path longer than `sun_path` without naming it,
 /// which leaves the user guessing which directory to move.
-fn connect_socket(path: &Path) -> io::Result<UnixStream> {
+pub(crate) fn connect_socket(path: &Path) -> io::Result<UnixStream> {
     UnixStream::connect(path).map_err(|error| {
         if error.kind() != io::ErrorKind::InvalidInput {
             return error;
@@ -341,7 +341,10 @@ fn send(
     let until = total.map(|d| Instant::now() + d);
     let addr = match endpoint {
         Endpoint::Socket(path) => {
-            let conn = Conn::Unix(connect_socket(path)?);
+            let conn = Conn::Unix(match stop {
+                Some(stop) => stop.connect(path, CONNECT_TIMEOUT)?,
+                None => connect_socket(path)?,
+            });
             if let Some(stop) = stop {
                 stop.hold(&conn)?;
             }
@@ -352,8 +355,8 @@ fn send(
         }
         Endpoint::Tcp(addr) => addr,
         Endpoint::Remote { url, token } => {
-            let stop = stop.map(Stop::remote);
-            return remote::send(url, token, head, body, (wait, idle), total, stop);
+            let stop = stop.map(Stop::hold_remote).transpose()?;
+            return remote::send(url, token, head, body, (wait, idle), total, stop.as_ref());
         }
     };
     // a stop may shut its connection down at any time, so it neither

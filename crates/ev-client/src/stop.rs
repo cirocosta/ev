@@ -1,31 +1,50 @@
 //! Ends a blocking follow from another thread at once.
 
 use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
 use crate::http::Conn;
 
 /// Ends a [`Client::follow_until`](crate::Client::follow_until) from any
-/// thread: a stop shuts its connection down, so that a read in progress
-/// returns, and ends its wait to reconnect. A TCP connect in progress
-/// ends first, within its 3 s timeout. Clones share one stop, which stays
-/// set.
+/// thread: a stop ends its connection, so that a read in progress
+/// returns, and its wait to connect or to reconnect. A TCP connect in
+/// progress ends first, within its 3 s timeout. Clones share one stop,
+/// which stays set.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
     stopped: AtomicBool,
-    /// A clone of the connection in use, which a stop shuts down.
-    conn: Mutex<Option<Conn>>,
-    /// Wakes a wait to reconnect; it waits under `conn`'s lock.
+    /// What a stop ends of the request in use.
+    held: Mutex<Option<Held>>,
+    /// Wakes a wait to connect or to reconnect; it waits under `held`'s
+    /// lock.
     wake: Condvar,
-    /// Ends the waits of a remote request, which run on a runtime.
-    remote: CancellationToken,
+}
+
+/// The connection of a request, as a stop ends it.
+enum Held {
+    /// A clone of a local or TCP connection, to shut down.
+    Conn(Conn),
+    /// The token that a remote request's waits select on.
+    Remote(CancellationToken),
+}
+
+impl Held {
+    fn end(self) {
+        match self {
+            Self::Conn(conn) => conn.shutdown(),
+            Self::Remote(token) => token.cancel(),
+        }
+    }
 }
 
 impl Stop {
@@ -37,11 +56,10 @@ impl Stop {
         // set before the lock is taken, so a waiter that holds it either
         // sees the flag or is woken.
         self.0.stopped.store(true, Ordering::Release);
-        self.0.remote.cancel();
-        let conn = self.lock().take();
+        let held = self.lock().take();
         self.0.wake.notify_all();
-        if let Some(conn) = conn {
-            conn.shutdown();
+        if let Some(held) = held {
+            held.end();
         }
     }
 
@@ -60,36 +78,88 @@ impl Stop {
         self.is_stopped()
     }
 
+    /// Connects to the socket at `path` on a thread of its own, waiting
+    /// at most `wait` or until the stop: a listener whose backlog is full
+    /// holds a connect until it accepts, and no std call bounds that.
+    pub(crate) fn connect(&self, path: &Path, wait: Duration) -> io::Result<UnixStream> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (owned, stop) = (path.to_path_buf(), self.clone());
+        std::thread::Builder::new()
+            .name("ev-follow-connect".into())
+            .spawn(move || {
+                // a connection nobody waits for any more closes with the
+                // channel.
+                let _ = tx.send(crate::http::connect_socket(&owned));
+                // under the lock, so a waiter that saw no answer is waiting.
+                drop(stop.lock());
+                stop.0.wake.notify_all();
+            })?;
+        let until = Instant::now() + wait;
+        let mut held = self.lock();
+        loop {
+            match rx.try_recv() {
+                Ok(answer) => return answer,
+                Err(TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("the connect ended without an answer"));
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if self.is_stopped() {
+                return Err(stopped());
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{}: the server accepts no connection", path.display()),
+                ));
+            }
+            held = match self.0.wake.wait_timeout(held, left) {
+                Ok((held, _)) => held,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+
     /// Lets a stop shut `conn` down, in place of the connection before;
     /// shuts it down at once if the stop came first.
     pub(crate) fn hold(&self, conn: &Conn) -> io::Result<()> {
-        let clone = conn.try_clone()?;
-        let mut held = self.lock();
+        self.keep(Held::Conn(conn.try_clone()?))
+    }
+
+    /// The token for a remote request's waits, which a stop or the end
+    /// of the follow cancels, in place of the request before.
+    pub(crate) fn hold_remote(&self) -> io::Result<CancellationToken> {
+        let token = CancellationToken::new();
+        self.keep(Held::Remote(token.clone()))?;
+        Ok(token)
+    }
+
+    fn keep(&self, held: Held) -> io::Result<()> {
+        let mut kept = self.lock();
         if self.is_stopped() {
-            drop(held);
-            clone.shutdown();
+            drop(kept);
+            held.end();
             return Err(stopped());
         }
-        let before = held.replace(clone);
-        drop(held);
-        drop(before);
+        let before = kept.replace(held);
+        drop(kept);
+        if let Some(before) = before {
+            before.end();
+        }
         Ok(())
     }
 
     /// Ends the last connection, whose follow ended: the thread that
     /// reads it ends too, where it would wait for the server's next line.
     pub(crate) fn release(&self) {
-        if let Some(conn) = self.lock().take() {
-            conn.shutdown();
+        if let Some(held) = self.lock().take() {
+            held.end();
         }
     }
 
-    pub(crate) fn remote(&self) -> &CancellationToken {
-        &self.0.remote
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Option<Conn>> {
-        self.0.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Option<Held>> {
+        self.0.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
