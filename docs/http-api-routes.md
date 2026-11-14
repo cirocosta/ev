@@ -58,7 +58,10 @@ started. A histogram is an object: `counts` holds one count per bucket,
 double from 1 us; the last starts at 2^32 ns (about 4.3 s). The regime
 totals (`*_ns` counters) sit under `turn`, and the subscriber counts
 under `fanout`. Both appear for the whole server and in each row of
-`sessions`, which lists loaded sessions by `id`; each session row also
+`sessions`, which lists loaded sessions by `id`. A session row counts
+the regime its turn thread is in up to the reading, so a long model
+call or tool shows as it runs; the server-wide `turn` counts a regime
+when it ends. Each session row also
 holds `worst_sync_ns` and lists its `subscribers` by `id`, with a
 `passive` flag and their own `fanout`, where `removed` is 1 once the
 session removed it. Clients ignore fields they do not know, and a

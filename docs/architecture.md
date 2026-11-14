@@ -221,12 +221,12 @@ the exclusive upper edge of every bucket but the last, which starts at
 timed wait, or syncs outside the journal, such as blobs and stores.
 
 The same route splits each turn thread's time into model, tools, a person,
-journal, lock waits and the rest, per loaded session and in total since
-the server started. The split cannot see work a turn hands to other
-threads, such as parallel reads, code-mode readers, the shell waiter and
-request handlers: that time goes to the regime the turn thread is in
-while it waits. A subagent wait inside a tool call counts as tools. Model
-time includes the hosted Claude Code runtime's run.
+journal, lock waits and the rest: per loaded session up to the reading,
+and in total as each regime ends. The split cannot see work a turn hands
+to other threads, such as parallel reads, code-mode readers, the shell
+waiter and request handlers: that time goes to the regime the turn
+thread is in while it waits. A subagent wait inside a tool call counts
+as tools. Model time includes the hosted Claude Code runtime's run.
 
 The route also counts, per loaded session and in total, what the
 session's subscribers lost (see [The life of a

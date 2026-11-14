@@ -435,6 +435,70 @@ fn a_retry_shows_until_the_next_attempt_answers() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+/// A provider that answers only once released, so a test can read the
+/// session's timing while the model call is still open.
+#[derive(Clone, Default)]
+struct Gated(Arc<(Mutex<bool>, std::sync::Condvar)>);
+impl Gated {
+    fn release(&self) {
+        *lock(&self.0.0) = true;
+        self.0.1.notify_all();
+    }
+}
+impl Provider for Gated {
+    fn model(&self) -> &'static str {
+        "gated-model"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        let mut released = lock(&self.0.0);
+        while !*released {
+            released = self.0.1.wait(released).unwrap();
+        }
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "released".into(),
+                ..Message::default()
+            },
+            usage: Usage::default(),
+            stats: ev_provider::Stats::default(),
+        })
+    }
+}
+impl RuntimeFactory for Gated {
+    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+#[test]
+fn a_reading_counts_the_regime_still_open() {
+    let provider = Gated::default();
+    let (root, manager, session) = fixture_with(Arc::new(provider.clone()));
+    session.submit("client", input("hello")).unwrap();
+    let id = text(&session.info(), "id").to_owned();
+    let model = || {
+        manager
+            .timing()
+            .sessions
+            .iter()
+            .find(|row| row.id == id)
+            .map_or(0, |row| row.turn.model_ns)
+    };
+    // the provider has not returned, so only the open model call can
+    // move the session's model time, and it keeps moving.
+    wait(|| model() > 0);
+    let first = model();
+    wait(|| model() > first);
+    provider.release();
+    done(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
 #[test]
 fn a_turn_charges_its_regimes() {
     let script = Script::new(vec![
