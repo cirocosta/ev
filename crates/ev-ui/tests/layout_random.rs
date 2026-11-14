@@ -188,6 +188,7 @@ fn rect(rig: &Rig, i: usize) -> [f32; 4] {
 /// Checks every invariant for one tree; `tolerance` covers the device
 /// pixel rounding of positions.
 fn check(nodes: &[Gen], rig: &Rig, tolerance: f32, seed: u64) {
+    let rig_scale = 1.0 / (tolerance - 1e-3);
     for (i, node) in nodes.iter().enumerate() {
         let r = rect(rig, i);
         assert!(
@@ -233,14 +234,23 @@ fn check(nodes: &[Gen], rig: &Rig, tolerance: f32, seed: u64) {
             (p[3] - pad.top - pad.bottom).max(0.0),
         ];
         let kids: Vec<[f32; 4]> = node.children.iter().map(|&c| rect(rig, c)).collect();
-        // siblings never overlap on the main axis
+        // siblings never overlap on the main axis, and without a gap they
+        // tile: the same device pixel line ends one and starts the next
         let (start, extent) = if row { (0, 2) } else { (1, 3) };
+        let device = |v: f32| (v * rig_scale).round();
         for pair in kids.windows(2) {
             let end = pair[0][start] + pair[0][extent];
             assert!(
                 pair[1][start] >= end - tolerance,
                 "seed {seed}: siblings of node {i} overlap: {pair:?}"
             );
+            if node.style.gap.abs() < f32::EPSILON {
+                assert_eq!(
+                    device(end),
+                    device(pair[1][start]),
+                    "seed {seed}: siblings of node {i} do not tile: {pair:?}"
+                );
+            }
         }
         // when everything fits, everything is inside the content box
         let (main, cross) = if row { (2, 3) } else { (3, 2) };
@@ -319,4 +329,206 @@ fn relaying_out_the_same_tree_after_a_resize_and_back_is_stable() {
     rig.settle();
     let after: Vec<_> = (0..nodes.len()).map(|i| rect(&rig, i)).collect();
     assert_eq!(before, after, "layout keeps no state between frames");
+}
+
+fn xywh(rig: &Rig, key: Id) -> [f32; 4] {
+    let r = rig
+        .rect(key)
+        .unwrap_or_else(|| panic!("no rectangle for {key:?}"));
+    [r.x, r.y, r.w, r.h]
+}
+
+#[test]
+fn grow_children_fill_the_space_in_proportion_to_their_weights() {
+    for seed in 1..=60u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let count = 1 + rng.pick(6);
+        let weights: Vec<f32> = (0..count).map(|_| rng.float(0.5, 4.0)).collect();
+        let gap = rng.float(0.0, 8.0);
+        let width = rng.float(100.0, 500.0);
+        for scale in [1.0f32, 2.0, 1.5] {
+            let ws = weights.clone();
+            let rig = Rig::new(600.0, 200.0, scale, move |ui: &mut Ui| {
+                let parent = Style::row()
+                    .size(Sizing::Fixed(width), Sizing::Fixed(20.0))
+                    .gap(gap);
+                ui.container(Id::new("p"), &parent, |ui| {
+                    for (i, &weight) in ws.iter().enumerate() {
+                        let kid = Style::row().size(Sizing::grow(weight), Sizing::Fixed(10.0));
+                        ui.container(Id::new("k").with(i as u64), &kid, |_| {});
+                    }
+                });
+            });
+            let tol = 1.0 / scale + 1e-3;
+            let kids: Vec<[f32; 4]> = (0..count)
+                .map(|i| xywh(&rig, Id::new("k").with(i as u64)))
+                .collect();
+            let total_w: f32 = weights.iter().sum();
+            let free = width - gap * (count - 1) as f32;
+            let last = kids[count - 1];
+            assert!(
+                (last[0] + last[2] - width).abs() <= tol,
+                "seed {seed} scale {scale}: the children end at {} of {width}",
+                last[0] + last[2]
+            );
+            for (k, w) in kids.iter().zip(&weights) {
+                assert!(
+                    (k[2] - free * w / total_w).abs() <= tol * 2.0,
+                    "seed {seed} scale {scale}: share {} of {}",
+                    k[2],
+                    free * w / total_w
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fit_parent_of_grow_children_is_as_wide_as_the_widest_content() {
+    for seed in 1..=40u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let lengths: Vec<usize> = (0..=rng.pick(5)).map(|_| 1 + rng.pick(20)).collect();
+        let pad = rng.float(0.0, 10.0);
+        let ls = lengths.clone();
+        let rig = Rig::new(600.0, 400.0, 1.0, move |ui: &mut Ui| {
+            ui.floating(
+                Id::new("f"),
+                ev_ui::Anchor::Point(ev_draw::geom::Point::new(0.0, 0.0)),
+                &Style::column().pad(pad),
+                |ui| {
+                    for (i, &len) in ls.iter().enumerate() {
+                        let item = Style::row().size(Sizing::GROW, Sizing::FIT);
+                        ui.container(Id::new("i").with(i as u64), &item, |ui| {
+                            ui.label(Id::new("t"), &"m".repeat(len), &text_style(), false);
+                        });
+                    }
+                },
+            );
+        });
+        // the fixed shaper: 6 per character at size 10
+        let widest = 6.0 * *lengths.iter().max().unwrap_or(&0) as f32;
+        let float = xywh(&rig, Id::new("f"));
+        assert!(
+            (float[2] - (widest + 2.0 * pad)).abs() <= 1.0,
+            "seed {seed}: float {} for content {widest} and padding {pad}",
+            float[2]
+        );
+        for i in 0..lengths.len() {
+            let item = xywh(&rig, Id::new("i").with(i as u64));
+            assert!(
+                (item[2] - widest).abs() <= 1.0,
+                "seed {seed}: item {}",
+                item[2]
+            );
+        }
+    }
+}
+
+#[test]
+fn scroll_offsets_follow_random_wheels_and_stay_clamped() {
+    for seed in 1..=20u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let heights: Vec<f32> = (0..2 + rng.pick(10))
+            .map(|_| rng.float(5.0, 60.0))
+            .collect();
+        let content: f32 = heights.iter().sum();
+        let view = 80.0f32;
+        let hs = heights.clone();
+        let mut rig = Rig::new(300.0, 200.0, 2.0, move |ui: &mut Ui| {
+            let style = Style::column().size(Sizing::Fixed(100.0), Sizing::Fixed(view));
+            ui.scroll(Id::new("s"), &style, |ui| {
+                for (i, &h) in hs.iter().enumerate() {
+                    let row = Style::row().size(Sizing::Fixed(100.0), Sizing::Fixed(h));
+                    ui.container(Id::new("r").with(i as u64), &row, |_| {});
+                }
+            });
+        });
+        let mut offset = 0.0f32;
+        for _ in 0..25 {
+            let dy = rng.float(-120.0, 120.0);
+            rig.send(common::events::scroll(10.0, 10.0, 0.0, dy));
+            rig.settle();
+            // the applied offset is rounded to a device pixel, and the
+            // next wheel starts from it
+            offset = ((offset - dy).clamp(0.0, (content - view).max(0.0)) * 2.0).round() / 2.0;
+            let first = xywh(&rig, Id::within(Id::new("s"), Id::new("r").with(0)));
+            assert!(
+                (first[1] + offset).abs() <= 0.5 + 1e-3,
+                "seed {seed}: first row at {} for offset {offset}",
+                first[1]
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_scroll_containers_scroll_the_one_under_the_pointer() {
+    let mut rig = Rig::new(300.0, 300.0, 1.0, |ui: &mut Ui| {
+        let outer = Style::column().size(Sizing::Fixed(200.0), Sizing::Fixed(150.0));
+        ui.scroll(Id::new("outer"), &outer, |ui| {
+            let inner = Style::column().size(Sizing::Fixed(150.0), Sizing::Fixed(60.0));
+            ui.scroll(Id::new("inner"), &inner, |ui| {
+                for i in 0..6u64 {
+                    let row = Style::row().size(Sizing::Fixed(150.0), Sizing::Fixed(30.0));
+                    ui.container(Id::new("r").with(i), &row, |_| {});
+                }
+            });
+            ui.spacer(Sizing::Fixed(10.0), Sizing::Fixed(300.0));
+        });
+    });
+    let outer = Id::new("outer");
+    let inner = Id::within(outer, Id::new("inner"));
+    let row = |i: u64| Id::within(inner, Id::new("r").with(i));
+    // over the inner container the wheel moves it, not the outer one
+    rig.send(common::events::scroll(10.0, 10.0, 0.0, -40.0));
+    rig.settle();
+    assert!((xywh(&rig, row(0))[1] + 40.0).abs() < 1e-3);
+    assert!(xywh(&rig, inner)[1].abs() < 1e-3, "the outer one stayed");
+    // at the inner limit (content 180, view 60: 120 at most) it does not chain
+    rig.send(common::events::scroll(10.0, 10.0, 0.0, -500.0));
+    rig.settle();
+    assert!((xywh(&rig, row(0))[1] + 120.0).abs() < 1e-3);
+    assert!(xywh(&rig, inner)[1].abs() < 1e-3);
+    // below the inner one, over the outer one's own content, the outer moves
+    rig.send(common::events::scroll(10.0, 100.0, 0.0, -50.0));
+    rig.settle();
+    assert!((xywh(&rig, inner)[1] + 50.0).abs() < 1e-3);
+}
+
+#[test]
+fn nested_clips_never_draw_with_an_empty_clip() {
+    for seed in 1..=30u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let sizes: Vec<(f32, f32)> = (0..4)
+            .map(|_| (rng.float(0.0, 120.0), rng.float(0.0, 120.0)))
+            .collect();
+        let rig = Rig::new(200.0, 200.0, 2.0, move |ui: &mut Ui| {
+            fn nest(ui: &mut Ui, sizes: &[(f32, f32)], depth: usize) {
+                let Some(&(w, h)) = sizes.first() else {
+                    return;
+                };
+                let style = Style::row()
+                    .size(Sizing::Fixed(w), Sizing::Fixed(h))
+                    .clip()
+                    .fill(Paint::indexed(1));
+                ui.container(Id::new("c").with(depth as u64), &style, |ui| {
+                    ui.spacer(Sizing::Fixed(-20.0), Sizing::Fixed(0.0));
+                    let child = Style::row()
+                        .size(Sizing::Fixed(150.0), Sizing::Fixed(150.0))
+                        .fill(Paint::indexed(2));
+                    ui.container(Id::new("leaf").with(depth as u64), &child, |_| {});
+                    nest(ui, &sizes[1..], depth + 1);
+                });
+            }
+            nest(ui, &sizes, 0);
+        });
+        for (instance, slot) in rig.driver().renderer().resolved() {
+            let [_, _, w, h] = slot.clip;
+            assert!(
+                w > 0.0 && h > 0.0,
+                "seed {seed}: {instance:?} drawn with clip {:?}",
+                slot.clip
+            );
+        }
+    }
 }
