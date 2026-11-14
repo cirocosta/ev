@@ -87,18 +87,10 @@ impl SessionView {
             let status = attention::status(&attention::Facts::of(listed), now);
             (tip.status, tip.tone) = (status.word, status.tone);
         } else if let Some(delegation) = delegation {
-            (tip.status, tip.tone) = match delegation.status.as_str() {
-                ev_protocol::DELEGATION_STARTING => ("Starting", attention::Tone::Running),
-                ev_protocol::DELEGATION_RUNNING => ("Running", attention::Tone::Running),
-                ev_protocol::TURN_DONE => ("Done", attention::Tone::Idle),
-                ev_protocol::TURN_FAILED => ("Failed", attention::Tone::Failed),
-                ev_protocol::TURN_INTERRUPTED => ("Stopped", attention::Tone::Idle),
-                ev_protocol::DELEGATION_UNREACHABLE => ("Unreachable", attention::Tone::Idle),
-                _ => ("Unavailable", attention::Tone::Idle),
-            };
+            (tip.status, tip.tone) = delegation_status(&delegation.status);
             tip.stale = false;
         }
-        if let Some(child) = self
+        let child = self
             .children
             .values()
             .filter(|c| {
@@ -106,8 +98,8 @@ impl SessionView {
                     && c.machine == machine
                     && (c.session == session || c.transcript.state.session.id == tip.session)
             })
-            .max_by_key(|c| (c.transcript.state.last_seq, c.connection_status().is_none()))
-        {
+            .max_by_key(|c| (c.transcript.state.last_seq, c.connection_status().is_none()));
+        if let Some(child) = child {
             let state = &child.transcript.state;
             if !state.session.id.is_empty() {
                 tip.session.clone_from(&state.session.id);
@@ -147,15 +139,31 @@ impl SessionView {
                 (tip.status, tip.tone) = (status.word, status.tone);
                 tip.stale = false;
             }
-            if let Some((connection, stale)) = child.connection_status()
-                && !(child.missing()
-                    && delegation.is_some_and(ev_protocol::DelegationState::terminal))
-            {
+            if let Some((connection, stale)) = child.connection_status() {
                 (tip.status, tip.tone) = (connection, attention::Tone::Idle);
                 tip.stale = stale;
             }
         }
+        if let Some(delegation) = delegation
+            && delegation.terminal()
+            && child.is_some_and(crate::subagent::Child::missing)
+        {
+            (tip.status, tip.tone) = delegation_status(&delegation.status);
+            tip.stale = false;
+        }
         tip
+    }
+}
+
+fn delegation_status(status: &str) -> (&'static str, attention::Tone) {
+    match status {
+        ev_protocol::DELEGATION_STARTING => ("Starting", attention::Tone::Running),
+        ev_protocol::DELEGATION_RUNNING => ("Running", attention::Tone::Running),
+        ev_protocol::TURN_DONE => ("Done", attention::Tone::Idle),
+        ev_protocol::TURN_FAILED => ("Failed", attention::Tone::Failed),
+        ev_protocol::TURN_INTERRUPTED => ("Stopped", attention::Tone::Idle),
+        ev_protocol::DELEGATION_UNREACHABLE => ("Unreachable", attention::Tone::Idle),
+        _ => ("Unavailable", attention::Tone::Idle),
     }
 }
 
