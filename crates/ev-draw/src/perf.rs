@@ -5,7 +5,11 @@
 //! measures only the work its name states.
 
 // fixture arithmetic on counts far below any precision or width limit
-#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
 
 use std::sync::{Arc, OnceLock};
 
@@ -29,6 +33,7 @@ pub const CASES: &[Case] = &[
     Case::new("draw.text.shape", 500, text_shape),
     Case::new("draw.text.wrap", 100, text_wrap),
     Case::new("draw.atlas.hit", 20, atlas_hit),
+    Case::new("draw.arena.churn", 5, arena_churn),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady),
     #[cfg(target_os = "macos")]
@@ -278,6 +283,93 @@ fn atlas_hit(run: &mut Run) {
             std::hint::black_box(sum)
         });
     }
+}
+
+/// Blocks that keep nothing, so a fixture can hold 100,000 chunks of
+/// thousands of instances without the memory they would take.
+struct NullBlocks;
+
+struct NullBlock(u32);
+
+impl crate::arena::Block for NullBlock {
+    fn capacity(&self) -> u32 {
+        self.0
+    }
+
+    fn write(&self, _: u32, _: &[Instance]) {}
+}
+
+impl crate::arena::Blocks for NullBlocks {
+    fn new_block(&self, _: u16, capacity: u32) -> Box<dyn crate::arena::Block> {
+        Box::new(NullBlock(capacity))
+    }
+}
+
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A chunk size in 2..=4000, skewed to small: many small chunks and a few
+    /// big ones, as rows and tables are.
+    fn chunk_len(&mut self) -> usize {
+        let unit = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
+        (2.0 * 2000.0f64.powf(unit.powf(1.5))) as usize
+    }
+}
+
+/// 100 mixed uploads and releases and a collect, on an arena that holds
+/// 100,000 live chunks and a fragmented free list.
+fn arena_churn(run: &mut Run) {
+    const LIVE: usize = 100_000;
+    let arena = Arena::new(Arc::new(NullBlocks), 1 << 22);
+    let data = vec![Instance::default(); 4000];
+    let mut rng = XorShift(0x2545_F491_4F6C_DD1D);
+    // sizes and victims come from tables, so a sample times the arena and
+    // not the random numbers
+    let sizes: Vec<usize> = (0..4096).map(|_| rng.chunk_len()).collect();
+    let victims: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
+    let mut live: Vec<crate::arena::Range> = Vec::with_capacity(LIVE + 100);
+    let mut doomed = Vec::new();
+    for i in 0..LIVE * 2 {
+        let range = arena.upload(&data[..sizes[i % sizes.len()]]);
+        if i % 2 == 0 {
+            live.push(range);
+        } else {
+            doomed.push(range);
+        }
+    }
+    for range in doomed {
+        arena.release(range);
+    }
+    let serial = arena.begin_frame();
+    arena.collect(serial);
+    let holes = arena.stats().free_ranges;
+    let mut step = 0;
+    let mut churn = || {
+        for _ in 0..50 {
+            step = (step + 1) % sizes.len();
+            live.push(arena.upload(&data[..sizes[step]]));
+            let at = (victims[step] % live.len() as u64) as usize;
+            arena.release(live.swap_remove(at));
+        }
+        let serial = arena.begin_frame();
+        arena.collect(serial);
+    };
+    // reach a steady state first: until big holes reappear, big uploads
+    // come from the end of the arena, which touches memory for the first time
+    for _ in 0..3000 {
+        churn();
+    }
+    for _ in 0..300 {
+        run.sample(&mut churn);
+    }
+    run.note("free_ranges", holes as f64);
 }
 
 /// Cases for the CoreText backend, which exist on macOS only.

@@ -19,7 +19,7 @@ fn marked(n: usize, mark: f32) -> Vec<Instance> {
 }
 
 #[test]
-fn first_fit_reuses_a_collected_range_and_splits_it() {
+fn a_collected_range_is_reused_and_split() {
     let (arena, _) = arena(100);
     let a = arena.upload(&marked(30, 1.0));
     let _b = arena.upload(&marked(30, 2.0));
@@ -35,7 +35,7 @@ fn first_fit_reuses_a_collected_range_and_splits_it() {
             start: 0,
             len: 20
         },
-        "the first hole fits"
+        "the hole fits"
     );
     let e = arena.upload(&marked(10, 5.0));
     assert_eq!(e.start, 20, "the rest of the hole is next");
