@@ -117,7 +117,7 @@ impl ChangesTab {
             pane_rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
-            focus_pending: true,
+            focus_pending: false,
         }
     }
 
@@ -227,14 +227,21 @@ impl ev_gui::Render for FileListResizing {
 }
 
 impl SessionView {
-    /// Opens the Changes tab, or asks it for the keys when it is open;
-    /// opening asks every session's server for its net changes.
+    /// Opens the Changes tab, or asks it for the keys when it is open.
     pub(crate) fn open_changes(&mut self, cx: &mut Context<Self>) -> Entity<ChangesTab> {
+        let tab = self.changes_view(cx);
+        tab.update(cx, |tab, cx| {
+            tab.focus_pending = true;
+            cx.notify();
+        });
+        tab
+    }
+
+    /// The Changes tab's view, made without taking the keys, as a restored
+    /// tab drawn out of focus needs; making it asks every session's server
+    /// for its net changes.
+    pub(crate) fn changes_view(&mut self, cx: &mut Context<Self>) -> Entity<ChangesTab> {
         if let Some(tab) = &self.changing.tab {
-            tab.update(cx, |tab, cx| {
-                tab.focus_pending = true;
-                cx.notify();
-            });
             return tab.clone();
         }
         if !self.presentation.managed {

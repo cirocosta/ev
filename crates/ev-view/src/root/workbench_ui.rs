@@ -330,7 +330,7 @@ impl Root {
         if changes && view.read(cx).changes_tab().is_none() {
             // a restored tab shown before it was ever focused.
             view.update(cx, |view, cx| {
-                view.open_changes(cx);
+                view.changes_view(cx);
             });
         }
         view.update(cx, |view, cx| {
