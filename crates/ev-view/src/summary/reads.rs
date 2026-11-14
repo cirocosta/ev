@@ -74,30 +74,35 @@ pub(super) fn add(
 }
 
 // sessions can run on another machine; normalization must not consult the filesystem.
+// walked in place: a running turn's reads are summarized on every event.
 fn relative(path: &str, cwd: &str) -> Option<String> {
-    fn parts(path: &str) -> Option<Vec<&str>> {
-        let mut out = Vec::new();
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                // a symlink before `..` changes resolution; remote identity is unknown.
-                ".." => return None,
-                _ => out.push(part),
-            }
-        }
-        Some(out)
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|part| !matches!(*part, "" | "."))
     }
-    let path_parts = parts(path)?;
-    let relative = if path.starts_with('/') {
-        if !cwd.starts_with('/') {
+    // a symlink before `..` changes resolution; remote identity is unknown.
+    let parent = |path| parts(path).any(|part| part == "..");
+    if parent(path) {
+        return None;
+    }
+    let mut rest = parts(path);
+    if path.starts_with('/') {
+        if !cwd.starts_with('/') || parent(cwd) {
             return None;
         }
-        let cwd_parts = parts(cwd)?;
-        path_parts.strip_prefix(cwd_parts.as_slice())?
-    } else {
-        path_parts.as_slice()
-    };
-    (!relative.is_empty()).then(|| relative.join("/"))
+        for part in parts(cwd) {
+            if rest.next() != Some(part) {
+                return None;
+            }
+        }
+    }
+    let mut out = String::with_capacity(path.len());
+    for part in rest {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -402,5 +407,22 @@ mod tests {
         for path in ["./file", "/workspace/./file", "file"] {
             assert_eq!(relative(path, "/workspace"), Some("file".into()));
         }
+        for (path, cwd) in [
+            ("a//b/./c/", "/workspace"),
+            ("/work/space//a/b/c", "/work/./space/"),
+            ("/a/b/c", "/"),
+        ] {
+            assert_eq!(relative(path, cwd), Some("a/b/c".into()), "{path} {cwd}");
+        }
+        for (path, cwd) in [
+            ("/workspace/file", "workspace"),
+            ("/workspace/file", "/workspace/../workspace"),
+            ("/work", "/work/space"),
+            ("/workspacefile", "/workspace"),
+        ] {
+            assert_eq!(relative(path, cwd), None, "{path} {cwd}");
+        }
+        // a relative path never reads the workspace's.
+        assert_eq!(relative("file", "../odd"), Some("file".into()));
     }
 }
