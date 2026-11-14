@@ -133,7 +133,9 @@ example from `openssl rand -hex 16`. Because the client chooses the id, a
 request repeated after a lost response does not create a second thing.
 `POST /v1/sessions` with an existing id returns that session when the
 request names the same directory, and `409` when it does not. It does
-not compare the model or the permission mode; see the route reference.
+not compare the model or the permission mode, with one exception: a
+request for `read-only` whose id names a session in another mode answers
+`409`. See the route reference.
 
 **Path parameters** are percent-decoded and must be nonempty UTF-8. A
 trailing slash names the same route.
@@ -213,8 +215,7 @@ instead of following the event stream.
 | `watchers`, `shells` | The number of open event streams and of running shells. |
 
 Other fields appear when they apply, such as `goal`, `plan`, `parent`,
-`fork`, `archive`, and `repo`. Ignore fields that you do not know. The
-permission mode is not part of the entry.
+`fork`, `archive`, and `repo`. Ignore fields that you do not know.
 
 Example: the fields that the server's contract fixture
 ([http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json)) checks
@@ -229,7 +230,8 @@ response carries the other fields too.
   "title": "",
   "status": "idle",
   "model": "gpt-6.1-terra",
-  "effort": "low"
+  "effort": "low",
+  "permissions": "full-access"
 }
 ```
 
