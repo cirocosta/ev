@@ -614,7 +614,7 @@ fn follow(app: App, voice: &Service) -> Response {
         tokio::sync::mpsc::channel::<Result<Bytes, std::convert::Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
-        let mut ping = tokio::time::interval(Duration::from_secs(15));
+        let mut ping = crate::stream::heartbeat(&mut ev_protocol::Jitter::new());
         let initial = json!({"type":"state","state":state});
         if !send(&sender, initial).await {
             return;

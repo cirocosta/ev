@@ -387,6 +387,35 @@ async fn a_dormant_stream_ends_at_shutdown_and_leaves_no_watch() {
     app.sessions.shutdown().unwrap();
 }
 
+/// Streams that attach in the same instant, as when their server
+/// restarts, do not ping together: the first ping of each is drawn from
+/// the second half of the period, and the period stands from then on,
+/// so no stream is silent for longer than before.
+#[tokio::test(start_paused = true)]
+async fn streams_attached_together_ping_apart() {
+    let attached = tokio::time::Instant::now();
+    let mut heartbeats: Vec<_> = (0..100)
+        .map(|seed| heartbeat(&mut Jitter::seeded(seed)))
+        .collect();
+    // how many first pings fall in each tenth of the half period.
+    let mut tenths = [0; 10];
+    for heartbeat in &mut heartbeats {
+        let first = heartbeat.tick().await;
+        let waited = first.duration_since(attached);
+        assert!(
+            (PING_EVERY / 2..PING_EVERY).contains(&waited),
+            "a first ping {waited:?} after its stream attached"
+        );
+        let tenth = waited.saturating_sub(PING_EVERY / 2).as_millis() * 20 / PING_EVERY.as_millis();
+        tenths[usize::try_from(tenth).unwrap()] += 1;
+        assert_eq!(heartbeat.tick().await.duration_since(first), PING_EVERY);
+    }
+    assert!(
+        tenths.iter().all(|pings| (1..=25).contains(pings)),
+        "first pings of 100 streams by tenth of the window: {tenths:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn heartbeats_carry_the_time_each_is_sent() {
     let (_root, app, session) = fixture();
