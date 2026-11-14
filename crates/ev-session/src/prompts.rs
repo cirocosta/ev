@@ -331,6 +331,15 @@ mod tests {
             "skill",
             "session_self",
         ];
+        // an unclosed guard would take the rest of the section with it.
+        let markers: Vec<&str> = NATIVE
+            .match_indices("{{")
+            .map(|(at, _)| &NATIVE[at..at + 5])
+            .collect();
+        assert!(
+            markers.chunks(2).all(|pair| pair == ["{{if ", "{{end"]),
+            "{markers:?}"
+        );
         // with every guard open the section is the file less its guards.
         let whole = compose(&session, &tools(&every));
         assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
@@ -508,7 +517,8 @@ mod tests {
         }
     }
 
-    /// A server that keeps memory, so its requests can offer every tool.
+    /// A server that keeps memory, so its requests offer every tool that
+    /// needs no credential or MCP selection.
     struct Server {
         root: PathBuf,
         manager: crate::Manager,
@@ -517,15 +527,7 @@ mod tests {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("ev-prompt-tools-{}", crate::new_id()));
             std::fs::create_dir(&root).unwrap();
-            let mut config = crate::Config::new(root.join("sessions"));
-            config.user_home = root.clone();
-            config.config_directory = root.join("home");
-            config.provider = Arc::new(ev_provider::Factory {
-                home: config.config_directory.clone(),
-                codex_home: root.join("codex"),
-                environment: std::collections::BTreeMap::new(),
-                version: "test".into(),
-            });
+            let mut config = crate::tests::private_config(root.join("sessions"));
             config.runtime = Some(Arc::new(crate::tests::Script::default()));
             config.memory = Some(Arc::new(
                 ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),

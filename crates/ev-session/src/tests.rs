@@ -102,7 +102,7 @@ impl RuntimeFactory for Script {
         Ok(Box::new(self.clone()))
     }
 }
-fn private_config(directory: PathBuf) -> Config {
+pub(crate) fn private_config(directory: PathBuf) -> Config {
     let root = directory.parent().unwrap().to_path_buf();
     let mut config = Config::new(directory);
     config.config_directory = root.join("home");
