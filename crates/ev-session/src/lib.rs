@@ -1400,7 +1400,8 @@ pub struct Session {
 #[cold]
 fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool) -> bool {
     if must_deliver {
-        lag.slow.store(true, Ordering::Release);
+        // a read-modify-write, as `behind` reads it: see there.
+        lag.slow.swap(true, Ordering::AcqRel);
         timing::bump(&fanout.removed, 1);
         return false;
     }
@@ -1452,7 +1453,8 @@ struct Lag {
     passive: bool,
     /// Transient frames the queue could not take; written under `inner`.
     missed: AtomicU64,
-    /// Set before the session removes the subscriber for a full queue.
+    /// Set before the session removes the subscriber for a full queue,
+    /// and read, by read-modify-writes only.
     slow: AtomicBool,
     /// The stream's attaches again before this subscription.
     reattached: AtomicU64,
@@ -1501,16 +1503,16 @@ impl Subscription {
     /// queue could not take before that. Call it once the queue has
     /// ended: the frames it held arrive first.
     pub fn behind(&self) -> Option<u64> {
-        if !self.lag.slow.load(Ordering::Acquire) {
-            // flume marks the end with a relaxed store, which orders
-            // nothing; the removal held the session's lock, which does.
-            let session = self.session.upgrade()?;
-            drop(lock(&session.inner));
-            if !self.lag.slow.load(Ordering::Acquire) {
-                return None;
-            }
-        }
-        Some(self.lag.missed.load(Ordering::Relaxed))
+        // flume marks the end with a relaxed store, which orders nothing.
+        // read-modify-writes of one atomic are ordered, though: had this
+        // one come before the removal's, the removal's would read from it,
+        // and the end this subscription saw would happen after its own
+        // reading of it. So it reads the flag set, and the drops counted
+        // before it, without the session, which may be gone.
+        self.lag
+            .slow
+            .fetch_or(false, Ordering::AcqRel)
+            .then(|| self.lag.missed.load(Ordering::Relaxed))
     }
     /// Count this subscription as its stream's attach again after the
     /// previous one ended, the stream's `count`th.

@@ -915,6 +915,39 @@ fn the_total_keeps_a_gone_sessions_counts_while_it_is_held() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn a_removed_subscriber_learns_why_after_its_session_is_gone() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let slow = session.subscribe(0).unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for offset in 0..1027 {
+            let delta = frame("text", "text", json!({"turn":"t","offset":offset}));
+            session.broadcast(&mut owner, delta);
+        }
+        session
+            .append(
+                &mut owner,
+                "future.contract",
+                "future",
+                json!({"durable":true}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        assert!(!owner.subscribers.contains_key(&slow.id));
+    }
+    // the session unloads and goes before the stream drains its queue
+    // and asks why, so nothing of the session can order that answer.
+    drop(session);
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1);
+    assert!(slow.session.upgrade().is_none());
+    assert_eq!(slow.receiver.try_iter().count(), 1024);
+    assert!(slow.receiver.is_disconnected());
+    assert_eq!(slow.behind(), Some(3));
+    drop(slow);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
