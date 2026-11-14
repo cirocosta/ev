@@ -12,72 +12,6 @@ use crate::crumbs::{self, Trail};
 use crate::icons::Icon;
 use crate::theme;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FoldingMenu {
-    pub(super) target: Option<usize>,
-    turn: Option<usize>,
-    visible: FoldState,
-    groups: FoldState,
-    turns: FoldState,
-}
-
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct FoldState {
-    total: usize,
-    open: usize,
-}
-
-impl FoldState {
-    fn add(&mut self, open: bool) {
-        self.total += 1;
-        self.open += usize::from(open);
-    }
-
-    fn collapse(&self) -> bool {
-        self.open > 0
-    }
-
-    fn mixed(&self) -> bool {
-        self.open > 0 && self.open < self.total
-    }
-
-    fn content(&self, scope: &'static str, label: String) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_1()
-            .child(
-                div()
-                    .debug_selector(move || format!("{scope}-fold-icon"))
-                    .flex_none()
-                    .child(crate::icons::icon(
-                        if self.collapse() {
-                            Icon::FoldVertical
-                        } else {
-                            Icon::UnfoldVertical
-                        },
-                        14.,
-                        theme::faint(),
-                    )),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("{scope}-fold-label"))
-                    .flex_1()
-                    .child(label),
-            )
-            .children(self.mixed().then(|| {
-                div()
-                    .debug_selector(move || format!("{scope}-fold-mixed"))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child("Mixed")
-            }))
-    }
-}
-
 impl SessionView {
     /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -91,8 +25,6 @@ impl SessionView {
                 - crate::layout::Panes::chrome_inset(cx)
         };
         let crumbs = self.crumbs(title, room, &cx.entity(), inspector_open);
-        let fold_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
-        let measure_fold = fold_bounds.clone();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
             .children(self.transcript.state.session.fork.is_some().then(|| {
@@ -117,38 +49,15 @@ impl SessionView {
                 )
             }))
             .child(
-                div()
-                    .ml_4()
-                    .flex_none()
-                    .child(
-                        bar_button(
-                            "fold-all",
-                            self.folding_menu.is_some(),
-                            Icon::FoldVertical,
-                            "Transcript folding",
-                        )
-                        .relative()
-                        .child(
-                            ev_gui::canvas(
-                                move |bounds, _, _| measure_fold.set(Some(bounds)),
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.folding_menu = if view.folding_menu.is_some() {
-                                None
-                            } else {
-                                Some(view.folding_menu_state(view.visible_turn()))
-                            };
-                            cx.notify();
-                        })),
+                div().ml_4().flex_none().child(
+                    bar_button(
+                        "compact-toggle",
+                        self.folds.compact,
+                        Icon::FoldVertical,
+                        COMPACT,
                     )
-                    .children(
-                        self.folding_menu
-                            .map(|menu| Self::folding_menu(menu, fold_bounds, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_compact(cx))),
+                ),
             )
             .child(
                 div().ml_1().flex_none().child(
@@ -171,137 +80,6 @@ impl SessionView {
             .children(
                 (!inspector_open).then(|| div().ml_1().flex_none().child(inspector_toggle(false))),
             )
-    }
-
-    /// keep actions steady under the pointer until this menu is dismissed.
-    fn folding_menu_state(&self, target: Option<usize>) -> FoldingMenu {
-        let entries = self.turn_entries();
-        let turn = target.and_then(|entry| entries.iter().position(|e| *e == entry));
-        let mut visible = FoldState::default();
-        let mut groups = FoldState::default();
-        for key in self.activity_keys(None) {
-            let open = !self.folds.activities.contains(&key);
-            groups.add(open);
-            if Some(key.row_entry()) == target {
-                visible.add(open);
-            }
-        }
-        let mut turns = FoldState::default();
-        for entry in entries {
-            turns.add(self.folds.open.contains(&entry));
-        }
-        FoldingMenu {
-            target,
-            turn,
-            visible,
-            groups,
-            turns,
-        }
-    }
-
-    fn folding_menu(
-        state: FoldingMenu,
-        trigger: std::rc::Rc<std::cell::Cell<Option<ev_gui::Bounds<ev_gui::Pixels>>>>,
-        cx: &mut Context<Self>,
-    ) -> ev_gui::AnyElement {
-        let FoldingMenu {
-            target,
-            turn,
-            visible,
-            groups,
-            turns,
-        } = state;
-        let mut menu = div()
-            .id("folding-menu")
-            .debug_selector(|| "folding-menu".into())
-            .occlude()
-            .w(ev_gui::px(320.))
-            .py_1()
-            .rounded_md()
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_md()
-            .text_sm()
-            .text_color(theme::text())
-            .on_mouse_down_out(
-                cx.listener(move |view, event: &ev_gui::MouseDownEvent, _, cx| {
-                    // the trigger owns its toggle; do not close then reopen on the same click.
-                    if !trigger
-                        .get()
-                        .is_some_and(|bounds| bounds.contains(&event.position))
-                    {
-                        view.folding_menu = None;
-                        cx.notify();
-                    }
-                }),
-            );
-        for (scope, state, label) in [
-            (
-                "turn",
-                visible,
-                turn.map_or_else(
-                    || "groups in visible turn".into(),
-                    |n| format!("groups in Turn {}", n + 1),
-                ),
-            ),
-            ("groups", groups, "groups in all turns".into()),
-            ("turns", turns, "all turns".into()),
-        ] {
-            let collapse = state.collapse();
-            let action = if collapse { "Collapse" } else { "Expand" };
-            let id = match (scope, collapse) {
-                ("turn", true) => "groups-collapse-turn",
-                ("turn", false) => "groups-expand-turn",
-                ("groups", true) => "groups-collapse-all",
-                ("groups", false) => "groups-expand-all",
-                (_, true) => "turns-collapse-all",
-                (_, false) => "turns-expand-all",
-            };
-            if scope == "turns" {
-                menu = menu.child(div().my_1().h(ev_gui::px(1.)).bg(theme::border()));
-            }
-            let enabled = state.total > 0;
-            menu = menu.child(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .when(!enabled, |row| row.opacity(0.4))
-                    .when(enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(|row| row.bg(theme::hover()))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                // the menu draws in the bar; folding redraws the rows.
-                                view.folding_menu = None;
-                                let bar = view.panes.bar_id();
-                                let app: &mut ev_gui::App = cx;
-                                app.notify(bar);
-                                if scope == "turns" {
-                                    view.fold_all(collapse, cx);
-                                } else {
-                                    view.fold_groups(
-                                        if scope == "turn" { target } else { None },
-                                        collapse,
-                                        cx,
-                                    );
-                                }
-                            }))
-                    })
-                    .child(state.content(scope, format!("{action} {label}"))),
-            );
-        }
-        ev_gui::deferred(
-            ev_gui::anchored()
-                .snap_to_window_with_margin(ev_gui::px(8.))
-                .child(menu),
-        )
-        .with_priority(2)
-        .into_any_element()
     }
 
     /// The crumbs from the project to `title`, with the middle ones
@@ -569,6 +347,9 @@ fn named(button: Stateful<Div>, id: &'static str, label: &'static str) -> Statef
         .tooltip(move |_, cx| cx.new(|_| cards::Tip(label)).into())
 }
 
+/// The compact toggle's tooltip: it folds groups, never whole turns.
+const COMPACT: &str = "Compact: collapse activity groups in every conversation";
+
 /// The fork marker's tooltip: forking copies history, never files.
 const FORKED: &str = "Forked conversation: open the original. Both use the same files.";
 
@@ -578,8 +359,8 @@ const BUTTON: f32 = 29.;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Key;
     use crate::session::rows::inspected_tool_view;
+    use crate::session::{Key, Row};
     use ev_gui::px;
     use serde_json::json;
 
@@ -594,186 +375,27 @@ mod tests {
         }
     }
 
-    fn exercise_folding_menu(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
-        let folding = cx.debug_bounds("fold-all").unwrap().center();
-        view.update(cx, |view, cx| view.fold_all(false, cx));
-        let (before, target) =
-            view.read_with(cx, |view, _| (view.folds.clone(), view.visible_turn()));
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("folding-menu").is_some());
-        for (collapse, expand) in [
-            ("groups-collapse-turn", "groups-expand-turn"),
-            ("groups-collapse-all", "groups-expand-all"),
-            ("turns-collapse-all", "turns-expand-all"),
-        ] {
-            assert_ne!(
-                cx.debug_bounds(collapse).is_some(),
-                cx.debug_bounds(expand).is_some()
-            );
+    /// The toggle shows the mode, and a click turns it on or off for
+    /// groups only: turns and answers stay as they were.
+    fn exercise_compact_toggle(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
+        let toggle = cx.debug_bounds("compact-toggle").unwrap().center();
+        let (open, latest) =
+            view.read_with(cx, |view, _| (view.folds.open.clone(), view.folds.latest));
+        for compact in [true, false] {
+            cx.simulate_click(toggle, ev_gui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear());
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.folds.compact, compact);
+                assert_eq!(crate::layout::Panes::of(cx).compact, compact);
+                assert!(view.folds.activities.is_empty());
+                assert_eq!((&view.folds.open, view.folds.latest), (&open, latest));
+            });
         }
-
-        view.read_with(cx, |view, _| {
-            assert_eq!(
-                view.folds, before,
-                "opening the menu must not fold anything"
-            );
-            assert_eq!(view.folding_menu.map(|menu| menu.target), Some(target));
-        });
-        let empty_groups = cx.debug_bounds("groups-expand-all").unwrap().center();
-        cx.simulate_click(empty_groups, ev_gui::Modifiers::default());
-        assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        assert!(view.read_with(cx, |view, _| view.folding_menu.is_none()));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let collapse = cx.debug_bounds("turns-collapse-all").unwrap().center();
-        cx.simulate_click(collapse, ev_gui::Modifiers::default());
-        view.read_with(cx, |view, _| {
-            assert!(view.folds.open.is_empty());
-            assert!(view.folding_menu.is_none());
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("turns-collapse-all").is_none());
-        let expand = cx.debug_bounds("turns-expand-all").unwrap().center();
-        cx.simulate_click(expand, ev_gui::Modifiers::default());
-        assert!(view.read_with(cx, |view, _| view.folds.open.contains(&0)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        view.update(cx, |view, cx| {
-            view.escape(cx);
-            assert!(view.folding_menu.is_none());
-            assert!(
-                view.steering.stopping.is_none(),
-                "Escape closes rather than interrupts"
-            );
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-    }
-
-    fn exercise_mixed_and_empty_menu(
-        view: &Entity<SessionView>,
-        cx: &mut ev_gui::VisualTestContext,
-    ) {
-        // a narrow header must leave the label, icon and partial-state badge readable.
-        let saved = view.update(cx, |view, cx| {
-            let saved = (view.transcript.clone(), view.folds.clone());
-            view.transcript =
-                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
-            let turn = view.transcript.entries[0].clone();
-            if let ev_protocol::Entry::Turn(first) = &mut view.transcript.entries[0]
-                && let ev_protocol::Entry::Turn(second) = &turn
-            {
-                first.items.extend(second.items.clone());
-            }
-            view.transcript.entries.push(turn);
-            view.folds.activities.clear();
-            let keys = view.activity_keys(Some(0));
-            assert_eq!(keys.len(), 2);
-            view.folds.activities.insert(keys[0]);
-            view.folds.open.clear();
-            view.folds.open.extend([0, 999]); // stale choices do not affect state.
-            view.folding_menu = Some(view.folding_menu_state(Some(0)));
-            cx.notify();
-            saved
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert_mixed_menu_bounds(cx);
-        view.update(cx, |view, cx| view.fold_groups(None, false, cx));
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(
-            cx.debug_bounds("groups-fold-mixed").is_some(),
-            "open menu keeps its snapshot"
-        );
-        let collapse = cx.debug_bounds("groups-collapse-all").unwrap().center();
-        cx.simulate_click(collapse, ev_gui::Modifiers::default());
-        view.read_with(cx, |view, _| {
-            assert!(view.folding_menu.is_none());
-            assert!(
-                view.activity_keys(None)
-                    .iter()
-                    .all(|key| view.folds.activities.contains(key))
-            );
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let folding = cx.debug_bounds("fold-all").unwrap().center();
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("groups-expand-all").is_some());
-        assert!(cx.debug_bounds("groups-collapse-all").is_none());
-        let expand = cx.debug_bounds("groups-expand-all").unwrap().center();
-        cx.simulate_click(expand, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("groups-collapse-all").is_some());
-        assert!(cx.debug_bounds("groups-expand-all").is_none());
-        assert!(cx.debug_bounds("groups-fold-mixed").is_none());
-
-        view.update(cx, |view, cx| {
-            view.transcript.entries.clear();
-            view.folding_menu = Some(view.folding_menu_state(None));
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        for id in [
-            "groups-expand-turn",
-            "groups-expand-all",
-            "turns-expand-all",
-        ] {
-            let empty = cx.debug_bounds(id).unwrap().center();
-            cx.simulate_click(empty, ev_gui::Modifiers::default());
-            assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
-        }
-        view.update(cx, |view, cx| {
-            (view.transcript, view.folds) = saved;
-            view.folding_menu = None;
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-    }
-
-    fn assert_mixed_menu_bounds(cx: &mut ev_gui::VisualTestContext) {
-        for (id, icon, label, mixed) in [
-            (
-                "groups-collapse-turn",
-                "turn-fold-icon",
-                "turn-fold-label",
-                "turn-fold-mixed",
-            ),
-            (
-                "groups-collapse-all",
-                "groups-fold-icon",
-                "groups-fold-label",
-                "groups-fold-mixed",
-            ),
-            (
-                "turns-collapse-all",
-                "turns-fold-icon",
-                "turns-fold-label",
-                "turns-fold-mixed",
-            ),
-        ] {
-            let row = cx.debug_bounds(id).unwrap();
-            let icon = cx.debug_bounds(icon).unwrap();
-            let label = cx.debug_bounds(label).unwrap();
-            let mixed = cx.debug_bounds(mixed).unwrap();
-            assert!(row.contains(&icon.origin));
-            assert!(icon.right() <= label.left());
-            assert!(label.right() <= mixed.left());
-            assert!(mixed.right() <= row.right());
-            assert!(
-                label.size.height <= px(24.),
-                "label must remain single-line"
-            );
-        }
+        assert!(cx.debug_bounds("folding-menu").is_none());
     }
 
     #[ev_gui::test]
-    fn folding_menu_closes_though_folding_draws_only_rows(cx: &mut ev_gui::TestAppContext) {
+    fn compact_toggle_shows_its_state_and_draws_only_rows(cx: &mut ev_gui::TestAppContext) {
         let batch = crate::session::batch(super::super::fixture::diff_session(2, 1));
         let (view, cx) = cx.add_window_view(move |_, cx| {
             let mut view = crate::session::test_view("test", "test", cx);
@@ -783,16 +405,41 @@ mod tests {
             view
         });
         cx.run_until_parked();
-        let folding = cx.debug_bounds("fold-all").unwrap().center();
-        cx.simulate_click(folding, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let collapse = cx.debug_bounds("turns-collapse-all").unwrap().center();
+        let off = cx.debug_bounds("compact-toggle").unwrap();
+        let click = |cx: &mut ev_gui::VisualTestContext| {
+            cx.simulate_click(off.center(), ev_gui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
         let drawn = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
-        cx.simulate_click(collapse, ev_gui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
+        let rows = view.read_with(cx, |view, cx| view.transcript_render_count(cx));
+        click(cx);
         let (bar, inspector) = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
-        assert!(bar > drawn.0, "the menu stayed open");
-        assert_eq!(inspector, drawn.1, "a fold drew the inspector");
+        assert!(bar > drawn.0, "the toggle did not show its state");
+        assert_eq!(inspector, drawn.1, "compact drew the inspector");
+        assert!(view.read_with(cx, |view, cx| view.transcript_render_count(cx)) > rows);
+        let keys = view.read_with(cx, |view, _| view.activity_keys());
+        assert!(!keys.is_empty());
+        view.read_with(cx, |view, _| {
+            assert!(keys.iter().all(|key| view.folds.activity_collapsed(*key)));
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Nested(..))),
+                "compact leaves only group headers"
+            );
+            assert!(view.rows.iter().any(|(row, _)| matches!(row, Row::Turn(_))));
+        });
+        assert_eq!(
+            cx.debug_bounds("compact-toggle").unwrap(),
+            off,
+            "the toggle stays put"
+        );
+        click(cx);
+        view.read_with(cx, |view, _| {
+            assert!(!view.folds.compact);
+            assert!(keys.iter().all(|key| !view.folds.activity_collapsed(*key)));
+        });
     }
 
     #[ev_gui::test]
@@ -845,7 +492,7 @@ mod tests {
             // text totals share the icon buttons' height.
             let toggle = cx.debug_bounds("inspector-toggle").unwrap();
             for selector in [
-                "fold-all",
+                "compact-toggle",
                 "changes-toggle",
                 "timeline-toggle",
                 "inspector-toggle",
@@ -864,8 +511,7 @@ mod tests {
                 );
                 right = bounds.right();
             }
-            exercise_folding_menu(&view, cx);
-            exercise_mixed_and_empty_menu(&view, cx);
+            exercise_compact_toggle(&view, cx);
             let timeline = cx.debug_bounds("timeline-toggle").unwrap().center();
             for expected in [true, false] {
                 cx.simulate_click(timeline, ev_gui::Modifiers::default());

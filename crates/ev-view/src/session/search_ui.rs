@@ -106,6 +106,14 @@ impl State {
         }
     }
 
+    pub(super) fn set_compact(&mut self, compact: bool, keep: Option<&[super::Key]>) {
+        self.original.folds.set_compact(compact, keep);
+        self.edit_origin.folds.set_compact(compact, keep);
+        if let Some(checkpoint) = &mut self.committed {
+            checkpoint.reading.folds.set_compact(compact, keep);
+        }
+    }
+
     pub(super) fn auto_expand_answer(&mut self, key: super::Key) {
         self.original.folds.latest = Some(key);
         self.original.folds.auto_full.insert(key);

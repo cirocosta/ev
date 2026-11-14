@@ -206,19 +206,17 @@ impl SessionView {
             .filter(|key| activity_group(turn, self.activity_context(source, *key)))
     }
 
-    pub(super) fn activity_keys(&self, target: Option<usize>) -> Vec<Key> {
+    /// Every activity section known now, loaded children's too.
+    pub(super) fn activity_keys(&self) -> Vec<Key> {
         let mut keys = Vec::new();
         let mut collect = |source: &ev_protocol::Transcript, call| {
             for (entry, value) in source.entries.iter().enumerate() {
+                let Entry::Turn(turn) = value else { continue };
                 let key = Key {
                     call,
                     entry,
                     item: 0,
                 };
-                if target.is_some_and(|e| e != key.row_entry()) {
-                    continue;
-                }
-                let Entry::Turn(turn) = value else { continue };
                 keys.extend(
                     activity_ranges(turn)
                         .map(|(item, _)| Key { item, ..key })
@@ -233,7 +231,7 @@ impl SessionView {
         keys
     }
 
-    fn activity_anchor(&self, target: Option<usize>) -> Option<Row> {
+    fn activity_anchor(&self) -> Option<Row> {
         let row = self.rows.get(self.list.logical_scroll_top().item_ix)?.0;
         // a child's descendants disappear with the parent call's section too.
         let parent = match row {
@@ -241,14 +239,22 @@ impl SessionView {
             _ => None,
         };
         let key = parent.or_else(|| self.containing_activity(activity_key(row)?))?;
-        if target.is_some_and(|e| e != key.row_entry()) {
-            return None;
-        }
         Some(activity_header(key))
     }
 
     pub fn toggle_activity(&mut self, key: Key, cx: &mut Context<Self>) {
-        let anchor = if self.folds.activities.contains(&key) {
+        let collapsed = self.folds.activity_collapsed(key);
+        // a search shows every section open, so a click there only folds.
+        if collapsed && self.folds.compact && self.feed_search.is_none() {
+            // opening one by hand ends the mode; the others stay as they show.
+            let keys = self.activity_keys();
+            self.set_compact_folds(false, Some(&keys));
+            crate::layout::Panes::release_compact(cx);
+            let bar = self.panes.bar_id();
+            let app: &mut ev_gui::App = cx;
+            app.notify(bar);
+        }
+        let anchor = if collapsed {
             None
         } else {
             self.rows
@@ -297,22 +303,37 @@ impl SessionView {
         matches!(self.transcript.entries.get(entry), Some(Entry::Turn(_))).then_some(entry)
     }
 
-    /// change group headers only, even in folded turns and loaded children.
-    pub(super) fn fold_groups(
-        &mut self,
-        target: Option<usize>,
-        collapse: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let anchor = collapse.then(|| self.activity_anchor(target)).flatten();
-        for key in self.activity_keys(target) {
-            if collapse {
-                self.folds.activities.insert(key);
-            } else {
-                self.folds.activities.remove(&key);
+    /// Turns compact mode on or off for every session, as its toggle does.
+    pub(super) fn toggle_compact(&mut self, cx: &mut Context<Self>) {
+        let compact = !self.folds.compact;
+        self.apply_compact(compact, None, cx);
+        crate::layout::Panes::set_compact(compact, cx);
+    }
+
+    /// A resized pane draws everything again; a mode another session
+    /// changed draws only the rows and the bar.
+    pub(super) fn observe_panes(cx: &mut Context<Self>) -> ev_gui::Subscription {
+        let mut seen = crate::layout::Panes::of(cx);
+        cx.observe_global::<crate::layout::Panes>(move |view, cx| {
+            let panes = crate::layout::Panes::of(cx);
+            if panes.compact != view.folds.compact {
+                let keys = panes.compact_released.then(|| view.activity_keys());
+                view.apply_compact(panes.compact, keys.as_deref(), cx);
             }
-        }
-        self.at_tail.set(false);
+            if !panes.same_split(&seen) {
+                cx.notify();
+            }
+            seen = panes;
+        })
+    }
+
+    /// Lays the rows out under `compact`, keeping the section at the top
+    /// of the viewport in view as it collapses.
+    fn apply_compact(&mut self, compact: bool, keep: Option<&[Key]>, cx: &mut Context<Self>) {
+        let anchor = (compact && !self.at_tail.get())
+            .then(|| self.activity_anchor())
+            .flatten();
+        self.set_compact_folds(compact, keep);
         self.relayout(false);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
@@ -323,6 +344,24 @@ impl SessionView {
             });
         }
         self.panes.redraw_transcript(cx);
+        // the toggle shows the mode.
+        let bar = self.panes.bar_id();
+        let app: &mut ev_gui::App = cx;
+        app.notify(bar);
+    }
+
+    /// the folds a search or a restore will put back follow the mode too.
+    fn set_compact_folds(&mut self, compact: bool, keep: Option<&[Key]>) {
+        self.folds.set_compact(compact, keep);
+        if let Some(search) = &mut self.feed_search {
+            search.set_compact(compact, keep);
+        }
+        if let Some((reading, _)) = &mut self.search.restore {
+            reading.folds.set_compact(compact, keep);
+        }
+        if let Some((local, _)) = &mut self.restore_anchor {
+            local.folds.set_compact(compact, keep);
+        }
     }
 
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
