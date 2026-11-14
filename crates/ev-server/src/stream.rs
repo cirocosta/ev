@@ -157,7 +157,10 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                             Ok(bytes) => (Bytes::from(bytes), true),
                             Err(_) => return,
                         },
-                        Some(frame) => forward(subscription, frame, &mut next),
+                        Some(frame) => {
+                            subscription.note_depth();
+                            forward(subscription, frame, &mut next)
+                        }
                     };
                     if !bytes.is_empty() && !send_bytes(&sender, bytes).await {
                         return;
@@ -194,6 +197,9 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                 // the client attaches again and learns why.
                 _ => return,
             };
+            if let ev_session::Attached::Live(subscription) = &attached {
+                subscription.note_reattach();
+            }
         }
     });
     let mut response = ndjson(receiver);

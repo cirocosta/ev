@@ -1198,19 +1198,25 @@ impl Manager {
         counts
     }
     /// The timing histograms, process totals and each loaded session's
-    /// turn-thread time by regime. No session's own lock is taken.
+    /// turn-thread time by regime and subscriber counts. No session's own
+    /// lock is taken.
     pub fn timing(&self) -> ev_protocol::timing::Timing {
-        // an id is cloned only for a session that has charged time.
         let mut timing = timing::snapshot();
+        let total = &mut timing.fanout;
+        // an id is cloned only for a session that has charged time or
+        // published to a subscriber.
         timing.sessions = lock(&self.sessions)
             .iter()
             .filter_map(|(id, session)| {
                 let turn = session.timing.read();
-                (turn != ev_protocol::timing::Regimes::default()).then(|| {
-                    ev_protocol::timing::SessionTiming {
-                        id: id.clone(),
-                        turn,
-                    }
+                let fanout = session.fanout.read();
+                timing::add(total, &fanout);
+                (turn != ev_protocol::timing::Regimes::default()
+                    || fanout != ev_protocol::timing::Fanout::default())
+                .then(|| ev_protocol::timing::SessionTiming {
+                    id: id.clone(),
+                    turn,
+                    fanout,
                 })
             })
             .collect();
@@ -1347,6 +1353,9 @@ pub struct Session {
     changed: Condvar,
     /// The turn thread's time by regime, readable without `inner`.
     timing: Arc<timing::Slots>,
+    /// Subscriber counts, readable without `inner`; shared with each
+    /// subscription's stream.
+    fanout: Arc<timing::Fanout>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1401,6 +1410,7 @@ impl std::ops::Deref for Published {
 struct Subscriber {
     sender: SyncSender<Published>,
     passive: bool,
+    lag: Arc<Lag>,
 }
 #[cfg(test)]
 impl Subscriber {
@@ -1409,8 +1419,18 @@ impl Subscriber {
         Self {
             sender: flume::bounded(1).0,
             passive: false,
+            lag: Arc::default(),
         }
     }
+}
+/// What a subscriber's full queue cost it, kept for its subscription
+/// after the session removes it.
+#[derive(Default)]
+struct Lag {
+    /// Transient frames the queue could not take; written under `inner`.
+    missed: AtomicU64,
+    /// Set before the session removes the subscriber for a full queue.
+    slow: AtomicBool,
 }
 pub struct Subscription {
     /// Durable records after the cursor as journaled, one JSON line each.
@@ -1426,6 +1446,8 @@ pub struct Subscription {
     id: u64,
     passive: bool,
     session: std::sync::Weak<Session>,
+    lag: Arc<Lag>,
+    fanout: Arc<timing::Fanout>,
 }
 impl Subscription {
     /// Decode and take the replayed records.
@@ -1434,6 +1456,29 @@ impl Subscription {
             .iter()
             .map(|line| serde_json::from_slice(line).map_err(Into::into))
             .collect()
+    }
+    /// If the session removed this subscription because its queue was full
+    /// when a record or `live` frame was due, the transient frames the
+    /// queue could not take before that. The frames already queued still
+    /// arrive first.
+    pub fn behind(&self) -> Option<u64> {
+        self.lag
+            .slow
+            .load(Ordering::Acquire)
+            .then(|| self.lag.missed.load(Ordering::Relaxed))
+    }
+    /// Count the frames in the queue toward the deepest seen. Call it
+    /// after taking a frame, which counts as one of them.
+    pub fn note_depth(&self) {
+        self.fanout.deepest(self.receiver.len() as u64 + 1);
+    }
+    /// Count this subscription as a stream attaching again after its
+    /// previous one ended.
+    pub fn note_reattach(&self) {
+        self.fanout
+            .streams
+            .reattached
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 impl Drop for Subscription {
@@ -1494,6 +1539,7 @@ impl Session {
             }),
             changed: Condvar::new(),
             timing: Arc::default(),
+            fanout: Arc::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -1680,7 +1726,15 @@ impl Session {
         let (sender, receiver) = flume::bounded(1024);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
-        owner.subscribers.insert(id, Subscriber { sender, passive });
+        let lag = Arc::new(Lag::default());
+        owner.subscribers.insert(
+            id,
+            Subscriber {
+                sender,
+                passive,
+                lag: lag.clone(),
+            },
+        );
         self.summary_changed();
         let live = frame(
             "live",
@@ -1697,6 +1751,8 @@ impl Session {
             id,
             passive,
             session: Arc::downgrade(self),
+            lag,
+            fanout: self.fanout.clone(),
         })
     }
     pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
@@ -2280,13 +2336,29 @@ impl Session {
         let must_deliver =
             published["seq"].as_u64().unwrap_or(0) > 0 || published["type"] == "live";
         let subscribers = owner.subscribers.len();
+        let fanout = &*self.fanout;
+        let mut sent = 0;
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
-                Ok(()) => true,
-                Err(flume::TrySendError::Full(_)) => !must_deliver,
+                Ok(()) => {
+                    sent += 1;
+                    true
+                }
+                Err(flume::TrySendError::Full(_)) if must_deliver => {
+                    // its stream reads why once it has drained the queue.
+                    subscriber.lag.slow.store(true, Ordering::Release);
+                    timing::bump(&fanout.removed, 1);
+                    false
+                }
+                Err(flume::TrySendError::Full(_)) => {
+                    timing::bump(&subscriber.lag.missed, 1);
+                    timing::bump(&fanout.dropped, 1);
+                    true
+                }
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
+        timing::bump(&fanout.sent, sent);
         if owner.subscribers.len() != subscribers {
             self.summary_changed();
         }

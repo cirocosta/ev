@@ -861,6 +861,87 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    let slow = session.subscribe(0).unwrap();
+    let quick = session.subscribe(0).unwrap();
+    let delta = |offset: u64| frame("text", "text", json!({"turn":"t","offset":offset}));
+    let mut taken = 0;
+    {
+        let mut owner = lock(&session.inner);
+        // the quick subscriber takes each frame; the slow one takes none.
+        for offset in 0..1026 {
+            session.broadcast(&mut owner, delta(offset));
+            quick.receiver.try_recv().unwrap();
+            quick.note_depth();
+            taken += 1;
+        }
+        // the slow queue took 1024 and dropped the last two.
+        assert!(owner.subscribers.contains_key(&slow.id));
+        assert_eq!(slow.behind(), None);
+        session
+            .append(
+                &mut owner,
+                "future.contract",
+                "future",
+                json!({"durable":true}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        assert!(!owner.subscribers.contains_key(&slow.id));
+        assert!(owner.subscribers.contains_key(&quick.id));
+    }
+    assert_eq!(quick.receiver.try_recv().unwrap()["seq"], 2);
+    assert_eq!(quick.behind(), None);
+    // the queued frames still arrive, then the reason.
+    let mut depth = 0;
+    while let Ok(event) = slow.receiver.try_recv() {
+        if depth == 0 {
+            slow.note_depth();
+        }
+        depth += 1;
+        assert_eq!(event["type"], "text");
+    }
+    assert_eq!(depth, 1024);
+    assert!(slow.receiver.is_disconnected());
+    assert_eq!(slow.behind(), Some(2));
+    let resumed = session.subscribe_passive(1).unwrap();
+    resumed.note_reattach();
+    let fanout = manager
+        .timing()
+        .sessions
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .fanout;
+    assert_eq!(
+        fanout,
+        ev_protocol::timing::Fanout {
+            sent: taken + 1024 + 1,
+            dropped: 2,
+            removed: 1,
+            reattached: 1,
+            deepest: 1024,
+        }
+    );
+    // the process total keeps a session's counts after it goes.
+    drop((slow, quick, resumed));
+    let loaded = manager.timing().fanout;
+    assert!(
+        loaded.sent >= fanout.sent && loaded.removed >= 1,
+        "{loaded:?}"
+    );
+    drop(session);
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 1);
+    let gone = manager.timing();
+    assert!(gone.sessions.iter().all(|row| row.id != id));
+    let gone = gone.fanout;
+    assert!(gone.sent >= fanout.sent && gone.deepest >= 1024, "{gone:?}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn human_save_during_inference_preserves_active_turn() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
