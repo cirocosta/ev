@@ -19,6 +19,7 @@ use crate::slot::{Slot, Wakes};
 use crate::tree::Tree;
 
 mod client;
+mod derive;
 mod stream;
 
 /// Every case, with its p95 budget in microseconds.
@@ -42,6 +43,14 @@ pub const CASES: &[Case] = &[
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.client.decode_batch", 400, client::decode_batch),
     Case::new("live.client.listing_50k", 30_000, client::listing_50k),
+    Case::new("live.markdown.parse", 60, derive::markdown_parse),
+    Case::new(
+        "live.markdown.stream_delta",
+        30,
+        derive::markdown_stream_delta,
+    ),
+    Case::new("live.derive.tool_result", 60, derive::derive_tool_result),
+    Case::new("live.derive.group_append", 20, derive::derive_group_append),
 ];
 
 fn row(n: u64) -> Row {
