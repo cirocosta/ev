@@ -422,3 +422,38 @@ fn real_threads_prepare_a_cold_scroll_without_blocking_the_ui_thread() {
     assert_eq!(surface.stats().prepares_inline, 0);
     assert!(woken.load(Ordering::SeqCst) > 0);
 }
+
+#[test]
+fn rows_with_chunks_from_an_old_atlas_epoch_are_prepared_again_in_view_first() {
+    let atlas = ev_draw::atlas::Atlas::with_page_limit(512, 1);
+    let mut rig = Rig::with_atlas(TextPrepare::new(), atlas.clone());
+    let list = rows(60);
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    let steady = settle(&mut rig, &mut surface, &pool, VIEW);
+    assert!(!steady.needs_frame);
+    let before = rig.prepare.prepared().len();
+    let inline = surface.stats().prepares_inline;
+    // nothing changed, so a layout does nothing
+    rig.frame(&mut surface, VIEW, BIG);
+    assert_eq!(rig.prepare.prepared().len(), before);
+
+    bump_epoch(&atlas);
+    let layout = rig.frame(&mut surface, VIEW, BIG);
+    let after = rig.prepare.prepared();
+    // the rows in view were built again on this thread, before anything
+    // was left to the pool
+    let in_view = layout.rows_in_view.len();
+    assert_eq!(after.len() - before, in_view, "exactly the rows in view");
+    let view_ids: Vec<u64> = layout.rows_in_view.clone().map(|i| i as u64 + 1).collect();
+    assert_eq!(after[before..], view_ids[..]);
+    assert_eq!(surface.stats().prepares_inline - inline, in_view as u64);
+    // and the rest follows through the pool until nothing is stale
+    let done = settle(&mut rig, &mut surface, &pool, VIEW);
+    assert!(!done.needs_frame);
+    assert!(
+        rig.prepare.prepared().len() > after.len(),
+        "rows near the view too"
+    );
+}

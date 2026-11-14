@@ -43,11 +43,16 @@ pub(super) struct Entry {
 
 impl Entry {
     /// True when the retained chunk is for the row's revision and for this
-    /// width and scale.
-    pub fn ready(&self, width: u32, scale: u32) -> bool {
-        self.held
-            .as_ref()
-            .is_some_and(|h| h.rev == self.rev && h.width == width && h.scale == scale)
+    /// width and scale, and its glyphs are from the atlas's current epoch
+    /// (a stale chunk draws no glyphs, so it is rebuilt like a chunk of an
+    /// old revision).
+    pub fn ready(&self, width: u32, scale: u32, epoch: u64) -> bool {
+        self.held.as_ref().is_some_and(|h| {
+            h.rev == self.rev
+                && h.width == width
+                && h.scale == scale
+                && h.chunk.atlas_epoch().is_none_or(|e| e == epoch)
+        })
     }
 }
 
@@ -109,6 +114,8 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) reach: Reach,
     pub(super) sweep: Sweep,
     pub(super) pass: u32,
+    /// The atlas epoch the last layout saw: a new one makes chunks stale.
+    pub(super) epoch: u64,
     pub(super) prev_scroll: f64,
     pub(super) moving_down: bool,
     pub(super) done: Vec<Done>,
@@ -152,6 +159,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             },
             sweep: Sweep::default(),
             pass: 0,
+            epoch: 0,
             prev_scroll: 0.0,
             moving_down: true,
             done: Vec::new(),
@@ -206,6 +214,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         } else {
             DEFAULT_WIDTH
         }
+    }
+
+    /// The atlas epoch that retained chunks must have been built in.
+    pub(super) fn atlas_epoch(&self) -> u64 {
+        self.pool.atlas.epoch()
     }
 
     pub(super) fn keys(&self) -> (u32, u32) {

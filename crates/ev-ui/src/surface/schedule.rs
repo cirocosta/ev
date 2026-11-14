@@ -103,11 +103,12 @@ struct Planner<'a, L, P> {
     pass: u32,
     width: u32,
     scale: u32,
+    epoch: u64,
 }
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Planner<'_, L, P> {
     fn consider(&mut self, index: usize, id: u64, entry: &Entry, prio: u32) {
-        if entry.ready(self.width, self.scale) {
+        if entry.ready(self.width, self.scale, self.epoch) {
             return;
         }
         let key = JobKey {
@@ -166,6 +167,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     pub(super) fn schedule(&mut self) {
         self.pass = self.pass.wrapping_add(1);
         let (width, scale) = self.keys();
+        let epoch = self.atlas_epoch();
         if let (Some(first), Some(rows)) = (self.view.cursor, self.rows.as_ref()) {
             let mut planner = Planner {
                 rows,
@@ -178,6 +180,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 pass: self.pass,
                 width,
                 scale,
+                epoch,
             };
             let view_h = f64::from(self.viewport.h);
             let (down, reach) = (self.moving_down, &self.reach);

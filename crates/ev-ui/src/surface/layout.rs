@@ -46,6 +46,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.scale = scale;
             self.dirty = true;
         }
+        let epoch = self.atlas_epoch();
+        if epoch != self.epoch {
+            // chunks of the old epoch draw no glyphs: look at every row again
+            self.epoch = epoch;
+            self.dirty = true;
+        }
         self.absorb();
         self.sweep_step();
         if !self.dirty {
@@ -164,12 +170,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             return false;
         };
         let (width, scale) = self.keys();
+        let epoch = self.atlas_epoch();
         let mut progressed = false;
         for blank in [true, false] {
             let mut cursor = first;
             while cursor.index() < self.view.end {
                 let row = self.index.row(&cursor);
-                if !row.data.ready(width, scale) && row.data.held.is_none() == blank {
+                if !row.data.ready(width, scale, epoch) && row.data.held.is_none() == blank {
                     let now = (self.clock)();
                     if now.saturating_sub(*started.get_or_insert(now)) >= budget {
                         return progressed;
@@ -223,6 +230,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// not ready.
     fn survey(&self) -> (u32, u32) {
         let (width, scale) = self.keys();
+        let epoch = self.atlas_epoch();
         let (mut placeholders, mut unready) = (0, 0);
         let Some(mut cursor) = self.view.cursor else {
             return (0, 0);
@@ -230,7 +238,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         while cursor.index() < self.view.end {
             let row = self.index.row(&cursor);
             placeholders += u32::from(row.data.held.is_none());
-            unready += u32::from(!row.data.ready(width, scale));
+            unready += u32::from(!row.data.ready(width, scale, epoch));
             if !self.index.skip(&mut cursor) {
                 break;
             }
