@@ -625,7 +625,14 @@ impl Process {
             .spawn()
             // a bad directory reads like a missing bash otherwise. The reason
             // comes first because a ledger line keeps only the start.
-            .map_err(|error| {
+            .map_err(|mut error| {
+                // macOS posix_spawn reports a cwd that is a file as ENOENT,
+                // which would name an existing file missing.
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::metadata(directory).is_ok_and(|m| !m.is_dir())
+                {
+                    error = nix::errno::Errno::ENOTDIR.into();
+                }
                 ToolError(format!(
                     "cannot start bash: {error}, cwd {}",
                     directory.display()
