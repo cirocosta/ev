@@ -113,7 +113,10 @@ created with, and the answer shows them. One case is refused: a request
 for `read-only` whose `id` names a session in another mode answers `409`
 with `session id belongs to a session that is not read-only`, here and
 on `POST /v1/volume-sessions`, so that a caller that asked for read-only
-is never handed a session that can write.
+is never handed a session that can write. The opposite request is
+answered: `full-access` or `ask` with the `id` of a `read-only` session
+returns that session with `200`, still `read-only`. The caller gets less
+than it asked for, which is safe; read `permissions` in the answer.
 
 A `parent` with no `machine`, or with this server's own name, is a
 session on this server, and the server checks the child against it: a
