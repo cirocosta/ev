@@ -102,6 +102,13 @@ pub(crate) struct Node {
     pub title: String,
     #[serde(default)]
     pub bounds: crate::Rect,
+    /// the owning process of a listed window, where the backend knows it;
+    /// absent rather than null so element reads keep their shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// the app bundle (macOS) or executable path of that process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_path: Option<String>,
 }
 #[derive(Clone)]
 struct Entry {
@@ -285,7 +292,13 @@ impl Computer {
                     self.windows.push_back((id.clone(), node.clone()));
                     id
                 };
-            let row = json!({"window":handle,"app":node.app,"title":node.title,"title_truncated":node.title_truncated,"bounds":node.bounds});
+            let mut row = json!({"window":handle,"app":node.app,"title":node.title,"title_truncated":node.title_truncated,"bounds":node.bounds});
+            if let Some(pid) = node.pid {
+                row["pid"] = pid.into();
+            }
+            if let Some(path) = node.app_path {
+                row["app_path"] = path.into();
+            }
             bytes += row.to_string().len();
             if bytes > 60 * 1024 {
                 truncated = true;

@@ -216,7 +216,10 @@ func axWindows() throws -> [[String: Any]] {
                 let title = try axString(window, "AXTitle", cap: Int.max)
                 let appName = app.localizedName ?? ""
                 guard appName.utf8.count <= 512 else { throw AXFailure("LIMIT_EXCEEDED", "application name exceeds byte limit") }
-                var node: [String: Any] = ["id": id, "role": "window", "title": axBoundedText(title), "title_truncated": title.utf8.count > 512, "app": appName]
+                var node: [String: Any] = ["id": id, "role": "window", "title": axBoundedText(title), "title_truncated": title.utf8.count > 512, "app": appName, "pid": app.processIdentifier]
+                if let path = (app.bundleURL ?? app.executableURL)?.path, path.utf8.count <= 1024 {
+                    node["app_path"] = path
+                }
                 if let bounds = try? geometry(window) {
                     node["bounds"] = ["x": bounds.x, "y": bounds.y, "width": bounds.width, "height": bounds.height]
                 }

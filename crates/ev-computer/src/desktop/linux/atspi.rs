@@ -385,6 +385,8 @@ impl Atspi {
             bounds,
             name_truncated: false,
             title_truncated: false,
+            pid: None,
+            app_path: None,
         })
     }
     fn windows(&mut self) -> Result<Value> {
@@ -422,7 +424,11 @@ impl Atspi {
                 )?;
                 let object = self.owner(&object)?;
                 let id = self.remember(&object, &object)?;
-                if let Ok(node) = self.node(&id) {
+                if let Ok(mut node) = self.node(&id) {
+                    // the bus connection's pid, which X11 correlation also
+                    // requires to equal the client's _NET_WM_PID.
+                    node.pid = self.refs.get(&id).map(|identity| identity.pid);
+                    node.app_path = node.pid.and_then(executable);
                     windows.push(node);
                 }
             }
@@ -795,6 +801,21 @@ fn text_units(toolkit: &str, text: &str) -> Result<i32> {
     })
     .map_err(error)
 }
+/// the executable behind a window's process. a path over 1024 bytes or not
+/// UTF-8 is left out, so every reported path fits a `wait_window` filter.
+fn executable(pid: u32) -> Option<String> {
+    let mut path = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    // a rebuilt binary keeps running from its old inode; the path still
+    // names where the process started.
+    if let Some(kept) = path.strip_suffix(" (deleted)") {
+        path.truncate(kept.len());
+    }
+    (path.len() <= 1024).then_some(path)
+}
 pub(super) fn launch_info(app: &str) -> Result<Value> {
     if app.contains('/') || app.contains("..") || !app.ends_with(".desktop") {
         return Err(Failure::invalid(
@@ -857,6 +878,44 @@ mod tests {
                 }
             );
         }
+    }
+    #[test]
+    fn executable_resolves_from_the_process_id() {
+        let own = std::env::current_exe().unwrap();
+        assert_eq!(
+            executable(std::process::id()).as_deref(),
+            own.to_str(),
+            "/proc/<pid>/exe names this test binary"
+        );
+        // pid 0 has no /proc entry; the row leaves the path out.
+        assert_eq!(executable(0), None);
+    }
+    #[test]
+    fn executable_of_a_rebuilt_binary_keeps_its_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let copy = directory.path().join("viewer");
+        std::fs::copy("/bin/sh", &copy).unwrap();
+        // the shell blocks on stdin, so it runs until the pipe closes. a
+        // parallel test's fork can briefly hold the copy's write descriptor.
+        let mut attempts = 0;
+        let mut child = loop {
+            match std::process::Command::new(&copy)
+                .args(["-c", "read line"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                    attempts += 1;
+                    std::thread::yield_now();
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
+        std::fs::remove_file(&copy).unwrap();
+        let resolved = executable(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(resolved.as_deref(), copy.to_str());
     }
     #[test]
     fn ordinary_click_is_not_a_toggle() {

@@ -61,6 +61,15 @@ begin again from `windows`.
 `height`). The result also has `evicted_windows`, `complete`,
 `truncated`, and `reason`.
 
+Two instances of one application share `app` and often `title`. The
+row's `pid` (the owning process) and `app_path` tell them apart.
+`app_path` is the app bundle on macOS when the process has one, else its
+executable; on Linux it is the executable that `/proc/<pid>/exe` names,
+also after a rebuild replaced the file. On Linux, `pid` is the process
+that owns the window's accessibility bus connection. A row omits either
+field when the platform does not report it, and omits `app_path` when it
+exceeds 1024 bytes or is not UTF-8.
+
 A session keeps at most 256 handles. Listing a new window when the table
 is full evicts the oldest handle and names it in `evicted_windows`. A
 listing reads at most 256 windows. `match` on `wait_window` is `exact`
