@@ -2,9 +2,8 @@
 
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -78,47 +77,63 @@ impl Stop {
         self.is_stopped()
     }
 
-    /// Connects to the socket at `path` on a thread of its own, waiting
-    /// at most `wait` or until the stop: a listener whose backlog is full
-    /// holds a connect until it accepts, and no std call bounds that.
+    /// Connects to the socket at `path`, waiting at most `wait` or until
+    /// the stop. The connect runs on a thread of its own, which the
+    /// attempts to the same socket share: a listener whose backlog is full
+    /// holds a connect until it accepts or closes, and no std call bounds
+    /// or ends that, so one such thread waits for it, not one per attempt.
     pub(crate) fn connect(&self, path: &Path, wait: Duration) -> io::Result<UnixStream> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let (owned, stop) = (path.to_path_buf(), self.clone());
-        std::thread::Builder::new()
-            .name("ev-follow-connect".into())
-            .spawn(move || {
-                // a connection nobody waits for any more closes with the
-                // channel.
-                let _ = tx.send(crate::http::connect_socket(&owned));
-                // under the lock, so a waiter that saw no answer is waiting.
-                drop(stop.lock());
-                stop.0.wake.notify_all();
-            })?;
         let until = Instant::now() + wait;
+        loop {
+            let pending = Pending::join(path, self)?;
+            let answer = self.answer(&pending, until);
+            pending.leave(self);
+            match answer {
+                Wait::Answer(answer) => return answer,
+                Wait::Taken => {}
+                Wait::Stopped => return Err(stopped()),
+                Wait::TimedOut => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("{}: the server accepts no connection", path.display()),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Waits for `pending` to answer, until the stop or `until`.
+    fn answer(&self, pending: &Pending, until: Instant) -> Wait {
         let mut held = self.lock();
         loop {
-            match rx.try_recv() {
-                Ok(answer) => return answer,
-                Err(TryRecvError::Disconnected) => {
-                    return Err(io::Error::other("the connect ended without an answer"));
+            {
+                let mut state = pending.lock();
+                if let Some(answer) = state.answer.take() {
+                    return Wait::Answer(answer);
                 }
-                Err(TryRecvError::Empty) => {}
+                if state.done {
+                    return Wait::Taken;
+                }
             }
             if self.is_stopped() {
-                return Err(stopped());
+                return Wait::Stopped;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{}: the server accepts no connection", path.display()),
-                ));
+                return Wait::TimedOut;
             }
             held = match self.0.wake.wait_timeout(held, left) {
                 Ok((held, _)) => held,
                 Err(poisoned) => poisoned.into_inner().0,
             };
         }
+    }
+
+    /// Wakes a wait of this stop to re-read what it waits for.
+    fn wake(&self) {
+        // under the lock, so a waiter that saw nothing is waiting.
+        drop(self.lock());
+        self.0.wake.notify_all();
     }
 
     /// Lets a stop shut `conn` down, in place of the connection before;
@@ -160,6 +175,88 @@ impl Stop {
 
     fn lock(&self) -> MutexGuard<'_, Option<Held>> {
         self.0.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How a wait for a shared connect ended.
+enum Wait {
+    Answer(io::Result<UnixStream>),
+    /// Another attempt took the answer; this one starts a connect anew.
+    Taken,
+    Stopped,
+    TimedOut,
+}
+
+/// A connect to a local socket in progress on a thread of its own, which
+/// every attempt to the same socket waits for until it answers; the first
+/// to see the answer takes it.
+struct Pending {
+    path: PathBuf,
+    state: Mutex<PendingState>,
+}
+
+#[derive(Default)]
+struct PendingState {
+    answer: Option<io::Result<UnixStream>>,
+    done: bool,
+    /// The stops of the attempts that wait, which the answer wakes.
+    waiters: Vec<Stop>,
+}
+
+/// The connects in progress, at most one per socket.
+static CONNECTS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
+
+impl Pending {
+    /// The connect in progress to `path`, or a new one, which `stop`
+    /// waits for.
+    fn join(path: &Path, stop: &Stop) -> io::Result<Arc<Self>> {
+        let mut connects = CONNECTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pending) = connects.iter().find(|pending| pending.path == path) {
+            pending.lock().waiters.push(stop.clone());
+            return Ok(Arc::clone(pending));
+        }
+        let pending = Arc::new(Self {
+            path: path.to_path_buf(),
+            state: Mutex::new(PendingState {
+                waiters: vec![stop.clone()],
+                ..PendingState::default()
+            }),
+        });
+        let connecting = Arc::clone(&pending);
+        std::thread::Builder::new()
+            .name("ev-follow-connect".into())
+            .spawn(move || connecting.run())?;
+        connects.push(Arc::clone(&pending));
+        Ok(pending)
+    }
+
+    fn run(self: Arc<Self>) {
+        let answer = crate::http::connect_socket(&self.path);
+        let waiters = {
+            let mut state = self.lock();
+            state.answer = Some(answer);
+            state.done = true;
+            std::mem::take(&mut state.waiters)
+        };
+        CONNECTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|pending| !Arc::ptr_eq(pending, &self));
+        // a connection no attempt waits for any more closes with the last
+        // reference.
+        for waiter in waiters {
+            waiter.wake();
+        }
+    }
+
+    fn leave(&self, stop: &Stop) {
+        self.lock()
+            .waiters
+            .retain(|waiter| !Arc::ptr_eq(&waiter.0, &stop.0));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, PendingState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

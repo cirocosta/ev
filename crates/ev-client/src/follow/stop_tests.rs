@@ -224,9 +224,24 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
     assert_eq!(next(&seen), "ended Ok(())");
 }
 
-/// A stop ends a connect that a listener with a full backlog holds.
+/// Threads of this process waiting for a full listener to take their
+/// connect.
+fn waiting_connects() -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks
+        .filter_map(Result::ok)
+        .filter(|task| {
+            let read = |name| std::fs::read_to_string(task.path().join(name)).unwrap_or_default();
+            read("comm").trim() == "ev-follow-conne" && read("wchan") == "unix_wait_for_peer"
+        })
+        .count()
+}
+
+/// A stop ends a connect that a listener with a full backlog holds, the
+/// attempts after it wait for the same connect rather than start more,
+/// and the next attempt once the listener has room takes it.
 #[test]
-fn a_stop_ends_a_connect_to_a_full_listener() {
+fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("ev.sock");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -242,7 +257,7 @@ fn a_stop_ends_a_connect_to_a_full_listener() {
     let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let stop = Stop::new();
     let seen = following(
-        Client::new(Endpoint::Socket(socket), "follower"),
+        Client::new(Endpoint::Socket(socket.clone()), "follower"),
         stop.clone(),
     );
     // most likely the follow now waits in its connect; a stop before it
@@ -250,5 +265,17 @@ fn a_stop_ends_a_connect_to_a_full_listener() {
     assert!(seen.recv_timeout(Duration::from_millis(100)).is_err());
     stop.stop();
     assert_eq!(next(&seen), "ended Ok(())");
-    drop(listener);
+
+    for _ in 0..3 {
+        let waited = Stop::new().connect(&socket, Duration::from_millis(50));
+        assert!(waited.is_err(), "{waited:?}");
+    }
+    let waiting = waiting_connects();
+    assert!(waiting <= 1, "{waiting} threads wait to connect");
+
+    listener.set_nonblocking(false).unwrap();
+    drop(listener.accept().unwrap());
+    let connected = Stop::new().connect(&socket, WITHIN);
+    assert!(connected.is_ok(), "{connected:?}");
+    assert_eq!(waiting_connects(), 0);
 }
