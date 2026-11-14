@@ -845,6 +845,8 @@ mod changing;
 #[cfg(test)]
 mod changing_tests;
 #[cfg(test)]
+mod compact_tests;
+#[cfg(test)]
 mod compacting_tests;
 mod compaction;
 mod composing;
