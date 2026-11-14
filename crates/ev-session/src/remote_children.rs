@@ -1,6 +1,7 @@
 //! Outbound remote supervision uses the same client transport as the viewer.
 use crate::ErrorCode;
 use crate::delegation::task::Task;
+use crate::delegation::{stop_id, stop_request};
 use crate::{Result, SessionError, lock, valid_id};
 use ev_client::Client;
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
@@ -58,6 +59,15 @@ pub trait RemoteChildren: Send + Sync {
         Err(peers_unavailable())
     }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
+    /// Send the child the stop request, as steering input for the turn
+    /// of its task. False, with nothing sent, when that turn does not
+    /// run: the request would start one. Unavailable where the transport
+    /// cannot send it; the caller interrupts instead.
+    fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
+        Err(peers_unavailable())
+    }
+    /// Interrupt the turn the child runs, after withdrawing a stop
+    /// request the turn has not read.
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()>;
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
     /// Passive session summaries of one machine; never loads or wakes them.
@@ -545,6 +555,23 @@ impl RemoteChildren for RemotePool {
             .map_err(|error| remote_error(&error))?;
         check(cancel)
     }
+    fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
+        let client = self.client(handle, cancel)?;
+        // an observation names the task's turn only while it runs.
+        if self.observe(handle, cancel)?["turn"].is_null() {
+            return Ok(false);
+        }
+        // a cancel after this is the caller's to act on: the child has
+        // the request.
+        client
+            .submit_with_timeout(
+                &handle.session,
+                &stop_request(&handle.session),
+                CALL_TIMEOUT,
+            )
+            .map_err(|error| remote_error(&error))?;
+        Ok(true)
+    }
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
         let snapshot = self.observe(handle, cancel)?;
@@ -559,6 +586,17 @@ impl RemoteChildren for RemotePool {
         let turn = snapshot["current_turn"].as_str().unwrap_or_default();
         if snapshot["status"] == "closed" || turn.is_empty() {
             return Ok(());
+        }
+        // left queued, the request would start a turn of its own once
+        // this one ends.
+        let request = stop_id(&handle.session);
+        let queued = lock(&self.observations)
+            .get(&(handle.machine.clone(), handle.session.clone()))
+            .is_some_and(|o| o.state.queue().iter().any(|input| input.id == request));
+        if queued {
+            // the interrupt matters more: a request that stays queued
+            // costs one short turn.
+            let _ = client.child_discard(&handle.session, &request, CALL_TIMEOUT);
         }
         client
             .child_interrupt(&handle.session, turn, CALL_TIMEOUT)
@@ -739,14 +777,18 @@ mod tests {
             ),
         ]
     }
-    fn serve(replies: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    /// Answer one request with each of `replies`; the head and the body
+    /// of each request.
+    fn serve(
+        replies: Vec<(u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let mut heads = Vec::new();
             for (status, body) in replies {
                 let (mut socket, _) = listener.accept().unwrap();
-                heads.push(request(&mut socket).0);
+                heads.push(request(&mut socket));
                 write!(
                     socket,
                     "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -812,7 +854,9 @@ mod tests {
             matches!(response, CoordinationResponse::Identity(identity) if identity.address.session == id)
         );
         assert!(
-            server.join().unwrap()[0].starts_with(&format!("POST /v1/sessions/{id}/coordination "))
+            server.join().unwrap()[0]
+                .0
+                .starts_with(&format!("POST /v1/sessions/{id}/coordination "))
         );
         // cancellation is checked before resolution or I/O.
         assert!(
@@ -862,7 +906,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
         let heads = server.join().unwrap();
-        assert!(heads[0].starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32))));
+        assert!(
+            heads[0]
+                .0
+                .starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32)))
+        );
 
         let page = json!({"machine":"worker","session":{"session":"c".repeat(32)}}).to_string();
         let (endpoint, server) = serve(vec![(200, page)]);
@@ -1098,9 +1146,73 @@ mod tests {
             Some(format!("{answer}\n\nprovider disconnected"))
         );
         // each read replays the journal from its start.
-        for head in server.join().unwrap() {
+        for (head, _) in server.join().unwrap() {
             assert!(head.contains("events?after=0 "), "{head}");
         }
+    }
+
+    /// A child whose task's turn runs: its handle and its records.
+    fn running_child() -> (RemoteHandle, Vec<Value>) {
+        let handle = fixture_handle();
+        let parent = json!({"session":"b".repeat(32),"call":"call","machine":"local-host"});
+        let events = awaiting_events(&handle.session, &parent, &task_id(&handle.session));
+        (handle, events)
+    }
+    #[test]
+    fn a_stop_request_is_steering_input_for_a_task_that_runs() {
+        let (handle, events) = running_child();
+        let cancel = AtomicBool::new(false);
+        let accepted = (200, "{}".to_owned());
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), accepted]);
+        assert!(pool(endpoint).request_stop(&handle, &cancel).unwrap());
+        let (head, sent) = &server.join().unwrap()[1];
+        assert!(
+            head.starts_with(&format!("POST /v1/sessions/{}/commands ", handle.session)),
+            "{head}"
+        );
+        assert_eq!(
+            *sent,
+            json!({"type":"input.submit","id":stop_id(&handle.session),"mode":"steer","text":crate::delegation::STOP_REQUEST})
+        );
+        // a task that ended is sent nothing: the request would start a turn.
+        let mut ended = events.clone();
+        ended.extend(completed_events());
+        let (endpoint, server) = serve(vec![(200, stream(ended))]);
+        assert!(!pool(endpoint).request_stop(&handle, &cancel).unwrap());
+        assert_eq!(server.join().unwrap().len(), 1);
+        // a refusal is the caller's to act on.
+        let refusal = json!({"error":"another client controls it","code":"not_controller"});
+        let (endpoint, server) = serve(vec![(200, stream(events)), (409, refusal.to_string())]);
+        let error = pool(endpoint).request_stop(&handle, &cancel).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        server.join().unwrap();
+    }
+    #[test]
+    fn a_stop_withdraws_an_unread_request_before_it_interrupts() {
+        let (handle, mut events) = running_child();
+        let cancel = AtomicBool::new(false);
+        let accepted = || (200, "{}".to_owned());
+        let commands = |server: std::thread::JoinHandle<Vec<(String, Value)>>| {
+            let sent = server.join().unwrap().into_iter().skip(1);
+            sent.map(|(_, body)| body).collect::<Vec<_>>()
+        };
+        let interrupt = json!({"type":"turn.interrupt","expect":{"turn":"turn"}});
+        // with no request sent, a stop interrupts as it always did.
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), accepted()]);
+        pool(endpoint).stop(&handle, &cancel).unwrap();
+        assert_eq!(commands(server), std::slice::from_ref(&interrupt));
+        // a request still queued would start a turn once this one ends.
+        let request = stop_request(&handle.session);
+        events.push(event(7, "input", "input", json!(request)));
+        let (endpoint, server) = serve(vec![(200, stream(events)), accepted(), accepted()]);
+        pool(endpoint).stop(&handle, &cancel).unwrap();
+        assert_eq!(
+            commands(server),
+            [
+                json!({"type":"input.discard","input":request.id}),
+                interrupt
+            ]
+        );
     }
 
     #[test]
