@@ -1,6 +1,12 @@
+use std::cell::Cell;
 use std::ops::Range;
 
 use super::*;
+
+thread_local! {
+    /// How many repacks this thread's trees made.
+    pub(super) static REPACKS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// xorshift64*: a seeded source, so a failure replays.
 struct Rng(u64);
@@ -126,6 +132,26 @@ fn push_keeps_the_tree_packed() {
     assert_eq!(tree.get(99_999), Some(&99_999));
 }
 
+/// A tree built apart from the same items has another epoch, and the
+/// diff to it is the whole tree in one change.
+fn across_epochs(tree: &Tree<u64>, model: &[u64], op: usize) {
+    let rebuilt: Tree<u64> = model.iter().copied().collect();
+    assert_ne!(rebuilt.epoch(), tree.epoch());
+    let changes = diffed(&rebuilt, tree);
+    assert_eq!(
+        apply(
+            &tree.iter().copied().collect::<Vec<_>>(),
+            &rebuilt,
+            &changes
+        ),
+        model,
+        "epoch diff at op {op}"
+    );
+    if !model.is_empty() {
+        assert_eq!(changes.len(), 1, "one change across epochs at op {op}");
+    }
+}
+
 #[test]
 fn model_test_100k_random_operations() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -210,7 +236,13 @@ fn model_test_100k_random_operations() {
             );
             near = (tree.clone(), model.clone());
         }
+        assert_eq!(
+            tree.epoch(),
+            near.0.epoch(),
+            "edits and repacks keep the build"
+        );
         if op % 2503 == 0 {
+            across_epochs(&tree, &model, op);
             let changes = diffed(&tree, &far.0);
             assert_eq!(apply(&far.1, &tree, &changes), model, "far diff at op {op}");
             far = (tree.clone(), model.clone());
@@ -391,4 +423,98 @@ fn dense_scattered_changes_diff_exactly() {
     assert_eq!(apply(&model, &new, &changes), want);
     let rows: usize = changes.iter().map(|c| c.new.len()).sum();
     assert!(rows <= 3000, "only changed rows are reported: {rows}");
+}
+
+#[test]
+fn epochs_name_builds_not_edits() {
+    let a: Tree<u64> = (0..1000).collect();
+    let b: Tree<u64> = (0..1000).collect();
+    assert_ne!(a.epoch(), b.epoch(), "each build has its own");
+    assert_ne!(Tree::<u64>::new().epoch(), Tree::<u64>::new().epoch());
+    let mut c = a.clone();
+    assert_eq!(c.epoch(), a.epoch(), "a clone is the same build");
+    c.set(5, 0);
+    c.push(1);
+    c.splice(10..300, [1, 2, 3]);
+    c.truncate(100);
+    assert_eq!(c.epoch(), a.epoch(), "edits keep it");
+}
+
+#[test]
+fn diff_between_epochs_is_one_change_found_at_once() {
+    let old: Tree<u64> = (0..300_000).collect();
+    let new: Tree<u64> = (0..300_000).collect();
+    let mut changes = Vec::new();
+    let stats = new.diff_stats(&old, |a, b| a == b, |c| changes.push(c));
+    assert_eq!(
+        changes,
+        [Change {
+            old: 0..300_000,
+            new: 0..300_000
+        }]
+    );
+    assert_eq!((stats.visited, stats.compared), (0, 0), "O(1)");
+    // a different length, and an empty side.
+    let short: Tree<u64> = (0..10).collect();
+    assert_eq!(
+        diffed(&short, &old),
+        [Change {
+            old: 0..300_000,
+            new: 0..10
+        }]
+    );
+    assert_eq!(
+        diffed(&old, &Tree::new()),
+        [Change {
+            old: 0..0,
+            new: 0..300_000
+        }]
+    );
+    assert_eq!(diffed(&Tree::<u64>::new(), &Tree::new()), []);
+    // the same build is diffed as before.
+    let mut edited = old.clone();
+    edited.set(7, u64::MAX);
+    assert_eq!(diffed(&edited, &old).len(), 1);
+    assert_eq!(diffed(&edited, &old)[0].new, 7..8);
+}
+
+#[test]
+fn a_repack_keeps_the_epoch_and_shares_its_leaves() {
+    let mut tree: Tree<u64> = (0..40_000).collect();
+    let epoch = tree.epoch();
+    let repacks = REPACKS.with(Cell::get);
+    let mut repacked_at = None;
+    // delete the middle in steps: the leaves left are sparse and far
+    // apart, so the branches above them must be built again.
+    while tree.len() > 2 {
+        let before = tree.clone();
+        let before_repacks = REPACKS.with(Cell::get);
+        let cut = (tree.len() - 2).min(5000);
+        tree.splice(1..1 + cut, []);
+        assert_eq!(tree.epoch(), epoch, "no step starts a new build");
+        check_structure(&tree);
+        assert!(tree.depth() <= depth_bound(tree.len()));
+        let mut changes = Vec::new();
+        let stats = tree.diff_stats(&before, |a, b| a == b, |c| changes.push(c));
+        let model: Vec<u64> = before.iter().copied().collect();
+        assert_eq!(
+            apply(&model, &tree, &changes),
+            tree.iter().copied().collect::<Vec<_>>()
+        );
+        if REPACKS.with(Cell::get) > before_repacks {
+            repacked_at = Some(tree.len());
+            // the walk after a repack is small: the leaves are shared.
+            assert!(
+                stats.visited <= 8 * MAX
+                    && changes.iter().map(|c| c.new.len()).sum::<usize>() <= 2 * MAX,
+                "visited {} nodes, changes {changes:?}",
+                stats.visited
+            );
+        }
+    }
+    assert!(
+        REPACKS.with(Cell::get) > repacks,
+        "the scenario repacked at least once"
+    );
+    assert!(repacked_at.is_some());
 }

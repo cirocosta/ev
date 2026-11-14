@@ -17,14 +17,22 @@
 //!    past the bound is rebuilt packed from its items, which costs O(n)
 //!    but takes many sparse-making edits to reach again.
 //!
+//! Every tree has an identity epoch, [`Tree::epoch`]. A tree built from
+//! scratch (new, collected from items) gets a new one; clones and edits
+//! keep it, and so does a repack, which rebuilds only the branches above
+//! the existing leaves. Trees of different epochs share no node, so
+//! `diff` between them reports one change covering everything in O(1) and
+//! the consumer rebuilds instead of walking both.
+//!
 //! Limits: `splice` collects its items first. Iterators allocate nothing.
-//! `diff` allocates nothing either, except for a run of changed nodes
-//! with different counts on its two sides that is longer than its stack
-//! buffers (more than 64 nodes or 256 items), which then use a vector.
+//! `diff` allocates nothing either. A run of changed nodes with different
+//! counts on its two sides that is longer than its stack buffers (more
+//! than 1,024 nodes or items) is reported as one change, not walked.
 
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod diff;
 mod iter;
@@ -118,6 +126,13 @@ fn locate<T>(kids: &[Kid<T>], mut index: usize) -> Option<(usize, usize)> {
 pub struct Tree<T> {
     root: Option<Arc<Node<T>>>,
     len: usize,
+    epoch: u64,
+}
+
+/// Hands out identities to trees built from scratch.
+fn next_epoch() -> u64 {
+    static EPOCHS: AtomicU64 = AtomicU64::new(1);
+    EPOCHS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl<T> Clone for Tree<T> {
@@ -125,13 +140,18 @@ impl<T> Clone for Tree<T> {
         Self {
             root: self.root.clone(),
             len: self.len,
+            epoch: self.epoch,
         }
     }
 }
 
 impl<T> Default for Tree<T> {
     fn default() -> Self {
-        Self { root: None, len: 0 }
+        Self {
+            root: None,
+            len: 0,
+            epoch: next_epoch(),
+        }
     }
 }
 
@@ -157,6 +177,14 @@ impl<T: Clone> FromIterator<T> for Tree<T> {
 }
 
 impl<T> Tree<T> {
+    /// The identity of the build this tree descends from. It changes when
+    /// a tree is built from scratch and stays through clones, edits, and
+    /// repacks. `diff` between trees of different epochs is O(1) and says
+    /// everything changed.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// The number of items.
     pub fn len(&self) -> usize {
         self.len
@@ -218,6 +246,7 @@ impl<T: Clone> Tree<T> {
         Self {
             root: build_root(leaves),
             len,
+            epoch: next_epoch(),
         }
     }
 
@@ -293,10 +322,33 @@ impl<T: Clone> Tree<T> {
         }
     }
 
-    /// Rebuilds a tree whose depth passed the bound (invariant 3).
+    /// Repacks a tree whose depth passed the bound (invariant 3): the
+    /// branches are built again over the leaves it has, which stay as
+    /// they are. The epoch does not change and a diff against an older
+    /// snapshot still finds the shared leaves. The cost is the number of
+    /// leaves, not of items. The depth over `n` leaves is
+    /// `1 + ceil(log32 n)`, within the bound for any leaf sizes.
     fn keep_shallow(&mut self) {
         if self.depth() > depth_bound(self.len) {
-            *self = Self::from_vec(self.iter().cloned().collect());
+            let mut leaves = Vec::new();
+            if let Some(root) = &self.root {
+                collect_leaves(root, &mut leaves);
+            }
+            self.root = build_root(leaves);
+            #[cfg(test)]
+            tests::REPACKS.with(|n| n.set(n.get() + 1));
+        }
+    }
+}
+
+/// Pushes the leaves under `node`, in order.
+fn collect_leaves<T>(node: &Arc<Node<T>>, out: &mut Vec<Arc<Node<T>>>) {
+    match &**node {
+        Node::Leaf(_) => out.push(Arc::clone(node)),
+        Node::Branch(b) => {
+            for kid in &b.kids {
+                collect_leaves(&kid.node, out);
+            }
         }
     }
 }

@@ -1,12 +1,18 @@
 //! `Tree::diff`: the changed regions between two snapshots.
 //!
-//! Subtrees that are the same `Arc` are skipped. Where two lists of
+//! Trees of different epochs (see `Tree::epoch`) share no node: the diff
+//! is one change covering both, found in O(1).
+//!
+//! Within one epoch, subtrees that are the same `Arc` are skipped. Where two lists of
 //! nodes differ, the walk matches shared nodes in order, and only the
 //! runs between matches are expanded one level and compared again, down
 //! to the leaves, where items are compared with the caller's `same` and
 //! realigned by a short search after an insert or a removal. Runs with
 //! as many nodes on each side are compared node by node. Cost is
-//! O(changed * log n), whatever the number of snapshots in between.
+//! O(changed * log n), whatever the number of snapshots in between. The
+//! search for the next shared node looks only [`LOOK`] nodes ahead on each
+//! side, and a run too long for the stack buffers is reported as one
+//! change, so the diff never scans quadratically and never allocates.
 
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -22,12 +28,22 @@ pub struct Change {
     pub new: Range<usize>,
 }
 
-/// The most nodes one expanded run holds.
-const KIDS: usize = 64;
+/// The most nodes one expanded run holds: a run of a few full branches.
+/// A run that is longer is reported as one change.
+const KIDS: usize = 2048;
 /// The most items one run of leaves holds.
-const ITEMS: usize = 256;
+const ITEMS: usize = 2048;
+/// Runs up to this size use smaller stack buffers, which cost less to set
+/// up: nearly every run is this short.
+const SMALL: usize = 128;
 /// How far to look for the next match after a mismatch.
 const SEARCH: usize = 48;
+/// Two lists whose product of lengths is at most this are searched for
+/// shared nodes by comparing every pair; longer ones by a table.
+const SCAN: usize = 1024;
+/// Slots of the table, twice the most nodes of a list.
+const SLOTS: usize = 2 * KIDS;
+const EMPTY: u16 = u16::MAX;
 
 type Refs<'a, T> = &'a [&'a Kid<T>];
 
@@ -73,6 +89,12 @@ impl<T: Clone> Tree<T> {
             stats: Stats::default(),
             _items: std::marker::PhantomData,
         };
+        if self.epoch != old.epoch {
+            // built apart: no node is shared, so everything changed.
+            differ.emit(0..old.len, 0..self.len);
+            differ.flush();
+            return differ.stats;
+        }
         match (&self.root, &old.root) {
             (None, None) => {}
             (Some(_), None) => differ.emit(0..0, 0..self.len),
@@ -105,46 +127,100 @@ fn total<T>(run: Refs<'_, T>) -> usize {
     run.iter().map(|kid| kid.len).sum()
 }
 
-/// Calls `f` with the kids of every branch in `run`, on the stack when
-/// they fit and in a vector when a long run does not.
-fn with_kids<T, R>(run: Refs<'_, T>, f: impl FnOnce(Refs<'_, T>) -> R) -> R {
+/// Copies the items of `it` into an array of `N` references and calls `f`
+/// with the filled part.
+fn filled<'a, X, R, const N: usize>(
+    seed: &'a X,
+    it: impl Iterator<Item = &'a X>,
+    f: impl for<'b> FnOnce(&'b [&'b X]) -> R,
+) -> R {
+    let mut buf = [seed; N];
+    let mut n = 0;
+    for (slot, item) in buf.iter_mut().zip(it) {
+        *slot = item;
+        n += 1;
+    }
+    f(&buf[..n])
+}
+
+/// Calls `f` with the kids of every branch in `run`, on the stack; `None`
+/// when they do not fit.
+fn with_kids<T, R>(run: Refs<'_, T>, f: impl FnOnce(Refs<'_, T>) -> R) -> Option<R> {
     let all = || {
         run.iter().flat_map(|kid| match &*kid.node {
             Node::Branch(b) => b.kids.iter(),
             Node::Leaf(_) => [].iter(),
         })
     };
-    let mut buf = [run[0]; KIDS];
-    let mut n = 0;
-    for (slot, kid) in buf.iter_mut().zip(all()) {
-        *slot = kid;
-        n += 1;
-    }
-    if all().nth(KIDS).is_none() {
-        f(&buf[..n])
+    let n = all().take(KIDS + 1).count();
+    if n > KIDS {
+        None
+    } else if n <= SMALL {
+        Some(filled::<_, _, SMALL>(run[0], all(), f))
     } else {
-        f(&all().collect::<Vec<_>>())
+        Some(filled::<_, _, KIDS>(run[0], all(), f))
     }
 }
 
 /// Calls `f` with the items of every leaf in `run`, as `with_kids` does.
-fn with_items<'a, T, R>(run: Refs<'a, T>, seed: &'a T, f: impl FnOnce(&[&T]) -> R) -> R {
+fn with_items<'a, T, R>(run: Refs<'a, T>, seed: &'a T, f: impl FnOnce(&[&T]) -> R) -> Option<R> {
     let all = || {
         run.iter().flat_map(|kid| match &*kid.node {
             Node::Leaf(items) => items.iter(),
             Node::Branch(_) => [].iter(),
         })
     };
-    let mut buf = [seed; ITEMS];
-    let mut n = 0;
-    for (slot, item) in buf.iter_mut().zip(all()) {
-        *slot = item;
-        n += 1;
-    }
-    if all().nth(ITEMS).is_none() {
-        f(&buf[..n])
+    let n = all().take(ITEMS + 1).count();
+    if n > ITEMS {
+        None
+    } else if n <= SMALL {
+        Some(filled::<_, _, SMALL>(seed, all(), f))
     } else {
-        f(&all().collect::<Vec<_>>())
+        Some(filled::<_, _, ITEMS>(seed, all(), f))
+    }
+}
+
+/// Where each node of a list sits, by address, so the next node two lists
+/// share is found in one pass over the other list. Open addressing over
+/// stack slots; a list holds at most `KIDS` nodes, so it is never full.
+struct Table {
+    slots: [u16; SLOTS],
+}
+
+impl Table {
+    fn new<T>(list: Refs<'_, T>) -> Self {
+        let mut table = Self {
+            slots: [EMPTY; SLOTS],
+        };
+        for (at, kid) in list.iter().enumerate() {
+            let mut slot = Self::hash(&kid.node);
+            while table.slots[slot] != EMPTY {
+                slot = (slot + 1) % SLOTS;
+            }
+            // lists are at most `KIDS` long, which fits a `u16`.
+            table.slots[slot] = u16::try_from(at).unwrap_or(EMPTY - 1);
+        }
+        table
+    }
+
+    fn hash<T>(node: &Arc<Node<T>>) -> usize {
+        let at = Arc::as_ptr(node) as usize;
+        (at >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 20 & (SLOTS - 1)
+    }
+
+    /// The position in the list of `node`, if it is there.
+    fn find<T>(&self, list: Refs<'_, T>, node: &Arc<Node<T>>) -> Option<usize> {
+        let mut slot = Self::hash(node);
+        loop {
+            let at = self.slots[slot];
+            if at == EMPTY {
+                return None;
+            }
+            if Arc::ptr_eq(&list[usize::from(at)].node, node) {
+                return Some(usize::from(at));
+            }
+            slot = (slot + 1) % SLOTS;
+        }
     }
 }
 
@@ -181,8 +257,18 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
     fn unify(&mut self, old: Refs<'_, T>, ho: u8, new: Refs<'_, T>, hn: u8) {
         match ho.cmp(&hn) {
             Ordering::Equal => self.lists(old, new, ho, 0, 0),
-            Ordering::Greater => with_kids(old, |kids| self.unify(kids, ho - 1, new, hn)),
-            Ordering::Less => with_kids(new, |kids| self.unify(old, ho, kids, hn - 1)),
+            Ordering::Greater => {
+                let done = with_kids(old, |kids| self.unify(kids, ho - 1, new, hn));
+                if done.is_none() {
+                    self.emit(0..total(old), 0..total(new));
+                }
+            }
+            Ordering::Less => {
+                let done = with_kids(new, |kids| self.unify(old, ho, kids, hn - 1));
+                if done.is_none() {
+                    self.emit(0..total(old), 0..total(new));
+                }
+            }
         }
     }
 
@@ -191,6 +277,8 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
     fn lists(&mut self, old: Refs<'_, T>, new: Refs<'_, T>, h: u8, mut po: usize, mut pn: usize) {
         self.stats.visited += old.len() + new.len();
         let (mut from_old, mut from_new) = (0, 0);
+        // built when the lists are long and first differ.
+        let mut table: Option<Table> = None;
         while from_old < old.len() || from_new < new.len() {
             if from_old < old.len()
                 && from_new < new.len()
@@ -202,7 +290,12 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
                 continue;
             }
             // the next node both lists share bounds the run that differs.
-            let (to_old, to_new) = anchor(old, new, from_old, from_new);
+            let (to_old, to_new) = if old.len() * new.len() <= SCAN || new.len() > KIDS {
+                anchor(old, new, from_old, from_new)
+            } else {
+                let table = table.get_or_insert_with(|| Table::new(new));
+                anchor_by_table(table, old, new, from_old, from_new)
+            };
             let (run_old, run_new) = (&old[from_old..to_old], &new[from_new..to_new]);
             self.run(run_old, run_new, h, po, pn);
             po += total(run_old);
@@ -229,13 +322,22 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
             let seed = first_item(old);
             let others = first_item(new);
             match (seed, others) {
-                (Some(seed), Some(others)) => with_items(old, seed, |a| {
-                    with_items(new, others, |b| self.items(a, b, po, pn));
-                }),
+                (Some(seed), Some(others)) => {
+                    let done = with_items(old, seed, |a| {
+                        with_items(new, others, |b| self.items(a, b, po, pn))
+                    });
+                    if done.flatten().is_none() {
+                        self.emit(po..po + total(old), pn..pn + total(new));
+                    }
+                }
                 _ => self.emit(po..po + total(old), pn..pn + total(new)),
             }
         } else {
-            with_kids(old, |a| with_kids(new, |b| self.lists(a, b, h - 1, po, pn)));
+            let done = with_kids(old, |a| with_kids(new, |b| self.lists(a, b, h - 1, po, pn)));
+            if done.flatten().is_none() {
+                // too long to hold on the stack: one change, not a walk.
+                self.emit(po..po + total(old), pn..pn + total(new));
+            }
         }
     }
 
@@ -313,7 +415,8 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
 }
 
 /// The first node of `old` that also appears in `new` at or after the
-/// given starts, as a pair of indexes, or the ends of both lists.
+/// given starts, as a pair of indexes, or the ends of both lists. It
+/// compares every pair, so it is for short lists.
 fn anchor<T>(
     old: Refs<'_, T>,
     new: Refs<'_, T>,
@@ -325,6 +428,25 @@ fn anchor<T>(
             if Arc::ptr_eq(&kid.node, &other.node) {
                 return (at_old, at_new);
             }
+        }
+    }
+    (old.len(), new.len())
+}
+
+/// The same as `anchor` for long lists: one pass over `old` with a table
+/// of where `new`'s nodes are.
+fn anchor_by_table<T>(
+    table: &Table,
+    old: Refs<'_, T>,
+    new: Refs<'_, T>,
+    from_old: usize,
+    from_new: usize,
+) -> (usize, usize) {
+    for (at_old, kid) in old.iter().enumerate().skip(from_old) {
+        if let Some(at_new) = table.find(new, &kid.node)
+            && at_new >= from_new
+        {
+            return (at_old, at_new);
         }
     }
     (old.len(), new.len())

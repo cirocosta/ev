@@ -1,8 +1,9 @@
 //! Perf cases of the data plane, run by `examples/perf.rs` through
 //! `ev-gauge`. Each case names the claim it measures.
 //!
-//! Reader-side cases (`live.slot.load`, `live.tree.diff`) must allocate
-//! nothing; writer-side cases (`live.fold.*`, `live.directory.*`) report
+//! Reader-side cases (`live.slot.load`, `live.tree.diff`,
+//! `live.tree.diff_unshared`, `live.hub.firehose`) are declared
+//! `zero_alloc`: the gauge fails them on any allocating sample; writer-side cases (`live.fold.*`, `live.directory.*`) report
 //! their rate in notes.
 
 use std::hint::black_box;
@@ -25,6 +26,7 @@ pub const CASES: &[Case] = &[
     Case::new("live.tree.push", 200, tree_push),
     Case::new("live.tree.edit_tail", 50, tree_edit_tail),
     Case::new("live.tree.diff", 20, tree_diff),
+    Case::new("live.tree.diff_unshared", 5, tree_diff_unshared),
     Case::new("live.fold.batch", 2000, stream::fold_batch),
     Case::new("live.publish.open_turn", 20, stream::publish_open_turn),
     Case::new("live.replay.300k", 2_000_000, stream::replay_300k),
@@ -124,6 +126,26 @@ fn tree_diff(run: &mut Run) {
     }
     let mut rows = 0;
     for _ in 0..300 {
+        rows = run.sample(|| {
+            let mut rows = 0;
+            new.diff(&old, Row::same, |change| rows += change.new.len());
+            rows
+        });
+    }
+    run.note(
+        "changed_rows",
+        f64::from(u32::try_from(rows).unwrap_or(u32::MAX)),
+    );
+}
+
+/// The diff of two 300,000-row snapshots that share no node, as after a
+/// reset, a rebuild, or the first snapshot: the consumer is told to
+/// rebuild at once instead of walking both trees.
+fn tree_diff_unshared(run: &mut Run) {
+    let old: Tree<Row> = (0..300_000).map(row).collect();
+    let new: Tree<Row> = (0..300_000).map(|n| row(n + 1)).collect();
+    let mut rows = 0;
+    for _ in 0..30 {
         rows = run.sample(|| {
             let mut rows = 0;
             new.diff(&old, Row::same, |change| rows += change.new.len());
