@@ -6,7 +6,10 @@
 
 pub mod arena;
 pub mod atlas;
+pub mod chunk;
 pub mod color;
+pub mod frame;
 pub mod geom;
 pub mod instance;
+pub mod render;
 pub mod text;

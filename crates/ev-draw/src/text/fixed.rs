@@ -80,10 +80,11 @@ impl Shaper for FixedShaper {
         }
         let size = f32::from(key.size_q) / 4.0;
         let advance = if width >= 2 { WIDE } else { NARROW } * size;
-        out.width = advance.ceil().max(1.0) as u16;
-        out.height = size.ceil().max(1.0) as u16;
+        // the small subtraction keeps 0.6 * 20 = 12.0000005 from rounding up
+        out.width = (advance - 1e-3).ceil().max(1.0) as u16;
+        out.height = (size - 1e-3).ceil().max(1.0) as u16;
         out.left = 0;
-        out.top = (ASCENT * size).ceil() as i16;
+        out.top = (ASCENT * size - 1e-3).ceil() as i16;
         out.color = is_emoji(c);
         let pixels = usize::from(out.width) * usize::from(out.height);
         out.data
