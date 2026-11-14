@@ -75,12 +75,16 @@ impl Default for Frame {
     }
 }
 
-/// A 64-bit multiply-fold mix; order sensitive when chained.
+/// A 64-bit mix that order-sensitively folds `a` and `b` into `hash`. Each
+/// step multiplies by an odd constant, so every input bit reaches the
+/// result. It is still a hash: renderers confirm a match by comparing the
+/// span lists themselves.
 fn mix(hash: u64, a: u64, b: u64) -> u64 {
-    let wide = u128::from(hash ^ a) * u128::from(b | 1);
-    #[allow(clippy::cast_possible_truncation)] // folding the halves is the point
-    let folded = (wide as u64) ^ ((wide >> 64) as u64);
-    folded
+    const K1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const K2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+    let h = (hash ^ a).wrapping_mul(K1);
+    let h = (h ^ (h >> 29) ^ b).wrapping_mul(K2);
+    h ^ (h >> 32)
 }
 
 impl Frame {
@@ -151,8 +155,9 @@ impl Frame {
     }
 
     /// A hash of the back and fore span lists only (not slot values, not
-    /// transients). Equal signatures in consecutive frames mean a renderer
-    /// may keep its index list and upload only the slot table.
+    /// transients). Different signatures mean different span lists. Equal
+    /// ones almost always mean equal lists: a renderer that keeps its index
+    /// list must also compare `back()` and `fore()` themselves.
     pub fn spans_signature(&self) -> u64 {
         self.signature
     }
@@ -236,5 +241,26 @@ mod tests {
         frame.draw(&b, slot);
         frame.draw(&a, slot);
         assert_ne!(frame.spans_signature(), sig);
+    }
+
+    #[test]
+    fn every_bit_of_the_slot_id_changes_the_signature() {
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 64);
+        let a = chunk(&arena, 2, 2);
+        let signature = |id: u32| {
+            let mut frame = Frame::new();
+            frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+            let ids: Vec<SlotId> = (0..=id)
+                .map(|_| frame.slot(Slot::new(Point::default(), Rect::default(), 1.0)))
+                .collect();
+            frame.draw(&a, ids[id as usize]);
+            frame.spans_signature()
+        };
+        let all: Vec<u64> = (0..64).map(signature).collect();
+        for (i, x) in all.iter().enumerate() {
+            for (j, y) in all.iter().enumerate().skip(i + 1) {
+                assert_ne!(x, y, "slots {i} and {j} collide");
+            }
+        }
     }
 }

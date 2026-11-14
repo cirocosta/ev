@@ -54,6 +54,9 @@ pub struct NullRenderer {
     fore: Vec<(u32, u32)>,
     over: Vec<(u32, u32)>,
     signature: Option<u64>,
+    // the span lists the index list was built from, to confirm a signature
+    spans_back: Vec<Span>,
+    spans_fore: Vec<Span>,
     transient: Vec<Instance>,
     slots: Vec<Slot>,
 }
@@ -73,6 +76,8 @@ impl NullRenderer {
             fore: Vec::new(),
             over: Vec::new(),
             signature: None,
+            spans_back: Vec::new(),
+            spans_fore: Vec::new(),
             transient: Vec::new(),
             slots: Vec::new(),
         }
@@ -169,11 +174,18 @@ impl Renderer for NullRenderer {
         }
 
         let capacity = self.arena.block_capacity();
-        let reused = self.signature == Some(frame.spans_signature());
+        // a matching hash is not proof: compare the lists themselves
+        let reused = self.signature == Some(frame.spans_signature())
+            && self.spans_back == frame.back()
+            && self.spans_fore == frame.fore();
         if !reused {
             Self::index_spans(&mut self.back, frame.back(), capacity);
             Self::index_spans(&mut self.fore, frame.fore(), capacity);
             self.signature = Some(frame.spans_signature());
+            self.spans_back.clear();
+            self.spans_back.extend_from_slice(frame.back());
+            self.spans_fore.clear();
+            self.spans_fore.extend_from_slice(frame.fore());
         }
         self.transient.clear();
         Self::index_transients(&mut self.mid, &mut self.transient, frame.mid_instances());

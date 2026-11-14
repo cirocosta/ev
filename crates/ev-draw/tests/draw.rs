@@ -183,6 +183,23 @@ fn the_index_list_is_reused_while_the_spans_do_not_change() {
 }
 
 #[test]
+fn a_changed_slot_id_alone_rewrites_the_index_list() {
+    let mut env = env();
+    let a = chunk(&env, &[1.0], &[2.0]);
+    let mut frame = Frame::new();
+    let palette = Palette::default();
+    for (n, use_slot) in [0usize, 1, 0].into_iter().enumerate() {
+        begin(&mut frame);
+        let slots = [slot_at(&mut frame, 10.0), slot_at(&mut frame, 20.0)];
+        frame.draw(&a, slots[use_slot]);
+        let stats = env.renderer.render(&frame, &palette);
+        assert!(!stats.index_list_reused, "frame {n} draws with slot {use_slot}");
+        let offsets: Vec<f32> = env.renderer.resolved().map(|(_, s)| s.offset[0]).collect();
+        assert_eq!(offsets, vec![10.0 * (use_slot + 1) as f32; 2]);
+    }
+}
+
+#[test]
 fn a_late_latched_slot_changes_where_everything_draws() {
     let mut env = env();
     let a = chunk(&env, &[1.0], &[]);
