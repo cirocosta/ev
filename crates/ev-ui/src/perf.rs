@@ -145,7 +145,7 @@ impl App for Chrome {
         let menu = Style::column().fill(Paint::indexed(2)).pad(4.0).radius(6.0);
         ui.floating(
             Id::new("menu"),
-            Anchor::below(Id::new("tab").with(3)),
+            Anchor::below(Id::within(Id::new("titlebar"), Id::new("tab").with(3))),
             &menu,
             |ui| {
                 for (i, item) in self.menu.iter().enumerate() {
@@ -352,9 +352,10 @@ fn layout_only(run: &mut Run) {
     };
     // the previous table only serves anchors this frame cannot place
     let prev = crate::node::Table::new();
-    layout::run(&mut core.table, &core.floats, &mut core.texts, env, &prev);
+    let mut frozen = Vec::new();
+    layout::run(&mut core.table, &mut frozen, &mut core.texts, env, &prev);
     for _ in 0..SAMPLES {
-        run.sample(|| layout::run(&mut core.table, &core.floats, &mut core.texts, env, &prev));
+        run.sample(|| layout::run(&mut core.table, &mut frozen, &mut core.texts, env, &prev));
     }
-    run.note("nodes", core.table.nodes.len() as f64);
+    run.note("nodes", core.table.len() as f64);
 }

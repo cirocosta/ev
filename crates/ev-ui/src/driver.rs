@@ -147,6 +147,10 @@ pub struct FrameStats {
     pub texts_shaped: u32,
     /// Texts broken into lines again (a width changed).
     pub texts_wrapped: u32,
+    /// Ids declared twice under one parent. Debug builds stop at the
+    /// first; release builds give the later node a derived id and count
+    /// it here.
+    pub duplicate_ids: u32,
     /// Paint units in the frame.
     pub layers: u32,
     /// Chunks rebuilt because their hash changed or they were new.
@@ -174,6 +178,8 @@ pub struct Driver<A: App, R: Renderer> {
     window: Option<WindowId>,
     core: Core,
     painter: Painter,
+    frozen: Vec<bool>,
+    laid: layout::Laid,
     frame: Frame,
     size: Size,
     scale: Scale,
@@ -216,6 +222,8 @@ impl<A: App, R: Renderer> Driver<A, R> {
             window: None,
             core: Core::new(theme),
             painter: Painter::new(),
+            frozen: Vec::new(),
+            laid: layout::Laid::default(),
             frame: Frame::new(),
             size: Size::default(),
             scale: Scale::default(),
@@ -345,8 +353,8 @@ impl<A: App, R: Renderer> Driver<A, R> {
     /// Where a position falls, for events that carry one.
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Id> {
         let table = &self.core.prev;
-        let n = &table.nodes[table.hit(Point::new(x, y))?];
-        n.has(crate::node::flag::HIT).then_some(n.id)
+        let i = table.hit(Point::new(x, y))?;
+        table.has(i, crate::node::flag::HIT).then(|| table.id(i))
     }
 
     fn run_frame(&mut self, host: &mut dyn Host, now: ev_host::Time) {
@@ -373,28 +381,29 @@ impl<A: App, R: Renderer> Driver<A, R> {
             scale: self.scale.0,
         };
         let core = &mut self.core;
-        layout::run(
+        let unchanged = layout::layout(
             &mut core.table,
-            &core.floats,
+            &mut core.prev,
+            &mut self.frozen,
             &mut core.texts,
             env,
-            &core.prev,
+            &mut self.laid,
         );
-        layout::place_units(&core.table.nodes, &mut core.units);
         phases.layout = nanos(t);
 
         let t = Instant::now();
         self.painter.begin();
         let paint_env = PaintEnv {
             table: &core.table,
-            units: &core.units,
             texts: &core.texts,
             shaper: &*self.shaper,
             atlas: &self.atlas,
             arena: &self.arena,
             scale: self.scale.0,
         };
-        self.painter.hash(&paint_env);
+        if !unchanged {
+            self.painter.hash(&paint_env);
+        }
         phases.hash = nanos(t);
 
         let t = Instant::now();
@@ -413,10 +422,11 @@ impl<A: App, R: Renderer> Driver<A, R> {
         self.painter
             .transients(&paint_env, &mut self.frame, &core.inter, &core.theme);
         self.painter.sweep();
-        self.stats.nodes = u32::try_from(core.table.nodes.len()).unwrap_or(u32::MAX);
+        self.stats.nodes = u32::try_from(core.table.len()).unwrap_or(u32::MAX);
         self.stats.texts_shaped = core.texts.shaped;
         self.stats.texts_wrapped = core.texts.wrapped;
-        self.stats.layers = u32::try_from(core.units.len()).unwrap_or(u32::MAX);
+        self.stats.duplicate_ids = core.duplicate_ids;
+        self.stats.layers = u32::try_from(core.table.units.len()).unwrap_or(u32::MAX);
         self.stats.layers_rebuilt = self.painter.rebuilt;
         self.stats.instances_emitted = self.painter.emitted;
         let hover_moved = core.commit();

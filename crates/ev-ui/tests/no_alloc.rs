@@ -121,7 +121,7 @@ fn build(ui: &mut Ui, c: &Chrome) {
     });
     ui.floating(
         Id::new("menu"),
-        Anchor::below(Id::new("tab").with(3)),
+        Anchor::below(Id::within(Id::new("titlebar"), Id::new("tab").with(3))),
         &Style::column().fill(Paint::indexed(2)).pad(4.0).radius(6.0),
         |ui| {
             for (i, item) in c.menu.iter().enumerate() {

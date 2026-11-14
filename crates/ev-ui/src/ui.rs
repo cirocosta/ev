@@ -16,7 +16,7 @@ use ev_host::Cursor;
 use crate::core::{Core, Spec};
 use crate::id::Id;
 use crate::input::{Input, Response};
-use crate::node::flag;
+use crate::node::{Label, NONE, flag};
 use crate::style::{Anchor, Edges, Role, Sizing, Style};
 use crate::theme::Theme;
 use ev_draw::geom::Rect;
@@ -28,12 +28,12 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
-    fn spec<'a>(id: Id, role: Role, flags: u16, style: &Style, label: &'a str) -> Spec<'a> {
+    fn spec<'a>(id: Id, role: Role, flags: u16, style: &'a Style, label: &'a str) -> Spec<'a> {
         Spec {
             id,
             role,
             flags,
-            style: *style,
+            style,
             label,
             anchor: None,
         }
@@ -63,7 +63,7 @@ impl Ui<'_> {
     pub fn spacer(&mut self, width: Sizing, height: Sizing) {
         // ids of spacers come from their position, which is stable while
         // the declaration order is
-        let id = Id::new("ev-ui.spacer").with(self.core.table.nodes.len() as u64);
+        let id = Id::new("ev-ui.spacer").with(self.core.table.len() as u64);
         let style = Style::default().size(width, height);
         self.core.open(&Self::spec(id, Role::None, 0, &style, ""));
         self.core.close();
@@ -77,11 +77,17 @@ impl Ui<'_> {
         let at = self
             .core
             .open(&Self::spec(id, Role::Label, 0, &Style::default(), text));
-        let n = &mut self.core.table.nodes[at];
-        n.text = sizes.slot;
-        n.text_w = sizes.natural;
-        n.text_min = sizes.min_content;
-        n.text_h = sizes.height;
+        let t = &mut self.core.table;
+        t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);
+        t.hot[at].flags |= flag::TEXT;
+        t.labels.push(Label {
+            node: u32::try_from(at).unwrap_or(NONE),
+            slot: sizes.slot,
+            rev: sizes.rev,
+            w: sizes.natural,
+            min: sizes.min_content,
+            h: sizes.height,
+        });
         self.core.close();
     }
 
@@ -122,9 +128,7 @@ impl Ui<'_> {
         if response.hovered {
             self.core.cursor = Cursor::PointingHand;
         }
-        self.core.push_scope(id);
         children(self, &response);
-        self.core.pop_scope();
         self.core.close();
         response
     }
@@ -137,10 +141,13 @@ impl Ui<'_> {
             let full = self.core.scoped(id);
             self.core.scroll_offset(full)
         };
+        let style = style.clip();
         let at = self
             .core
-            .open(&Self::spec(id, Role::None, flag::SCROLL, &style.clip(), ""));
-        self.core.table.nodes[at].scroll = offset;
+            .open(&Self::spec(id, Role::None, flag::SCROLL, &style, ""));
+        if let Some(s) = self.core.table.scroll_of_mut(at) {
+            s.offset = offset;
+        }
         children(self);
         self.core.close();
     }
@@ -178,9 +185,9 @@ impl Ui<'_> {
 
     /// An id namespace, for repeated groups.
     pub fn scope(&mut self, id: Id, children: impl FnOnce(&mut Ui)) {
-        self.core.push_scope(id);
+        let saved = self.core.push_scope(id);
         children(self);
-        self.core.pop_scope();
+        self.core.pop_scope(saved);
     }
 
     /// Retained state for `id` and type `T`, created with `T::default()`

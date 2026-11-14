@@ -107,8 +107,8 @@ impl Interaction {
 
     /// The `HIT` node under `at`, if the topmost thing there is one.
     fn target(table: &Table, at: Point) -> Option<Id> {
-        let n = &table.nodes[table.hit(at)?];
-        n.has(flag::HIT).then_some(n.id)
+        let i = table.hit(at)?;
+        table.has(i, flag::HIT).then(|| table.id(i))
     }
 
     /// Hover follows the pointer, except that a pressed node captures it.
@@ -167,9 +167,8 @@ impl Interaction {
     }
 
     fn press(&mut self, table: &Table, at: Point, clicks: u8) {
-        let hit = table.hit(at);
-        let target = hit.map(|i| &table.nodes[i]).filter(|n| n.has(flag::HIT));
-        self.pressed = target.map(|n| n.id);
+        let target = table.hit(at).filter(|&i| table.has(i, flag::HIT));
+        self.pressed = target.map(|i| table.id(i));
         self.press_clicks = clicks;
         self.hover = self.pressed;
         self.drag = self.pressed.map(|id| DragState {
@@ -180,7 +179,9 @@ impl Interaction {
             ended: false,
         });
         // a press on something that cannot take focus lets go of focus
-        self.focus = target.filter(|n| n.has(flag::FOCUS)).map(|n| n.id);
+        self.focus = target
+            .filter(|&i| table.has(i, flag::FOCUS))
+            .map(|i| table.id(i));
     }
 
     fn release(&mut self, table: &Table, at: Point) {
@@ -217,7 +218,7 @@ impl Interaction {
             });
         }
         let plain = !(k.modifiers.ctrl() || k.modifiers.alt() || k.modifiers.meta());
-        let focused = self.focus.and_then(|id| table.find(id, 0));
+        let focused = self.focus.and_then(|id| table.find(id));
         match k.key {
             Key::Tab if plain => {
                 let next = table.focus_step(self.focus, !k.modifiers.shift());
@@ -229,7 +230,7 @@ impl Interaction {
                 }
             }
             Key::Enter | Key::Space
-                if plain && focused.is_some_and(|i| table.nodes[i].has(flag::HIT)) =>
+                if plain && focused.is_some_and(|i| table.has(i, flag::HIT)) =>
             {
                 if let (true, Some(id)) = (down && !k.repeat, self.focus) {
                     self.edges.push((id, Edge::Click));
@@ -261,17 +262,18 @@ impl Interaction {
                 target: Self::target(table, at),
             };
         };
-        let n = &table.nodes[i];
-        if n.has(flag::WHEEL) {
-            return Routed::ToApp { target: Some(n.id) };
+        if table.has(i, flag::WHEEL) {
+            return Routed::ToApp {
+                target: Some(table.id(i)),
+            };
         }
-        if !n.has(flag::SCROLL) {
+        if !table.has(i, flag::SCROLL) {
             // a floating layer blocks the wheel for what lies below it
             return Routed::Consumed {
                 changed: before != self.snapshot(),
             };
         }
-        let axis = n.style.direction.axis();
+        let axis = table.style(i).direction.axis();
         let unit = if s.unit == ScrollUnit::Lines {
             line
         } else {
@@ -282,8 +284,9 @@ impl Interaction {
         // a plain vertical wheel also drives a horizontal scroller
         let along = if along == 0.0 { dx + dy } else { along };
         let delta = if along.is_finite() { along * unit } else { 0.0 };
-        let max = (n.content - n.size[axis]).max(0.0);
-        let state = states.get::<ScrollState>(n.id);
+        let content = table.scroll_of(i).map_or(0.0, |s| s.content);
+        let max = (content - table.size[i][axis]).max(0.0);
+        let state = states.get::<ScrollState>(table.id(i));
         let next = (state.offset - delta).clamp(0.0, max);
         let moved = (next - state.offset).abs() > 1e-3;
         state.offset = next;
@@ -296,11 +299,11 @@ impl Interaction {
     /// table lacks. Returns whether hover changed, which needs a frame.
     pub fn refresh(&mut self, table: &Table, input: &Input) -> bool {
         let before = self.snapshot();
-        if self.pressed.is_some_and(|id| table.find(id, 0).is_none()) {
+        if self.pressed.is_some_and(|id| table.find(id).is_none()) {
             self.pressed = None;
             self.drag = None;
         }
-        if self.focus.is_some_and(|id| table.find(id, 0).is_none()) {
+        if self.focus.is_some_and(|id| table.find(id).is_none()) {
             self.focus = None;
         }
         if let Some(at) = input.pointer {

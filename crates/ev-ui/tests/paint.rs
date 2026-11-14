@@ -174,7 +174,9 @@ fn the_geometry_table_is_complete() {
         });
     });
     let geo = rig.driver().geometry();
-    let go = geo.get(Id::new("go")).expect("button");
+    let go = geo
+        .get(Id::within(Id::new("bar"), Id::new("go")))
+        .expect("button");
     assert_eq!(go.role(), Role::Button);
     assert_eq!(go.label(), "Go");
     assert!(go.focusable() && go.interactive());
@@ -235,4 +237,42 @@ fn a_clipped_unit_outside_its_ancestors_clip_is_skipped() {
         });
     });
     assert_eq!(drawn(&rig).len(), 0);
+}
+
+#[test]
+fn the_same_key_in_two_containers_is_two_nodes_with_two_texts() {
+    let rig = Rig::new(400.0, 300.0, 1.0, |ui: &mut Ui| {
+        for (name, content) in [("first", "ab"), ("second", "cdef")] {
+            ui.container(Id::new(name), &Style::row(), |ui| {
+                ui.label(Id::new("t"), content, &text(), false);
+            });
+        }
+    });
+    // one glyph per letter of each string, not the second string twice
+    assert_eq!(drawn(&rig).len(), 6);
+    assert_eq!(rig.stats().duplicate_ids, 0);
+}
+
+#[test]
+fn a_true_duplicate_is_reported_in_debug_and_repaired_in_release() {
+    let build = |ui: &mut Ui| {
+        ui.label(Id::new("t"), "ab", &text(), false);
+        ui.label(Id::new("t"), "cdef", &text(), false);
+    };
+    let made = std::panic::catch_unwind(|| Rig::new(400.0, 300.0, 1.0, build));
+    if cfg!(debug_assertions) {
+        let payload = made.err().expect("debug builds panic on a duplicate id");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            message.contains("\"ab\"") && message.contains("\"cdef\""),
+            "both labels are named: {message}"
+        );
+    } else {
+        let rig = made.expect("release builds repair it");
+        assert_eq!(rig.stats().duplicate_ids, 1);
+        assert_eq!(drawn(&rig).len(), 6, "each label has its own text");
+    }
 }

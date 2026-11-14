@@ -440,7 +440,7 @@ fn a_float_anchored_to_a_node() {
 #[test]
 fn float_sides_and_alignment() {
     let anchor = |side, align| Anchor::Node {
-        id: A,
+        id: Id::within(BOX, A),
         side,
         align,
         offset: Point::new(1.0, 2.0),
