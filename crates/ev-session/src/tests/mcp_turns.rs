@@ -106,6 +106,14 @@ impl Scene {
             }
         }
     }
+    /// The pids of the server's starts so far.
+    fn starts(&self) -> Vec<i32> {
+        fs::read_to_string(self.root.join("starts"))
+            .unwrap_or_default()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
     /// The gap between the provider's reply that asked for the call and
     /// its next request: the call, and the records around it.
     fn call_gap(&self, turn_replies: usize) -> Duration {
@@ -156,4 +164,102 @@ fn mcp_turn_timings() {
     report("turn 2: last reply to turn.end", &mut second_end);
     report("turn 1: first MCP call", &mut first_call);
     report("turn 2: first MCP call", &mut second_call);
+}
+
+fn alive(pid: i32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+/// Run a turn that selects and calls the server's `zulu`; returns the
+/// pid of the server it started.
+fn first_turn(scene: &mut Scene) -> i32 {
+    scene.turn(vec![
+        calls("mcp_select_tool", json!({"server":"local","tool":"zulu"})),
+        calls("mcp__local__zulu", json!({"q":"z"})),
+        reply("one"),
+    ]);
+    let starts = scene.starts();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    starts[0]
+}
+
+#[test]
+fn a_server_outlives_its_turn_and_serves_the_next() {
+    let mut scene = Scene::new();
+    let pid = first_turn(&mut scene);
+    // turn.end came with nothing stopped.
+    assert!(alive(pid));
+    scene.turn(vec![
+        calls("mcp__local__zulu", json!({"q":"again"})),
+        reply("two"),
+    ]);
+    assert_eq!(scene.starts(), [pid]);
+    let found = scene.session.events().into_iter().filter(|e| {
+        text(e, "type") == "message"
+            && e["message"]["role"] == "tool"
+            && e.to_string().contains("found")
+    });
+    assert_eq!(found.count(), 2);
+    // shutdown stops it before it returns.
+    scene.end();
+    assert!(!alive(pid));
+}
+
+#[test]
+fn unload_close_and_archive_stop_the_server() {
+    // unload.
+    let mut scene = Scene::new();
+    let pid = first_turn(&mut scene);
+    let Scene {
+        manager,
+        session,
+        live,
+        root,
+        ..
+    } = scene;
+    drop((live, session));
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    assert!(!alive(pid), "unload");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    // close.
+    let mut scene = Scene::new();
+    let pid = first_turn(&mut scene);
+    scene.session.close("client").unwrap();
+    assert!(!alive(pid), "close");
+    scene.end();
+    // archive.
+    let mut scene = Scene::new();
+    let pid = first_turn(&mut scene);
+    let id = scene.session.id();
+    scene.manager.archive(&id, "client", true, false).unwrap();
+    assert!(!alive(pid), "archive");
+    scene.end();
+}
+
+#[test]
+fn a_changed_definition_stops_the_old_server_for_the_new() {
+    let mut scene = Scene::new();
+    let pid = first_turn(&mut scene);
+    let config = ev_mcp::Config {
+        profile_dir: scene.root.join("home"),
+        workspace: scene.root.clone(),
+    };
+    let mut server = config.list().unwrap().remove(0).server;
+    server.env.insert("CHANGED".into(), "1".into());
+    config.save("local", server).unwrap();
+    scene.turn(vec![
+        calls("mcp__local__zulu", json!({"q":"again"})),
+        reply("two"),
+    ]);
+    let starts = scene.starts();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(alive(starts[1]));
+    // the old one stops off the turn's thread.
+    wait(|| !alive(pid));
+    scene.end();
 }

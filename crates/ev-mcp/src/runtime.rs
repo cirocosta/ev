@@ -1,12 +1,14 @@
 use crate::{
     Config, Entry, MAX_ARGUMENTS, Result, check_cancel, err,
+    idle::{Kept, POOL, Pool},
     transport::{Connection, Failure},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Instant,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -61,16 +63,24 @@ struct Peer {
     failure: Option<String>,
     last: Option<String>,
     tools: Option<Catalog>,
+    /// The last search, selection or call that used the server; it stays
+    /// started for [`crate::idle::IDLE`] after it.
+    used: Instant,
 }
-struct Catalog {
+pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
     /// Listed tools a model request could not carry, and why.
     skipped: BTreeMap<String, String>,
 }
 
 /// A session's native turns own this manager in turn. Creation performs no
-/// disk or network work.
+/// disk or network work. Between turns its started servers wait in a
+/// pool, and the next turn takes back those whose definition and trust
+/// did not change.
 pub struct Manager {
+    /// Names this manager's servers in the pool.
+    id: u64,
+    pool: &'static Pool,
     config: Config,
     environment: BTreeMap<String, String>,
     peers: BTreeMap<String, Peer>,
@@ -85,7 +95,17 @@ pub struct Manager {
 }
 impl Manager {
     pub fn new(config: Config, environment: BTreeMap<String, String>) -> Self {
+        Self::with_pool(config, environment, &POOL)
+    }
+    fn with_pool(
+        config: Config,
+        environment: BTreeMap<String, String>,
+        pool: &'static Pool,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            pool,
             config,
             environment,
             peers: BTreeMap::new(),
@@ -108,26 +128,51 @@ impl Manager {
                 .map_or(Ok(()), |s| Err(err(s.clone())));
         }
         self.loaded = true;
+        let mut kept = self.pool.claim(self.id);
         let result: Result<()> = (|| {
             self.config.workspace = self.config.canonical_workspace()?;
             for entry in self.config.usable()? {
-                if entry.authorized() {
-                    self.peers.insert(
-                        entry.name.clone(),
-                        Peer {
-                            entry,
-                            connection: None,
-                            attempted: false,
-                            revived: false,
-                            failure: None,
-                            last: None,
-                            tools: None,
-                        },
-                    );
+                if !entry.authorized() {
+                    continue;
                 }
+                // what revalidation compares: the same definition, still trusted.
+                let same = kept.iter().position(|k| {
+                    k.entry.name == entry.name
+                        && k.entry.source == entry.source
+                        && k.entry.fingerprint == entry.fingerprint
+                });
+                let peer = match same.map(|index| kept.swap_remove(index)) {
+                    Some(k) => Peer {
+                        // an HTTP server cannot say its list changed, so
+                        // each turn lists it once again.
+                        tools: k.tools.filter(|_| entry.transport != "http"),
+                        entry,
+                        connection: Some(k.connection),
+                        attempted: true,
+                        revived: false,
+                        failure: None,
+                        last: None,
+                        used: k.used,
+                    },
+                    None => Peer {
+                        entry,
+                        connection: None,
+                        attempted: false,
+                        revived: false,
+                        failure: None,
+                        last: None,
+                        tools: None,
+                        used: Instant::now(),
+                    },
+                };
+                self.peers.insert(peer.entry.name.clone(), peer);
             }
             Ok(())
         })();
+        // a server whose definition or trust changed, or that is gone.
+        for k in kept {
+            self.pool.retire(k.connection);
+        }
         if let Err(error) = &result {
             self.problem = Some(error.to_string());
         }
@@ -137,7 +182,9 @@ impl Manager {
         let loaded = self.load();
         !self.closed && (!self.peers.is_empty() || loaded.is_err())
     }
-    fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<()> {
+    /// Connect to server `name` if it is not, and list its tools if they
+    /// are unknown or changed; returns whether it listed them.
+    fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<bool> {
         check_cancel(cancel)?;
         let peer = self
             .peers
@@ -152,10 +199,13 @@ impl Manager {
             && peer.connection.as_mut().is_some_and(Connection::exited)
         {
             peer.revived = true;
-            peer.connection = None;
+            if let Some(dead) = peer.connection.take() {
+                self.pool.retire(dead);
+            }
             peer.tools = None;
             peer.attempted = false;
         }
+        peer.used = Instant::now();
         if !peer.attempted {
             peer.attempted = true;
             match Connection::connect(
@@ -181,12 +231,13 @@ impl Manager {
             .as_mut()
             .ok_or_else(|| err("MCP connection unavailable"))?;
         connection.pending_notifications(cancel)?;
-        if peer.tools.is_none() || connection.dirty {
+        let listing = peer.tools.is_none() || connection.dirty;
+        if listing {
             connection.dirty = false;
             peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
         }
         peer.last = None;
-        Ok(())
+        Ok(listing)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         check_cancel(cancel)?;
@@ -320,7 +371,7 @@ impl Manager {
             .ok_or_else(|| err("MCP tool was not advertised; select it for the next request"))?
             .clone();
         self.load()?;
-        self.ready(&selected.entry.name, cancel)?;
+        let listed = self.ready(&selected.entry.name, cancel)?;
         self.config.revalidate(&selected.entry)?;
         let peer = self
             .peers
@@ -328,11 +379,19 @@ impl Manager {
             .expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
         let server = &selected.entry.name;
-        let listed = catalog(connection, &peer.entry, cancel)
-            .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
-        let valid = listed.tools.get(&selected.remote) == Some(&selected.spec);
-        peer.tools = Some(listed);
-        if !valid {
+        let offers = |tools: &Option<Catalog>| {
+            tools.as_ref().and_then(|c| c.tools.get(&selected.remote)) == Some(&selected.spec)
+        };
+        // a stdio list stays until the server says it changed, and a call
+        // that finds its tool missing or different lists again to be
+        // sure. an HTTP server has no channel here to say so, and its
+        // calls list first as before.
+        if !listed && (peer.entry.transport == "http" || !offers(&peer.tools)) {
+            let listed = catalog(connection, &peer.entry, cancel)
+                .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
+            peer.tools = Some(listed);
+        }
+        if !offers(&peer.tools) {
             return Err(err(format!(
                 "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
             )));
@@ -357,7 +416,9 @@ impl Manager {
                 "MCP server {server}: call failed: {reason}; outcome may be unknown, do not blindly repeat"
             ),
         };
-        peer.connection.take();
+        if let Some(closed) = peer.connection.take() {
+            self.pool.retire(closed);
+        }
         peer.failure = Some(format!(
             "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
         ));
@@ -409,24 +470,47 @@ impl Manager {
         check_cancel(cancel)?;
         Ok(self.health())
     }
+    /// Stop every server of this manager before returning, and forget
+    /// the selections.
     pub fn close(&mut self) {
-        self.pause();
+        self.closed = true;
+        let mut connections: Vec<Connection> = std::mem::take(&mut self.peers)
+            .into_values()
+            .filter_map(|p| p.connection)
+            .chain(self.pool.claim(self.id).into_iter().map(|k| k.connection))
+            .collect();
+        // signal every server first so they exit together, not one by one.
+        for connection in &mut connections {
+            connection.terminate();
+        }
+        drop(connections);
         self.pending.clear();
         self.active.clear();
     }
-    /// End a turn: drop the connections and refuse calls until `renew`,
-    /// but keep the tools selected so far.
+    /// End a turn: refuse calls until `renew`, keep the tools selected so
+    /// far, and leave the started servers in the pool, which stops them
+    /// once idle for [`crate::idle::IDLE`]. Nothing waits here.
     pub fn pause(&mut self) {
         self.closed = true;
-        // signal every server first so they exit together, not one by one.
-        for connection in self
-            .peers
-            .values_mut()
-            .filter_map(|p| p.connection.as_mut())
-        {
-            connection.terminate();
+        for peer in std::mem::take(&mut self.peers).into_values() {
+            let Some(connection) = peer.connection else {
+                continue;
+            };
+            // a failed server connects again next turn, as its error says.
+            if peer.failure.is_some() {
+                self.pool.retire(connection);
+                continue;
+            }
+            self.pool.park(
+                self.id,
+                Kept {
+                    entry: peer.entry,
+                    connection,
+                    tools: peer.tools,
+                    used: peer.used,
+                },
+            );
         }
-        self.peers.clear();
     }
     /// Start the next turn: read the configuration again, and offer the
     /// tools selected so far while their servers stay usable. A model
@@ -973,6 +1057,175 @@ done
         let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(error.to_string().contains("closed"), "{error}");
     }
+    /// The stdio fixture, noting each start's pid in `pids` and each
+    /// listing in `lists`.
+    fn counted_server(dir: &std::path::Path) -> crate::Server {
+        let server = stdio_server(dir);
+        let script = dir.join("server.sh");
+        let body = fs::read_to_string(&script).unwrap().replace(
+            "*'\"method\":\"tools/list\"'*) printf",
+            &format!(
+                "*'\"method\":\"tools/list\"'*) echo >> '{}'; printf",
+                dir.join("lists").display()
+            ),
+        );
+        assert!(body.contains("lists"));
+        let pids = dir.join("pids");
+        fs::write(&script, format!("echo $$ >> '{}'\n{body}", pids.display())).unwrap();
+        server
+    }
+    fn lines(path: &std::path::Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+    fn alive(pid: &str) -> bool {
+        let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+        nix::sys::signal::kill(pid, None).is_ok()
+    }
+    /// A pool of the test's own, so expiring it touches no other test.
+    fn own_pool() -> &'static Pool {
+        Box::leak(Box::new(Pool::new()))
+    }
+    #[test]
+    fn a_server_started_in_one_turn_serves_the_next_unlisted() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        for _ in 0..2 {
+            assert_eq!(
+                manager.call(&spec.name, &json!({}), &off).unwrap().text,
+                "observed"
+            );
+        }
+        let start = Instant::now();
+        manager.pause();
+        assert!(start.elapsed() < Duration::from_millis(20));
+        let pids = lines(&dir.path().join("pids"));
+        assert_eq!(pids.len(), 1);
+        assert!(alive(&pids[0]), "the turn's end stopped the server");
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")), pids);
+        // the selection listed it; the calls reused that list.
+        assert_eq!(lines(&dir.path().join("lists")).len(), 1);
+        manager.close();
+        assert!(!alive(&pids[0]));
+    }
+    #[test]
+    fn a_kept_server_stops_once_idle_and_starts_again_on_next_use() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), pool);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let used = Instant::now();
+        manager.pause();
+        // the clock is the test's: just short of the idle time, then past it.
+        assert!(pool.expire(used).is_empty());
+        let expired = pool.expire(used + crate::idle::IDLE + Duration::from_millis(1));
+        assert_eq!(expired.len(), 1);
+        drop(expired);
+        let pids = lines(&dir.path().join("pids"));
+        assert!(!alive(&pids[0]));
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn a_kept_server_that_died_while_idle_starts_again_on_next_use() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.pause();
+        let pids = lines(&dir.path().join("pids"));
+        let pid = nix::unistd::Pid::from_raw(pids[0].parse().unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn a_changed_definition_retires_the_kept_server_without_waiting() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // a server that ignores the polite signal takes the whole grace period.
+        let body = fs::read_to_string(&script).unwrap();
+        fs::write(&script, format!("trap '' TERM\n{body}")).unwrap();
+        config.save("local", server.clone()).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config.clone(), BTreeMap::new(), own_pool());
+        manager.select("local", "echo", &off).unwrap();
+        manager.pause();
+        let old = lines(&dir.path().join("pids")).remove(0);
+        let mut changed = server;
+        changed.env.insert("CHANGED".into(), "1".into());
+        config.save("local", changed).unwrap();
+        manager.renew();
+        assert!(manager.available());
+        // the next turn did not wait for the old server to exit.
+        assert!(alive(&old));
+        manager.select("local", "echo", &off).unwrap();
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(&old) {
+            assert!(Instant::now() < until, "the old server was not stopped");
+            thread::sleep(Duration::from_millis(5));
+        }
+        manager.close();
+    }
+    #[test]
+    fn a_cached_list_is_listed_again_when_the_server_says_it_changed() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // after its first call, the server changes the tool and says so.
+        let body = fs::read_to_string(&script).unwrap()
+            .replace(
+                r#""isError":false}}\n' "$id" ;;"#,
+                r#""isError":false}}\n' "$id"; printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1 ;;"#,
+            )
+            .replace("Echo useful text", r#"Echo '"${changed:+changed }"'text"#);
+        assert!(body.contains("changed=1"));
+        fs::write(&script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.call(&spec.name, &json!({}), &off).unwrap();
+        assert_eq!(lines(&dir.path().join("lists")).len(), 1);
+        thread::sleep(Duration::from_millis(100));
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("schema changed"), "{error}");
+        assert_eq!(lines(&dir.path().join("lists")).len(), 2);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        assert_eq!(spec.description, "Echo changed text");
+        manager.close();
+    }
     #[test]
     fn an_expired_http_session_is_initialized_again_for_the_listing() {
         let (_dir, config) = fixture();
@@ -1274,7 +1527,7 @@ done
         assert!(start.elapsed() < Duration::from_secs(1));
     }
     #[test]
-    fn pause_stops_servers_together_and_reaps_them() {
+    fn close_stops_servers_together_and_reaps_them() {
         let (dir, config) = fixture();
         let server = stdio_server(dir.path());
         let script = dir.path().join("server.sh");
@@ -1292,8 +1545,13 @@ done
                 .len(),
             8
         );
-        let start = Instant::now();
+        // servers kept between turns stop together too.
         manager.pause();
+        manager.renew();
+        assert!(manager.available());
+        manager.pause();
+        let start = Instant::now();
+        manager.close();
         let elapsed = start.elapsed();
         // one grace period for all, not one each.
         assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
@@ -1810,7 +2068,7 @@ done
         (address, seen)
     }
     #[test]
-    fn pause_ends_http_sessions_within_a_shared_bound() {
+    fn close_ends_http_sessions_within_a_shared_bound() {
         let (_dir, config) = fixture();
         let (quick, quick_seen) = session_server("quick", false);
         let (stuck, stuck_seen) = session_server("stuck", true);
@@ -1834,8 +2092,17 @@ done
                 .len(),
             3
         );
-        let start = Instant::now();
+        // a turn's end keeps them.
         manager.pause();
+        assert!(
+            quick_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| !r.starts_with("DELETE"))
+        );
+        let start = Instant::now();
+        manager.close();
         let elapsed = start.elapsed();
         // both stuck sessions share one bound rather than adding up.
         assert!(elapsed < Duration::from_millis(1800), "{elapsed:?}");

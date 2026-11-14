@@ -381,8 +381,8 @@ fn screenshot_result(text: String, image: &[u8], name: &str, blobs: &BlobStore) 
     result
 }
 
-/// The same session adapter closes transports at each turn and keeps the
-/// selected tools.
+/// The same session adapter keeps the selected tools across turns, and
+/// leaves the servers it started for the next turn until they idle out.
 pub struct McpTools {
     manager: Mutex<ev_mcp::Manager>,
 }
