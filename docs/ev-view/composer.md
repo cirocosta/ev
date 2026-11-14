@@ -154,7 +154,9 @@ and `high`; a provider that uses the `claude` adapter offers `low`,
 
 The composer has no permission picker: it changes only the provider,
 model, and effort of a session. The inspector panel shows the session's
-permission mode, for example **Permissions: ask**. In fork mode the
+permission mode, for example **Permissions: ask** or **Permissions:
+read-only**. A session keeps the mode it started with, and `/new` starts
+its session in the same mode. In fork mode the
 pickers are replaced by **Inherited session settings**.
 
 ## Attachments
