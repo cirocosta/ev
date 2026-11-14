@@ -72,12 +72,22 @@ impl Ui<'_> {
     /// Text. It is shaped when `text` or `style` differs from last frame's,
     /// and broken into lines (when `wrap`) only when its width changed.
     pub fn label(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool) {
-        let full = self.core.scoped(id);
-        let sizes = self.core.texts.label(self.shaper, full, text, style, wrap);
         let at = self
             .core
             .open(&Self::spec(id, Role::Label, 0, &Style::default(), text));
-        let t = &mut self.core.table;
+        let c = &mut *self.core;
+        // the node's own id: a repaired duplicate has a derived one
+        let full = c.table.decl[at].id;
+        // the node at this index in the frame on screen, when it is the
+        // same label, names the entry without a lookup
+        let hint = c
+            .prev
+            .decl
+            .get(at)
+            .filter(|d| d.id == full && d.label != NONE)
+            .map(|d| c.prev.labels[d.label as usize].slot);
+        let sizes = c.texts.label(self.shaper, full, hint, text, style, wrap);
+        let t = &mut c.table;
         t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);
         t.hot[at].flags |= flag::TEXT;
         t.labels.push(Label {
