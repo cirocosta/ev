@@ -14,6 +14,8 @@
 //! - `render_to` never waits for the GPU. A completion handler on each
 //!   command buffer records the finished serial; the next call hands it to
 //!   `Arena::collect`, and picks per-frame buffers whose last frame is done.
+//! - `Target::Layer` asks for the drawable last, just before the render pass
+//!   begins; a layer with none skips the frame (`RenderStats::skipped`).
 //! - Colors are sRGB values blended in gamma space into `BGRA8Unorm`.
 //! - Positions are logical pixels times the frame's scale. Plain rectangles
 //!   antialias their edges; glyph quads snap to whole device pixels, with
