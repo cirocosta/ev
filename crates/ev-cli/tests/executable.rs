@@ -2228,6 +2228,46 @@ fn ask_json_names_a_failed_turn_and_its_session() {
     assert_eq!(stderr, format!("ev: session {id}\nev: {error}\n"));
 }
 
+/// A connection with no key ends the turn before any request, and the
+/// failure names the connection and its repair.
+#[test]
+fn ask_json_names_the_connection_that_lacks_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    // nothing listens here: a turn that sent a request would fail another way.
+    private_json(
+        &root.join("home/providers.json"),
+        &json!({
+            "connections":[{"id":"keyless","name":"Keyless","adapter":"chat","base_url":"http://127.0.0.1:1/v1","models":["fixture-model"]}],
+            "defaults":{"work":{"connection":"keyless","model":"fixture-model","enabled":true}}
+        }),
+    );
+    let server = guard(root);
+    let output = run(root, &["ask", "--json", "test prompt"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let id = server.0.list().unwrap().remove(0).id;
+    let ends = turn_ends(root, &id);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["reason"], "credentials");
+    assert_eq!(ends[0]["connection"], "keyless");
+    let error = "turn error: connection keyless has no API key; save one in the viewer's settings or with PUT /v1/providers/keyless/credentials";
+    // the object has the fields it had for any failed turn.
+    assert_eq!(
+        json_result(&output.stdout),
+        json!({
+            "session": id,
+            "turn": ends[0]["id"],
+            "status": "error",
+            "answer": "",
+            "usage": usage_of(&ends),
+            "error": error,
+        })
+    );
+    assert_eq!(stderr, format!("ev: session {id}\nev: {error}\n"));
+}
+
 /// A subagent's result starts another turn of the same ask, so its answer
 /// is more than one message.
 #[test]
