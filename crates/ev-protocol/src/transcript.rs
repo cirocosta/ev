@@ -49,6 +49,75 @@ pub struct Transcript {
     nested: Vec<((usize, usize), String)>,
     /// the configured model when each turn began, unaffected by later settings.
     turn_models: Vec<(usize, String)>,
+    /// What the fold changed since a consumer last asked, when it asked
+    /// to be told.
+    changes: Changes,
+}
+
+/// What a fold changed, for consumers that keep derived views: an entry,
+/// or one item of a turn entry.
+///
+/// `item: None` names the entry itself: a turn's header, `calls`,
+/// `prompts`, or end, a setup or a note's whole content, or a new entry
+/// (whose items are then all new). `item: Some(i)` names item `i` of the
+/// turn at `entry`: a new item, or one changed in place. An index at or
+/// past the end names something the fold removed. [`Touched::ALL`] says
+/// the transcript was cleared: forget everything derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Touched {
+    pub entry: usize,
+    pub item: Option<usize>,
+}
+
+impl Touched {
+    /// The whole transcript was replaced.
+    pub const ALL: Self = Self {
+        entry: usize::MAX,
+        item: None,
+    };
+
+    /// Whether this says the transcript was replaced wholesale.
+    pub fn is_all(&self) -> bool {
+        self.entry == usize::MAX
+    }
+}
+
+/// The tracking state of a transcript. It is not content: a clone starts
+/// with tracking off, and two transcripts are equal whatever they track.
+#[derive(Debug, Default)]
+struct Changes {
+    on: bool,
+    touched: Vec<Touched>,
+}
+
+impl Clone for Changes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Changes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Changes {
+    /// Records a change; one branch and nothing else while tracking is off.
+    #[inline]
+    fn mark(&mut self, entry: usize, item: Option<usize>) {
+        if self.on {
+            self.record(Touched { entry, item });
+        }
+    }
+
+    #[cold]
+    fn record(&mut self, touched: Touched) {
+        // a run of changes to one place is one record.
+        if self.touched.last() != Some(&touched) {
+            self.touched.push(touched);
+        }
+    }
 }
 
 /// Where a subagent call is, by entry and item, the delegation it
@@ -414,6 +483,33 @@ impl Transcript {
         transcript
     }
 
+    /// Starts or stops recording what the fold changes. Off by default:
+    /// a fold with no consumer, as the server's, accumulates nothing.
+    /// Turning it off drops what was recorded.
+    pub fn track_changes(&mut self, on: bool) {
+        self.changes.on = on;
+        if !on {
+            self.changes.touched = Vec::new();
+        }
+    }
+
+    /// Moves the changes recorded since the last call into `out`,
+    /// appending, oldest first. It may hold duplicates and never misses a
+    /// change to `entries`; see [`Touched`] for what a record means.
+    pub fn take_touched(&mut self, out: &mut Vec<Touched>) {
+        out.append(&mut self.changes.touched);
+    }
+
+    /// Empties the transcript, as a replay from zero starts. Tracking
+    /// stays as it was, and [`Touched::ALL`] is recorded.
+    pub fn clear(&mut self) {
+        let mut changes = std::mem::take(&mut self.changes);
+        *self = Self::default();
+        changes.touched.clear();
+        self.changes = changes;
+        self.changes.mark(usize::MAX, None);
+    }
+
     /// The code-mode call that made the tool item at `entry` and `item`.
     pub fn parent(&self, entry: usize, item: usize) -> Option<&str> {
         self.nested
@@ -622,7 +718,9 @@ impl Transcript {
                 // longer holds.
                 if let Some(prompt) = &self.state.prompt {
                     self.prompts.push((e.seq, e.time, prompt.clone()));
+                    let last = self.entries.len().wrapping_sub(1);
                     if let Some(turn) = open_turn(&mut self.entries) {
+                        self.changes.mark(last, None);
                         // before any reply, the turn's first request used
                         // this record rather than the one it inherited.
                         if turn.calls.is_empty() && !has_own_prompt(turn, &self.prompts) {
@@ -697,12 +795,16 @@ impl Transcript {
                 fork: fork.clone(),
                 anchor: at.map(|(_, item)| item),
             };
-            if let Some(Entry::Turn(turn)) = at.and_then(|(entry, _)| self.entries.get_mut(entry)) {
+            if let Some((entry, Entry::Turn(turn))) =
+                at.and_then(|(entry, _)| Some((entry, self.entries.get_mut(entry)?)))
+            {
                 turn.items.push(Item::Note(note));
+                self.changes.mark(entry, Some(turn.items.len() - 1));
             } else {
                 self.note(note);
             }
         } else if let Some(origin) = e.fork_origin.as_deref() {
+            self.changes.mark(self.entries.len(), None);
             self.entries.push(Entry::Note(Note::ForkOrigin {
                 time: e.time,
                 origin: origin.clone(),
@@ -820,9 +922,11 @@ impl Transcript {
     fn drop_voice_end(&mut self) -> bool {
         let ended =
             |note: &Note| matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END);
+        let last = self.entries.len().wrapping_sub(1);
         match self.entries.last_mut() {
             Some(Entry::Note(note)) if ended(note) => {
                 self.entries.pop();
+                self.changes.mark(self.entries.len(), None);
                 true
             }
             Some(Entry::Turn(turn))
@@ -830,6 +934,7 @@ impl Transcript {
                     && matches!(turn.items.last(), Some(Item::Note(note)) if ended(note)) =>
             {
                 turn.items.pop();
+                self.changes.mark(last, Some(turn.items.len()));
                 true
             }
             _ => false,
@@ -849,16 +954,23 @@ impl Transcript {
             }
             _ => false,
         };
-        for entry in self.entries.iter_mut().rev() {
+        for (at, entry) in self.entries.iter_mut().enumerate().rev() {
             let found = match entry {
-                Entry::Setup(_) => false,
-                Entry::Note(note) => confirm(note),
-                Entry::Turn(turn) => turn.items.iter_mut().rev().any(|item| match item {
-                    Item::Note(note) => confirm(note),
-                    _ => false,
-                }),
+                Entry::Setup(_) => None,
+                Entry::Note(note) => confirm(note).then_some(None),
+                Entry::Turn(turn) => {
+                    turn.items
+                        .iter_mut()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(item, it)| match it {
+                            Item::Note(note) => confirm(note).then_some(Some(item)),
+                            _ => None,
+                        })
+                }
             };
-            if found {
+            if let Some(item) = found {
+                self.changes.mark(at, item);
                 return true;
             }
         }
@@ -934,9 +1046,13 @@ impl Transcript {
     }
 
     fn note(&mut self, note: Note) {
-        match self.open_turn() {
-            Some(turn) => turn.items.push(Item::Note(note)),
-            None => self.entries.push(Entry::Note(note)),
+        let last = self.entries.len().wrapping_sub(1);
+        if let Some(turn) = open_turn(&mut self.entries) {
+            turn.items.push(Item::Note(note));
+            self.changes.mark(last, Some(turn.items.len() - 1));
+        } else {
+            self.changes.mark(self.entries.len(), None);
+            self.entries.push(Entry::Note(note));
         }
     }
 
@@ -976,6 +1092,7 @@ impl Transcript {
                 let _ =
                     std::fmt::Write::write_fmt(&mut inputs, format_args!("in {}", pod.describe()));
             }
+            self.changes.mark(self.entries.len(), None);
             self.entries.push(Entry::Setup(Box::new(Setup {
                 start: e.time,
                 end: None,
@@ -1003,6 +1120,7 @@ impl Transcript {
         let Some(workspace) = session.workspace.as_ref() else {
             return;
         };
+        self.changes.mark(self.entries.len(), None);
         self.entries.push(Entry::Setup(Box::new(Setup {
             start: e.time,
             end: None,
@@ -1023,6 +1141,7 @@ impl Transcript {
         let Some(Entry::Setup(setup)) = self.entries.first_mut() else {
             return;
         };
+        self.changes.mark(0, None);
         match e.kind.as_str() {
             crate::TYPE_WORKSPACE_BASE => {
                 if let Some(base) = &e.workspace_base {
@@ -1062,6 +1181,7 @@ impl Transcript {
             self.state.session.settings.model.clone(),
         ));
         let prompts = self.prompts.len();
+        self.changes.mark(self.entries.len(), None);
         self.entries.push(Entry::Turn(Turn {
             id,
             start,
@@ -1104,6 +1224,7 @@ impl Transcript {
             result: None,
             child: None,
         }));
+        self.changes.mark(entry, Some(item));
         self.nested.push(((entry, item), c.parent.clone()));
         self.set_source(seq, (entry, item));
     }
@@ -1127,6 +1248,7 @@ impl Transcript {
         let Some(item) = attach_result(turn, seq, time, message) else {
             return;
         };
+        self.changes.mark(entry, Some(item));
         if let Item::Tool(tool) = &turn.items[item]
             && let Some(result) = &tool.result
         {
@@ -1142,11 +1264,13 @@ impl Transcript {
             self.thinking(thinking);
         } else if e.kind == crate::TYPE_DIAGRAM_REPAIR
             && let Some(repair) = &e.diagram_repair
-            && let Some(turn) = self.open_turn()
+            && let last = self.entries.len().wrapping_sub(1)
+            && let Some(turn) = open_turn(&mut self.entries)
             && turn.id == repair.turn
         {
             turn.items
                 .push(Item::Note(Note::DiagramRepair(repair.clone())));
+            self.changes.mark(last, Some(turn.items.len() - 1));
         }
     }
 
@@ -1154,7 +1278,8 @@ impl Transcript {
         // the fold counted this event, and a segment's first delta has no item.
         let first = matches!(thinking, crate::Thinking::Delta { .. })
             && self.state.thinking.as_ref().is_some_and(|s| s.events == 1);
-        let Some(turn) = self.open_turn() else {
+        let entry = self.entries.len().wrapping_sub(1);
+        let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
         let (_, segment) = thinking.identity();
@@ -1181,6 +1306,7 @@ impl Transcript {
             }
             None => return,
         };
+        self.changes.mark(entry, Some(index));
         if let Item::Thinking {
             text,
             duration_ms,
@@ -1244,6 +1370,7 @@ impl Transcript {
             };
             if let Some(Note::PeerMail { delivered, .. }) = note {
                 *delivered = true;
+                self.changes.mark(entry, item);
             }
         }
         if !m.mail.is_empty() && !self.mail_notes.contains_key(&m.mail) {
@@ -1287,16 +1414,23 @@ impl Transcript {
                     time,
                     recall: m.memory.unwrap_or_default(),
                 });
+                self.changes.mark(entry, Some(turn.items.len() - 1));
             }
-            ROLE_USER => turn.items.push(Item::User {
-                seq,
-                time,
-                text: spoken(voice, &m).map_or(m.text, str::to_string),
-                input: m.input,
-                attachments: m.attachments,
-            }),
+            ROLE_USER => {
+                turn.items.push(Item::User {
+                    seq,
+                    time,
+                    text: spoken(voice, &m).map_or(m.text, str::to_string),
+                    input: m.input,
+                    attachments: m.attachments,
+                });
+                self.changes.mark(entry, Some(turn.items.len() - 1));
+            }
             ROLE_TOOL => {
                 source_item = attach_result(turn, seq, time, m);
+                if let Some(item) = source_item {
+                    self.changes.mark(entry, Some(item));
+                }
                 if let Some(item) = source_item
                     && let Item::Tool(tool) = &turn.items[item]
                     && let Some(result) = &tool.result
@@ -1311,6 +1445,7 @@ impl Transcript {
                     item: first,
                     call: m.call,
                 });
+                self.changes.mark(entry, None);
                 if has_text {
                     turn.items.push(Item::Assistant {
                         seq,
@@ -1319,6 +1454,7 @@ impl Transcript {
                         interrupted: m.interrupted,
                         marks: m.marks,
                     });
+                    self.changes.mark(entry, Some(turn.items.len() - 1));
                 }
                 for call in m.tool_calls {
                     if call.name == crate::event::SUBAGENT_TOOL {
@@ -1335,6 +1471,7 @@ impl Transcript {
                         call,
                         result: None,
                     }));
+                    self.changes.mark(entry, Some(turn.items.len() - 1));
                 }
             }
             _ => {}
@@ -1364,6 +1501,10 @@ impl Transcript {
         #[cfg(test)]
         if tests::WALK_ALL.get() {
             tests::walk_all(&mut self.entries, &self.state.delegations, time);
+            // the test walk may have changed any call.
+            for (entry, item) in self.spawns.iter().map(|s| (s.entry, s.item)) {
+                self.changes.mark(entry, Some(item));
+            }
             return;
         }
         let delegations = &self.state.delegations;
@@ -1374,7 +1515,9 @@ impl Transcript {
             let Some(Item::Tool(tool)) = turn.items.get_mut(spawn.item) else {
                 continue;
             };
-            overlay_spawn(delegations, spawn, tool, time);
+            if overlay_spawn(delegations, spawn, tool, time) {
+                self.changes.mark(spawn.entry, Some(spawn.item));
+            }
         }
     }
 
@@ -1382,13 +1525,20 @@ impl Transcript {
         let Some(approval) = e.approval.as_deref().cloned() else {
             return;
         };
-        if let Some(turn) = self.entries.iter_mut().rev().find_map(turn_of_mut) {
+        if let Some((entry, turn)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(at, entry)| Some((at, turn_of_mut(entry)?)))
+        {
             turn.items.push(Item::Approval {
                 time: e.time,
                 approval,
                 decision: None,
                 decided: None,
             });
+            self.changes.mark(entry, Some(turn.items.len() - 1));
         }
     }
 
@@ -1396,24 +1546,27 @@ impl Transcript {
         let Some(decision) = e.decision.as_deref() else {
             return;
         };
-        for item in self
+        for (entry, turn) in self
             .entries
             .iter_mut()
+            .enumerate()
             .rev()
-            .filter_map(turn_of_mut)
-            .flat_map(|t| t.items.iter_mut().rev())
+            .filter_map(|(at, entry)| Some((at, turn_of_mut(entry)?)))
         {
-            if let Item::Approval {
-                approval,
-                decision: slot,
-                decided,
-                ..
-            } = item
-                && approval.id == decision.approval
-            {
-                *slot = Some(decision.clone());
-                *decided = Some(e.time);
-                return;
+            for (at, item) in turn.items.iter_mut().enumerate().rev() {
+                if let Item::Approval {
+                    approval,
+                    decision: slot,
+                    decided,
+                    ..
+                } = item
+                    && approval.id == decision.approval
+                {
+                    *slot = Some(decision.clone());
+                    *decided = Some(e.time);
+                    self.changes.mark(entry, Some(at));
+                    return;
+                }
             }
         }
     }
@@ -1422,12 +1575,14 @@ impl Transcript {
         let Some(question) = e.question.as_deref().cloned() else {
             return;
         };
-        if let Some(turn) = self.open_turn() {
+        let entry = self.entries.len().wrapping_sub(1);
+        if let Some(turn) = open_turn(&mut self.entries) {
             turn.items.push(Item::Question {
                 time: e.time,
                 question,
                 answer: None,
             });
+            self.changes.mark(entry, Some(turn.items.len() - 1));
         }
     }
 
@@ -1435,8 +1590,11 @@ impl Transcript {
         let Some(answer) = e.answer.as_deref().cloned() else {
             return;
         };
-        let Some(turn) = self.open_turn() else { return };
-        for item in turn.items.iter_mut().rev() {
+        let entry = self.entries.len().wrapping_sub(1);
+        let Some(turn) = open_turn(&mut self.entries) else {
+            return;
+        };
+        for (at, item) in turn.items.iter_mut().enumerate().rev() {
             if let Item::Question {
                 question,
                 answer: slot,
@@ -1445,17 +1603,20 @@ impl Transcript {
                 && question.id == answer.question
             {
                 *slot = Some(answer);
+                self.changes.mark(entry, Some(at));
                 return;
             }
         }
     }
 
     fn end_turn(&mut self, time: Time, end: TurnEnd) {
+        let entry = self.entries.len().wrapping_sub(1);
         if let Some(turn) = open_turn(&mut self.entries) {
+            self.changes.mark(entry, None);
             if turn.calls.is_empty() && !has_own_prompt(turn, &self.prompts) {
                 turn.prompts.end = turn.prompts.start;
             }
-            for item in &mut turn.items {
+            for (at, item) in turn.items.iter_mut().enumerate() {
                 if let Item::Thinking {
                     ended: false,
                     interrupted,
@@ -1463,6 +1624,7 @@ impl Transcript {
                 } = item
                 {
                     *interrupted = true;
+                    self.changes.mark(entry, Some(at));
                 }
             }
             turn.end = Some((time, end));
@@ -1490,12 +1652,13 @@ fn spoken<'a>(voice: &'a HashMap<String, VoiceInput>, m: &Message) -> Option<&'a
 /// only at the delegations that came since the call was last checked: a
 /// delegation never changes its call or child, and the list only grows.
 /// The result is rebuilt only when the delegation shows something new.
+/// It returns whether the call changed.
 fn overlay_spawn(
     delegations: &[crate::DelegationState],
     spawn: &mut Spawn,
     tool: &mut ToolCallItem,
     time: Time,
-) {
+) -> bool {
     let fresh = delegations.get(spawn.checked..).unwrap_or_default();
     spawn.checked = delegations.len();
     if spawn.delegation.is_none() {
@@ -1512,9 +1675,11 @@ fn overlay_spawn(
             .is_some_and(|child| fresh.iter().any(|d| d.child.starts_with(&child.session)))
         {
             tool.child = None;
+            return true;
         }
-        return;
+        return false;
     };
+    let mut changed = false;
     if tool
         .child
         .as_ref()
@@ -1524,10 +1689,15 @@ fn overlay_spawn(
             session: d.child.clone(),
             machine: d.machine.clone(),
         });
+        changed = true;
     }
     match &mut tool.result {
-        Some(result) if shows(result, d) => result.time = time,
+        Some(result) if shows(result, d) => {
+            changed |= result.time != time;
+            result.time = time;
+        }
         result => {
+            changed = true;
             *result = Some(ToolResult {
                 seq: 0,
                 time,
@@ -1541,6 +1711,7 @@ fn overlay_spawn(
             });
         }
     }
+    changed
 }
 
 /// Whether `result` is what [`overlay_spawn`] makes of `d`, its time
