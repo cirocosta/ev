@@ -199,7 +199,14 @@ impl SessionView {
         if super::compaction::compaction_failed(turn) {
             return self.compaction_failure(turn, view);
         }
-        let end = cards::turn_end(turn);
+        let missing_key = turn
+            .end
+            .as_ref()
+            .and_then(|(_, end)| cards::missing_key(end));
+        let end = match missing_key {
+            Some(connection) => super::credentials::missing_key_end(turn, connection, view),
+            None => cards::turn_end(turn),
+        };
         let Some(v) = self.jev.get(&turn.id) else {
             return end;
         };

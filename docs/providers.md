@@ -194,7 +194,8 @@ shows the same text as the connection's `problem`. The turn's `turn.end`
 record has the `reason` `credentials` and the connection's ID in
 `connection`; see [Records of a turn](http-api.md#records-of-a-turn).
 The session keeps its conversation: save the key, then send the message
-again.
+again. In the viewer, the end of that turn offers **Open connection
+settings**; see [Turns](ev-view/feed.md#turns).
 
 ## Set up a provider
 

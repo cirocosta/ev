@@ -439,6 +439,12 @@ impl Root {
                 let key = view.read(cx).key();
                 root.named(&key, meta, cx);
             }),
+            cx.subscribe(
+                session,
+                |root, _, request: &crate::session::OpenConnectionSettings, cx| {
+                    root.request_connection_settings(&request.machine, &request.connection, cx);
+                },
+            ),
             cx.subscribe(session, |root, _, request: &JevContinue, cx| {
                 if root.settings.visible {
                     return;

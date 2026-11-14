@@ -264,6 +264,21 @@ impl Settings {
         window.focus(&self.controls[self.tab.control()]);
         cx.notify();
     }
+    /// Shows the Providers page with `connection` of `machine` selected.
+    pub fn show_connection(
+        &mut self,
+        machine: &str,
+        connection: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tab(Tab::Providers, window, cx);
+        // the Defaults page can refuse to be left; its status says why.
+        if self.tab == Tab::Providers {
+            self.providers
+                .update(cx, |p, cx| p.reveal(machine, connection, cx));
+        }
+    }
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.deactivate(cx);
         let intent = std::mem::replace(&mut self.close_intent, CloseIntent::Settings);
@@ -407,6 +422,12 @@ impl Settings {
     #[cfg(test)]
     pub(crate) fn test_embedded(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::unloaded(true, window, cx)
+    }
+
+    /// The machine and connection the providers page still has to select.
+    #[cfg(test)]
+    pub(crate) fn test_revealing(&self, cx: &App) -> Option<(String, String)> {
+        self.providers.read(cx).reveal.clone()
     }
 
     #[cfg(test)]
