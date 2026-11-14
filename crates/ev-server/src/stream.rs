@@ -151,7 +151,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         ()=sender.closed()=>return,
                         _=shutdown.changed()=>return,
                         _=heartbeat.tick()=>None,
-                        frame=subscription.recv_async()=>match frame {Some(frame)=>Some(frame),None=>break},
+                        frame=subscription.receiver.recv_async()=>match frame {Ok(frame)=>Some(frame),Err(_)=>break},
                     };
                     let (bytes, in_order) = match frame {
                         None => match line(&crate::ping()) {
@@ -341,7 +341,9 @@ fn forward(
     let Some(first) = advance(first) else {
         return (Bytes::new(), false);
     };
-    let bytes = coalesce(first, || subscription.try_recv().and_then(&mut advance));
+    let bytes = coalesce(first, || {
+        subscription.receiver.try_recv().ok().and_then(&mut advance)
+    });
     (bytes, in_order)
 }
 /// `first` and what `ready` yields after it, up to 64 KB, as one write: a

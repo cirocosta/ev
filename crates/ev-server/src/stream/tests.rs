@@ -89,7 +89,7 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     // durable records and live control frames, interleaved.
     title(&session, "second");
     title(&session, "third");
-    let published: Vec<_> = std::iter::from_fn(|| witness.try_recv()).collect();
+    let published: Vec<_> = witness.receiver.try_iter().collect();
     assert_eq!(published.len(), 4);
     assert_eq!(
         published
@@ -169,7 +169,9 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
         };
         session.set_meta("client", change).unwrap();
     }
-    let lines: Vec<u8> = std::iter::from_fn(|| witness.try_recv())
+    let lines: Vec<u8> = witness
+        .receiver
+        .try_iter()
         .flat_map(|frame| frame.line.to_vec())
         .collect();
     let mut writes = 0;
@@ -186,11 +188,6 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
     }
     assert_eq!(&received[live..], lines);
     assert!(writes < 50, "{writes} writes for 100 frames");
-    // a write that joined frames took them from the queue at once.
-    let timing = app.sessions.timing();
-    let row = timing.sessions.iter().find(|row| row.id == session_id());
-    let deepest = row.unwrap().fanout.deepest;
-    assert!((2..=100).contains(&deepest), "{deepest}");
     drop(body);
     drop(witness);
     app.sessions.shutdown().unwrap();
@@ -354,11 +351,9 @@ async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
     assert_eq!(
         row.fanout,
         ev_protocol::timing::Fanout {
-            sent: 1024,
             dropped: 2,
             removed: 1,
             reattached: 1,
-            deepest: 1024,
         }
     );
     // the removed subscription went with its stream's attach again; the
@@ -423,38 +418,6 @@ async fn a_client_that_knows_no_reason_follows_past_it() {
     assert_eq!(signals.len(), 1 + 1024 + 1 + 1);
     assert!(matches!(signals[1025], ev_client::Signal::KeepAlive));
     assert!(matches!(&signals[1026], ev_client::Signal::Event(event) if event.seq == after + 1));
-    drop(session);
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_queue_of_large_frames_counts_its_depth() {
-    let (_root, app, session) = fixture();
-    let subscription = session.subscribe_passive(1).unwrap();
-    // 100 frames of 32 KiB, so one write takes two of them at most.
-    let client = "c".repeat(32 << 10);
-    for _ in 0..100 {
-        session.claim(&client).unwrap();
-    }
-    // a wake takes the first frame, as the stream does, and writes drain
-    // the rest at most two at a time.
-    let mut next = 1;
-    let mut writes = 0;
-    let mut first = subscription.recv_async().await;
-    while let Some(frame) = first {
-        forward(&subscription, frame, &mut next);
-        writes += 1;
-        first = subscription.try_recv();
-    }
-    assert!(writes >= 50, "{writes} writes");
-    // 99 waited behind the first, whatever the writes held.
-    let timing = app.sessions.timing();
-    let row = timing.sessions.iter().find(|row| row.id == session_id());
-    let row = row.unwrap();
-    assert_eq!(row.fanout.deepest, 99);
-    assert_eq!(row.subscribers[0].fanout.deepest, 99);
-    assert_eq!(row.subscribers[0].fanout.sent, 100);
-    drop(subscription);
     drop(session);
     app.sessions.shutdown().unwrap();
 }

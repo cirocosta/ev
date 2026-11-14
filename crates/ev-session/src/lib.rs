@@ -1202,17 +1202,16 @@ impl Manager {
     /// lock is taken.
     pub fn timing(&self) -> ev_protocol::timing::Timing {
         let mut timing = timing::snapshot();
-        // an id is cloned only for a session that has charged time or
-        // published to a subscriber.
+        // an id is cloned only for a session that has charged time, counted
+        // for a subscriber, or has one.
         timing.sessions = lock(&self.sessions)
             .iter()
             .filter_map(|(id, session)| {
                 let turn = session.timing.read();
-                let published = session.fanout.published.load(Ordering::Acquire);
                 let fanout = session.fanout.read();
                 let subscribers: Vec<_> = lock(&session.subscribed)
                     .iter()
-                    .map(|lag| lag.read(published))
+                    .map(|lag| lag.read())
                     .collect();
                 (turn != ev_protocol::timing::Regimes::default()
                     || fanout != ev_protocol::timing::Fanout::default()
@@ -1395,30 +1394,18 @@ pub struct Session {
     /// This session, for work a repair starts on a borrowed one.
     me: std::sync::Weak<Session>,
 }
-/// The frames a subscriber's queue holds.
-const QUEUE: usize = 1024;
 /// Count a frame a full queue could not take, and whether its subscriber
 /// stays: a record or `live` frame removes it, and its stream reads why
-/// once it has drained the queue.
+/// once it has drained the queue. Off the path of a frame queued.
 #[cold]
-fn full(
-    fanout: &timing::Fanout,
-    lag: &Lag,
-    must_deliver: bool,
-    published: u64,
-    dropped: &mut u64,
-) -> bool {
-    fanout.deepest(QUEUE as u64);
-    timing::raise(&lag.deepest, QUEUE as u64);
+fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool) -> bool {
     if must_deliver {
-        lag.end.store(published, Ordering::Relaxed);
         lag.slow.store(true, Ordering::Release);
         timing::bump(&fanout.removed, 1);
         return false;
     }
     timing::bump(&lag.missed, 1);
     timing::bump(&fanout.dropped, 1);
-    *dropped += 1;
     true
 }
 /// A durable record or live frame as subscribers receive it.
@@ -1453,58 +1440,34 @@ impl Subscriber {
         Self {
             sender: flume::bounded(1).0,
             passive: false,
-            lag: Arc::new(Lag::new(0, false, 0)),
+            lag: Arc::default(),
         }
     }
 }
 /// One subscription's own counts, kept for it after the session removes
-/// it. `publish` writes them only when the queue is full, and its
-/// consumer writes the depth and the attaches again; frames sent follow
-/// from the session's frames published, so the common path writes
-/// nothing per subscriber.
+/// it. `publish` writes them only when its queue is full; its stream
+/// writes the attaches again.
+#[derive(Default)]
 struct Lag {
     id: u64,
     passive: bool,
-    /// The session's frames published when it subscribed.
-    start: u64,
-    /// The same when the session removed it; `u64::MAX` until then.
-    /// Written under `inner`.
-    end: AtomicU64,
     /// Transient frames the queue could not take; written under `inner`.
     missed: AtomicU64,
     /// Set before the session removes the subscriber for a full queue.
     slow: AtomicBool,
-    deepest: AtomicU64,
     /// The stream's attaches again before this subscription.
     reattached: AtomicU64,
 }
 impl Lag {
-    fn new(id: u64, passive: bool, start: u64) -> Self {
-        Self {
-            id,
-            passive,
-            start,
-            end: AtomicU64::new(u64::MAX),
-            missed: AtomicU64::new(0),
-            slow: AtomicBool::new(false),
-            deepest: AtomicU64::new(0),
-            reattached: AtomicU64::new(0),
-        }
-    }
-    /// Its counts, with `published` the session's frames published,
-    /// loaded first: a frame counted there has its other counts in.
-    fn read(&self, published: u64) -> ev_protocol::timing::SubscriberTiming {
-        let end = self.end.load(Ordering::Relaxed).min(published);
-        let missed = self.missed.load(Ordering::Relaxed);
+    /// Each count as it stands; none derives from another.
+    fn read(&self) -> ev_protocol::timing::SubscriberTiming {
         ev_protocol::timing::SubscriberTiming {
             id: self.id,
             passive: self.passive,
             fanout: ev_protocol::timing::Fanout {
-                sent: end.saturating_sub(self.start).saturating_sub(missed),
-                dropped: missed,
+                dropped: self.missed.load(Ordering::Relaxed),
                 removed: u64::from(self.slow.load(Ordering::Relaxed)),
                 reattached: self.reattached.load(Ordering::Relaxed),
-                deepest: self.deepest.load(Ordering::Relaxed),
             },
         }
     }
@@ -1518,9 +1481,8 @@ pub struct Subscription {
     pub next: u64,
     pub live: Value,
     /// Live frames cross independent queues without copying their JSON
-    /// payloads or encoding them again. Read through the methods, which
-    /// count the queue's depth.
-    receiver: Receiver<Published>,
+    /// payloads or encoding them again.
+    pub receiver: Receiver<Published>,
     id: u64,
     passive: bool,
     session: std::sync::Weak<Session>,
@@ -1551,44 +1513,12 @@ impl Subscription {
         }
         Some(self.lag.missed.load(Ordering::Relaxed))
     }
-    /// The next frame, waiting for one; `None` once the session ended
-    /// the subscription and its queue is empty.
-    pub async fn recv_async(&self) -> Option<Published> {
-        let frame = self.receiver.recv_async().await.ok()?;
-        self.note_depth();
-        Some(frame)
-    }
-    /// The next frame, waiting at most `wait`; `None` after that or once
-    /// the queue has ended.
-    pub fn recv_timeout(&self, wait: std::time::Duration) -> Option<Published> {
-        let frame = self.receiver.recv_timeout(wait).ok()?;
-        self.note_depth();
-        Some(frame)
-    }
-    /// A frame already waiting, as after a wake: it counts no depth, so
-    /// draining a queue frame by frame takes no extra lock.
-    pub fn try_recv(&self) -> Option<Published> {
-        self.receiver.try_recv().ok()
-    }
-    /// Whether the session ended the subscription; frames may still wait.
-    pub fn is_disconnected(&self) -> bool {
-        self.receiver.is_disconnected()
-    }
-    /// Count the frames left waiting after a wake's first: the length is
-    /// read at one instant, under the channel's lock, which the take just
-    /// held, so it never exceeds the queue.
-    fn note_depth(&self) {
-        let depth = self.receiver.len() as u64;
-        timing::raise(&self.lag.deepest, depth);
-        self.counted.fanout().deepest(depth);
-    }
     /// Count this subscription as its stream's attach again after the
     /// previous one ended, the stream's `count`th.
     pub fn note_reattach(&self, count: u64) {
         self.lag.reattached.store(count, Ordering::Relaxed);
         self.counted
             .fanout()
-            .streams
             .reattached
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -1847,11 +1777,14 @@ impl Session {
         let replay = owner.journal.lines()
             [usize::try_from(after).expect("validated replay cursor")..]
             .to_vec();
-        let (sender, receiver) = flume::bounded(QUEUE);
+        let (sender, receiver) = flume::bounded(1024);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
-        let start = self.fanout.published.load(Ordering::Relaxed);
-        let lag = Arc::new(Lag::new(id, passive, start));
+        let lag = Arc::new(Lag {
+            id,
+            passive,
+            ..Lag::default()
+        });
         lock(&self.subscribed).push(lag.clone());
         owner.subscribers.insert(
             id,
@@ -2235,7 +2168,7 @@ impl Session {
         self.observer_cancel.set();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
-        self.end_subscribers(&mut owner);
+        owner.subscribers.clear();
         self.summary_changed();
         // cleanup joins autonomous lifecycle publishers, which need the inner lock
         // and a writable journal even after logical close.
@@ -2451,15 +2384,6 @@ impl Session {
         };
         self.publish(owner, Arc::new(frame), line);
     }
-    /// Remove every subscriber, as when the session stops; their streams
-    /// drain what they hold.
-    fn end_subscribers(&self, owner: &mut Inner) {
-        let published = self.fanout.published.load(Ordering::Relaxed);
-        for subscriber in owner.subscribers.values() {
-            subscriber.lag.end.store(published, Ordering::Relaxed);
-        }
-        owner.subscribers.clear();
-    }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.
     fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: bytes::Bytes) {
@@ -2472,22 +2396,13 @@ impl Session {
             published["seq"].as_u64().unwrap_or(0) > 0 || published["type"] == "live";
         let subscribers = owner.subscribers.len();
         let fanout = &*self.fanout;
-        // only `publish` writes it, under `inner`.
-        let before = fanout.published.load(Ordering::Relaxed);
-        // the common case stays as it was: what was sent follows from
-        // the subscribers left and the frames dropped.
-        let mut dropped = 0;
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
-                Err(flume::TrySendError::Full(_)) => {
-                    full(fanout, &subscriber.lag, must_deliver, before, &mut dropped)
-                }
+                Err(flume::TrySendError::Full(_)) => full(fanout, &subscriber.lag, must_deliver),
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
-        timing::bump(&fanout.sent, owner.subscribers.len() as u64 - dropped);
-        fanout.published.store(before + 1, Ordering::Release);
         if owner.subscribers.len() != subscribers {
             self.summary_changed();
         }

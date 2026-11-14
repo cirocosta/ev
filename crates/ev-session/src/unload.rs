@@ -132,7 +132,7 @@ impl Manager {
             self.generation
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             // passive subscribers drain their queues, then attach again.
-            session.end_subscribers(&mut owner);
+            owner.subscribers.clear();
             session.observer_cancel.set();
             owner.journal.detach();
             lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
