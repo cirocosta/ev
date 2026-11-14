@@ -128,3 +128,35 @@ fn an_interrupted_end_does_not_inherit_a_missing_key() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A compaction request makes its provider first, so it meets the missing
+/// key before it compacts.
+#[test]
+fn a_compact_request_without_a_key_ends_with_its_connection() {
+    let (root, manager, session) = keyless_session();
+    // a request needs four messages to compact.
+    for turn in 1..=4 {
+        session.submit("client", input("hello")).unwrap();
+        ended(&session, turn);
+    }
+    session
+        .submit(
+            "client",
+            Input {
+                id: new_id(),
+                mode: "queue".into(),
+                compact: true,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+    ended(&session, 5);
+    let end = &turn_ends(&session)[4];
+    assert_eq!(end["status"], "error");
+    assert_eq!(end["reason"], "credentials");
+    assert_eq!(end["connection"], "local");
+    // no compaction ran, so the session is not paused for one.
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
