@@ -37,6 +37,14 @@ pub const CASES: &[Case] = &[
     Case::new("draw.metal.full", 400, crate::perf_metal::full),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.upload", 300, crate::perf_metal::upload),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.coretext.shape", 1500, coretext::shape),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.coretext.shape_short", 30, coretext::shape_short),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.coretext.raster", 100, coretext::raster),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.coretext.chunk", 300, coretext::chunk),
 ];
 
 const CHUNKS: usize = 5_000;
@@ -269,5 +277,154 @@ fn atlas_hit(run: &mut Run) {
             }
             std::hint::black_box(sum)
         });
+    }
+}
+
+/// Cases for the CoreText backend, which exist on macOS only.
+#[cfg(target_os = "macos")]
+mod coretext {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use ev_gauge::Run;
+
+    use super::{sample_text, style};
+    use crate::arena::{Arena, HeapBlocks};
+    use crate::atlas::{Atlas, Bitmap, GlyphKey};
+    use crate::chunk::ChunkBuilder;
+    use crate::geom::{Point, Scale, Size};
+    use crate::text::{CoreTextShaper, Lines, Shaper, StyleRun, shape as shape_text};
+
+    const WORDS: &[&str] = &["session", "branch", "running", "tool", "output", "waiting"];
+
+    fn runs_of(shaper: &CoreTextShaper, total: usize, parts: usize) -> Vec<StyleRun> {
+        let font = shaper.font("system-ui", 400, false);
+        let bold = shaper.font("system-ui", 700, false);
+        (0..parts)
+            .map(|i| {
+                let mut s = style(if i % 2 == 0 { 13.0 } else { 15.0 });
+                s.font = if i % 4 == 3 { bold } else { font };
+                StyleRun {
+                    len: u32::try_from(total / parts).unwrap_or(u32::MAX),
+                    style: s,
+                }
+            })
+            .collect()
+    }
+
+    /// `shape` of a 4 KiB paragraph in 8 style runs.
+    pub fn shape(run: &mut Run) {
+        let shaper = CoreTextShaper::new();
+        let text = sample_text(4096);
+        let runs = runs_of(&shaper, 4096, 8);
+        let mut out = Vec::with_capacity(4096);
+        shaper.shape(&text, &runs, &mut out); // fonts and caches
+        let glyphs = out.len();
+        for _ in 0..200 {
+            out.clear();
+            run.sample(|| shaper.shape(&text, &runs, &mut out));
+        }
+        // the per-glyph cost, over a batch so the clock does not matter
+        let start = Instant::now();
+        for _ in 0..50 {
+            out.clear();
+            shaper.shape(&text, &runs, &mut out);
+        }
+        let nanos = start.elapsed().as_nanos() as f64 / 50.0;
+        run.note("glyphs", glyphs as f64);
+        run.note("ns_per_glyph", nanos / glyphs as f64);
+    }
+
+    /// `shape` of a 40-character label: chrome and tool lines.
+    pub fn shape_short(run: &mut Run) {
+        let shaper = CoreTextShaper::new();
+        let font = shaper.font("system-ui", 400, false);
+        let labels: Vec<String> = (0..64usize)
+            .map(|i| {
+                let mut label = String::new();
+                let mut k = i;
+                while label.len() < 40 {
+                    label.push_str(WORDS[k % WORDS.len()]);
+                    label.push(' ');
+                    k = k * 7 + 3;
+                }
+                label.truncate(40);
+                label
+            })
+            .collect();
+        let runs: Vec<[StyleRun; 1]> = labels
+            .iter()
+            .map(|l| {
+                let mut s = style(13.0);
+                s.font = font;
+                [StyleRun {
+                    len: u32::try_from(l.len()).unwrap_or(0),
+                    style: s,
+                }]
+            })
+            .collect();
+        let mut out = Vec::with_capacity(64);
+        for (l, r) in labels.iter().zip(&runs) {
+            shaper.shape(l, r, &mut out);
+        }
+        for n in 0..2000 {
+            out.clear();
+            let i = n % labels.len();
+            run.sample(|| shaper.shape(&labels[i], &runs[i], &mut out));
+        }
+        run.note("glyphs", out.len() as f64);
+    }
+
+    /// Rasterizing one glyph at 26 px that no earlier sample drew.
+    pub fn raster(run: &mut Run) {
+        let shaper = CoreTextShaper::new();
+        let font = shaper.font("system-ui", 400, false);
+        let mut bitmap = Bitmap::default();
+        // glyph ids in the Latin block of the system font
+        for n in 0..300u32 {
+            let key = GlyphKey {
+                font,
+                glyph: 20 + n,
+                size_q: 104,
+                subpixel: u8::try_from(n % 4).unwrap_or(0),
+            };
+            run.sample(|| shaper.rasterize(key, &mut bitmap));
+        }
+    }
+
+    /// `wrap`, `ChunkBuilder::text` and `finish` for a 12-line paragraph.
+    pub fn chunk(run: &mut Run) {
+        let shaper = CoreTextShaper::new();
+        let text = sample_text(900);
+        let runs = runs_of(&shaper, text.len(), 1);
+        let layout = Arc::new(shape_text(&shaper, &text, &runs));
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap, 1 << 16);
+        let atlas = Atlas::default();
+        let mut builder = ChunkBuilder::new();
+        let build = |builder: &mut ChunkBuilder| {
+            let mut lines = Lines::default();
+            layout.wrap(Some(450.0), &mut lines);
+            let lines = Arc::new(lines);
+            builder.text(
+                Point::new(4.0, 4.0),
+                &layout,
+                &lines,
+                &shaper,
+                &atlas,
+                Scale(2.0),
+            );
+            (builder.finish(Size::new(460.0, 240.0), &arena), lines)
+        };
+        let (warm, lines) = build(&mut builder); // fills the atlas
+        drop(warm);
+        for _ in 0..300 {
+            let (chunk, _) = run.sample(|| build(&mut builder));
+            drop(chunk);
+            let serial = arena.begin_frame();
+            arena.collect(serial);
+        }
+        run.note("lines", lines.lines.len() as f64);
+        run.note("glyphs", layout.glyphs().len() as f64);
     }
 }
