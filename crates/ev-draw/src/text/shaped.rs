@@ -209,6 +209,12 @@ fn classify(
     };
     for (k, g) in mine.iter().enumerate() {
         let same = k > 0 && mine[k - 1].cluster == g.cluster;
+/// Spaces that keep their neighbors on one line: they are neither break
+/// opportunities nor hanging spaces.
+fn is_no_break_space(c: char) -> bool {
+    matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
         let inside = !starts.is_empty() && starts.binary_search(&g.cluster).is_err();
         flags.push(if same || inside { JOINED } else { 0 });
     }
@@ -229,9 +235,9 @@ fn classify(
             let unit = text.get(start..end).unwrap_or("");
             let last = unit.chars().next_back().unwrap_or(first);
             let mut f = 0;
-            if first.is_whitespace() {
+            if first.is_whitespace() && !is_no_break_space(first) {
                 f = SPACE | BREAK_AFTER;
-            } else if last == '-' || is_cjk(first) {
+            } else if last == '-' || first == '\u{200b}' || is_cjk(first) {
                 f = BREAK_AFTER;
             }
             for flag in &mut flags[base + k..base + j] {
