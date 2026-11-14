@@ -163,11 +163,25 @@ directory. See [Terminal tab](ev-view/terminal.md).
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `POST /v1/terminals` | client | Starts a terminal. Body: `id`, `session`, `size` (`cols`, `rows`). A closed session answers `410`. |
+| `POST /v1/terminals` | client | Starts a terminal. Body: `id`, `session`, `size` (`cols`, `rows`). Optional query `appearance`: `light` or `dark`. A closed session answers `410`. |
 | `GET /v1/terminals` | client | Live terminals, as `{"terminals": [...]}`. |
 | `GET /v1/terminals/{id}` | client | One terminal: `id`, `session`, `cwd`, `exited`. |
-| `GET /v1/terminals/{id}/attach` | client | Upgrades the connection to a WebSocket that carries the terminal's input and output. Requires an HTTP/1.1 upgrade. |
+| `GET /v1/terminals/{id}/attach` | client | Upgrades the connection to a WebSocket that carries the terminal's input and output. Requires an HTTP/1.1 upgrade. Optional query `appearance`: `light` or `dark`. |
 | `DELETE /v1/terminals/{id}` | client | Closes the terminal and ends its shell. |
+
+The `appearance` query selects the terminal's default colors and ANSI
+palette. Any value other than `light`, or no value, means `dark`. On
+create, it sets the colors before the shell starts. A repeated create
+with the same `id` returns the existing terminal and ignores the query:
+the appearance is not part of the terminal's identity. On attach, the
+new controller's appearance replaces the current one. The upgrade
+response carries `x-ev-terminal-appearance: 1`. Only after that header
+may the attachment send the appearance input, which changes the colors
+of a running terminal. A server without the header does not decode that
+input and ends the attachment, so a client that does not see the header
+must not send it. An appearance input from an attachment that no longer
+controls the terminal is ignored. A change sends only a new palette to
+the viewer; the rows are not sent again.
 
 The server holds at most 32 terminals and 128 attachments at once; past
 either limit it answers `409`. Terminals do not survive a server restart.
