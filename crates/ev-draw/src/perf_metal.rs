@@ -1,0 +1,272 @@
+//! Perf cases for the Metal renderer (macOS only), listed in `perf::CASES`.
+//!
+//! A sample is one `render_to` into an offscreen 3024x1964 target, timed on
+//! the calling thread: the CPU cost of encoding and committing. Frames are
+//! built before the sample, and the GPU is awaited after it, outside the
+//! timing, so the ring of frame buffers stays at its steady size. Notes
+//! carry the GPU time, draw calls, and bytes uploaded per frame.
+//!
+//! Without a Metal device a case records one empty sample and says so.
+
+// fixture arithmetic on counts far below any precision or width limit
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ev_gauge::{Run, Sample};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLTexture;
+
+use crate::arena::Arena;
+use crate::atlas::{Atlas, Bitmap, GlyphKey, GlyphSlot};
+use crate::chunk::{Chunk, ChunkBuilder};
+use crate::color::{Paint, Palette, PaletteIndex, Rgba};
+use crate::frame::{Frame, Slot, SlotId};
+use crate::geom::{Point, Rect, Scale, Size};
+use crate::instance::Instance;
+use crate::metal::{MetalBlocks, MetalRenderer, Present, Target, create_target};
+use crate::render::RenderStats;
+use crate::text::FontId;
+
+const WIDTH: usize = 3024;
+const HEIGHT: usize = 1964;
+const CHUNKS: usize = 5_000;
+const IN_VIEW: usize = 200;
+const FULL_IN_VIEW: usize = 750;
+const SLOTS: usize = 50;
+const FULL_SLOTS: usize = 196;
+const SAMPLES: usize = 300;
+/// Glyph bitmaps in the atlas: 12x20 device pixels, 1:1 at scale 2.
+const GLYPHS: u32 = 128;
+
+struct World {
+    arena: Arena,
+    renderer: RefCell<MetalRenderer>,
+    target: Retained<ProtocolObject<dyn MTLTexture>>,
+    glyphs: Vec<GlyphSlot>,
+    chunks: Vec<Chunk>,
+}
+
+thread_local! {
+    // the renderer holds Metal objects that stay on their thread, so the
+    // world lives per thread; the cases all run on the main one
+    static WORLD: Option<Rc<World>> = build_world().map(Rc::new);
+}
+
+fn build_world() -> Option<World> {
+    let device = MetalRenderer::system_device()?;
+    let blocks = Arc::new(MetalBlocks::new(device.clone()));
+    let arena = Arena::new(blocks.clone(), 1 << 22);
+    let atlas = Atlas::default();
+    let glyphs: Vec<GlyphSlot> = (0..GLYPHS)
+        .map(|glyph| {
+            let key = GlyphKey {
+                font: FontId(0),
+                glyph,
+                size_q: 80,
+                subpixel: 0,
+            };
+            atlas.glyph(key, &mut |bitmap: &mut Bitmap| {
+                bitmap.width = 12;
+                bitmap.height = 20;
+                bitmap.top = 16;
+                bitmap.data.resize(12 * 20, 0xC0);
+            })
+        })
+        .collect();
+    let target = create_target(&device, WIDTH, HEIGHT).ok()?;
+    let renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas).ok()?;
+    let mut builder = ChunkBuilder::new();
+    let chunks = (0..CHUNKS)
+        .map(|c| row(&mut builder, &glyphs, c, &arena))
+        .collect();
+    Some(World {
+        arena,
+        renderer: RefCell::new(renderer),
+        target,
+        glyphs,
+        chunks,
+    })
+}
+
+/// A row: 20 backgrounds and 60 glyphs, as in `draw.frame.steady`.
+fn row(builder: &mut ChunkBuilder, glyphs: &[GlyphSlot], c: usize, arena: &Arena) -> Chunk {
+    for i in 0..20u16 {
+        let rect = Rect::new(f32::from(i) * 8.0, 0.0, 8.0, 20.0);
+        builder.back(Instance::quad(rect, Paint::indexed(1 + (i % 3) as u8)).radius(2.0));
+    }
+    for i in 0..60usize {
+        let rect = Rect::new(i as f32 * 6.0, 2.0, 6.0, 10.0);
+        let slot = glyphs[(i + (c & 7)) % glyphs.len()];
+        builder.fore(Instance::glyph(rect, slot, Paint::indexed(4)));
+    }
+    builder.finish(Size::new(480.0, 20.0), arena)
+}
+
+fn palette() -> Palette {
+    let mut palette = Palette::default();
+    palette.set(PaletteIndex(1), Rgba::hex(0x2030_40ff));
+    palette.set(PaletteIndex(2), Rgba::hex(0x3040_50ff));
+    palette.set(PaletteIndex(3), Rgba::hex(0x5060_70ff));
+    palette.set(PaletteIndex(4), Rgba::hex(0xe0e0_e0ff));
+    palette
+}
+
+/// What one case varies.
+struct Scene {
+    in_view: usize,
+    slots: usize,
+    /// Chunks the window advances by each frame.
+    step: usize,
+}
+
+fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: usize) {
+    frame.begin(Size::new(1512.0, 982.0), Scale(2.0), Rgba::hex(0x1010_10ff));
+    let clip = Rect::new(0.0, 0.0, 1512.0, 982.0);
+    let mut ids = [SlotId(0); FULL_SLOTS];
+    for (i, id) in ids.iter_mut().take(scene.slots).enumerate() {
+        // four tab columns, and a row offset that changes every frame
+        let x = (i / SLOTS % 4) as f32 * 378.0;
+        let y = (i % SLOTS) as f32 * 20.0 - (tick % 20) as f32;
+        *id = frame.slot(Slot::new(Point::new(x, y), clip, 1.0));
+    }
+    for i in 0..scene.in_view {
+        frame.draw(&chunks[first + i], ids[i % scene.slots]);
+    }
+    let marker = Instance::quad(Rect::new(0.0, 0.0, 100.0, 20.0), Paint::indexed(3));
+    frame.mid(marker, ids[0]);
+    frame.over(marker, ids[1]);
+}
+
+/// Waits for the newest frame, so the next sample starts on an idle GPU.
+fn wait(world: &World) {
+    let start = Instant::now();
+    loop {
+        let renderer = world.renderer.borrow();
+        if renderer.completed_serial() >= renderer.submitted_serial() {
+            return;
+        }
+        drop(renderer);
+        if start.elapsed() > Duration::from_secs(10) {
+            return;
+        }
+        std::hint::spin_loop();
+    }
+}
+
+/// Runs `SAMPLES` frames of `scene`, timing each `render_to`.
+fn render_case(run: &mut Run, scene: &Scene) {
+    let Some(world) = WORLD.with(Clone::clone) else {
+        println!("draw.metal: skipped, no Metal device");
+        run.record(Sample::default());
+        return;
+    };
+    let palette = palette();
+    let mut frame = Frame::new();
+    let span = CHUNKS - scene.in_view;
+    let mut render = |run: Option<&mut Run>, first: usize, tick: usize| -> RenderStats {
+        fill(&mut frame, &world.chunks, scene, first, tick);
+        let mut renderer = world.renderer.borrow_mut();
+        let target = Target::Texture(&world.target);
+        let stats = match run {
+            Some(run) => run.sample(|| renderer.render_to(&frame, &palette, target, Present::Now)),
+            None => renderer.render_to(&frame, &palette, target, Present::Now),
+        };
+        drop(renderer);
+        wait(&world);
+        stats
+    };
+    // warm the buffers, the first index list and the atlas outside the samples
+    for tick in 0..8 {
+        render(None, 0, tick);
+    }
+    let (mut gpu, mut bytes, mut draws, mut first) = (0.0, 0.0, 0.0, 0usize);
+    for tick in 8..8 + SAMPLES {
+        first = (first + scene.step) % span;
+        let stats = render(Some(run), first, tick);
+        draws = f64::from(stats.draw_calls);
+        bytes += f64::from(stats.slot_bytes + stats.index_bytes + stats.atlas_bytes);
+        gpu += world
+            .renderer
+            .borrow()
+            .last_gpu_time()
+            .map_or(0.0, |t| t.as_secs_f64() * 1e6);
+    }
+    run.note("gpu_us", gpu / SAMPLES as f64);
+    run.note("draw_calls", draws);
+    run.note("upload_bytes", bytes / SAMPLES as f64);
+    run.note("instances", frame_instances(scene));
+}
+
+fn frame_instances(scene: &Scene) -> f64 {
+    (scene.in_view * 80 + 2) as f64
+}
+
+/// 200 chunks in view, unchanged spans, slot offsets that change.
+pub fn steady(run: &mut Run) {
+    render_case(
+        run,
+        &Scene {
+            in_view: IN_VIEW,
+            slots: SLOTS,
+            step: 0,
+        },
+    );
+}
+
+/// The window advances by 3 chunks per frame.
+pub fn scroll(run: &mut Run) {
+    render_case(
+        run,
+        &Scene {
+            in_view: IN_VIEW,
+            slots: SLOTS,
+            step: 3,
+        },
+    );
+}
+
+/// 60,000 instances in view: a dense screen of text on four tabs.
+pub fn full(run: &mut Run) {
+    render_case(
+        run,
+        &Scene {
+            in_view: FULL_IN_VIEW,
+            slots: FULL_SLOTS,
+            step: 0,
+        },
+    );
+}
+
+/// Building 20 chunks of 500 glyph instances and writing them into the
+/// arena: what a prepare thread pays, without drawing.
+pub fn upload(run: &mut Run) {
+    let Some(world) = WORLD.with(Clone::clone) else {
+        println!("draw.metal: skipped, no Metal device");
+        run.record(Sample::default());
+        return;
+    };
+    let mut builder = ChunkBuilder::new();
+    let mut held: Vec<Chunk> = Vec::with_capacity(20);
+    for n in 0..SAMPLES {
+        run.sample(|| {
+            for c in 0..20usize {
+                for i in 0..500usize {
+                    let rect = Rect::new((i % 80) as f32 * 6.0, (i / 80) as f32 * 12.0, 6.0, 10.0);
+                    let slot = world.glyphs[(i + c + n) % world.glyphs.len()];
+                    builder.fore(Instance::glyph(rect, slot, Paint::indexed(4)));
+                }
+                held.push(builder.finish(Size::new(480.0, 80.0), &world.arena));
+            }
+        });
+        // recycle the ranges, outside the sample
+        held.clear();
+        let serial = world.arena.begin_frame();
+        world.arena.collect(serial);
+    }
+    run.note("instances", 10_000.0);
+}

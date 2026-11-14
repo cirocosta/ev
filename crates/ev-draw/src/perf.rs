@@ -29,6 +29,14 @@ pub const CASES: &[Case] = &[
     Case::new("draw.text.shape", 500, text_shape),
     Case::new("draw.text.wrap", 100, text_wrap),
     Case::new("draw.atlas.hit", 20, atlas_hit),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.metal.steady", 150, crate::perf_metal::steady),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.metal.scroll", 250, crate::perf_metal::scroll),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.metal.full", 400, crate::perf_metal::full),
+    #[cfg(target_os = "macos")]
+    Case::new("draw.metal.upload", 300, crate::perf_metal::upload),
 ];
 
 const CHUNKS: usize = 5_000;
