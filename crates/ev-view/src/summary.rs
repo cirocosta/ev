@@ -29,11 +29,13 @@ pub struct Summary {
     pub tools: Vec<(String, usize)>,
     /// Files in the order first touched, with what happened to them.
     pub files: Vec<(String, Touch)>,
-    /// Successful reads, keyed by lexical workspace-relative path. Shared
-    /// with the memo until a read changes them: every event summarizes
-    /// again, and copying the map cost its table and each path
+    /// Successful reads of the finished turns, keyed by lexical
+    /// workspace-relative path, shared with the memo: every event
+    /// summarizes again, and copying the map cost its table and each path
     /// (delegation.long: 3 allocations an event).
-    pub reads: Arc<HashMap<String, ReadActivity>>,
+    reads: Arc<HashMap<String, ReadActivity>>,
+    /// Those of the turns still running, which every event reads again.
+    running_reads: HashMap<String, ReadActivity>,
     /// Subagent sessions: machine (empty for this one), id, status.
     pub children: Vec<(String, String, String)>,
 }
@@ -105,6 +107,7 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
             &t.state.session.cwd,
             now,
             &mut busy,
+            false,
         );
         memo.turns += 1;
     }
@@ -117,6 +120,7 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
             &t.state.session.cwd,
             now,
             &mut busy,
+            true,
         );
     }
     summary
@@ -135,6 +139,20 @@ pub struct Bar {
 }
 
 impl Summary {
+    /// The successful reads of the file at `path`, lexical and relative to
+    /// the workspace.
+    pub fn read(&self, path: &str) -> Option<ReadActivity> {
+        match (self.reads.get(path), self.running_reads.get(path)) {
+            (Some(finished), Some(running)) => Some(finished.then(*running)),
+            (finished, running) => finished.or(running).copied(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn insert_read(&mut self, path: &str, read: ReadActivity) {
+        Arc::make_mut(&mut self.reads).insert(path.into(), read);
+    }
+
     pub fn bar(&self) -> &Bar {
         self.bar.get_or_init(|| {
             let time = |kind| {
@@ -208,16 +226,24 @@ fn add(
     cwd: &str,
     now: Time,
     busy: &mut Vec<(Time, Time)>,
+    running: bool,
 ) {
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
+    // the memo's turns add to the map it shares, copied at most once an
+    // event; the turns after keep their reads apart, so no event copies it.
+    let reads = if running {
+        &mut summary.running_reads
+    } else {
+        Arc::make_mut(&mut summary.reads)
+    };
     for item in &turn.items {
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
         busy.push((tool.time, finished.min(end)));
         count(&mut summary.tools, &tool.call.name);
         touch(&mut summary.files, &tool.call);
-        reads::add(&mut summary.reads, tool, number, cwd);
+        reads::add(reads, tool, number, cwd);
         if let Some(child) = &tool.child {
             let status = crate::tools::status(&tool.call, tool.result.as_ref()).label();
             summary
@@ -363,31 +389,23 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_shares_the_memos_reads_while_no_running_turn_reads() {
+    fn a_summary_shares_the_memos_reads() {
         let path = format!(
             "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
             env!("CARGO_MANIFEST_DIR")
         );
         let (mut t, mut memo) = (Transcript::default(), Memo::default());
-        let mut shared = 0;
+        let (mut shared, mut running) = (false, false);
         for line in std::fs::read_to_string(path).unwrap().lines() {
             let e: Event = serde_json::from_str(line).unwrap();
             t.push(&e);
             let summary = summarize_with(&t, now(), &mut memo);
-            let reading = t.turns_from(memo.turns).any(|turn| {
-                let mut items = turn.items.iter();
-                items.any(|item| matches!(item, Item::Tool(tool) if tool.call.name == "read_file"))
-            });
-            if !reading {
-                assert!(
-                    Arc::ptr_eq(&summary.reads, &memo.summary.reads),
-                    "after event {}",
-                    e.seq
-                );
-                shared += usize::from(!summary.reads.is_empty());
-            }
+            let seq = e.seq;
+            assert!(Arc::ptr_eq(&summary.reads, &memo.summary.reads), "{seq}");
+            shared |= !summary.reads.is_empty();
+            running |= !summary.running_reads.is_empty();
         }
-        assert!(shared > 0, "no event shared any read");
+        assert!(shared && running, "shared {shared}, running {running}");
     }
 
     #[test]
