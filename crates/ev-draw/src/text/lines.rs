@@ -12,6 +12,18 @@ const EPSILON: f32 = 1e-3;
 /// The width of a caret rectangle, in logical pixels.
 const CARET_WIDTH: f32 = 1.0;
 
+/// Which side of a soft wrap a byte index sits on. A wrapped line ends
+/// where the next begins, so that index is both the end of the upper line
+/// and the start of the lower; the caret needs to know which.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Affinity {
+    /// The end of the line before the index.
+    Upstream,
+    /// The start of the line after the index.
+    #[default]
+    Downstream,
+}
+
 /// One laid out line. Positions are relative to the text's origin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -168,14 +180,19 @@ impl Shaped {
 
 impl Lines {
     /// The byte index nearest to `point` (relative to the text's origin),
-    /// for clicks and selection. It is always a cluster boundary. Above or
-    /// below the text it clamps to the first or last line; on a line that
-    /// wrapped, past its end it stays before the hanging space, so the
-    /// caret does not jump to the next line.
+    /// for clicks and selection, with the side of a soft wrap it belongs
+    /// to. The index is always a cluster boundary (inside a ligature, a
+    /// grapheme boundary). Above or below the text it clamps to the first
+    /// or last line. Past the end of a line that wrapped, the index is the
+    /// line's end, which is also the next line's start, so the affinity is
+    /// [`Affinity::Upstream`]: pass it to [`Lines::caret`] and the caret
+    /// stays at the end of the line that was clicked. When the line ends
+    /// with hanging spaces, the index is where they start instead, and
+    /// the affinity is downstream.
     #[allow(clippy::cast_precision_loss)] // a ligature covers a handful of graphemes
-    pub fn index_at(&self, shaped: &Shaped, point: Point) -> u32 {
+    pub fn index_at(&self, shaped: &Shaped, point: Point) -> (u32, Affinity) {
         let Some(last) = self.lines.len().checked_sub(1) else {
-            return 0;
+            return (0, Affinity::Downstream);
         };
         let at = self
             .lines
@@ -183,7 +200,8 @@ impl Lines {
             .min(last);
         let line = &self.lines[at];
         let mut x = 0.0;
-        let mut final_start = line.bytes.start;
+        // where the run of spaces that ends the line starts
+        let mut hanging = None;
         for unit in Units::new(shaped, line) {
             // a ligature has a stop at each grapheme cluster it covers,
             // spaced evenly; stop `k` owns the points up to the midpoint
@@ -193,43 +211,64 @@ impl Lines {
             for k in 0..n {
                 let upper = x + unit.advance * (2 * k + 1) as f32 / (2 * n) as f32;
                 if point.x < upper {
-                    return if k == 0 { unit.start } else { bounds[k - 1] };
+                    let index = if k == 0 { unit.start } else { bounds[k - 1] };
+                    return (index, Affinity::Downstream);
                 }
             }
             x += unit.advance;
-            final_start = unit.start;
+            if shaped.flags[unit.first] & SPACE == 0 {
+                hanging = None;
+            } else {
+                hanging.get_or_insert(unit.start);
+            }
         }
         let wrapped = self
             .lines
             .get(at + 1)
             .is_some_and(|next| next.bytes.start == line.bytes.end);
-        if wrapped { final_start } else { line.bytes.end }
+        match (wrapped, hanging) {
+            (true, Some(start)) => (start, Affinity::Downstream),
+            (true, None) => (line.bytes.end, Affinity::Upstream),
+            (false, _) => (line.bytes.end, Affinity::Downstream),
+        }
     }
 
     /// The caret rectangle before byte `index`. An index inside a cluster
-    /// snaps to the cluster's start; one at a wrap point sits at the start
-    /// of the next line.
-    pub fn caret(&self, shaped: &Shaped, index: u32) -> Rect {
+    /// snaps to the cluster's start. At a soft wrap, where one index ends
+    /// a line and starts the next, `affinity` picks the line:
+    /// [`Affinity::Downstream`] the start of the next line,
+    /// [`Affinity::Upstream`] the end of the upper one, which stops at
+    /// the line's width, before any hanging spaces.
+    pub fn caret(&self, shaped: &Shaped, index: u32, affinity: Affinity) -> Rect {
         let index = index.min(shaped.len());
-        let at = self
+        let mut at = self
             .lines
             .partition_point(|l| l.bytes.start <= index)
             .saturating_sub(1);
+        let mut upstream = false;
+        if affinity == Affinity::Upstream
+            && at > 0
+            && self.lines[at].bytes.start == index
+            && self.lines[at - 1].bytes.end == index
+        {
+            at -= 1;
+            upstream = true;
+        }
         let Some(line) = self.lines.get(at) else {
             return Rect::new(0.0, 0.0, CARET_WIDTH, 0.0);
         };
-        Rect::new(
-            x_at(shaped, line, index),
-            line.top,
-            CARET_WIDTH,
-            line.height,
-        )
+        let x = x_at(shaped, line, index);
+        let x = if upstream { x.min(line.width) } else { x };
+        Rect::new(x, line.top, CARET_WIDTH, line.height)
     }
 
     /// Replaces `out` with one rectangle per line that `range` touches.
     /// Rectangles are relative to the text's origin and cover hanging
     /// spaces when the range does. An empty line inside the range gets a
-    /// zero-width rectangle.
+    /// zero-width rectangle. A range is bytes, so a soft wrap needs no
+    /// affinity: a range that ends at a wrap point ends the upper line's
+    /// rectangle and adds none below, and one that starts there starts on
+    /// the lower line.
     pub fn selection(&self, shaped: &Shaped, range: Range<u32>, out: &mut Vec<Rect>) {
         out.clear();
         let range = range.start..range.end.min(shaped.len());
