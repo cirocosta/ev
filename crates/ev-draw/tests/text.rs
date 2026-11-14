@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::{Point, Rect};
-use ev_draw::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
+use ev_draw::text::{Affinity, FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
 
 fn style(size: f32, line_height: f32) -> TextStyle {
     TextStyle {
@@ -220,10 +220,10 @@ fn caret_and_index_round_trip_across_lines() {
                     *i == u32::try_from(text.len()).unwrap() || g.iter().any(|g| g.cluster == *i)
                 });
             for index in boundaries {
-                let caret = lines.caret(&s, index);
+                let caret = lines.caret(&s, index, Affinity::Downstream);
                 let point = Point::new(caret.x + 0.5, caret.y + caret.h / 2.0);
                 assert_eq!(
-                    lines.index_at(&s, point),
+                    lines.index_at(&s, point).0,
                     index,
                     "{text:?} at width {width:?}, caret {caret:?}"
                 );
@@ -237,19 +237,93 @@ fn caret_snaps_into_a_cluster_start() {
     let s = shaped("e\u{301}x");
     let lines = wrap(&s, None);
     // byte 1 is inside the first cluster
-    assert_eq!(lines.caret(&s, 1), lines.caret(&s, 0));
-    assert!(close(lines.caret(&s, 3).x, 6.0));
+    assert_eq!(
+        lines.caret(&s, 1, Affinity::Downstream),
+        lines.caret(&s, 0, Affinity::Downstream)
+    );
+    assert!(close(lines.caret(&s, 3, Affinity::Downstream).x, 6.0));
+}
+
+#[test]
+fn clicking_past_a_line_wrapped_inside_a_word_goes_to_its_end() {
+    // each of these wraps without a space: the line's end is the next
+    // line's start, and the click belongs to the upper line
+    for (text, width, end) in [
+        ("abcdefghij", 30.0, 5),
+        ("well-known", 36.0, 5),
+        ("世界你好", 24.0, 6),
+    ] {
+        let s = shaped(text);
+        let lines = wrap(&s, Some(width));
+        let (index, affinity) = lines.index_at(&s, Point::new(500.0, 5.0));
+        assert_eq!((index, affinity), (end, Affinity::Upstream), "{text}");
+        let up = lines.caret(&s, index, Affinity::Upstream);
+        let down = lines.caret(&s, index, Affinity::Downstream);
+        assert!(
+            close(up.y, 0.0) && close(up.x, lines.lines[0].width),
+            "{text}: {up:?}"
+        );
+        assert!(
+            close(down.y, 12.0) && close(down.x, 0.0),
+            "{text}: {down:?}"
+        );
+        // the last line ends the text: downstream, at its width
+        let (index, affinity) = lines.index_at(&s, Point::new(500.0, 15.0));
+        assert_eq!(
+            (index, affinity),
+            (u32::try_from(text.len()).unwrap(), Affinity::Downstream)
+        );
+    }
+}
+
+#[test]
+fn a_caret_before_hanging_spaces_stays_on_the_upper_line() {
+    let s = shaped("ab  cd");
+    let lines = wrap(&s, Some(12.0));
+    // "ab" and two hanging spaces, then "cd"
+    assert_lines(&lines, &[(0..4, 12.0), (4..6, 12.0)]);
+    assert_eq!(
+        lines.index_at(&s, Point::new(500.0, 5.0)),
+        (2, Affinity::Downstream)
+    );
+    // upstream at the wrap point stops at the width, not after the spaces
+    let up = lines.caret(&s, 4, Affinity::Upstream);
+    assert!(close(up.x, 12.0) && close(up.y, 0.0), "{up:?}");
+    let down = lines.caret(&s, 4, Affinity::Downstream);
+    assert!(close(down.x, 0.0) && close(down.y, 12.0), "{down:?}");
+    // away from a wrap point the affinity changes nothing
+    assert_eq!(
+        lines.caret(&s, 1, Affinity::Upstream),
+        lines.caret(&s, 1, Affinity::Downstream)
+    );
+    assert_eq!(
+        lines.caret(&s, 0, Affinity::Upstream),
+        lines.caret(&s, 0, Affinity::Downstream)
+    );
+}
+
+#[test]
+fn selections_across_a_wrap_need_no_affinity() {
+    let s = shaped("abcdefghij");
+    let lines = wrap(&s, Some(30.0));
+    let mut out = Vec::new();
+    lines.selection(&s, 2..5, &mut out);
+    assert_eq!(out.len(), 1, "ends at the wrap: no rectangle below");
+    assert!(close(out[0].x, 12.0) && close(out[0].w, 18.0));
+    lines.selection(&s, 5..7, &mut out);
+    assert_eq!(out.len(), 1, "starts at the wrap: none above");
+    assert!(close(out[0].y, 12.0) && close(out[0].x, 0.0) && close(out[0].w, 12.0));
 }
 
 #[test]
 fn clicking_past_a_wrapped_line_stays_on_it() {
     let s = shaped("ab cd");
     let lines = wrap(&s, Some(12.0));
-    assert_eq!(lines.index_at(&s, Point::new(100.0, 5.0)), 2);
+    assert_eq!(lines.index_at(&s, Point::new(100.0, 5.0)).0, 2);
     // on the last line it goes to the end; outside vertically it clamps
-    assert_eq!(lines.index_at(&s, Point::new(100.0, 15.0)), 5);
-    assert_eq!(lines.index_at(&s, Point::new(100.0, 500.0)), 5);
-    assert_eq!(lines.index_at(&s, Point::new(-5.0, -5.0)), 0);
+    assert_eq!(lines.index_at(&s, Point::new(100.0, 15.0)).0, 5);
+    assert_eq!(lines.index_at(&s, Point::new(100.0, 500.0)).0, 5);
+    assert_eq!(lines.index_at(&s, Point::new(-5.0, -5.0)).0, 0);
 }
 
 #[test]

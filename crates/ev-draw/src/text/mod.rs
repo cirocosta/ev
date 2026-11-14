@@ -31,7 +31,7 @@ use crate::atlas::{Bitmap, GlyphKey};
 use crate::color::Paint;
 
 pub use fixed::FixedShaper;
-pub use lines::{Line, Lines};
+pub use lines::{Affinity, Line, Lines};
 pub use shaped::{Shaped, shape};
 
 /// A font a [`Shaper`] knows, by an id it chose.

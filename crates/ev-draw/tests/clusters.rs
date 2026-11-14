@@ -8,7 +8,9 @@
 use ev_draw::atlas::{Bitmap, GlyphKey};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::{Point, Rect};
-use ev_draw::text::{FontId, FontMetrics, Lines, ShapedGlyph, Shaper, StyleRun, TextStyle, shape};
+use ev_draw::text::{
+    Affinity, FontId, FontMetrics, Lines, ShapedGlyph, Shaper, StyleRun, TextStyle, shape,
+};
 
 struct LigatureShaper;
 
@@ -113,15 +115,15 @@ fn a_caret_inside_a_ligature_is_proportional() {
     // a(0..1) fi(1..3) b(3..4): the ligature spans x = 6..16
     let s = shaped("afib");
     let lines = wrap(&s, None);
-    assert_close(lines.caret(&s, 1).x, 6.0);
-    assert_close(lines.caret(&s, 2).x, 11.0);
-    assert_close(lines.caret(&s, 3).x, 16.0);
+    assert_close(lines.caret(&s, 1, Affinity::Downstream).x, 6.0);
+    assert_close(lines.caret(&s, 2, Affinity::Downstream).x, 11.0);
+    assert_close(lines.caret(&s, 3, Affinity::Downstream).x, 16.0);
     // "ffi" spans 6..21 and covers three grapheme clusters
     let s = shaped("affic");
     let lines = wrap(&s, None);
-    assert_close(lines.caret(&s, 2).x, 11.0);
-    assert_close(lines.caret(&s, 3).x, 16.0);
-    assert_close(lines.caret(&s, 4).x, 21.0);
+    assert_close(lines.caret(&s, 2, Affinity::Downstream).x, 11.0);
+    assert_close(lines.caret(&s, 3, Affinity::Downstream).x, 16.0);
+    assert_close(lines.caret(&s, 4, Affinity::Downstream).x, 21.0);
 }
 
 #[test]
@@ -129,11 +131,11 @@ fn clicks_in_a_ligature_pick_the_nearest_grapheme_boundary() {
     let s = shaped("afib");
     let lines = wrap(&s, None);
     // stops at x = 6, 11, 16
-    assert_eq!(lines.index_at(&s, at(8.0)), 1);
-    assert_eq!(lines.index_at(&s, at(9.0)), 2);
-    assert_eq!(lines.index_at(&s, at(12.0)), 2);
-    assert_eq!(lines.index_at(&s, at(14.0)), 3);
-    assert_eq!(lines.index_at(&s, at(100.0)), 4);
+    assert_eq!(lines.index_at(&s, at(8.0)).0, 1);
+    assert_eq!(lines.index_at(&s, at(9.0)).0, 2);
+    assert_eq!(lines.index_at(&s, at(12.0)).0, 2);
+    assert_eq!(lines.index_at(&s, at(14.0)).0, 3);
+    assert_eq!(lines.index_at(&s, at(100.0)).0, 4);
 }
 
 #[test]
@@ -157,12 +159,12 @@ fn a_mark_with_its_own_cluster_is_not_a_stop() {
     assert_eq!(s.glyphs().len(), 3);
     let lines = wrap(&s, None);
     for x in [0.0, 2.9, 3.1, 5.0, 5.9] {
-        let index = lines.index_at(&s, at(x));
+        let index = lines.index_at(&s, at(x)).0;
         assert!(index == 0 || index == 3, "index {index} at {x}");
     }
-    assert_eq!(lines.index_at(&s, at(5.0)), 3);
-    assert_close(lines.caret(&s, 1).x, 0.0);
-    assert_close(lines.caret(&s, 3).x, 6.0);
+    assert_eq!(lines.index_at(&s, at(5.0)).0, 3);
+    assert_close(lines.caret(&s, 1, Affinity::Downstream).x, 0.0);
+    assert_close(lines.caret(&s, 3, Affinity::Downstream).x, 6.0);
     let mut out: Vec<Rect> = Vec::new();
     lines.selection(&s, 0..3, &mut out);
     assert_close(out[0].w, 6.0);
@@ -174,11 +176,11 @@ fn glyphs_sharing_a_cluster_move_together() {
     let s = shaped("aßb");
     assert_eq!(s.glyphs().len(), 4);
     let lines = wrap(&s, None);
-    assert_close(lines.caret(&s, 1).x, 6.0);
-    assert_close(lines.caret(&s, 3).x, 18.0);
+    assert_close(lines.caret(&s, 1, Affinity::Downstream).x, 6.0);
+    assert_close(lines.caret(&s, 3, Affinity::Downstream).x, 18.0);
     // the unit is 12 px wide: its midpoint is x = 12
-    assert_eq!(lines.index_at(&s, at(11.0)), 1);
-    assert_eq!(lines.index_at(&s, at(13.0)), 3);
+    assert_eq!(lines.index_at(&s, at(11.0)).0, 1);
+    assert_eq!(lines.index_at(&s, at(13.0)).0, 3);
 }
 
 #[test]
@@ -229,12 +231,12 @@ fn right_to_left_order_does_not_panic() {
         let lines = wrap(&s, width);
         let mut out = Vec::new();
         for i in 0..=s.len() + 2 {
-            let _ = lines.caret(&s, i);
+            let _ = lines.caret(&s, i, Affinity::Downstream);
             lines.selection(&s, 0..i, &mut out);
             lines.selection(&s, i..s.len(), &mut out);
         }
         for x in [-5.0, 0.0, 7.0, 25.0, 1000.0] {
-            let _ = lines.index_at(&s, at(x));
+            let _ = lines.index_at(&s, at(x)).0;
         }
     }
 }
